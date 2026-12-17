@@ -472,6 +472,18 @@ const UNKNOWN: BlockDef = BlockDef {
     propped: false,
 };
 
+const fn wild_vegetable(id: BlockId, name: &'static str, produce: BlockId) -> BlockDef {
+    BlockDef {
+        id, name, shape: Shape::Cross, opacity: 0, hardness: Some(0.2),
+        work: Work::Plant, drop: Some(produce), weight: 0.05, foliage: true,
+        ..UNKNOWN
+    }
+}
+
+const fn vegetable(id: BlockId, name: &'static str, weight: f32) -> BlockDef {
+    BlockDef { id, name, shape: Shape::Item, drop: Some(id), weight, ..UNKNOWN }
+}
+
 /// The table. **This is the list of blocks the game has.**
 ///
 /// Order is the order things are offered in -- the hotbar and the
@@ -2871,6 +2883,12 @@ pub const BLOCKS: &[BlockDef] = &[
         turns: false,
         propped: false,
     },
+    wild_vegetable(BLOCK_WILD_CARROT, "wild_carrot", BLOCK_CARROT),
+    vegetable(BLOCK_CARROT, "carrot", 0.12),
+    wild_vegetable(BLOCK_WILD_TURNIP, "wild_turnip", BLOCK_TURNIP),
+    vegetable(BLOCK_TURNIP, "turnip", 0.22),
+    wild_vegetable(BLOCK_WILD_ONION, "wild_onion", BLOCK_ONION),
+    vegetable(BLOCK_ONION, "onion", 0.09),
     BlockDef {
         id: BLOCK_ROOTS,
         name: "roots",

@@ -134,9 +134,9 @@ pub(crate) fn unequip_slot(
             primitive_shared::equipment::Layer::Under => body_slot.index(),
         };
         let slot = if state.equipment.at(slot).is_some() { slot } else { other };
-        let Some(worn) = state.equipment.at(slot) else {
+        if state.equipment.at(slot).is_none() {
             return;
-        };
+        }
         // **A rucksack with anything in it stays on.** The ten squares
         // it lends vanish the moment it comes off, and there is no good
         // answer to "where do the stacks in them go" -- see
@@ -154,53 +154,24 @@ pub(crate) fn unequip_slot(
                 handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::EmptyRucksackFirst });
                 return;
             }
-            // ...and the square it lands in has to be one of the body's
-            // own. `has_room_for` below counts the rucksack's ten as
-            // room, which for every other garment is true and here is
-            // the one case where it is not: they are about to stop
-            // existing.
-            if (0..primitive_shared::inventory::SLOTS)
-                .all(|square| state.inventory.block_in(square).is_some())
-            {
-                drop(state);
-                handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::PackFull });
-                return;
-            }
         }
-        // Same rule as above: nowhere to put it means nothing happens,
-        // rather than a garment that stops existing.
-        if !state.inventory.has_room_for(worn.block, 1) {
+        // Reserve a real empty square before taking the garment off. Only
+        // the rucksack itself cannot use its own extension.
+        let end = if body_slot == primitive_shared::equipment::Slot::Back {
+            primitive_shared::inventory::SLOTS
+        } else {
+            state.inventory.slots().len()
+        };
+        let Some(square) = state.inventory.slots().iter().take(end).position(Option::is_none) else {
             drop(state);
             handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::PackFull });
             return;
-        }
+        };
         let Some(taken) = state.equipment.take_at(slot) else {
             return;
         };
-        // Through `put_in_slot` into the first free square rather than
-        // `add`, because `add` merges by block and a part-worn garment
-        // must not merge with a fresh one -- the wear is on the stack.
-        let mut placed = false;
-        for square in 0..primitive_shared::inventory::SLOTS {
-            if state.inventory.block_in(square).is_none() {
-                state.inventory.put_in_slot(square, taken);
-                placed = true;
-                break;
-            }
-        }
-        if !placed {
-            // `has_room_for` said there was room, so this is
-            // unreachable -- and if it ever is reached, the garment goes
-            // back on rather than nowhere.
-            state.equipment.wear(taken);
-            return;
-        }
-        // **Last, and only once the rucksack itself has a square.** The
-        // squares go away here rather than at the check above, because
-        // between the two the piece has to be put somewhere and the
-        // `!placed` arm puts it back on -- shortening the pack before
-        // that would leave a player wearing a rucksack whose squares
-        // were gone.
+        let rejected = state.inventory.put_in_slot(square, taken);
+        debug_assert!(rejected.is_none(), "the reserved square must fit one garment");
         if body_slot == primitive_shared::equipment::Slot::Back {
             let closed = state.inventory.close_backpack();
             debug_assert!(closed, "a rucksack that was empty a moment ago is not");
@@ -326,10 +297,10 @@ pub(crate) fn take_from_jug(
     to: usize,
     portion: primitive_shared::inventory::Portion,
 ) {
-    use primitive_shared::inventory::{filled_jug, jug_contents, Stack, SLOTS};
+    use primitive_shared::inventory::{filled_jug, jug_contents, Stack};
     let taken = {
         let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
-        if state.vitals.is_dead() || jug == to || to >= SLOTS {
+        if state.vitals.is_dead() || jug == to || to >= state.inventory.slots().len() {
             return;
         }
         let Some(vessel) = state.inventory.slots().get(jug).copied().flatten() else {

@@ -999,17 +999,23 @@ fn push_box(
     vertices: &mut Vec<ActorVertex>,
     indices: &mut Vec<u32>,
 ) {
+    // Pose the eight actual corners once. Adjacent faces and stacked
+    // sleeve bands must meet at the same endpoint, not a reconstructed
+    // `min + (max - min)` that can round to the other side of a sample.
+    let mut points = [None; 8];
     for (face_index, face) in faces().iter().enumerate().filter(|&(face_index, _)| keep(face_index)) {
         let [rx, ry, rw, rh] = sheet(face_index);
+        let [u0, u1] = crate::engine::item_model::face_uv_span(rx, rx + rw);
+        let [v0, v1] = crate::engine::item_model::face_uv_span(ry, ry + rh);
         let base = vertices.len() as u32;
         let corners: [[f32; 3]; 4] = std::array::from_fn(|slot| {
             let c = face.corners[slot];
-            placed(Vec3::new(
-                min[0] + c[0] * (max[0] - min[0]),
-                min[1] + c[1] * (max[1] - min[1]),
-                min[2] + c[2] * (max[2] - min[2]),
-            ))
-            .to_array()
+            let i = c[0] as usize + 2 * c[1] as usize + 4 * c[2] as usize;
+            *points[i].get_or_insert_with(|| placed(Vec3::new(
+                if i & 1 == 0 { min[0] } else { max[0] },
+                if i & 2 == 0 { min[1] } else { max[1] },
+                if i & 4 == 0 { min[2] } else { max[2] },
+            )).to_array())
         });
         let normal = face_normal(&corners);
         for (slot, corner) in face.corners.iter().enumerate() {
@@ -1018,7 +1024,7 @@ fn push_box(
                 position: corners[slot],
                 color: tint,
                 normal,
-                uv: [(rx + u * rw) / SHEET_WIDTH, (ry + v * rh) / SHEET_HEIGHT],
+                uv: [(if u == 0.0 { u0 } else { u1 }) / SHEET_WIDTH, (if v == 0.0 { v0 } else { v1 }) / SHEET_HEIGHT],
                 // The light is the caller's to write (`build_actor_mesh_into`,
                 // which knows the light map); the layer rides above it.
                 light: crate::net::remote_players::OPEN_AIR | (layer << SKIN_LAYER_SHIFT),
@@ -1461,13 +1467,14 @@ pub(crate) fn append_straight_arms(figure: &Figure, pose: &Pose, shown: [bool; 2
 /// from the caller's space into the arm's own model units and the box's two
 /// corners there: what a held thing is kept out of
 /// (`own_body::seat_out_of_the_arm`).
-pub(crate) fn eye_arm_box(figure: &Figure, pose: &Pose, side: Side) -> (Mat4, Vec3, Vec3) {
+pub(crate) fn eye_arm_box(figure: &Figure, side: Side) -> (Mat4, Vec3, Vec3) {
     let (upper, fore) = if side == Side::Right { (ARM_RIGHT, FOREARM_RIGHT) } else { (ARM_LEFT, FOREARM_LEFT) };
     let section = &PARTS[upper];
     let half = |axis: usize| section.size[axis] * 0.5 * EYE_ARM_THIN;
-    let cut: Vec<(f32, f32)> = [upper, fore].iter().flat_map(|&part| bands(part, &pose.outfit).into_iter().map(|(low, high, _)| (low, high))).collect();
-    let top = cut.iter().map(|b| b.1).fold(f32::MIN, f32::max) + EYE_ARM_PAST_SHOULDER / SCALE;
-    let end = cut.iter().map(|b| b.0).fold(f32::MAX, f32::min);
+    // Clothing subdivides the two boxes; it never changes their extents.
+    let limb = &PARTS[fore];
+    let top = (section.at[1] + section.size[1] * 0.5).max(limb.at[1] + limb.size[1] * 0.5) + EYE_ARM_PAST_SHOULDER / SCALE;
+    let end = (section.at[1] - section.size[1] * 0.5).min(limb.at[1] - limb.size[1] * 0.5);
     let to_unit = (figure.root * figure.bones[upper]).inverse();
     (to_unit, Vec3::new(section.at[0] - half(0), end, section.at[2] - half(2)), Vec3::new(section.at[0] + half(0), top, section.at[2] + half(2)))
 }
@@ -1530,16 +1537,14 @@ pub(crate) fn append_bow_at_the_eye(
     height: f32,
     draw: f32,
     full_draw: f32,
-    origin: Vec3,
     layers: &FaceLayers,
-    light: &primitive_shared::lighting::LightMap,
+    lit: (u8, u8),
     textures: &crate::engine::texture::TextureManager,
     item_vertices: &mut Vec<ItemVertex>,
     item_indices: &mut Vec<u32>,
 ) -> Option<Vec3> {
     let parts = textures.bow_parts(block)?;
     let (frame, span) = bow_at_the_eye_frame(parts, grip, ahead, up, height);
-    let lit = crate::logic::entities::sampled_light(origin.as_dvec3() + grip.as_dvec3(), light);
     let layer = layers.layer_for_item(block).unwrap_or_else(|| layers.layer_for_face(block, 0));
     // **Drawn back to where the caller says**, `full_draw` blocks behind the
     // grip at a full draw, whatever size the picture is drawn at: a share of
@@ -1816,6 +1821,11 @@ pub enum Grip {
     Block,
 }
 
+pub(crate) fn compact_material(block: BlockId) -> bool {
+    use primitive_shared::types as t;
+    matches!(t::block_kind(block), t::BLOCK_CLAY | t::BLOCK_HANDFUL_CLAY | t::BLOCK_IRON_BLOOM)
+}
+
 impl Grip {
     /// **The table decides, not the picture**: `durability` is `Some` for
     /// exactly the things that are swung. A torch and a stick are hafts too;
@@ -1981,9 +1991,11 @@ pub(crate) fn held_sprite_transform_on(figure: &Figure, pose: &Pose, grip: Grip,
             // its face to the holder's eye (`palm_at_rest`), its middle in
             // the fingers (`palm_in_fist`).
             let (along, across) = palm_at_rest(pose.outfit.holding);
-            fist_frame(figure, Side::Right)
+            let seat = fist_frame(figure, Side::Right)
                 * Mat4::from_translation(palm_in_fist())
-                * in_the_fist(pose.outfit.holding)
+                * in_the_fist(pose.outfit.holding);
+            let scale = if compact_material(pose.outfit.holding) { MATERIAL_SCALE } else { 1.0 };
+            seat * Mat4::from_scale(Vec3::splat(scale))
                 * eye_held_transform(model, Grip::Palm, -along * palm_middle(model), along, across)
         }
     }
@@ -2120,6 +2132,7 @@ const EYE_HAFT_SHARE: f32 = 0.2;
 /// knuckles its middle sits; a small thing in the palm, how far over them.
 const EYE_BLOCK: f32 = 0.32;
 const EYE_BLOCK_LIFT: f32 = 0.17;
+const MATERIAL_SCALE: f32 = 0.232 / EYE_BLOCK;
 ///
 /// **A thing in the palm stands on the knuckles, its drawing's foot just
 /// into them** -- not its middle on the fist, which put the lower half of a
@@ -2183,9 +2196,8 @@ pub(crate) fn append_held_at_the_eye(
     fist: Vec3,
     along: Vec3,
     across: Vec3,
-    origin: Vec3,
     layers: &FaceLayers,
-    light: &primitive_shared::lighting::LightMap,
+    lit: (u8, u8),
     models: Option<&crate::engine::texture::TextureManager>,
     vertices: &mut Vec<Vertex>,
     indices: &mut Vec<u32>,
@@ -2195,11 +2207,10 @@ pub(crate) fn append_held_at_the_eye(
     if block == BLOCK_AIR {
         return;
     }
-    let lit = crate::logic::entities::sampled_light(origin.as_dvec3() + fist.as_dvec3(), light);
     let sprite = models.and_then(|m| m.item_model(block));
     match sprite.map(|model| (Grip::of(block, true), model)) {
         Some((grip, model)) if grip != Grip::Block => {
-            let transform = eye_held_transform(model, grip, fist, along, across);
+            let transform = eye_item_frame(block, model, grip, fist, along, across);
             if append_held_torch(transform, block, layers, lit, vertices, indices) {
                 return;
             }
@@ -2212,7 +2223,7 @@ pub(crate) fn append_held_at_the_eye(
                 model = cube_model(block, layers);
             }
             let (low, high) = crate::engine::mesh::extent(&model.0);
-            let transform = eye_block_frame(fist, along, across) * laid_in_frame(block, low, high);
+            let transform = eye_block_frame(block, fist, along, across) * laid_in_frame(block, low, high);
             crate::engine::mesh::place_carried(&model.0, &model.1, transform, lit, vertices, indices);
         }
     }
@@ -2236,10 +2247,23 @@ fn laid_in_frame(block: BlockId, low: Vec3, high: Vec3) -> Mat4 {
 /// **A block or a carried model in the eye's fist**: its middle over the
 /// knuckles, upright along `along`, `EYE_BLOCK` across -- the frame its
 /// own extent is laid in.
-fn eye_block_frame(fist: Vec3, along: Vec3, across: Vec3) -> Mat4 {
+fn eye_block_frame(block: BlockId, fist: Vec3, along: Vec3, across: Vec3) -> Mat4 {
     let up = along.normalize_or_zero();
     let side = (across - up * up.dot(across)).normalize_or_zero();
-    Mat4::from_translation(fist + up * EYE_BLOCK_LIFT) * Mat4::from_mat3(Mat3::from_cols(side, up, side.cross(up))) * Mat4::from_scale(Vec3::splat(EYE_BLOCK))
+    let scale = if compact_material(block) { MATERIAL_SCALE } else { 1.0 };
+    Mat4::from_translation(fist + up * (EYE_BLOCK_LIFT * scale))
+        * Mat4::from_mat3(Mat3::from_cols(side, up, side.cross(up)))
+        * Mat4::from_scale(Vec3::splat(EYE_BLOCK * scale))
+}
+
+// Keep the anchor used during the hand-over identical to the drawn item.
+fn eye_item_frame(block: BlockId, model: &crate::engine::item_model::ItemModel, grip: Grip, fist: Vec3, along: Vec3, across: Vec3) -> Mat4 {
+    let frame = eye_held_transform(model, grip, fist, along, across);
+    if !compact_material(block) {
+        return frame;
+    }
+    let fingers = fist + along.normalize_or_zero() * 0.053;
+    Mat4::from_translation(fingers) * Mat4::from_scale(Vec3::splat(MATERIAL_SCALE)) * Mat4::from_translation(-fist) * frame
 }
 
 /// ...and in a figure's: the eye's, carried into its fist (`in_the_fist`).
@@ -2248,7 +2272,15 @@ fn eye_block_frame(fist: Vec3, along: Vec3, across: Vec3) -> Mat4 {
 /// down to the figure's.
 fn block_frame(figure: &Figure, held: BlockId) -> Mat4 {
     let (up, across) = block_at_rest(held);
-    fist_frame(figure, Side::Right) * in_the_fist(held) * eye_block_frame(Vec3::ZERO, up, across)
+    if compact_material(held) || crate::engine::mesh::is_pebble(held) || primitive_shared::types::block_kind(held) == primitive_shared::types::BLOCK_FLINT {
+        // A flat stone is a carried mesh, not a sprite, but its centre
+        // belongs at the palm locator too. The cube's upward lift puts it
+        // back along the visible forearm when the player looks down.
+        let lift = EYE_BLOCK_LIFT * if compact_material(held) { MATERIAL_SCALE } else { 1.0 };
+        return fist_frame(figure, Side::Right) * Mat4::from_translation(palm_in_fist())
+            * in_the_fist(held) * eye_block_frame(held, -up.normalize_or_zero() * lift, up, across);
+    }
+    fist_frame(figure, Side::Right) * in_the_fist(held) * eye_block_frame(held, Vec3::ZERO, up, across)
 }
 
 /// **Which way a block or a carried model stands in a figure's fist**, in
@@ -2295,8 +2327,8 @@ pub(crate) fn eye_held_anchor(
         return None;
     }
     Some(match models.and_then(|m| m.item_model(block)).map(|model| (Grip::of(block, true), model)) {
-        Some((grip, model)) if grip != Grip::Block => eye_held_transform(model, grip, fist, along, across),
-        _ => eye_block_frame(fist, along, across),
+        Some((grip, model)) if grip != Grip::Block => eye_item_frame(block, model, grip, fist, along, across),
+        _ => eye_block_frame(block, fist, along, across),
     })
 }
 
@@ -2319,26 +2351,30 @@ pub(crate) fn held_anchor_on(pose: &Pose, figure: &Figure, models: Option<&crate
 /// by, a block's cube through its frame; the fist itself for an empty hand;
 /// nothing for a bow being drawn, which is in the other hand. What the eye's
 /// own figure measures its blow against (`own_body::OwnBody::eye_rig`).
-pub(crate) fn held_points_on(pose: &Pose, figure: &Figure, models: Option<&crate::engine::texture::TextureManager>) -> Vec<Vec3> {
+pub(crate) fn held_points_on(pose: &Pose, figure: &Figure, models: Option<&crate::engine::texture::TextureManager>, mut visit: impl FnMut(Vec3)) {
     let block = pose.outfit.holding;
     if block == BLOCK_AIR {
-        return vec![fist_of(figure, Side::Right)];
+        return visit(fist_of(figure, Side::Right));
     }
     if primitive_shared::arms::is_bow(block) && pose.draw > BOW_CHANGES_HANDS {
-        return Vec::new();
+        return;
     }
     match models.and_then(|m| m.item_model(block)).map(|model| (Grip::of(block, true), model)) {
         Some((grip, model)) if grip != Grip::Block => {
             let transform = held_sprite_transform_on(figure, pose, grip, model);
-            model.quads.iter().flat_map(|quad| quad.corners).map(|corner| transform.transform_point3(Vec3::from(corner))).collect()
+            for quad in &model.quads {
+                for corner in quad.corners {
+                    visit(transform.transform_point3(Vec3::from(corner)));
+                }
+            }
         }
         // A carried block is scaled to a unit across its widest and centred
         // in its frame (`append_held_on`): the cube round it bounds it.
         _ => {
             let frame = block_frame(figure, block);
-            (0..8u8)
-                .map(|i| frame.transform_point3(Vec3::new(f32::from(i & 1) - 0.5, f32::from((i >> 1) & 1) - 0.5, f32::from((i >> 2) & 1) - 0.5)))
-                .collect()
+            for i in 0..8u8 {
+                visit(frame.transform_point3(Vec3::new(f32::from(i & 1) - 0.5, f32::from((i >> 1) & 1) - 0.5, f32::from((i >> 2) & 1) - 0.5)));
+            }
         }
     }
 }

@@ -20,6 +20,7 @@ struct Top {
     surface: f32,
     block: BlockId,
     above: BlockId,
+    unsupported: bool,
 }
 
 fn tops(gen: &WorldGen) -> (i32, i32, i32, Vec<Option<Top>>) {
@@ -54,7 +55,8 @@ fn tops_at(gen: &WorldGen, corner: (i32, i32), span: i32) -> (i32, i32, i32, Vec
                         continue;
                     }
                     tops[(gz * side + gx) as usize] =
-                        Some(Top { y: y as i32, surface: y as f32 + collision_height(block), block, above: chunk.get(x, y + 1, z) });
+                        Some(Top { y: y as i32, surface: y as f32 + collision_height(block), block, above,
+                            unsupported: y > 0 && chunk.get(x, y - 1, z) == crate::types::BLOCK_AIR });
                 }
             }
         }
@@ -90,7 +92,12 @@ fn rises(gen: &WorldGen) -> Vec<(f32, bool, bool)> {
                     at(x + px, z + pz).is_some_and(|t| t.y == low.y)
                         && at(x + dx + px, z + dz + pz).is_some_and(|t| t.y == high.y)
                 });
-                rises.push((high.surface - low.surface, gentle, gentle && straight));
+                // A one-block roof over actual air is a cave ledge, even
+                // though its unbroken top still agrees with the height map.
+                // Classify it from the generated cells rather than the
+                // carver's predicate, so an over-broad veto still fails on
+                // solid slopes. Keep the straight-contour check everywhere.
+                rises.push((high.surface - low.surface, gentle && !high.unsupported && !low.unsupported, gentle && straight));
             }
         }
     }
@@ -367,7 +374,7 @@ fn every_shape_of_a_ramp_climbs_no_more_than_a_stride_a_column() {
     let whole = i32::from(dig::SLICES);
     let bends: Vec<f64> = (0..=40).map(|i| 2f64.powf(-1.0 + f64::from(i) / 20.0)).collect();
     let jitters: Vec<f64> = (0..=24).map(|i| -0.6 + f64::from(i) * 0.05).collect();
-    for width in 2..=whole {
+    for width in 2..=super::lips::REACH + 1 {
         // Every lip each column of the terrace can take, whatever shape.
         let range: Vec<(i32, i32)> = (1..width)
             .map(|k| {
@@ -409,6 +416,149 @@ fn a_hillside_of_lips_is_not_one_flight_of_identical_steps() {
     assert!(even_stairs > 0.45, "the even ramp was not a flight to begin with: {even_stairs:.2}");
     assert!(stairs < 0.30, "{:.0}% of the downs' risers still stand in a flight of identical steps", stairs * 100.0);
     assert!(quarters < even_quarters - 0.1, "the risers are still all a quarter: {quarters:.2} against {even_quarters:.2}");
+}
+
+/// The lips of `span` chunks square from `corner` that are a plate over a
+/// hole, as (lips looked at, lips with air straight under them, lips beside a
+/// column whose surface cell is air -- the carver's or anything's). Only the
+/// columns whose four neighbours were made too are looked at, so the edge of
+/// the patch is never a hole it cannot see.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Pancakes {
+    lips: u32,
+    over_air: u32,
+    beside_a_hole: u32,
+}
+
+fn pancakes(gen: &WorldGen, corner: (i32, i32), span: i32) -> Pancakes {
+    use crate::types::BLOCK_AIR;
+    let side = span * CHUNK_SIZE_X as i32;
+    let (ox, oz) = (corner.0 * CHUNK_SIZE_X as i32, corner.1 * CHUNK_SIZE_Z as i32);
+    // Per column: the height field's top, the cell there and the cell under.
+    let mut cells = vec![(0i32, BLOCK_AIR, BLOCK_AIR); (side * side) as usize];
+    for cz in 0..span {
+        for cx in 0..span {
+            let chunk = gen.generate_chunk(ChunkPos::new(corner.0 + cx, corner.1 + cz));
+            for z in 0..CHUNK_SIZE_Z {
+                for x in 0..CHUNK_SIZE_X {
+                    let (px, pz) = (cx * CHUNK_SIZE_X as i32 + x as i32, cz * CHUNK_SIZE_Z as i32 + z as i32);
+                    let h = gen.height_at(ox + px, oz + pz);
+                    if h < 2 || h + 1 >= CHUNK_SIZE_Y as i32 {
+                        cells[(pz * side + px) as usize] = (h, crate::types::BLOCK_STONE, crate::types::BLOCK_STONE);
+                        continue;
+                    }
+                    cells[(pz * side + px) as usize] = (h, chunk.get(x, h as usize, z), chunk.get(x, h as usize - 1, z));
+                }
+            }
+        }
+    }
+    let mut found = Pancakes::default();
+    for z in 1..side - 1 {
+        for x in 1..side - 1 {
+            let (h, top, under) = cells[(z * side + x) as usize];
+            if !dig::is_dug(top) || !takes_a_lip(dig::whole(top)) {
+                continue;
+            }
+            found.lips += 1;
+            if under == BLOCK_AIR {
+                found.over_air += 1;
+            }
+            // The neighbour's cell beside the lip: its top if it stands no
+            // higher, the cell under its top if it stands one higher.
+            let open_beside = |&(dx, dz): &(i32, i32)| {
+                let (nh, n_top, n_under) = cells[((z + dz) * side + x + dx) as usize];
+                if nh <= h {
+                    n_top == BLOCK_AIR
+                } else {
+                    nh == h + 1 && n_under == BLOCK_AIR
+                }
+            };
+            if [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(open_beside) {
+                found.beside_a_hole += 1;
+            }
+        }
+    }
+    found
+}
+
+/// A dry corner of the globe of seed 1337, small planet: the chunk its
+/// player wakes in, less four each way, which is where its own tests look.
+fn globe_and_corner() -> (WorldGen, (i32, i32)) {
+    let gen = WorldGen::planet_only(1337, Preset::Normal, Zone::Temperate, PlanetSize::Small).in_edition(Edition::Globe);
+    let (sx, sz) = gen.spawn_column();
+    let corner = (sx.div_euclid(CHUNK_SIZE_X as i32) - 4, sz.div_euclid(CHUNK_SIZE_Z as i32) - 4);
+    (gen, corner)
+}
+
+/// **No lip is a plate over a hole or a step down into one.** "Эти тонкие
+/// блинчики возле пещер и ям тоже убери": a lip was cut where the carver
+/// had taken the cell under it, and beside columns whose top it had taken
+/// -- measured on the downs 20 over air and 29 at a brink, on the globe's
+/// first country 32 and 53. Held at none on both, with the old rule beside
+/// it so the test says the holes are still there to be minded.
+#[test]
+fn no_lip_hangs_over_a_cave_or_steps_down_into_one() {
+    // Isolate the current edition's slope rules on the measured downs.
+    let downs = WorldGen::with_scale(1337, Preset::Normal, Zone::Temperate, Scale::Landforms).in_edition(Edition::Globe);
+    let (globe, corner) = globe_and_corner();
+    let patches = [(&downs, HILLS, SPAN), (&globe, corner, 9)];
+    for (gen, corner, span) in patches {
+        let found = pancakes(gen, corner, span);
+        assert!(found.lips > 1000, "only {} lips at {corner:?}", found.lips);
+        assert_eq!((found.over_air, found.beside_a_hole), (0, 0), "pancakes at {corner:?}: {found:?}");
+    }
+    super::lips::LIPS_OVER_HOLES.with(|o| o.set(true));
+    let before: Vec<Pancakes> = patches.iter().map(|&(gen, corner, span)| pancakes(gen, corner, span)).collect();
+    super::lips::LIPS_OVER_HOLES.with(|o| o.set(false));
+    assert!(before.iter().all(|p| p.over_air > 0 && p.beside_a_hole > 0), "no pancakes to take away: {before:?}");
+}
+
+/// ```text
+/// cargo test -p primitive_shared --lib -- --ignored --nocapture probe_the_pancakes_at_the_holes
+/// ```
+#[test]
+#[ignore = "a measurement, not an assertion"]
+fn probe_the_pancakes_at_the_holes() {
+    let gen = WorldGen::with_scale(1337, Preset::Normal, Zone::Temperate, Scale::Landforms);
+    let (globe, corner) = globe_and_corner();
+    for before in [true, false] {
+        super::lips::LIPS_OVER_HOLES.with(|o| o.set(before));
+        let tag = if before { "before" } else { "after" };
+        println!("{tag}: downs 6x6: {:?}", pancakes(&gen, HILLS, SPAN));
+        println!("{tag}: origin 8x8: {:?}", pancakes(&gen, (-4, -4), 8));
+        println!("{tag}: globe 9x9 at {corner:?}: {:?}", pancakes(&globe, corner, 9));
+    }
+    super::lips::LIPS_OVER_HOLES.with(|o| o.set(false));
+    for before in [true, false] {
+        super::lips::LIPS_OVER_HOLES.with(|o| o.set(before));
+        let all = rises(&gen);
+        let gentle: Vec<_> = all.iter().filter(|r| r.1).collect();
+        let jumps = gentle.iter().filter(|r| r.0 > PLAYER_STEP_HEIGHT).count();
+        println!("lips over holes {before}: {jumps} of {} gentle rises to jump", gentle.len());
+    }
+    // Where the jumps the holes made are: the high column's own cells.
+    let (ox, oz, side, tops) = tops(&gen);
+    super::lips::LIPS_OVER_HOLES.with(|o| o.set(true));
+    let (_, _, _, old) = tops_at(&gen, HILLS, SPAN);
+    super::lips::LIPS_OVER_HOLES.with(|o| o.set(false));
+    for z in 0..side {
+        for x in 0..side {
+            let (Some(now), Some(was)) = (tops[(z * side + x) as usize], old[(z * side + x) as usize]) else { continue };
+            if now.block != was.block {
+                let (gx, gz) = (ox + x, oz + z);
+                let holes: Vec<String> = [(0, 0, -1), (0, 0, 0), (1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0)]
+                    .iter()
+                    .filter(|&&(dx, dz, dy)| {
+                        let h = if (dx, dz) == (0, 0) { now.y } else { gen.height_at(gx + dx, gz + dz).min(now.y) };
+                        gen.is_cave(gx + dx, h + dy, gz + dz)
+                    })
+                    .map(|d| format!("{d:?}"))
+                    .collect();
+                println!("({gx},{gz}) y {} was {:#x} now {:#x}; carved {holes:?}", now.y, was.block, now.block);
+            }
+        }
+    }
+    super::lips::LIPS_OVER_HOLES.with(|o| o.set(false));
 }
 
 /// ```text

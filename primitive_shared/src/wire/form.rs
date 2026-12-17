@@ -263,7 +263,7 @@ pub fn check(id: &str, title: &str, elements: &[FormElement]) -> Result<(), Form
 pub fn is_number_text(text: &str) -> bool {
     let body = text.strip_prefix('-').unwrap_or(text);
     let mut points = 0;
-    !body.is_empty()
+    body.bytes().any(|b| b.is_ascii_digit())
         && body.chars().all(|c| {
             if c == '.' {
                 points += 1;

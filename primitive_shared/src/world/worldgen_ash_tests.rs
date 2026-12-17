@@ -65,6 +65,42 @@ fn trees_still_stand_in_it() {
 }
 
 #[test]
+fn burnt_snags_keep_bare_stems_and_break_at_different_heights_across_a_chunk_edge() {
+    let side = CHUNK_SIZE_X as i32;
+    let grow = |x, v| {
+        let mut blocks = vec![BLOCK_AIR; CHUNK_SIZE_X * CHUNK_SIZE_Y * CHUNK_SIZE_Z];
+        place_tree(&mut blocks, x, 60, 8, 8, 0, (BLOCK_LOG, BLOCK_LEAVES));
+        burnt_snag(&mut blocks, x, 60, 8, 8, v);
+        blocks
+    };
+    let bare = grow(8, 0);
+    assert_eq!(bare.iter().filter(|&&b| b != BLOCK_AIR).count(), 8);
+    for (v, tips) in [(1 << 30, 1), ((1 << 30) | (1 << 16) | (1 << 12), 2)] {
+        let whole = grow(8,v);
+        let left = grow(side - 1,v);
+        let right = grow(-1,v);
+        let mut heights = Vec::new();
+        for y in 60..=69 {
+            for dx in -1..=1 {
+                for z in 7..=9 {
+                    let b = whole[Chunk::index((8+dx) as usize,y,z)];
+                    let gx = side-1+dx;
+                    let part = if gx >= side { &right } else { &left };
+                    assert_eq!(part[Chunk::index(gx.rem_euclid(side) as usize,y,z)], b);
+                    if b != BLOCK_AIR && (dx != 0 || z != 8) {
+                        assert!(crate::types::is_branch(b));
+                        assert!(crate::types::is_branch(whole[Chunk::index(8,y,8)]));
+                        heights.push(y);
+                    }
+                }
+            }
+        }
+        heights.dedup();
+        assert_eq!(heights.len(), tips);
+    }
+}
+
+#[test]
 fn ash_lies_on_the_ground_rather_than_being_it() {
     use crate::types::{can_grow_on, is_collidable, is_flat, BLOCK_DIRT};
     // What changed: ash is a coating now, in the cell above the

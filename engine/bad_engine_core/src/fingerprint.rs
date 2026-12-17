@@ -2,7 +2,7 @@
 //! compiled against the very crates it is loaded into and handed `&mut` to
 //! their structures, which is only sound if its idea of every layout is the
 //! host's -- and Rust promises no layout across compilers, sources or
-//! feature sets. So every crate carries a fingerprint (`abi_stamp.rs`
+//! feature sets. So every crate carries a fingerprint (`bad_engine_build::stamp_abi`
 //! beside this crate's `Cargo.toml` says what goes into it), and a loader
 //! compares a mod's copy with its own before it calls anything.
 //!

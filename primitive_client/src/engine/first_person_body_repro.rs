@@ -678,6 +678,12 @@ fn the_eye_s_hands_at_work() {
     let running = walking * crate::logic::physics::SPRINT_MULTIPLIER;
     let works = [
         work("rest", BLOCK_STONE_AXE),
+        work("clay", primitive_shared::types::BLOCK_CLAY),
+        work("handful", primitive_shared::types::BLOCK_HANDFUL_CLAY),
+        work("bloom", primitive_shared::types::BLOCK_IRON_BLOOM),
+        Work { down: 68.0, ..work("clay-down", primitive_shared::types::BLOCK_CLAY) },
+        Work { act: Some((Action::Place, 0.15)), ..work("clay-place", primitive_shared::types::BLOCK_CLAY) },
+        Work { act: Some((Action::Drink, 0.7)), ..work("drink", primitive_shared::types::BLOCK_JUG_WATER) },
         Work { speed: walking, ..work("walk-a", BLOCK_STONE_AXE) },
         Work { speed: walking, extra: 26, ..work("walk-b", BLOCK_STONE_AXE) },
         Work { speed: running, ..work("run", BLOCK_STONE_AXE) },
@@ -2068,14 +2074,18 @@ fn held_frames(textures: &TextureManager, held: BlockId, gait: Gait, fov: f32, a
         step_for_the_mod(&mut body, feet, eye, look_yaw, pitch, &own, false, free, fov);
         hand.update(dt, gait == Gait::Dig, speed, true, Some(held));
         body.step_hands(dt, Some(held), Some(textures));
+        let motion = hand.body_motion(body.visual_slot(Some(held)));
+        body.follow_hand(motion.stroke);
         let look = Vec3::new(look_yaw.cos() * pitch.cos(), pitch.sin(), look_yaw.sin() * pitch.cos());
         let to_world = glam::Mat4::look_to_rh(eye, look, Vec3::Y).inverse();
         let mut hands = crate::logic::own_body::FirstPersonHands::default();
-        if body.screen_hands() {
-            body.build_hands_into(Vec3::ZERO, &light, to_world, fov.to_radians(), hand.body_motion(Some(held)), Some(held), &layers, Some(textures), &mut hands);
-        }
+        // As in frame::scene, measure the figure before using its grip for
+        // this frame's screen hand, not the previous frame's.
         let (mut fv, mut fi, mut iv, mut ii) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         body.build_held_into(Vec3::ZERO, &layers, &light, Some(textures), &mut fv, &mut fi, &mut iv, &mut ii);
+        if body.screen_hands() {
+            body.build_hands_into(Vec3::ZERO, &light, to_world, fov.to_radians(), motion, Some(held), &layers, Some(textures), &mut hands);
+        }
         let screen: Vec<Vec3> = hands.held.0.iter().map(|v| Vec3::from(v.position)).chain(hands.items.0.iter().map(|v| Vec3::from(v.position))).collect();
         let figure: Vec<Vec3> = fv.iter().map(|v| Vec3::from(v.position)).chain(iv.iter().map(|v| Vec3::from(v.position))).collect();
         out.push(HeldFrame { down: degrees, screen: held_seen(&screen, to_world, fov), figure: held_seen(&figure, to_world, fov) });
@@ -2095,6 +2105,47 @@ const COUNTED_THINGS: [(&str, BlockId); 8] = [
     ("block", primitive_shared::types::BLOCK_COBBLESTONE),
     ("bread", primitive_shared::types::BLOCK_BREAD),
 ];
+
+#[test]
+#[ignore = "needs a GPU for the real item atlas"]
+fn one_item_through_rod_switches_and_narrow_views() {
+    use primitive_shared::types::{BLOCK_APPLE, BLOCK_FISHING_ROD};
+    let (device, queue) = crate::engine::test_gpu().expect("GPU for item atlas");
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    let layers = textures.face_layers();
+    let light = primitive_shared::lighting::LightMap::new();
+    let eye = Resting::Standing.eye(STAND.as_dvec3()).as_vec3();
+    let to_world = glam::Mat4::look_to_rh(eye, Vec3::X, Vec3::Y).inverse();
+    let mut body = OwnBody::new();
+    let mut hand = crate::logic::hand::Hand::new();
+    hand.set_body_holds(true);
+    for id in [BLOCK_APPLE, BLOCK_FISHING_ROD, BLOCK_APPLE] {
+        let own = me(Posture::Standing, dressed(id), STAND, 0.0, false);
+        for frame in 0..40 {
+            let moment = Moment { feet: STAND.as_dvec3(), look_yaw: 0.0, pitch: 0.0, on_ground: true, own: Some(&own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: 100f32.to_radians() };
+            body.step_local(1.0 / FPS, &moment, Some(id), Some(&textures));
+            hand.update(1.0 / FPS, false, 0.0, true, Some(id));
+            let shown = body.visual_slot(Some(id));
+            let (mut v, mut i) = (Vec::new(), Vec::new());
+            hand.build_into(true, shown, &layers, Some(&textures), (15, 0), None, &mut v, &mut i);
+            let mut hands = crate::logic::own_body::FirstPersonHands::default();
+            body.build_hands_into(Vec3::ZERO, &light, to_world, 100f32.to_radians(), hand.body_motion(shown), shown, &layers, Some(&textures), &mut hands);
+            let in_body = !hands.held.1.is_empty() || !hands.items.1.is_empty();
+            assert_eq!(i.is_empty(), in_body, "slot {id:?} frame {frame}");
+        }
+        assert_eq!(body.visual_slot(Some(id)), Some(id));
+    }
+    for (id, gait, fov) in [
+        (primitive_shared::arms::BLOCK_BOW, Gait::Still, 30.0),
+        (primitive_shared::types::BLOCK_BRONZE_SAW, Gait::Dig, 45.0),
+        (primitive_shared::types::BLOCK_FLINT_SPEAR, Gait::Still, 70.0),
+    ] {
+        let frames = held_frames(&textures, id, gait, fov, None, 160, |f| (15 + f.saturating_sub(40) / 4 * 3).min(89) as f32);
+        for (i, frame) in frames.iter().enumerate().skip(40) {
+            assert_eq!(frame.seen(), 1, "item {id:?} frame {i}: {frame:?}");
+        }
+    }
+}
 
 /// **"Можно найти угол, при котором предмет в руках исчезает"**: every
 /// look from level to 89 degrees down, a degree at a time and a third of a
@@ -2134,6 +2185,10 @@ fn where_the_held_thing_goes() {
                     }
                 }
                 wrong.dedup();
+                // Free look intentionally leaves the item with the body.
+                if alt.is_none() {
+                    assert!(wrong.is_empty(), "{thing} {gait:?} fov{fov}: {wrong:?}");
+                }
                 let alt = alt.map_or(String::new(), |a| format!(" alt{a}"));
                 println!(
                     "{thing:6} {gait:?} fov{fov}{alt}: worst step {:.3} at {}; not once: {}",
@@ -2734,14 +2789,15 @@ pub(super) fn a_change_of_slot(
         let figure_holds = if t >= c.echo { c.to } else { c.from };
         let held = (in_slot != BLOCK_AIR).then_some(in_slot);
         let own = me(Posture::Standing, Outfit { holding: figure_holds, ..outfit }, STAND, 0.0, false);
-        body.step(
+        body.step_local(
             dt,
             &Moment { feet: STAND.as_dvec3(), look_yaw, pitch, on_ground: true, own: Some(&own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: fov.to_radians() },
+            held,
+            Some(textures),
         );
         body.leave_out_the_buried(dt, |corners| crate::logic::physics::box_in_solid(&world.chunks, STAND.as_dvec3(), f64::from(STAND.y), corners));
         hand.update(dt, false, 0.0, true, held);
-        body.step_hands(dt, held, Some(textures));
-        body.follow_hand(hand.body_motion(held).stroke);
+        body.follow_hand(hand.body_motion(body.visual_slot(held)).stroke);
         // As `frame::scene` builds it: what the figure's fist holds is
         // measured there (`OwnBody::figure_shows_it`).
         let mut g = Geometry::default();
@@ -3658,14 +3714,17 @@ fn a_hand_three_tenths_from_a_wall_is_drawn_whole_over_it() {
             body.build_hands_into(ORIGIN, &walled.light, to_world, fov.to_radians(), hand.body_motion(Some(held)), Some(held), &layers, Some(&textures), &mut hands);
         }
         body.build_arms_into(ORIGIN, &walled.light, &mut hands.arms.0, &mut hands.arms.1);
-        body.build_buried_into(ORIGIN, &walled.light, &mut hands.arms.0, &mut hands.arms.1);
         body.build_held_into(ORIGIN, &layers, &walled.light, Some(&textures), &mut hands.held.0, &mut hands.held.1, &mut hands.items.0, &mut hands.items.1);
         let shot = |world: &World, with_hands: bool| {
             let mut g = Geometry::default();
-            body.build_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
-            body.build_into(ORIGIN, &world.light, &mut g.trunk.0, &mut g.trunk.1);
+            let mut local = crate::logic::own_body::FirstPersonHands::default();
+            body.build_view_body_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1, &mut local);
+            g.trunk = local.trunk;
+            g.arms = local.arms;
             if with_hands {
-                g.arms = hands.arms.clone();
+                let base = g.arms.0.len() as u32;
+                g.arms.0.extend_from_slice(&hands.arms.0);
+                g.arms.1.extend(hands.arms.1.iter().map(|i| base + i));
                 g.held = hands.held.clone();
                 g.held_items = hands.items.clone();
             }

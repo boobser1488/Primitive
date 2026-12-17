@@ -44,13 +44,13 @@ button_text = 0.018    # either side of a button's label
 
 # ---- colours, by what they mean ----
 [colour]
-text = "#ede6d6"            # body text, cream: 14:1 on a panel
-faded = "#c4bcae"           # the quieter line, grey-beige: 9.3:1 on a panel, 4.5:1 over a veiled sunlit scene
-accent = "#e8a33a"          # the one accent: chosen, here, a heading -- 8.1:1
+text = "#f0f0f0"          # body text
+faded = "#bebebe"          # secondary text
+accent = "#e0e0e0"          # selection and focus
 danger = "#f08a73"          # something is wrong: 7.2:1
 good = "#9bd38c"            # something is working: 10:1
-gold = "#f4c76a"            # the game's name over the wallpaper
-system = "#a9c4e8"          # a line from the server or the client
+gold = "#f5f5f5"          # game title
+system = "#cecece"          # a line from the server or the client
 
 # ...and the same roles on paper, the one light material: dark inks.
 [colour.on_light]
@@ -61,7 +61,7 @@ danger = "#7c1d16"
 good = "#164516"
 
 # ---- what each kind of screen is drawn on ----
-# charcoal: flat warm near-black, hairlines, one amber -- the interface.
+# charcoal: neutral black, grey edges, silver selection -- the interface.
 # The textured ones are kept for a sheet that wants them:
 # stone: the old slab      dark: the old menu    paper: parchment, dark ink
 # leather: tanned hide      metal: iron plate     clay: stone and fired clay

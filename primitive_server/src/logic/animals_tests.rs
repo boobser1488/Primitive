@@ -1,4 +1,6 @@
 use super::*;
+#[path = "animals/tests/december_probe.rs"]
+mod december_probe;
 
 /// Midday, for the tests that do not care what time it is.
 ///
@@ -27,6 +29,60 @@ fn meadow(span: i32) -> TestWorld {
 
 fn player(at: (f32, f32, f32)) -> Vec<(primitive_shared::protocol::PlayerId, (f32, f32, f32))> {
     vec![(1, at)]
+}
+
+#[test]
+fn a_runner_crossing_the_date_line_keeps_one_continuous_gait_for_the_herd() {
+    use primitive_shared::types::BlockId;
+    struct Ring;
+    impl BlockWorld for Ring {
+        fn block(&self, _: i32, y: i32, _: i32) -> Option<BlockId> {
+            Some(if y <= 20 { BLOCK_GRASS } else { BLOCK_AIR })
+        }
+        fn set(&self, _: i32, _: i32, _: i32, _: BlockId) { unreachable!() }
+        fn wrap(&self) -> primitive_shared::wrap::Wrap { primitive_shared::wrap::Wrap::round(1024, 0) }
+    }
+    let mut herd = Animals::seeded(5);
+    // Four blocks/s, crossing during the third gait window.
+    for tick in 0..30 {
+        let x = (1020.0 + tick as f32 * 0.2).rem_euclid(1024.0);
+        herd.step(&Ring, &player((x, 21.0, 0.5)), 0.05, NOON);
+        assert_eq!(herd.tracks.len(), 1);
+        if tick >= 16 {
+            assert!((herd.tracks[0].speed - 4.0).abs() < 0.01, "tick {tick}: {:?}", herd.tracks[0]);
+        }
+    }
+}
+
+#[test]
+fn a_stunned_wolf_cannot_bite_its_quarry_until_it_recovers() {
+    let mut herd = Animals::seeded(5);
+    let id = herd.spawn(Species::Wolf, (0.5, 21.0, 0.5)).unwrap();
+    let prey = herd.spawn(Species::Deer, (1.0, 21.0, 0.5)).unwrap();
+    let mut seen = herd.survey(0.05).0.remove(0);
+    seen.quarry = Some((prey, (1.0, 21.0, 0.5)));
+    let wolf = herd.find_mut_for_test(id).unwrap();
+    wolf.quarry = Some(prey);
+    wolf.yaw = 0.0;
+    wolf.gore_cooldown = 0.0;
+    wolf.wounds.take(primitive_shared::injury::Part::Head, 20.0);
+    assert!(bite(wolf, &seen).is_none());
+    wolf.wounds.step(wounds::DAZED_SECONDS + 0.01);
+    assert_eq!(bite(wolf, &seen).unwrap().at, prey);
+}
+
+#[test]
+fn a_boar_can_reach_the_same_player_on_either_side_of_the_date_line() {
+    let mut herd = Animals::seeded(5);
+    let id = herd.spawn(Species::Boar, (1023.75, 21.0, 0.5)).unwrap();
+    let boar = herd.find_mut_for_test(id).unwrap();
+    boar.target = Some(1);
+    boar.yaw = 0.0;
+    boar.turn_rate = 0.0;
+    boar.gore_cooldown = 0.0;
+    let people = [(1, (0.25, 21.0, 0.5)), (1, (1024.25, 21.0, 0.5))];
+    assert_eq!(gore(boar, &people, &[], 0.05).unwrap().victim, 1);
+    assert!(gore(boar, &people, &[], 0.05).is_none(), "one player was hit twice");
 }
 
 /// **A palm is a tree to a monkey.** Its trunk is a branch to every other

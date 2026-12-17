@@ -54,6 +54,13 @@ fn a_print_on_a_snow_cover_lies_on_the_cover() {
 }
 
 #[test]
+fn two_feet_on_the_same_patch_leave_one_visible_print() {
+    let (v, _) = build(&[at(0, 63, 1), at(0, 63, 0)]);
+    assert_eq!(v.len(), 4);
+    assert_eq!(v[0].axes, build(&[at(0, 63, 1)]).0[0].axes);
+}
+
+#[test]
 fn a_right_foot_is_the_left_one_mirrored_and_both_point_the_way_they_went() {
     let (left, _) = build(&[at(0, 63, 0)]);
     let (right, _) = build(&[at(0, 63, 1)]);

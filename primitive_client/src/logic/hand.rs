@@ -729,6 +729,10 @@ impl Blow {
 /// nothing else.
 #[derive(Default)]
 pub struct Hand {
+    knife_jab_next: bool,
+    knife_jab: bool,
+    till_elapsed: Option<f32>,
+    pub(crate) cut_phase: Option<f32>,
     /// The current blow, or `None` at rest.
     swing: Option<Blow>,
     /// Advances with distance travelled, so the bob keeps step with the
@@ -880,6 +884,9 @@ const BOW_SCALE: f32 = 0.6;
 /// fist (`own_body::OwnBody::build_hands_into`).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct BodyMotion {
+    pub knife_jab: bool,
+    pub till: Option<f32>,
+    pub cut: Option<f32>,
     /// How far a thrust has driven the point: negative while it is drawn
     /// back, 1 at full reach, nought at rest and for anything swung.
     pub thrust: f32,
@@ -909,6 +916,8 @@ pub struct BodyMotion {
 /// whole arm -- and a little over half of `throwing::THROW_SECONDS`, so the
 /// arm is home before the next throw may start.
 pub const HURL_SECONDS: f32 = 0.4;
+
+const TILL_SECONDS: f32 = 0.64;
 
 /// **Where in the throw the fist passes the shoulder**, going forward at its
 /// fastest, a share of [`HURL_SECONDS`]: the whip is eased into it and the
@@ -1135,14 +1144,27 @@ impl Hand {
 
     pub fn strike(&mut self, held: Option<BlockId>) {
         if self.swing.is_none() {
+            self.knife_jab = held.is_some_and(primitive_shared::types::is_knife) && self.knife_jab_next;
+            if held.is_some_and(primitive_shared::types::is_knife) {
+                self.knife_jab_next = !self.knife_jab_next;
+            }
             self.swing = Some(Blow::of(held));
         }
+    }
+
+    pub(crate) fn till(&mut self) {
+        self.till_elapsed = Some(0.0);
     }
 
     /// The bow and the shield, once a frame: how far the string is drawn
     /// (`None` at rest) and which shield is held up, if one is. Eased here,
     /// so the arms come up rather than appear.
     pub fn set_arms(&mut self, draw: Option<f32>, shield: Option<BlockId>, dt: f32) {
+        // A new draw takes ownership immediately. The previous release
+        // otherwise suppresses the string and arrow for up to LOOSE_SECONDS.
+        if draw.is_some() {
+            self.loose_for = None;
+        }
         let k = 1.0 - (-ARMS_FOLLOW_PER_SEC * dt.clamp(0.0, 0.1)).exp();
         let wanted_draw = draw.unwrap_or(0.0).clamp(0.0, 1.0);
         // The string back with the draw itself, and the stave up to the eye
@@ -1162,6 +1184,11 @@ impl Hand {
         }
         let wanted_guard = if shield.is_some() { 1.0 } else { 0.0 };
         self.guard += (wanted_guard - self.guard) * k;
+        // The same left hand must be available on the first frame of a draw.
+        // A fading guard used to hide the bow until the easing finished.
+        if shield.is_none() && draw.is_some() {
+            self.guard = 0.0;
+        }
         if self.guard < 0.01 && shield.is_none() {
             self.shield = None;
         }
@@ -1446,6 +1473,9 @@ impl Hand {
         // step; the same clamp physics and the camera shake use.
         let dt = dt.clamp(0.0, 0.1);
         self.struck_now = false;
+        self.till_elapsed = self.till_elapsed.map(|t| t + dt)
+            .filter(|&t| t < TILL_SECONDS && held.is_some_and(primitive_shared::types::is_hoe));
+        if digging { self.knife_jab = false; }
 
         match self.swing {
             Some(blow) => {
@@ -1497,7 +1527,7 @@ impl Hand {
         // **The arms come up for work and go down after it** (`ready`):
         // up quickly at a blow, a mouthful, a bow or a shield, and let down
         // slowly once the hands have had nothing to do for a moment.
-        let busy = self.swing.is_some() || self.act.is_some() || self.bow_up() > 0.0 || self.guard > 0.01;
+        let busy = self.swing.is_some() || self.till_elapsed.is_some() || self.cut_phase.is_some() || self.act.is_some() || self.bow_up() > 0.0 || self.guard > 0.01;
         // Never having worked is a long rest, not a moment ago.
         self.idle_for = if busy { Some(0.0) } else { self.idle_for.map(|idle| idle + dt) };
         let up = busy || self.idle_for.is_some_and(|idle| idle < READY_LINGER);
@@ -2035,6 +2065,9 @@ impl Hand {
                 kick: self.bow_kick(),
             });
         BodyMotion {
+            knife_jab: self.knife_jab && held.is_some_and(primitive_shared::types::is_knife) && self.swing.is_some(),
+            till: self.till_elapsed.map(|t| t / TILL_SECONDS),
+            cut: self.cut_phase,
             thrust: if weapon && self.hurl.is_none() { self.lunge() } else { 0.0 },
             // Through a throw, how far back it started from.
             wound: match self.hurl {
@@ -2148,18 +2181,15 @@ impl Hand {
 
     /// Where a block set down, a mouthful or a drink has taken the hand.
     fn act_offset(&self) -> Vec3 {
-        use crate::logic::player_model::held_up;
+        use crate::logic::player_pose::{bite, mouth_raise};
         let Some((action, elapsed)) = self.act else {
             return Vec3::ZERO;
         };
         let t = (elapsed / act_seconds(action)).clamp(0.0, 1.0);
         match action {
             Action::Place => PLACE_REACH * (std::f32::consts::PI * t).sin(),
-            Action::Eat => {
-                EAT_TO_MOUTH * held_up(t)
-                    + Vec3::Y * (CHEW_BOB * held_up(t) * (t * 4.0 * std::f32::consts::TAU).sin())
-            }
-            Action::Drink => DRINK_TO_MOUTH * held_up(t),
+            Action::Eat => EAT_TO_MOUTH * mouth_raise(t) + Vec3::Y * CHEW_BOB * bite(t),
+            Action::Drink => DRINK_TO_MOUTH * mouth_raise(t),
             _ => Vec3::ZERO,
         }
     }

@@ -437,6 +437,45 @@ fn a_set_down_jug_takes_a_jugs_measure_and_nothing_that_would_not_pour() {
 }
 
 #[test]
+fn a_jug_can_be_emptied_into_the_last_rucksack_square_only_when_worn() {
+    use primitive_shared::inventory::{MAX_SLOTS, Portion};
+    let handle = a_player();
+    holding(&handle, filled_jug(BLOCK_GRAIN, 9));
+    take_from_jug(&handle, 0, MAX_SLOTS - 1, Portion::Half);
+    {
+        let mut state = handle.state.lock().unwrap();
+        assert_eq!(state.inventory.count(BLOCK_GRAIN), 0);
+        state.inventory.open_backpack();
+    }
+    take_from_jug(&handle, 0, MAX_SLOTS - 1, Portion::Half);
+    let state = handle.state.lock().unwrap();
+    assert_eq!(state.inventory.count_in(MAX_SLOTS - 1), 5);
+    assert_eq!(jug_contents(&state.inventory.slots()[0].unwrap()), Some((BLOCK_GRAIN, 4)));
+}
+
+#[test]
+fn a_worn_garment_can_come_off_into_a_rucksack_when_the_main_pack_is_full() {
+    use primitive_shared::inventory::SLOTS;
+    use primitive_shared::types::{BLOCK_LEATHER_BOOTS, BLOCK_RUCKSACK};
+    let (ctx, handle) = a_world_and_a_player();
+    let boots = Stack::worn(BLOCK_LEATHER_BOOTS, 1, 7);
+    let position = primitive_shared::equipment::position_of(boots.block).unwrap();
+    {
+        let mut state = handle.state.lock().unwrap();
+        state.equipment.wear(Stack::new(BLOCK_RUCKSACK, 1));
+        state.equipment.wear(boots);
+        state.inventory.open_backpack();
+        for slot in 0..SLOTS {
+            state.inventory.put_in_slot(slot, Stack::new(BLOCK_STONE, 1));
+        }
+    }
+    unequip_slot(&ctx, &handle, position);
+    let state = handle.state.lock().unwrap();
+    assert_eq!(state.inventory.slots()[SLOTS], Some(boots));
+    assert!(state.equipment.at(position).is_none());
+}
+
+#[test]
 fn taking_from_a_jug_in_hand_fills_the_chosen_square_and_keeps_the_rest() {
     let handle = a_player();
     {

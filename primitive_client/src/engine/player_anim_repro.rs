@@ -233,9 +233,15 @@ fn what_a_player_does_frame_by_frame() {
                 s.gesture.made(Action::Eat);
             }
         }),
-        ("drink", primitive_shared::types::BLOCK_JUG, 0.6, |s, t| {
+        ("drink", primitive_shared::types::BLOCK_JUG_WATER, 0.6, |s, t| {
             if t < 0.06 {
                 s.gesture.made(Action::Drink);
+            }
+        }),
+        ("clay", primitive_shared::types::BLOCK_CLAY, 0.5, |_, _| {}),
+        ("clay-place", primitive_shared::types::BLOCK_CLAY, 0.12, |s, t| {
+            if t == 0.0 {
+                s.gesture.made(Action::Place);
             }
         }),
         ("place", primitive_shared::types::BLOCK_DIRT, 0.12, |s, t| {

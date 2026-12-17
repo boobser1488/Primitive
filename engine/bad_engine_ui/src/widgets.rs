@@ -327,7 +327,7 @@ pub fn wrap_to(text: &str, scale: f32, room: f32) -> Vec<String> {
 
 // ---- the palette ----
 //
-// **Charcoal: a flat warm near-black, hairlines, one amber.** This file
+// **Charcoal: neutral black, fine edges, silver focus.** This file
 // has been a dark translucent sheet with a gradient (read as an
 // application laid over the game), a pale stone slab with a bevel (a
 // wall of grey over a dark world), and stone, hide and clay pictures
@@ -449,19 +449,11 @@ impl Theme {
 
     /// **Charcoal: what the whole interface wears.** A flat warm
     /// near-black, a little see-through over the world, hairline edges,
-    /// pale writing and one amber. See `ui::style`, "Charcoal", for why
+    /// pale writing and one focus colour. See `ui::style`, "Charcoal", for why
     /// this replaced the stone and the clay.
     ///
-    /// Every number is an sRGB hex from that palette, held linear:
-    /// panel `#1b1917` at 88% (Valheim's panels are about 85%: the
-    /// world shows through without a single word losing 4.5:1 over
-    /// snow), its edge `#3d3935`; a recess `#121110`
-    /// with an edge `#2f2b28`; a button `#2a2724` outlined in `#736b62`
-    /// (3.35:1 against the panel, over the 3:1 a control's boundary is
-    /// owed), `#37332f` and `#9a9187` under the pointer; a chosen tab or
-    /// row `#3a2f1e`, the amber's own brown. Writing: cream `#ede6d6`
-    /// (14:1 on the panel), grey-beige `#c4bcae` (9.3:1), the amber
-    /// `#e8a33a` (8.1:1).
+    /// Black surfaces and silver focus differ
+    /// in luminance so a selected row reads even without colour vision.
     ///
     /// **Only three depths**, and that is the rule rather than a
     /// shortage: the wallpaper, the panel, and a recess cut into it
@@ -470,24 +462,24 @@ impl Theme {
     /// "a different place", and it is what made every screen a quilt.
     /// Groups are told apart by a caption and a gap now.
     pub const CHARCOAL: Theme = Theme {
-        panel: [0.0110, 0.0097, 0.0086, 0.88],
-        light: [0.0467, 0.0409, 0.0356, 1.0],
-        dark: [0.0030, 0.0027, 0.0024, 1.0],
-        well: [0.0060, 0.0056, 0.0052, 1.0],
-        well_dark: [0.0030, 0.0027, 0.0024, 1.0],
-        well_light: [0.0284, 0.0242, 0.0212, 1.0],
-        button: [0.0232, 0.0203, 0.0176, 1.0],
-        button_hover: [0.0382, 0.0331, 0.0284, 1.0],
-        tray: [0.0080, 0.0075, 0.0065, 1.0],
-        disabled: [0.0137, 0.0123, 0.0110, 1.0],
-        field: [0.0060, 0.0056, 0.0052, 1.0],
-        row: [0.0152, 0.0137, 0.0116, 1.0],
-        row_selected: [0.0423, 0.0284, 0.0130, 1.0],
-        ink: [0.8469, 0.7913, 0.6724, 1.0],
-        ink_dim: [0.5520, 0.5029, 0.4233, 1.0],
-        accent: [0.8070, 0.3663, 0.0423, 1.0],
-        edge: [0.1714, 0.1470, 0.1221, 1.0],
-        edge_hover: [0.3231, 0.2831, 0.2423, 1.0],
+        panel: [0.0086, 0.0086, 0.0086, 0.97],
+        light: [0.0343, 0.0343, 0.0343, 1.0],
+        dark: [0.0006, 0.0006, 0.0006, 1.0],
+        well: [0.0044, 0.0044, 0.0044, 1.0],
+        well_dark: [0.0006, 0.0006, 0.0006, 1.0],
+        well_light: [0.0194, 0.0194, 0.0194, 1.0],
+        button: [0.0203, 0.0203, 0.0203, 1.0],
+        button_hover: [0.0382, 0.0382, 0.0382, 1.0],
+        tray: [0.0056, 0.0056, 0.0056, 1.0],
+        disabled: [0.0056, 0.0056, 0.0056, 1.0],
+        field: [0.0044, 0.0044, 0.0044, 1.0],
+        row: [0.0137, 0.0137, 0.0137, 1.0],
+        row_selected: [0.0529, 0.0529, 0.0529, 1.0],
+        ink: [0.8714, 0.8714, 0.8714, 1.0],
+        ink_dim: [0.5149, 0.5149, 0.5149, 1.0],
+        accent: [0.7454, 0.7454, 0.7454, 1.0],
+        edge: [0.1651, 0.1651, 0.1651, 1.0],
+        edge_hover: [0.3325, 0.3325, 0.3325, 1.0],
     };
 }
 

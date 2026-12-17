@@ -578,6 +578,12 @@ hide_frame = { all = "terrain/drying_rack.png", item = "furniture/hide_frame_ite
 # else -- see `generate_toadstool`, which draws the flecks that are the
 # whole difference between food and a mistake.
 roots = "plants/roots.png"
+wild_carrot = "plants/wild_carrot.png"
+wild_turnip = "plants/wild_turnip.png"
+wild_onion = "plants/wild_onion.png"
+carrot = "food/carrot.png"
+turnip = "food/turnip.png"
+onion = "food/onion.png"
 root = "food/root.png"
 roasted_root = "food/roasted_root.png"
 toadstool = "plants/toadstool.png"

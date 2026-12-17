@@ -382,6 +382,8 @@ pub struct ChestScreen {
     /// forty whenever a different container opens -- a player opening a
     /// body is looking for the body's things first.
     rucksack_page: bool,
+    // The player's lower grid is independent of a looted body's upper grid.
+    pack_extension: bool,
     /// Whether presses come from a finger: the stack in hand then comes
     /// with `ui::split_bar`. See `InventoryScreen::set_touch`.
     touch: bool,
@@ -412,6 +414,7 @@ impl ChestScreen {
             vessel_slot: None,
             dismissed: None,
             rucksack_page: false,
+            pack_extension: false,
             touch: false,
             portion: primitive_shared::inventory::Portion::Whole,
         }
@@ -432,7 +435,8 @@ impl ChestScreen {
     fn square_rect(&self, (side, slot): (Side, usize)) -> Option<Rect> {
         let layout = self.layout();
         match (side, layout) {
-            (Side::Pack, _) => (slot < side_slots(Side::Pack)).then(|| chest_slot_rect(Side::Pack, slot)),
+            (Side::Pack, _) => (0..SLOTS).find(|&place| self.pack_square(place) == Some(slot))
+                .map(|place| chest_slot_rect(Side::Pack, place)),
             (Side::Chest, Layout::Hearth) => hearth_slot_rect(slot),
             (Side::Chest, Layout::Rack) => rack_slot_rect(slot),
             (Side::Chest, Layout::Vessel) => vessel_slot_rect(slot),
@@ -611,6 +615,7 @@ impl ChestScreen {
             self.cursor = Some((0.0, 0.0));
             self.heading = Msg::Chest;
             self.rucksack_page = false;
+            self.pack_extension = false;
         }
         if let Some(block) = block {
             self.heading = heading_for(block);
@@ -631,6 +636,7 @@ impl ChestScreen {
         self.block = None;
         self.heading = Msg::Chest;
         self.rucksack_page = false;
+        self.pack_extension = false;
         self.release();
     }
 
@@ -731,6 +737,7 @@ impl ChestScreen {
     /// slot between the two halves of a gesture, so this matters more
     /// here than it does in the pack.
     pub fn sync_with(&mut self, pack: &Inventory) {
+        self.pack_extension &= pack.backpack_open();
         // A jug in the hand *is* a pack slot, so every pack snapshot is
         // also a snapshot of what is in it -- read before the pick-up is
         // checked, because the pick-up may be the jug's own slot.
@@ -814,7 +821,15 @@ impl ChestScreen {
             self.release();
             return Some(Intent::Sort);
         }
-        let Some(target) = slot_at(cursor, layout) else {
+        if pack.backpack_open() {
+            for page in [false, true] {
+                if pack_page_rect(page).contains(cursor.0, cursor.1) {
+                    self.pack_extension = page;
+                    return None;
+                }
+            }
+        }
+        let Some(target) = self.hovered() else {
             // Outside the grids: cancel. Nothing was taken out of
             // anywhere, so there is nothing to put back.
             self.release();
@@ -872,9 +887,20 @@ impl ChestScreen {
         }
     }
 
+    fn pack_square(&self, place: usize) -> Option<usize> {
+        if !self.pack_extension || place < HOTBAR_SLOTS {
+            return Some(place);
+        }
+        let slot = SLOTS + place - HOTBAR_SLOTS;
+        (slot < primitive_shared::inventory::MAX_SLOTS).then_some(slot)
+    }
+
     /// The slot under the pointer, for the throw-out key.
     pub fn hovered(&self) -> Option<(Side, usize)> {
-        self.cursor.and_then(|cursor| slot_at(cursor, self.layout()))
+        match slot_at(self.cursor?, self.layout())? {
+            (Side::Pack, place) => self.pack_square(place).map(|slot| (Side::Pack, slot)),
+            chest => Some(chest),
+        }
     }
 
     /// A fingerprint of what `build` would draw, cheap enough to take
@@ -893,6 +919,7 @@ impl ChestScreen {
         self.heading.hash(&mut h);
         // The page as well as the squares: turning it changes no slot.
         self.rucksack_page.hash(&mut h);
+        self.pack_extension.hash(&mut h);
         self.held
             .map(|(side, slot)| (side == Side::Chest, slot))
             .hash(&mut h);
@@ -1459,7 +1486,7 @@ impl ChestScreen {
             p.well(tray, p.theme().tray);
         }
 
-        let hovered = self.cursor.and_then(|cursor| slot_at(cursor, layout));
+        let hovered = self.hovered();
 
         match layout {
             Layout::Hearth => self.draw_hearth(&mut p, layers, hovered, language),
@@ -1511,18 +1538,15 @@ impl ChestScreen {
             // `HOTBAR_SLOTS` is the first of the storage rows, which is
             // that row's left end; the bottom row is the belt.
             let top_left = slot_rect(side, HOTBAR_SLOTS);
-            p.text(
-                label,
-                top_left.x0,
-                caption_top(side),
-                widgets::size::caption(),
-                // The quiet tier: this names a region, and the amber
-                // title above already says which screen it is. Three
-                // steps -- title, contents, the words naming a half --
-                // is what makes the screen scannable without reading
-                // it. Drawn in full ink, all three were one step.
-                widgets::ink::faded(),
-            );
+            if side == Side::Pack && pack.backpack_open() {
+                for (page, text) in [(false, Msg::TabPack), (true, Msg::TabBackpack)] {
+                    let rect = pack_page_rect(page);
+                    let over = self.cursor.is_some_and(|(x, y)| rect.contains(x, y));
+                    p.tab(rect, language.text(text), page == self.pack_extension, over, true);
+                }
+            } else {
+                p.text(label, top_left.x0, caption_top(side), widgets::size::caption(), widgets::ink::faded());
+            }
 
             // The strip behind the player's bottom row, marking the ten
             // slots that are on screen during play. The chest has no
@@ -1556,7 +1580,7 @@ impl ChestScreen {
             for place in 0..side_slots(side) {
                 let square = match side {
                     Side::Chest => chest_square(layout, place),
-                    Side::Pack => Some(place),
+                    Side::Pack => self.pack_square(place),
                 };
                 let Some((slot, &stack)) = square.and_then(|s| Some((s, inventory.slots().get(s)?))) else {
                     continue;
@@ -2058,6 +2082,12 @@ fn caption_over(p: &mut Painter, group: Rect, text: &str, flush_right: bool, roo
 /// heading it had.
 fn caption_top(side: Side) -> f32 {
     widgets::caption_top_over(slot_rect(side, HOTBAR_SLOTS).y1, widgets::size::caption())
+}
+
+fn pack_page_rect(extension: bool) -> Rect {
+    let top = pack_tray().y1;
+    let (left, right) = if extension { (PAGE_GAP * 0.5, -grid_left()) } else { (grid_left(), -PAGE_GAP * 0.5) };
+    Rect::new(left, top - LABEL_HEIGHT, right, top)
 }
 
 /// The tray around one grid, down to whatever it has at the bottom.

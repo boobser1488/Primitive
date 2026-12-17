@@ -590,6 +590,39 @@ fn a_drought_withers_a_field_with_no_water_and_spares_a_watered_one() {
 }
 
 #[test]
+fn unloading_a_field_preserves_growth_and_thirst_without_ticking_it() {
+    let world = field(BLOCK_SEEDS, false);
+    world.set_drought(1.0);
+    let mut growth = Growth::seeded(11);
+    grow_for(&mut growth, &world, &EvenSoil, 180.0);
+    let before = growth.ripening[&AT];
+    assert!(before.parched > 0.0);
+    world.missing_cell(AT.0, AT.1, AT.2);
+    growth.step(&world, &EvenSoil, 900.0, 64);
+    assert_eq!(growth.ripening(), 0);
+    world.load_cell(AT.0, AT.1, AT.2);
+    growth.consider(&world, &EvenSoil, AT);
+    let after = growth.ripening[&AT];
+    assert_eq!(after.parched, before.parched);
+    assert_eq!(after.left, before.left);
+}
+
+#[test]
+fn a_cool_night_pauses_growth_but_only_water_relieves_drought() {
+    let world = field(BLOCK_COTTON_SEEDS, false);
+    world.set_drought(1.0);
+    let mut growth = Growth::seeded(15);
+    grow_for(&mut growth, &world, &Air::at(25.0), 180.0);
+    let before = growth.ripening[&AT];
+    assert!(before.parched > 0.0);
+    grow_for(&mut growth, &world, &Air::at(8.0), LOOK_SECONDS * 3.0);
+    assert_eq!(growth.ripening[&AT].parched, before.parched);
+    world.put(CHANNEL.0, CHANNEL.1, CHANNEL.2, BLOCK_WATER);
+    grow_for(&mut growth, &world, &Air::at(8.0), LOOK_SECONDS * 3.0);
+    assert_eq!(growth.ripening[&AT].parched, 0.0);
+}
+
+#[test]
 fn a_fields_thirst_in_a_drought_outlives_a_restart() {
     // Most of an afternoon dry, a save, a restart: the field does not come
     // back with a fresh afternoon -- the rest of the old one kills it.
@@ -608,6 +641,55 @@ fn a_fields_thirst_in_a_drought_outlives_a_restart() {
     assert_eq!(restarted.save_parched(&dir).expect("saved"), 0);
     assert!(!dir.join("parched.txt").exists(), "the end of the drought left the thirst on disk");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn replacing_wheat_with_cotton_starts_a_new_clock_even_with_a_backlog() {
+    for budget in [0, 64] {
+        let world = field(BLOCK_SEEDS, true);
+        let mut growth = Growth::seeded(13);
+        let air = Air::at(25.0);
+        grow_for(&mut growth, &world, &air, CROP_STAGE_SECONDS * 0.7);
+        assert_eq!(here(&world), BLOCK_SEEDS);
+        world.put(AT.0, AT.1, AT.2, BLOCK_COTTON_SEEDS);
+        growth.on_block_changed(AT.0, AT.1, AT.2);
+        growth.step(&world, &air, CROP_STAGE_SECONDS * 0.6, budget);
+        assert_eq!(here(&world), BLOCK_COTTON_SEEDS, "cotton inherited wheat's progress, budget {budget}");
+        for _ in 0..14 {
+            growth.step(&world, &air, CROP_STAGE_SECONDS * 0.1, 64);
+            if here(&world) != BLOCK_COTTON_SEEDS {
+                break;
+            }
+        }
+        assert_eq!(here(&world), BLOCK_COTTON_PLANT);
+    }
+}
+
+#[test]
+fn a_replacement_after_loading_does_not_inherit_progress_or_drought() {
+    let dir = std::env::temp_dir().join(format!("primitive-resow-{}", std::process::id()));
+    let world = field(BLOCK_SEEDS, true);
+    let mut growth = Growth::seeded(13);
+    grow_for(&mut growth, &world, &EvenSoil, CROP_STAGE_SECONDS * 0.7);
+    growth.ripening.get_mut(&AT).unwrap().parched = 60.0;
+    growth.save_ripening(&dir).unwrap();
+    growth.save_parched(&dir).unwrap();
+    let mut loaded = Growth::seeded(14);
+    loaded.load_ripening(&dir).unwrap();
+    loaded.load_parched(&dir).unwrap();
+    world.put(AT.0, AT.1, AT.2, BLOCK_COTTON_SEEDS);
+    loaded.consider(&world, &EvenSoil, AT);
+    assert_eq!(loaded.ripening[&AT].parched, 0.0);
+    grow_for(&mut loaded, &world, &Air::at(25.0), CROP_STAGE_SECONDS * 0.6);
+    assert_eq!(here(&world), BLOCK_COTTON_SEEDS);
+
+    let (x, y, z) = AT;
+    std::fs::write(dir.join("ripening.txt"), format!("{x} {y} {z} 1\n")).unwrap();
+    let mut legacy = Growth::seeded(15);
+    legacy.load_ripening(&dir).unwrap();
+    grow_for(&mut legacy, &world, &Air::at(25.0), 2.0);
+    assert_eq!(here(&world), BLOCK_COTTON_PLANT);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -877,6 +959,22 @@ fn wait_it_out(growth: &mut Growth, world: &TestWorld) -> Vec<BlockChange> {
         changes.extend(growth.step(world, &EvenSoil, REGROW_SECONDS * 0.1, 64));
     }
     changes
+}
+
+#[test]
+fn a_nest_due_while_unloaded_does_not_restart_its_wait() {
+    let world = TestWorld::default();
+    world.put(AT.0, AT.1 - 1, AT.2, BLOCK_LOG);
+    world.put(AT.0, AT.1, AT.2, BLOCK_NEST);
+    let mut growth = Growth::seeded(1);
+    growth.consider(&world, &EvenSoil, AT);
+    world.missing_cell(AT.0, AT.1, AT.2);
+    assert!(wait_it_out(&mut growth, &world).is_empty());
+    assert_eq!(here(&world), BLOCK_NEST);
+    world.load_cell(AT.0, AT.1, AT.2);
+    growth.on_block_changed(AT.0, AT.1, AT.2);
+    growth.step(&world, &EvenSoil, 0.05, 64);
+    assert_eq!(here(&world), primitive_shared::types::BLOCK_NEST_EGGS);
 }
 
 #[test]
@@ -1557,6 +1655,19 @@ fn world_with_a_prickly_pear(stage: primitive_shared::opuntia::Stage) -> TestWor
 
 fn opuntia_here(world: &TestWorld) -> Option<primitive_shared::opuntia::Stage> {
     primitive_shared::opuntia::stage(here(world))
+}
+
+#[test]
+fn shade_slows_the_field_and_the_pear_waits_for_sun_to_flower() {
+    use primitive_shared::opuntia::Stage;
+    let air = Air::at(27.0);
+    for (world, shaded) in [(world_with_a_planted_seed(), 0.55), (world_with_a_prickly_pear(Stage::Cutting), 0.55),
+                            (world_with_a_prickly_pear(Stage::Grown), 0.0)] {
+        for (cover, expected) in [(BLOCK_STONE, 0.0), (BLOCK_LEAVES, shaded), (BLOCK_AIR, 1.0)] {
+            world.put(AT.0, AT.1 + 3, AT.2, cover);
+            assert!(matches!(look(&world, &air, AT, here(&world)), Look::Growing(rate) if rate == expected));
+        }
+    }
 }
 
 #[test]

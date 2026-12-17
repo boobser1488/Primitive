@@ -62,14 +62,14 @@ impl bad_engine_net::secure::Handshake for Door {
     /// no older build can finish, which is a protocol bump nobody asked for.
     fn prologue() -> Vec<u8> {
         let mut prologue = b"primitive ".to_vec();
-        prologue.extend_from_slice(&PROTOCOL_VERSION.to_be_bytes());
+        prologue.extend_from_slice(PROTOCOL_VERSION.as_bytes());
         prologue
     }
 
     /// The name is empty: it goes in `Login`, after the seal.
     fn hello() -> ClientMessage {
         ClientMessage::Hello {
-            protocol_version: PROTOCOL_VERSION,
+            protocol_version: PROTOCOL_VERSION.into(),
             username: String::new(),
         }
     }

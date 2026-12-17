@@ -169,6 +169,27 @@ fn a_slider_touched_along_its_track_lands_on_a_step() {
 }
 
 #[test]
+fn the_right_end_is_reachable_even_when_the_steps_do_not_divide_the_range() {
+    let mut form = everything();
+    if let FormElement::Slider {step, ..} = &mut form.elements[5] { *step = 3.0; }
+    form.slide(5, Rect::new(0.0, 0.0, 1.0, 0.1), 1.0);
+    assert_eq!(form.values()[5], FormValue::Number(10.0));
+}
+
+#[test]
+fn inserting_another_row_keeps_both_answers_and_the_cursor_with_the_second_box() {
+    let field = FormElement::Input { label: "Name".into(), kind: InputKind::Plain, value: String::new(), max_chars: 16 };
+    let mut form = ServerForm::new("host", "f".into(), "title".into(), vec![field.clone(), field.clone()]).unwrap();
+    form.text_mut(0).unwrap().set_text("Anna");
+    form.text_mut(1).unwrap().set_text("Ivan");
+    form.set_focus(1);
+    form.update(vec![FormElement::Text("Hello".into()), field.clone(), field]).unwrap();
+    assert_eq!(form.text(1).unwrap().text(), "Anna");
+    assert_eq!(form.text(2).unwrap().text(), "Ivan");
+    assert_eq!(form.focus, Some(2));
+}
+
+#[test]
 fn a_changed_window_keeps_what_was_typed_and_empties_the_password() {
     let mut form = everything();
     form.text_mut(1).unwrap().set_text("Boris");

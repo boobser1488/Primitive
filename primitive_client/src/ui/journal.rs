@@ -781,12 +781,35 @@ impl Journal {
         }
     }
 
-    pub fn backspace(&mut self) {
+    pub fn edit_search(&mut self, key: super::menu::Key) -> bool {
+        let Some(edit) = super::menu::edit_for(key) else { return false };
         match self.open {
-            Some(Tab::Recipes) => self.book.backspace(),
-            Some(Tab::Give) => self.give.backspace(),
-            _ => {}
+            Some(Tab::Recipes) => self.book.edit_query(edit),
+            Some(Tab::Give) => self.give.edit_query(edit),
+            _ => return false,
         }
+        true
+    }
+
+    pub fn selected_text(&self) -> Option<&str> {
+        match self.open? {
+            Tab::Recipes => self.book.query.selected_text(),
+            Tab::Give => self.give.query.selected_text(),
+            Tab::Map => None,
+        }
+    }
+
+    fn point_at_search(&mut self, at: (f32, f32), aspect: f32, extend: bool) -> bool {
+        let body = body_rect(aspect);
+        let (rect, field) = match self.open {
+            Some(Tab::Recipes) => (recipe_book::search_rect(body), &mut self.book.query),
+            Some(Tab::Give) => (give_screen::search_rect(body), &mut self.give.query),
+            _ => return false,
+        };
+        if widgets::touch_layout() || rect.width() <= 0.2 || (!extend && !rect.contains(at.0, at.1)) { return false; }
+        let pos = widgets::caret_at_x(rect, 1.0, field.text(), field.caret(), at.0);
+        if extend { field.extend_to(pos); } else { field.place_caret(pos); }
+        true
     }
 
     /// The chat line the give menu wants sent, if it has one.
@@ -926,7 +949,7 @@ impl Journal {
         grown(g, || self.set_cursor_here(at, aspect / g, player))
     }
 
-    fn set_cursor_here(&mut self, at: Option<(f32, f32)>, _aspect: f32, player: PlayerMark) {
+    fn set_cursor_here(&mut self, at: Option<(f32, f32)>, aspect: f32, player: PlayerMark) {
         let player = self.placed(player);
         self.cursor = at;
         let (Some(at), Some(drag)) = (at, self.drag.as_mut()) else {
@@ -939,6 +962,8 @@ impl Journal {
         drag.last = at;
         if self.open == Some(Tab::Map) {
             self.map.drag_by(dx, dy, player);
+        } else {
+            self.point_at_search(at, aspect, true);
         }
     }
 
@@ -964,6 +989,10 @@ impl Journal {
         // take the mouse away.
         if !panel_rect(aspect).contains(at.0, at.1) {
             return Outcome::Nothing;
+        }
+        if self.point_at_search(at, aspect, false) {
+            self.drag = Some(Drag { finger: None, from: at, last: at, travelled: false, carry: 0.0 });
+            return Outcome::Changed;
         }
         let outcome = self.click_at(at, aspect, player);
         if outcome == Outcome::Nothing

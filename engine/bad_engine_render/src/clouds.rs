@@ -109,7 +109,7 @@ pub fn default_path(lighting: crate::lighting::Quality, backend: wgpu::Backend) 
 /// played on most speaks Vulkan: on its Adreno 710, at the settings it
 /// ships with (Simple, 1898x854, the player standing in the test world),
 /// the march was **7.0 ms of a 14.1 ms frame -- 41 frames a second against
-/// 52 with the deck** (`PRIMITIVE_OPT_CLOUDS=flat`, same build, same world,
+/// 52 with the deck** (flat clouds forced, same build, same world,
 /// one run after the other, 2026-11-16). Half the GPU's frame, for the one
 /// thing on the screen a phone player looks at least. The desktop's price
 /// was a quarter of a millisecond; a tile-based GPU pays for a second

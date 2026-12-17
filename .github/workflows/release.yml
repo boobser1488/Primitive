@@ -36,7 +36,7 @@ jobs:
             archive: dist/primitive*_linux64.tar.gz
           # **One Mac archive for both chips**: built on an Apple Silicon
           # runner for both targets and joined by `lipo` (`package.sh --mac`).
-          - os: macos-14
+          - os: macos-15
             script: bash package.sh --mac
             archive: dist/primitive_macos.zip
             targets: x86_64-apple-darwin,aarch64-apple-darwin

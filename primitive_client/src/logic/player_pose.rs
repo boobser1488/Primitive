@@ -602,6 +602,15 @@ pub fn held_up(t: f32) -> f32 {
     smoothstep(t / 0.15).min(smoothstep((1.0 - t) / 0.25))
 }
 
+// Food travels more slowly than a thrust. Keep the same beat in both views.
+pub(crate) fn mouth_raise(t: f32) -> f32 {
+    smoothstep(t / 0.36) * smoothstep((1.0 - t) / 0.34)
+}
+
+pub(crate) fn bite(t: f32) -> f32 {
+    (t * 4.0 * TAU).sin() * mouth_raise(t)
+}
+
 /// **The hip and the knee that put a sole `forward` of the hip and `down`
 /// below it**, in model units -- the one leg of the figure as it is built,
 /// not an idealised one.
@@ -823,7 +832,7 @@ fn thrust(t: f32, aim: f32) -> Upper {
 }
 
 /// The pose of the upper body for a one-off, or `None` for nothing.
-fn one_off(arm: Arm, pose: &Pose) -> Option<Upper> {
+fn one_off(arm: Arm, pose: &Pose, rig: &Rig) -> Option<Upper> {
     let aim = aim(pose);
     let reach = |shoulder: f32, elbow: f32, weight: f32| Upper {
         shoulder: [shoulder, 0.05, 0.2],
@@ -839,6 +848,10 @@ fn one_off(arm: Arm, pose: &Pose) -> Option<Upper> {
         Arm::Swing(t) => swing(t, pose.heft, aim),
         Arm::Thrust(t) => thrust(t, aim),
         Arm::Place(t) => {
+            if crate::logic::player_model::compact_material(pose.outfit.holding) {
+                let out = mouth_raise(t);
+                return Some(Upper { shoulder: [0.86 + 0.4 * aim.min(0.0), 0.04, 0.15], ..reach(0.0, 0.28, out) });
+            }
             let out = (PI * t.clamp(0.0, 1.0)).sin();
             reach(0.55 + 0.6 * out + 0.4 * aim.min(0.0), 0.35, out)
         }
@@ -846,12 +859,13 @@ fn one_off(arm: Arm, pose: &Pose) -> Option<Upper> {
         // shoulder and the elbow folding the forearm back to the face. An
         // arm with no elbow could only lift a mouthful by swinging its whole
         // length up past the chin, and it was once lifted over the head.
-        Arm::Eat(t) => {
-            let chew = 0.1 * (t * 4.0 * TAU).sin();
-            Upper { shoulder: [1.6, 0.1, 0.5], elbow: 1.45 + chew, ..reach(0.0, 0.0, held_up(t)) }
+        Arm::Eat(t) | Arm::Drink(t) => {
+            let drink = matches!(arm, Arm::Drink(_));
+            let height = if drink { 1.39 } else { 1.35 + 0.013 * bite(t) };
+            let target = glam::Vec3::new(0.075, height, -0.416) / crate::logic::player_model::SCALE;
+            let (shoulder, elbow) = crate::logic::player_model::reach_for(rig, Side::Right, target);
+            Upper { shoulder, elbow, wrist: if drink { 0.36 } else { -0.12 }, ..reach(0.0, 0.0, mouth_raise(t)) }
         }
-        // ...and a drink a little higher, the vessel tipped to the lips.
-        Arm::Drink(t) => Upper { shoulder: [1.75, 0.1, 0.45], elbow: 1.3, ..reach(0.0, 0.0, held_up(t)) },
         Arm::Wind(raised) => Upper { shoulder: [2.25, 0.15, 0.1], elbow: 0.7, wrist: 0.3, ..reach(0.0, 0.0, raised.clamp(0.0, 1.0)) },
         Arm::Cast(t) => {
             let t = t.clamp(0.0, 1.0);
@@ -1440,8 +1454,14 @@ fn upper_body(pose: &Pose, rig: &mut Rig) {
         let haft = crate::logic::player_model::Grip::of(pose.outfit.holding, true) == crate::logic::player_model::Grip::Haft;
         // A bow in the hand that will hold it out (`held_sprite_transform_on`).
         let side = if primitive_shared::arms::is_bow(pose.outfit.holding) { 1 } else { 0 };
-        rig.shoulder[side][0] += CARRY_SHOULDER;
-        rig.elbow[side] += CARRY_ELBOW;
+        if crate::logic::player_model::compact_material(pose.outfit.holding) {
+            rig.shoulder[side][0] += 0.29 - REST_LEAN;
+            rig.shoulder[side][2] += 0.15;
+            rig.elbow[side] += 0.86;
+        } else {
+            rig.shoulder[side][0] += CARRY_SHOULDER;
+            rig.elbow[side] += CARRY_ELBOW;
+        }
         if haft {
             rig.wrist[side] += haft_carry_wrist();
         }
@@ -1451,7 +1471,7 @@ fn upper_body(pose: &Pose, rig: &mut Rig) {
     // rarer thing and the one to see.
     let work = match pose.arm {
         Some(Arm::Chop { phase, raised }) => Some((chop(phase, pose.heft, aim), raised.clamp(0.0, 1.0))),
-        Some(other) => one_off(other, pose).map(|upper| {
+        Some(other) => one_off(other, pose, rig).map(|upper| {
             let weight = upper.weight;
             (upper, weight)
         }),
@@ -1552,7 +1572,8 @@ fn apply(rig: &mut Rig, side: Side, upper: &Upper, weight: f32) {
 /// at however the body moves under them.
 fn head(pose: &Pose, rig: &mut Rig) {
     let tilt = match pose.arm {
-        Some(Arm::Drink(t)) => held_up(t) * 0.45,
+        Some(Arm::Drink(t)) => mouth_raise(t) * 0.24,
+        Some(Arm::Eat(t)) => 0.055 * bite(t),
         _ => 0.0,
     };
     let lying = pose.posture == Posture::Lying;

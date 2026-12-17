@@ -1,5 +1,9 @@
 # Bad Engine
 
+In the standalone workspace, `cargo run -p cubes` starts a four-material
+flat world in the terminal. Move the light around the wall with `wasd` and
+Enter; `q` quits. `cargo test --workspace` runs the engine's own tests.
+
 A voxel engine in Rust: chunked worlds with packed storage and flood-fill
 light, a greedy mesher with ambient occlusion, a wgpu renderer (shadows,
 sky, fog, a texture atlas that splits itself for GLES phones), a pixel UI

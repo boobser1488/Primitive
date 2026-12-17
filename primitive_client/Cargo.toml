@@ -117,6 +117,7 @@ bad_engine_ui = { path = "../engine/bad_engine_ui" }
 # the mod pass and the atlas's split. The renderer itself, the shaders and
 # the pictures stayed here (plan step 8).
 bad_engine_render = { path = "../engine/bad_engine_render" }
+bad_engine_voxel = { path = "../engine/bad_engine_voxel" }
 # The keyring the client remembers servers by -- Bad Engine's net crate,
 # which was `src/net/trust.rs` (step 10a-ii); `net::trust` re-exports it.
 # The handshake itself still arrives through `primitive_shared::secure`.
@@ -191,3 +192,6 @@ bad_engine_ui = { path = "../engine/bad_engine_ui", features = ["test-support", 
 # passes over a picture and the validator they are held to -- `#[cfg(test)]`
 # while they were in this crate, for the same reason as the interface's.
 bad_engine_render = { path = "../engine/bad_engine_render", features = ["test-support"] }
+
+[build-dependencies]
+bad_engine_build = { path = "../engine/bad_engine_build" }

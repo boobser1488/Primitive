@@ -99,6 +99,8 @@ pub enum Intent {
     Run(Vec<u32>),
     /// Shut the screen.
     Close,
+    /// A piece of handwork handed in: every stroke (`ui::scrape_screen`).
+    Work(Vec<primitive_shared::handwork::Stroke>),
 }
 
 /// A run in progress on this client.
@@ -128,6 +130,18 @@ pub struct StationScreen {
     /// again for a station the player has walked away from.
     asked: bool,
     cursor: Option<(f32, f32)>,
+    /// **The hide on its frame, when a knife opened one** (`scrape_screen`).
+    ///
+    /// Held here rather than as a screen of its own because everything the
+    /// frame loop does for a station -- the cursor released and grabbed, the
+    /// world frozen behind it, the keys and clicks it takes, the overlay it
+    /// draws on -- is what the hide wants too, and threading a second screen
+    /// through the forty-argument frame functions would be forty places for
+    /// the two to drift apart. The anvil's own state is untouched by it: the
+    /// two are never open at once (`open_work` refuses a player at a station).
+    work: Option<crate::ui::scrape_screen::ScrapeScreen>,
+    /// A knife at a frame has asked; whatever the server answers is wanted.
+    asked_work: bool,
 }
 
 struct Open {
@@ -157,11 +171,87 @@ impl Default for StationScreen {
 
 impl StationScreen {
     pub fn new() -> Self {
-        StationScreen { open: None, asked: false, cursor: None }
+        StationScreen { open: None, asked: false, cursor: None, work: None, asked_work: false }
     }
 
     pub fn is_open(&self) -> bool {
-        self.open.is_some()
+        self.open.is_some() || self.work.is_some()
+    }
+
+    /// The hide is up (`scrape_screen`).
+    pub fn is_working(&self) -> bool {
+        self.work.is_some()
+    }
+
+    /// The hide being worked, for the tests and the frame's sound.
+    pub fn work(&self) -> Option<&crate::ui::scrape_screen::ScrapeScreen> {
+        self.work.as_ref()
+    }
+
+    pub fn work_mut(&mut self) -> Option<&mut crate::ui::scrape_screen::ScrapeScreen> {
+        self.work.as_mut()
+    }
+
+    /// A knife at a frame has asked the server.
+    pub fn asked_to_work(&mut self) {
+        self.asked_work = true;
+    }
+
+    /// The server opened the work: the hide, from its seed.
+    pub fn show_work(&mut self, seed: u32, skin: BlockId, slip: f32) {
+        if !self.asked_work {
+            return;
+        }
+        self.asked_work = false;
+        self.open = None;
+        self.work = Some(crate::ui::scrape_screen::ScrapeScreen::open(seed, skin, slip));
+    }
+
+    /// A blow knocked the knife off: what to hand in.
+    pub fn work_knocked_off(&mut self) -> Option<Intent> {
+        match self.work.as_mut()?.knocked_off()? {
+            crate::ui::scrape_screen::Intent::Done(strokes) => Some(Intent::Work(strokes)),
+            crate::ui::scrape_screen::Intent::Close => None,
+        }
+    }
+
+    /// The server judged the work.
+    pub fn work_judged(&mut self, ending: primitive_shared::scraping::Ending) {
+        if let Some(work) = self.work.as_mut() {
+            work.judged(ending);
+        }
+    }
+
+    /// The screen is being shut: the strokes of a hide still open, which have
+    /// to be handed in -- a sitting nobody reports leaves the skin unjudged
+    /// (the server's `handwork`), and a player shutting the screen with
+    /// Escape meant to stop, not to undo.
+    pub fn abandon_work(&mut self) -> Option<Vec<primitive_shared::handwork::Stroke>> {
+        self.work.as_mut()?.abandon()
+    }
+
+    /// The left button let go, or the finger lifted: the knife comes off.
+    pub fn release(&mut self) {
+        if let Some(work) = self.work.as_mut() {
+            work.release();
+        }
+    }
+
+    /// A finger on the glass while the hide is up, taken whole before
+    /// `Pointer` can make it a scroll. `at` is in this screen's own space.
+    /// `None` when nothing is to be sent; the screen may still have changed.
+    pub fn work_touch(
+        &mut self,
+        id: crate::platform::TouchId,
+        phase: crate::platform::TouchPhase,
+        at: (f32, f32),
+    ) -> Option<Intent> {
+        let work = self.work.as_mut()?;
+        self.cursor = Some(at);
+        match work.touch(id, phase, at)? {
+            crate::ui::scrape_screen::Intent::Done(strokes) => Some(Intent::Work(strokes)),
+            crate::ui::scrape_screen::Intent::Close => Some(Intent::Close),
+        }
     }
 
     /// A question has gone to the server.
@@ -204,12 +294,18 @@ impl StationScreen {
         if let Some(open) = self.open.as_mut() {
             open.run = None;
         }
+        // ...and a knife's question refused (no skin, the frame in use): the
+        // hide never opens. A hide already open is not touched -- the work
+        // ends on its own answer, `WorkEnded`.
+        self.asked_work = false;
     }
 
     pub fn close(&mut self) {
         self.open = None;
         self.asked = false;
         self.cursor = None;
+        self.work = None;
+        self.asked_work = false;
     }
 
     /// Everything on this screen that changes because something happened --
@@ -225,6 +321,8 @@ impl StationScreen {
             open.pending.map(|job| job as u8).hash(&mut h);
             open.result.map(|(verdict, made)| (verdict as u8, made)).hash(&mut h);
             open.run.as_ref().map(|run| (run.job as u8, run.seed, run.presses.len(), run.sent)).hash(&mut h);
+        } else if let Some(work) = self.work.as_ref() {
+            work.ui_key(&mut h);
         } else {
             u8::MAX.hash(&mut h);
         }
@@ -235,10 +333,14 @@ impl StationScreen {
     /// frame, with nothing happening to say so.
     pub fn is_running(&self) -> bool {
         self.open.as_ref().is_some_and(|open| open.run.as_ref().is_some_and(|run| !run.sent))
+            || self.work.as_ref().is_some_and(|work| work.is_live())
     }
 
     pub fn set_cursor(&mut self, cursor: Option<(f32, f32)>) {
         self.cursor = cursor;
+        if let Some(work) = self.work.as_mut() {
+            work.set_cursor(cursor);
+        }
     }
 
     pub fn grow_by(&self, layout: widgets::Layout) -> f32 {
@@ -250,10 +352,11 @@ impl StationScreen {
         // row's writing is the pack's writing -- see
         // `widgets::screen_growth`. It used to ask about its own small
         // shape and came out as big as the pack while being a third of it.
-        layout.no_more_than(
-            widgets::screen_growth(layout),
-            extent_for(self.open.as_ref().map_or(Game::Anvil, |open| open.game)),
-        )
+        let extent = match self.work.as_ref() {
+            Some(work) => work.extent(),
+            None => extent_for(self.open.as_ref().map_or(Game::Anvil, |open| open.game)),
+        };
+        layout.no_more_than(widgets::screen_growth(layout), extent)
     }
 
     /// Which job is under the cursor, if any. Exposed for the tests, which
@@ -278,12 +381,21 @@ impl StationScreen {
     /// A job picked from the list is not a blow and answers `None` here,
     /// which is what keeps clicking a menu row from ringing an anvil.
     pub fn striking(&self) -> Option<Game> {
+        if self.work.is_some() {
+            return None;
+        }
         let open = self.open.as_ref()?;
         open.run.as_ref().filter(|run| !run.sent).map(|_| open.game)
     }
 
     /// A left click. Picks a job, or lands a blow if a run is up.
     pub fn click(&mut self) -> Option<Intent> {
+        if let Some(work) = self.work.as_mut() {
+            return match work.press()? {
+                crate::ui::scrape_screen::Intent::Done(strokes) => Some(Intent::Work(strokes)),
+                crate::ui::scrape_screen::Intent::Close => Some(Intent::Close),
+            };
+        }
         let at = self.cursor?;
         let open = self.open.as_ref()?;
         let panel = Panel::for_game(open.game);
@@ -344,6 +456,12 @@ impl StationScreen {
     /// Once a frame. Ends a run the player stopped pressing in: the windows
     /// have all gone by, so whatever was struck is what there is.
     pub fn poll(&mut self) -> Option<Intent> {
+        if let Some(work) = self.work.as_mut() {
+            return match work.poll()? {
+                crate::ui::scrape_screen::Intent::Done(strokes) => Some(Intent::Work(strokes)),
+                crate::ui::scrape_screen::Intent::Close => None,
+            };
+        }
         let open = self.open.as_mut()?;
         let game = open.game;
         let run = open.run.as_mut()?;
@@ -377,6 +495,10 @@ impl StationScreen {
 
     /// Everything on the screen, appended to the overlay.
     pub fn build_into(&self, font: FontAtlas, layers: &FaceLayers, language: Language, out: &mut Vec<HotbarVertex>) {
+        if let Some(work) = self.work.as_ref() {
+            work.build_into(font, language, out);
+            return;
+        }
         crate::ui::style::set_scope("station");
         let Some(open) = self.open.as_ref() else {
             return;

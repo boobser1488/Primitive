@@ -387,12 +387,25 @@ pub fn accepts(slot: usize, block: BlockId) -> bool {
 pub fn curing(contents: &Inventory) -> Option<BlockId> {
     let raw = contents.block_in(HIDE_SLOT)?;
     let cured = cures_into(raw)?;
-    let mut trial = contents.clone();
-    trial.take_from(HIDE_SLOT, 1);
-    (trial.add_within(LEATHER_SLOT..LEATHER_SLOT + 1, cured, 1) == 0).then_some(cured)
+    has_room_for(contents, cured).then_some(cured)
 }
 
-/// Is there room in the tray for one `product`? The question [`curing`] asks
+/// How many of what it cures into the piece on the frame comes off as.
+///
+/// **One, except a skin somebody scraped** (`scraping::leather_from`): a
+/// skin fleshed clean cures into two leather, and one laced in raw keeps
+/// only its sound middle, which is the one leather every frame has always
+/// given. Read off the skin's own word (`Stack::quality`), so the frame
+/// needs no store of its own to know which skin it holds -- the judgement
+/// rides in the stack into the frame, out of it, and through a save.
+pub fn cured_count(contents: &Inventory) -> u32 {
+    match contents.slots().get(HIDE_SLOT).copied().flatten() {
+        Some(raw) if crate::scraping::is_skin(raw.block) => crate::scraping::leather_from(raw.quality()),
+        _ => 1,
+    }
+}
+
+/// Is there room in the tray for the whole yield? The question [`curing`] asks
 /// for the dried thing, asked for whatever the smoke made instead
 /// (`smoking::finished`).
 pub fn has_room_for(contents: &Inventory, product: BlockId) -> bool {
@@ -401,16 +414,19 @@ pub fn has_room_for(contents: &Inventory, product: BlockId) -> bool {
     }
     let mut trial = contents.clone();
     trial.take_from(HIDE_SLOT, 1);
-    trial.add_within(LEATHER_SLOT..LEATHER_SLOT + 1, product, 1) == 0
+    trial.add_within(LEATHER_SLOT..LEATHER_SLOT + 1, product, cured_count(contents)) == 0
 }
 
 /// Takes one piece off the frame and puts `product` in the tray: [`complete`]
 /// for a piece the smoke made something else of. The same two refusals.
 pub fn complete_as(contents: &mut Inventory, product: BlockId) -> bool {
+    // Read the quality before removing the skin: the live drying loop
+    // finishes through this path even when there was no smoke.
+    let count = cured_count(contents);
     if !has_room_for(contents, product) || contents.take_from(HIDE_SLOT, 1) == 0 {
         return false;
     }
-    contents.add_within(LEATHER_SLOT..LEATHER_SLOT + 1, product, 1);
+    contents.add_within(LEATHER_SLOT..LEATHER_SLOT + 1, product, count);
     true
 }
 
@@ -423,11 +439,7 @@ pub fn complete(contents: &mut Inventory) -> bool {
     let Some(cured) = curing(contents) else {
         return false;
     };
-    if contents.take_from(HIDE_SLOT, 1) == 0 {
-        return false;
-    }
-    contents.add_within(LEATHER_SLOT..LEATHER_SLOT + 1, cured, 1);
-    true
+    complete_as(contents, cured)
 }
 
 #[cfg(test)]

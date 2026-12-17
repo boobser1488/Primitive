@@ -55,6 +55,48 @@ fn held(s: &Scenario, (x, y, z): (i32, i32, i32)) -> u8 {
 }
 
 #[test]
+fn two_leaves_placed_one_above_the_other_survive_in_a_pool() {
+    let mut s = Scenario::new();
+    let (x, z) = FIELD;
+    s.stand_at(feet_on(x - 2, z));
+    basin(&mut s, (x, z), (x, z), 2);
+    for y in GROUND + 1..=GROUND + 2 {
+        pour(&mut s, (x, z), (x, z), y, None);
+    }
+    s.give(t::BLOCK_LEAVES, 2);
+    s.select(t::BLOCK_LEAVES);
+    for y in GROUND + 1..=GROUND + 2 {
+        s.send(ClientMessage::SetBlock { global_x: x, global_y: y, global_z: z, block_id: t::BLOCK_LEAVES });
+        assert!(s.until(4.0, |s| s.block((x, y, z)) == Some(t::BLOCK_LEAVES)));
+    }
+    s.seconds(1.0);
+    for y in GROUND + 1..=GROUND + 2 {
+        assert_eq!(s.server().block_at(x, y, z), Some(t::BLOCK_LEAVES));
+        assert_eq!(held(&s, (x, y, z)), 8);
+    }
+}
+
+#[test]
+fn a_swimmer_cannot_breathe_in_leaves_flooded_at_head_height() {
+    let mut s = Scenario::new();
+    let (x, z) = FIELD;
+    let head = (x, GROUND + 2, z);
+    s.stand_at(feet_on(x - 4, z));
+    basin(&mut s, (x, z), (x, z), 3);
+    s.build(&[(head, t::BLOCK_LEAVES)]);
+    for y in [GROUND + 1, GROUND + 3] {
+        pour(&mut s, (x, z), (x, z), y, None);
+    }
+    assert!(s.until(8.0, |s| held(s, head) == 8));
+    // A roof keeps the swimmer's face in the leaves instead of letting
+    // buoyancy carry it into the air before the first breath update.
+    s.build(&[((x, GROUND + 3, z), t::BLOCK_STONE)]);
+    s.stand_at(feet_on(x, z));
+    assert!(s.until(6.0, |s| s.player.submerged && s.heard_any(|m| matches!(m, ServerMessage::Breath { fraction } if *fraction < 1.0))));
+    assert_eq!(s.block(head), Some(t::BLOCK_LEAVES));
+}
+
+#[test]
 fn a_lit_campfire_flooded_goes_out_with_its_fuel_wet_will_not_relight_and_a_body_down_in_its_ring_is_short_of_breath() {
     use primitive_shared::inventory::{Inventory, Stack};
     let mut s = Scenario::new();

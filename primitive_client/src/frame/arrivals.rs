@@ -532,6 +532,27 @@ pub(crate) fn drain_network(
                 station_screen.finished(verdict, made);
             }
 
+            // ---- the hide on its frame ----
+            //
+            // The station's three answers, for a piece worked by hand: the
+            // seed it is laid out from, a blow that stopped it, and what it
+            // came to. The skin on the frame and the pack follow in their own
+            // messages, as a run's nails do.
+            ServerMessage::WorkOpen { work: _, seed, skin, slip } => {
+                audio.play(audio::Sfx::StationOpen);
+                station_screen.show_work(seed, skin, slip);
+            }
+            ServerMessage::WorkInterrupted => {
+                // Handed in at once: the server stopped counting at the
+                // blow, and every frame waited is a stroke it will drop.
+                if let Some(intent) = station_screen.work_knocked_off() {
+                    crate::send_station_intent(intent, station_screen, net, debug_stats, audio);
+                }
+            }
+            ServerMessage::WorkEnded { ending } => {
+                station_screen.work_judged(ending);
+            }
+
             // ---- the line in the water ----
             //
             // **The float is the server's**, phase and all: the bite is a

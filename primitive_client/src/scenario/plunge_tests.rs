@@ -37,7 +37,9 @@ fn walk_off(s: &mut Scenario, edge: (f64, f64, f64), surface: f64) -> (f64, bool
     s.face(0.0);
     s.seconds(0.8);
     s.hold(Action::Forward);
-    s.frames(10);
+    // The trailing heel has to clear the last block; ten frames measured
+    // the acceleration from rest rather than whether we actually walked off.
+    assert!(s.until(1.5, |s| s.feet().x >= edge.0 + 1.2), "stopped on the bank: {:?}", s.feet());
     s.release(Action::Forward);
     let mut deepest = 0.0f64;
     let mut under = false;
@@ -64,7 +66,7 @@ fn a_jump_from_a_cliff_into_deep_water_goes_under_comes_up_and_is_unhurt() {
     let health = s.health;
     s.face(0.0);
     s.hold(Action::Forward);
-    s.frames(10);
+    assert!(s.until(1.5, |s| s.feet().x >= edge.0 + 1.2), "stopped on the cliff: {:?}", s.feet());
     s.release(Action::Forward);
     let mut deepest = 0.0f64;
     let mut under = false;

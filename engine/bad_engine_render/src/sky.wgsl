@@ -689,7 +689,11 @@ fn deck_at(dir: vec3<f32>, overcast: f32) -> Deck {
         // across a smooth field it would be a hard white outline a pixel
         // wide, the paper cut-out the deck was. A real cloud's edge is
         // where it thins to nothing, and this is that.
-        deck.amount = smoothstep(cut - 0.02, cut + 0.08, density);
+        // A shallow ray crosses more of the field per pixel. Feather that
+        // distant silhouette without softening the clouds directly overhead.
+        let grazing = 1.0 - smoothstep(0.10, 0.85, toward);
+        let feathered_density = mix(density, cut + 0.03, 0.2 * grazing);
+        deck.amount = smoothstep(cut - 0.02, cut + 0.08, feathered_density);
         deck.thick = smoothstep(cut, cut + 0.30, density);
         deck.travel = travel;
         deck.sample_at = sample_at;
@@ -893,12 +897,17 @@ fn cloud_density(p: vec3<f32>, cut: f32, slab: vec2<f32>, detail: u32) -> f32 {
         return core * rise * fall * (2.0 - fall) * 0.55;
     }
     let n = textureSampleLevel(cloud_noise, cloud_sampler, vec3<f32>(at.x, p.y * 0.0022, at.y) * NOISE_TILES, 0.0);
-    let tower = crown * (CLOUD_TOWER_LOW + CLOUD_TOWER_SPAN * n.r);
+    // Leave room below the slab ceiling even in the densest columns.
+    // Clipping a noise peak taller than the slab cut neighbouring heads
+    // off at exactly the same altitude. The second channel of this same
+    // fetch varies the shoulder without another lookup or another step.
+    let head = smoothstep(0.12, 0.9, n.r * 0.72 + n.g * 0.28);
+    let tower = crown * mix(CLOUD_TOWER_LOW, 0.98, head);
     let fall = clamp((tower - h) / (tower * 0.5), 0.0, 1.0);
     var d = core * rise * fall * (2.0 - fall);
     d = remap_from(d, (1.0 - n.r) * CLOUD_PUFF_BITE);
     cloud_lump = n.r;
-    if (detail == CLOUD_FINE && d > 0.0) {
+    if (detail == CLOUD_FINE && d > 0.0 && cloud_billow_weight > 0.0) {
         // The same tile again, CLOUD_BILLOW_TILES times smaller and turned
         // on its side, so its puffs do not line up with the large ones:
         // the billows on a cloud's rim and crown, a dozen blocks across.
@@ -910,6 +919,10 @@ fn cloud_density(p: vec3<f32>, cut: f32, slab: vec2<f32>, detail: u32) -> f32 {
         // heads are what is left where they are dense, and near the flat
         // base the inverse -- what is left between them -- is the ragged
         // fringe a cumulus's underside trails.
+        // Shade the grooves between sunlit heads without cutting new
+        // holes into the low-resolution coverage used at the rim.
+        let shoulder = smoothstep(0.35, 0.8, h / tower);
+        cloud_lump = mix(cloud_lump, smoothstep(0.28, 0.72, billows), shoulder * cloud_billow_weight * 0.55);
         let shape = mix(billows, 1.0 - billows, smoothstep(0.03, 0.15, h));
         d = remap_from(d, shape * (CLOUD_BILLOW * cloud_billow_weight));
     }
@@ -1114,7 +1127,7 @@ fn cloud_march(dir: vec3<f32>, pixel: vec2<f32>) -> vec4<f32> {
     // horizon they fade out and the large puffs draw the edge, as before.
     // Measured on the step inside a cloud (`CLOUD_INSIDE`), which is the
     // one that meets them.
-    cloud_billow_weight = 1.0 - smoothstep(8.0, 28.0, dt * CLOUD_INSIDE);
+    let resolved_billows = 1.0 - smoothstep(8.0, 28.0, dt * CLOUD_INSIDE);
     var t = span.x + dt * ray_jitter(pixel);
     var through = 1.0;
     var light = vec3<f32>(0.0);
@@ -1133,6 +1146,10 @@ fn cloud_march(dir: vec3<f32>, pixel: vec2<f32>) -> vec4<f32> {
         // apart along a low ray they came out as a fur of vertical streaks
         // on every distant cloud.
         cloud_lump = 0.5;
+        // Fade the last fine octave before dropping it. A hard distance
+        // cut made a rim sample and its sunward shadow change together as
+        // the eye crossed the boundary, even with the weather held still.
+        cloud_billow_weight = resolved_billows * (1.0 - smoothstep(0.8 * CLOUD_FINE_REACH, CLOUD_FINE_REACH, t));
         let d = cloud_density(p, cut, slab, select(CLOUD_PUFFS, CLOUD_FINE, t < CLOUD_FINE_REACH));
         let lump = smoothstep(0.25, 0.75, cloud_lump);
         if (CLOUD_REFINE == 1u && !inside && d > 0.002) {
@@ -1198,6 +1215,11 @@ fn cloud_march(dir: vec3<f32>, pixel: vec2<f32>) -> vec4<f32> {
             inside = false;
             step = dt;
         }
+        // Do not lose the back of the bank just because an earlier wisp
+        // used up the fine steps. At grazing angles neighbouring rays used
+        // to terminate on different slices of the same cloud.
+        let remaining = f32(max(1, CLOUD_STEPS + CLOUD_INSIDE_EXTRA - i - 1));
+        step = max(step, min(dt, (span.y - t) / remaining));
         last = d;
         t = t + step;
     }
@@ -1229,7 +1251,7 @@ fn cloud_coverage_from(dir: vec3<f32>, jitter: f32) -> f32 {
     }
     let cut = cloud_cut(overcast);
     let dt = (span.y - span.x) / f32(CLOUD_STEPS);
-    cloud_billow_weight = 1.0 - smoothstep(8.0, 28.0, dt * CLOUD_INSIDE);
+    let resolved_billows = 1.0 - smoothstep(8.0, 28.0, dt * CLOUD_INSIDE);
     var t = span.x + dt * jitter;
     var through = 1.0;
     var last = 0.0;
@@ -1240,6 +1262,7 @@ fn cloud_coverage_from(dir: vec3<f32>, jitter: f32) -> f32 {
         if (t > span.y) {
             break;
         }
+        cloud_billow_weight = resolved_billows * (1.0 - smoothstep(0.8 * CLOUD_FINE_REACH, CLOUD_FINE_REACH, t));
         let d = cloud_density(eye + dir * t, cut, slab, select(CLOUD_PUFFS, CLOUD_FINE, t < CLOUD_FINE_REACH));
         if (CLOUD_REFINE == 1u && !inside && d > 0.002) {
             inside = true;
@@ -1263,6 +1286,8 @@ fn cloud_coverage_from(dir: vec3<f32>, jitter: f32) -> f32 {
             inside = false;
             step = dt;
         }
+        let remaining = f32(max(1, CLOUD_STEPS + CLOUD_INSIDE_EXTRA - i - 1));
+        step = max(step, min(dt, (span.y - t) / remaining));
         last = d;
         t = t + step;
     }
@@ -1971,8 +1996,8 @@ fn cloud_edge_sharpened(cloud: vec4<f32>, uv: vec2<f32>, half_texel: vec2<f32>) 
 // half of the sky hidden -- the outline, not the wisps inside it (see the
 // wider band above).
 const CLOUD_RIM_STEP: u32 = 2u;
-const CLOUD_RIM_FROM: f32 = 0.25;
-const CLOUD_RIM_TO: f32 = 0.5;
+const CLOUD_RIM_FROM: f32 = 0.20;
+const CLOUD_RIM_TO: f32 = 0.38;
 
 @fragment
 fn fs_sky_volume(in: SkyOut) -> @location(0) vec4<f32> {
@@ -2007,7 +2032,11 @@ fn fs_sky_volume(in: SkyOut) -> @location(0) vec4<f32> {
             // **The middle of the step, not the pixel's jitter**: one ray
             // with the jitter is a stipple the tent is no longer there to
             // average (see `CLOUD_RIM_STEP`).
-            sharp = mix(sharp, vec4<f32>(tone, 1.0) * cloud_coverage_from(dir, 0.5), rim);
+            // A single depth phase can miss a whole wisp, leaving parallel
+            // slices along a grazing silhouette. Integrate both half-steps
+            // on the same ray, without a screen-space blur or temporal noise.
+            let coverage = 0.5 * (cloud_coverage_from(dir, 0.25) + cloud_coverage_from(dir, 0.75));
+            sharp = mix(sharp, vec4<f32>(tone, 1.0) * coverage, rim);
         }
     }
     // Premultiplied: what the cloud hides of the sky, its stars first, and
@@ -2152,7 +2181,7 @@ fn vs_sun_fx(@builtin(vertex_index) index: u32, @builtin(instance_index) instanc
         kind = 1u + (ghost & 1u);
     }
     out.cells = max(size * 0.5 * sun_fx.screen.w / GHOST_PIXEL, 3.0);
-    out.clip_position = vec4<f32>(centre + corner * vec2<f32>(size / aspect, size), 0.0, 1.0);
+    out.clip_position = vec4<f32>(centre + corner * vec2<f32>(size / aspect, size), 1.0, 1.0);
     out.local = corner;
     out.colour = colour;
     out.kind = kind;

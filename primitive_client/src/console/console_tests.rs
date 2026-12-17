@@ -77,6 +77,15 @@ fn the_console_key_opens_and_shuts_it_and_never_types_its_own_letter() {
 }
 
 #[test]
+fn a_shortcut_on_a_russian_layout_selects_the_line_without_adding_its_letter() {
+    let mut console = Console::new();
+    press(&mut console, Some(Key::Backquote), "`");
+    type_line(&mut console, "берег");
+    console.key(true, Some(Key::KeyA), text("ф"), true, false, false, true, false, Instant::now());
+    assert_eq!(console.state.input.selected_text(), Some("берег"));
+}
+
+#[test]
 fn switched_off_the_key_is_the_worlds() {
     let mut console = Console::new();
     let keyed = console.key(false, Some(Key::Backquote), text("`"), true, false, false, false, false, Instant::now());

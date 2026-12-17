@@ -544,18 +544,18 @@ pub const RECORDINGS: &[Recording] = &[
     // octave was the hiss the owner called "too noisy", and what is left
     // is the body of it, with the patter of single drops laid on top by
     // the soundscape.
-    softened(Sfx::Rain, 1.0, 1400.0, WORLD_RAIN),
+    softened(Sfx::Rain, 0.5, 1400.0, WORLD_RAIN),
     // Rain on a shed roof, with its hiss taken below 5 kHz when it was
     // cut: the same shower heard from under the thing it is hitting, and
     // quieter, because the old sheltered bed was. **No longer quieter**:
     // at 0.55 a roof was the quietest place to hear rain from, and a roof
-    // in rain is the place it drums. Raised to 0.9, and softened like the
+    // in rain is the place it drums. Keep the roof/open ratio, softened like the
     // open shower, so a shed is now a little louder than the meadow
     // outside it (`open_rain_is_a_murmur_with_drops_in_it_and_a_roof_is_where_it_drums`).
-    softened(Sfx::RainSheltered, 0.9, 3000.0, WORLD_RAIN_ROOF),
-    // Single drops. A drop *is* a pitch -- its size decides it -- and is
-    // held to that the way a bubble is.
-    one(Sfx::RainTick, 0.25, WORLD_DRIP),
+    softened(Sfx::RainSheltered, 0.45, 3000.0, WORLD_RAIN_ROOF),
+    // Short impacts cut from the rain itself: a splash into standing
+    // water had a hollow after-note that repeated even on leaves and soil.
+    one(Sfx::RainTick, 0.09, WORLD_DRIP),
     // **The gust is cut from a recording that does not whistle.** The two
     // short CC0 gusts found first scored 0.62 and 0.64 on the note measure
     // (a whistle is a note), and a recipe was kept for years because of

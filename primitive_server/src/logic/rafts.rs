@@ -819,7 +819,9 @@ pub(crate) fn launch(
     // the two can leave a player with a raft in the pack *and* one afloat.
     let taken = {
         let mut state = lock(&handle.state);
-        let taken = state.inventory.take_one(BLOCK_RAFT);
+        let slot = state.selected_slot;
+        let taken = state.inventory.block_in(slot).is_some_and(|id| block_kind(id) == BLOCK_RAFT)
+            && state.inventory.take_from(slot, 1) == 1;
         state.inventory_dirty |= taken;
         taken
     };

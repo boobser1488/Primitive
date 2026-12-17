@@ -4,6 +4,21 @@
 
 use super::*;
 
+#[test]
+fn deer_detour_round_beds_but_can_escape_across_them_and_avoid_spines() {
+    use primitive_shared::types::BLOCK_FARMLAND;
+    let world = meadow(12);
+    let mut animals = Animals::seeded(61);
+    let id = animals.spawn(Species::Deer, (0.5, 21.0, 0.5)).unwrap();
+    let deer = animals.find(id).unwrap();
+    assert!(way_is_open(&world, deer, 0.0));
+    world.put(1, 20, 0, BLOCK_FARMLAND);
+    assert_ne!(open_heading(&world, deer, 0.0), 0.0);
+    assert_eq!(clear_run(&world, deer, 0.0, 2.0), 2.0);
+    world.put(1, 21, 0, primitive_shared::opuntia::CUTTING);
+    assert_eq!(clear_run(&world, deer, 0.0, 2.0), 0.0);
+}
+
 // ---- cover, memory, the pack and the charge ----
 
 /// A stand of leaves three high, five by five, at `x0..=x0+4`,

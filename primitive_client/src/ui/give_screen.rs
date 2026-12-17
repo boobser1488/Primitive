@@ -369,7 +369,7 @@ const QUERY_LIMIT: usize = 24;
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct GiveScreen {
     section: Section,
-    query: String,
+    pub(super) query: super::field::TextField,
     /// In whole rows of the grid.
     scroll: usize,
     amount: Option<u32>,
@@ -391,25 +391,26 @@ impl GiveScreen {
 
     #[cfg(test)]
     pub fn query(&self) -> &str {
-        &self.query
+        self.query.text()
     }
 
     pub fn type_char(&mut self, c: char) {
-        if c.is_control() || self.query.chars().count() >= QUERY_LIMIT {
+        if c.is_control() || (self.query.chars() >= QUERY_LIMIT && self.query.selection().is_none()) {
             return;
         }
-        self.query.push(c);
+        self.query.insert(c);
         self.scroll = 0;
     }
 
-    pub fn backspace(&mut self) {
-        self.query.pop();
-        self.scroll = 0;
+    pub(super) fn edit_query(&mut self, edit: super::menu::Edit) {
+        let len = self.query.text().len();
+        edit.apply(&mut self.query);
+        if self.query.text().len() != len { self.scroll = 0; }
     }
 
     /// Scrolls by whole rows of the grid, stopping at both ends.
     pub fn scroll_by(&mut self, rows: i32, body: Rect) {
-        let total = entries(self.section, &self.query).len();
+        let total = entries(self.section, self.query.text()).len();
         let columns = columns(body);
         let last_row = total.div_ceil(columns).saturating_sub(visible_rows(body));
         self.scroll = (self.scroll as i64 + rows as i64).clamp(0, last_row as i64) as usize;
@@ -435,7 +436,7 @@ impl GiveScreen {
             return changed;
         }
         if let Some(place) = cell_at(at, body) {
-            let rows = entries(self.section, &self.query);
+            let rows = entries(self.section, self.query.text());
             let first = self.scroll * columns(body);
             if let Some(&(_, name)) = rows.get(first + place) {
                 self.pending = Some(format!("/give {name} {}", self.amount()));
@@ -474,7 +475,7 @@ impl GiveScreen {
 
     /// Everything `paint` reads that belongs to this screen.
     pub fn key(&self) -> impl std::hash::Hash + '_ {
-        (self.section, &self.query, self.scroll, self.amount, &self.status)
+        (self.section, self.query.text(), self.query.caret(), self.query.selection(), self.scroll, self.amount, &self.status)
     }
 
     /// Draws the menu into `body`.
@@ -512,19 +513,13 @@ impl GiveScreen {
         if !widgets::touch_layout() {
             let field = search_rect(body);
             if field.width() > 0.2 {
-                p.well(field, WELL);
-                let (text, colour) = if self.query.is_empty() {
-                    (language.text(Msg::RecipesSearch).to_string(), widgets::ink::faded())
-                } else {
-                    (format!("{}_", self.query), widgets::ink::text())
-                };
-                p.label_left(field, &widgets::fit(&text, widgets::size::body(), field.width() - 0.04), 0.02, widgets::size::body(), colour);
+                p.text_field(field, &self.query, language.text(Msg::RecipesSearch), true, true);
             }
         }
 
         let list = list_rect(body);
         p.well(list, WELL);
-        let rows = entries(self.section, &self.query);
+        let rows = entries(self.section, self.query.text());
         if rows.is_empty() {
             p.text(
                 language.text(Msg::RecipesNoMatch),
@@ -620,8 +615,8 @@ fn accent() -> [f32; 4] {
 // Charcoal (`Theme::CHARCOAL`): these were linear 0.08 -- a mid grey
 // once the surface turns it back into sRGB -- so the book's panes were
 // two pale grey slabs with pale writing on them.
-const WELL: [f32; 4] = [0.0060, 0.0056, 0.0052, 0.96];
-const HOVER: [f32; 4] = [0.0382, 0.0331, 0.0284, 1.0];
+const WELL: [f32; 4] = [0.0044, 0.0044, 0.0044, 0.96];
+const HOVER: [f32; 4] = [0.0382, 0.0382, 0.0382, 1.0];
 
 #[cfg(test)]
 #[path = "give_screen_tests.rs"]

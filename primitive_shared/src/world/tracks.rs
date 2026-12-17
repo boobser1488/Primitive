@@ -189,6 +189,10 @@ pub fn takes_prints(block: BlockId) -> bool {
     use crate::blocks::{Matter, Shape as BlockShape, Work};
     use crate::types::{block_kind, is_covering_flat, is_snow, LAYERS_PER_BLOCK};
     let kind = block_kind(block);
+    // A square decal cannot straddle a face that was dug away sideways.
+    if crate::dig::bite_box(block).is_some_and(|(lo, hi)| lo[0] > 0.0 || lo[2] > 0.0 || hi[0] < 1.0 || hi[2] < 1.0) {
+        return false;
+    }
     if is_snow(kind) {
         return true;
     }
@@ -254,7 +258,7 @@ pub fn surface_under(feet: (f64, f64, f64), block_at: impl Fn(i32, i32, i32) -> 
 pub fn print_height(cell: i32, block: BlockId) -> f32 {
     if crate::types::is_covering_flat(block) {
         cell as f32 + crate::types::flat_lift(block)
-    } else if let Some(top) = crate::dig::snow_eighths(block).map(|_| crate::dig::left(block)) {
+    } else if let Some(top) = crate::dig::snow_eighths(block).map(|_| crate::dig::left(block)).or_else(|| crate::dig::bite_box(block).map(|(_, hi)| hi[1])) {
         // **A drift's top is its depth**, not its row's: a layer of snow is
         // a lowered block of snow (`dig::snow_eighths`), whose row says a
         // whole cube. Read off the row, a print on a drift a quarter deep

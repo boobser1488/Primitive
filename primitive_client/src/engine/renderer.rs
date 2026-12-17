@@ -1412,6 +1412,7 @@ impl ModelReceivers {
         };
         #[cfg(not(test))]
         let text: std::borrow::Cow<'static, str> = include_str!("shader.wgsl").into();
+        let text = crate::engine::shadow::receiver_source(text, map.fixed_hard);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("chunk shader, for the shadowed models"),
             // Three rewrites of one file, each handing the source straight
@@ -1458,7 +1459,7 @@ pub struct GraphicsState {
     last_submission: Option<wgpu::SubmissionIndex>,
     /// Where to write the next frame, if somebody has asked for one.
     /// Cleared by taking it -- see `engine::capture`.
-    pending_shot: Option<std::path::PathBuf>,
+    pending_shot: std::collections::VecDeque<std::path::PathBuf>,
     /// The card, its driver and its backend, as the adapter said them at
     /// startup: the developer console's `gpu`.
     adapter_lines: Vec<String>,
@@ -1555,6 +1556,7 @@ pub struct GraphicsState {
     /// Where each visible chunk is, relative to the frame's origin --
     /// one entry per draw, rewritten every frame in draw order.
     chunk_offsets: wgpu::Buffer,
+    offset_staging: Vec<[f32; 4]>,
     /// The sub-draws for the four terrain passes, rewritten every frame.
     ///
     /// One buffer for all of them: each pass takes a slice of it, so the
@@ -3028,6 +3030,7 @@ impl GraphicsState {
             item_pipeline,
             sky_pipeline,
             chunk_offsets,
+            offset_staging: Vec::new(),
             indirect,
             indirect_scratch: Vec::with_capacity(MAX_CHUNK_DRAWS),
             multi_draw,
@@ -3088,7 +3091,7 @@ impl GraphicsState {
             map_paper,
             texture_bind_group_layout,
             anisotropy,
-            pending_shot: None,
+            pending_shot: Default::default(),
             adapter_lines,
             mod_passes: None,
             present_modes: surface_caps.present_modes,
@@ -3337,13 +3340,15 @@ impl GraphicsState {
     }
 
     pub fn set_shadows(&mut self, mode: crate::engine::shadow::Mode) {
-        // Hard and Soft are the same map read two ways (`shadow_bias.w`), so
-        // a step between them is this line and nothing is rebuilt.
         self.shadow_mode = mode;
         let on = mode.is_on();
-        if on == self.shadows.is_some() {
+        let hard = mode == crate::engine::shadow::Mode::Hard;
+        if self.shadows.as_ref().map(|map| map.fixed_hard) == on.then_some(hard) {
             return;
         }
+        // Drop the previous pictures before allocating the new ones: the
+        // largest preset can have two 8192-square depth textures alone.
+        self.shadows = None;
         // A new map is an empty picture. A cache still believing it held
         // the last one would have the receivers read a cleared texture --
         // no shadows at all -- until the sun next stepped.
@@ -3366,6 +3371,7 @@ impl GraphicsState {
                 (MAX_CHUNK_DRAWS * Ranges::MAX * std::mem::size_of::<IndirectDraw>()) as u64,
                 self.lighting,
                 self.textures.split,
+                hard,
             )
         });
         // The models' readers of the same map, made and dropped with it: a
@@ -4391,7 +4397,7 @@ impl GraphicsState {
     }
 
     pub fn request_shot(&mut self, path: std::path::PathBuf) {
-        self.pending_shot = Some(path);
+        self.pending_shot.push_back(path);
     }
 
     /// How the surface is handing finished frames to the display.
@@ -4438,22 +4444,28 @@ impl GraphicsState {
     fn rebuild_cloud_volume(&mut self) {
         let volume = self.cloud_path() == crate::engine::clouds::CloudPath::Volume;
         self.cloud_volume = volume.then(|| {
-            crate::engine::clouds::volume(
+            // Ultra draws the dome at native size like High, but also
+            // marches the clouds at native size rather than enlarging them.
+            let scale = crate::engine::opt::cloud_scale().or((self.sky_scale == 0).then_some(1));
+            crate::engine::clouds::CloudVolume::new(
                 &self.device,
                 &self.cloud_layouts,
                 (self.config.width, self.config.height),
-                crate::engine::clouds::gathers(),
+                crate::engine::clouds::gathers() && scale != Some(1),
                 self.lighting,
+                scale,
             )
         });
     }
 
     pub fn set_sky_scale(&mut self, scale: u32) {
-        let scale = scale.clamp(1, 4);
+        let scale = scale.min(4);
         if scale == self.sky_scale {
             return;
         }
+        let change_clouds = (scale == 0) != (self.sky_scale == 0);
         self.sky_scale = scale;
+        if change_clouds { self.rebuild_cloud_volume(); }
         self.sky_target = create_sky_target(
             &self.device,
             &self.config,
@@ -5567,17 +5579,129 @@ impl GraphicsState {
             pass.draw(0..3, 0..1);
             draw_calls += 1;
         }
+        // Only draw what the camera can actually see. At render
+        // distance 8 that's typically a third of the loaded chunks;
+        // the rest used to be transformed and clipped for nothing.
+        let frustum = Frustum::from_view_proj(view_proj);
+
+        // Everything that survives culling, with its squared distance
+        // from the camera. Collected once and used by all three
+        // passes: frustum-testing every chunk again for the second
+        // one would be repeat work, and the list has to be sorted
+        // anyway.
+        //
+        // The mesh itself rather than its position. This used to
+        // carry a `ChunkPos` and look the mesh back up in the map on
+        // every pass -- three hashes per visible chunk per frame,
+        // which at a few hundred chunks is a thousand hash lookups a
+        // frame to re-find data we had already found. One `Vec` of
+        // borrowed references costs a single allocation instead.
+        // Past this, fog has already turned everything into the
+        // clear colour, so drawing it changes no pixel.
+        //
+        // **Why this is free rather than a trade.** The fog is
+        // opaque at `fog_end` -- `shade` mixes all the way to the fog
+        // colour -- and the buffer is *cleared* to that same colour,
+        // which is the whole reason the render-distance edge
+        // dissolves instead of showing as a wall. So a chunk beyond
+        // it produces exactly the colour that is already there. The
+        // sky pass, which fills whatever the terrain did not, agrees
+        // too: toward the horizon its gradient becomes the fog
+        // colour exactly, for the same reason.
+        //
+        // It matters because the loaded area is a *square* and sight
+        // is a circle: at a render distance of sixteen the corners
+        // reach 360 blocks against a fog end of 240, and it is those
+        // corners -- a third of the chunks -- that were being drawn
+        // to no effect. Measured at 584 draws a frame before and 373
+        // after, with the picture identical.
+        //
+        // Off entirely when the player has turned fog off, where
+        // there is no distance past which things stop being visible.
+        // The chunk's own radius is added so a chunk is only dropped
+        // once *all* of it is past the line.
+        //
+        // On under water as well, now that the sky there is the fog
+        // colour exactly (`fog::UNDERWATER`). It was off, because a
+        // submerged chunk finished on the fog colour and the sky
+        // behind it on 55% of it -- and the note here said nothing was
+        // lost since the frustum threw almost everything away, which
+        // it does not: the frustum reaches the whole streamed disc, so
+        // every chunk in front of a swimmer was drawn in order to land
+        // on one flat colour eighteen blocks out.
+        let fog_cull_squared = match params.fog_cull_distance {
+            // The chunk's own radius is added so a chunk is dropped
+            // only once *all* of it is past the line.
+            Some(limit) => (limit + CHUNK_RADIUS) * (limit + CHUNK_RADIUS),
+            None => f32::INFINITY,
+        };
+
+        let section_cull = self.section_cull;
+
+        let mut draw_order: Vec<DrawEntry> =
+            Vec::with_capacity(self.chunk_meshes.len());
+        for (pos, gpu_mesh) in self.chunk_meshes.iter() {
+            if gpu_mesh.num_indices == 0 {
+                continue;
+            }
+            // What of the column is in sight, and the frustum asked
+            // about that slab rather than the whole 384 blocks of it.
+            let mut window = None;
+            let column = if section_cull { self.chunk_sections.get(pos) } else { None };
+            let in_frustum = match column.map(|column| (column.shown, column)) {
+                Some((crate::engine::sections::Shown::Hidden, _)) => false,
+                Some((crate::engine::sections::Shown::Sections(..), column)) => {
+                    window = Some(column.window);
+                    frustum.contains_column_slab(*pos, origin, column.low, gpu_mesh.top.max(column.low))
+                }
+                _ => frustum.contains_chunk(*pos, origin),
+            };
+            if !in_frustum {
+                continue;
+            }
+            let centre_x = (pos.x as f32 + 0.5) * 16.0;
+            let centre_z = (pos.z as f32 + 0.5) * 16.0;
+            let dx = centre_x - camera.position.x as f32;
+            let dz = centre_z - camera.position.z as f32;
+            let distance_squared = dx * dx + dz * dz;
+            if distance_squared > fog_cull_squared {
+                continue;
+            }
+            if draw_order.len() >= MAX_CHUNK_DRAWS {
+                continue;
+            }
+            // Where this chunk's own zero sits, measured from the
+            // frame's origin. Both are whole numbers of blocks and
+            // both are near the camera, so this is exact.
+            let offset = [
+                (pos.x * primitive_shared::types::CHUNK_SIZE_X as i32) as f32 - origin.x,
+                -origin.y,
+                (pos.z * primitive_shared::types::CHUNK_SIZE_Z as i32) as f32 - origin.z,
+                0.0,
+            ];
+            draw_order.push((distance_squared, offset, gpu_mesh, window));
+        }
+        self.chunks_culled_last_frame =
+            self.chunk_meshes.len().saturating_sub(draw_order.len());
+
         // The sky's upper half, for the water to mirror (`engine::
         // reflection`), from the globals and the clouds the sky was just
         // drawn with. Not under water: a lid seen from below mirrors nothing.
-        if let Some(pipeline) = self.sky_dome_pipeline.as_ref().filter(|_| !params.underwater) {
+        // Count the same transparent range that both the direct and indirect
+        // draw paths submit. A lake behind the camera needs neither a dome
+        // nor a full-frame colour/depth copy. Ice and metal can still read
+        // that copy independently of water.
+        let water_in_frame = !params.underwater && draw_order.iter().any(|(_, _, m, _)| m.sprite_end < m.num_indices);
+        let shine_in_frame = !params.underwater && !params.speck_hunt && self.shine_pipeline.is_some()
+            && draw_order.iter().any(|(d, _, m, _)| m.shines && m.leaf_end != 0 && *d <= crate::engine::shine::REACH.powi(2));
+        if let Some(pipeline) = self.sky_dome_pipeline.as_ref().filter(|_| water_in_frame || shine_in_frame) {
             self.reflection.take_sky(&mut encoder, pipeline, &self.globals_bind_group, &self.cloud_bind_group);
             draw_calls += 1;
         }
         // **Whether the main pass breaks before the water**, so the water's
         // ray can read the world drawn so far: at the steps that read the
         // screen, and never under water, where nothing is mirrored.
-        let before_water = self.reflection.world_before_the_water().filter(|_| !params.underwater);
+        let before_water = self.reflection.world_before_the_water().filter(|_| water_in_frame || shine_in_frame);
 
         {
             let clear = wgpu::LoadOp::Clear(wgpu::Color {
@@ -5695,111 +5819,6 @@ impl GraphicsState {
             if let Some(group) = shadow_group {
                 pass.set_bind_group(2, group, &[]);
             }
-            // Only draw what the camera can actually see. At render
-            // distance 8 that's typically a third of the loaded chunks;
-            // the rest used to be transformed and clipped for nothing.
-            let frustum = Frustum::from_view_proj(view_proj);
-
-            // Everything that survives culling, with its squared distance
-            // from the camera. Collected once and used by all three
-            // passes: frustum-testing every chunk again for the second
-            // one would be repeat work, and the list has to be sorted
-            // anyway.
-            //
-            // The mesh itself rather than its position. This used to
-            // carry a `ChunkPos` and look the mesh back up in the map on
-            // every pass -- three hashes per visible chunk per frame,
-            // which at a few hundred chunks is a thousand hash lookups a
-            // frame to re-find data we had already found. One `Vec` of
-            // borrowed references costs a single allocation instead.
-            // Past this, fog has already turned everything into the
-            // clear colour, so drawing it changes no pixel.
-            //
-            // **Why this is free rather than a trade.** The fog is
-            // opaque at `fog_end` -- `shade` mixes all the way to the fog
-            // colour -- and the buffer is *cleared* to that same colour,
-            // which is the whole reason the render-distance edge
-            // dissolves instead of showing as a wall. So a chunk beyond
-            // it produces exactly the colour that is already there. The
-            // sky pass, which fills whatever the terrain did not, agrees
-            // too: toward the horizon its gradient becomes the fog
-            // colour exactly, for the same reason.
-            //
-            // It matters because the loaded area is a *square* and sight
-            // is a circle: at a render distance of sixteen the corners
-            // reach 360 blocks against a fog end of 240, and it is those
-            // corners -- a third of the chunks -- that were being drawn
-            // to no effect. Measured at 584 draws a frame before and 373
-            // after, with the picture identical.
-            //
-            // Off entirely when the player has turned fog off, where
-            // there is no distance past which things stop being visible.
-            // The chunk's own radius is added so a chunk is only dropped
-            // once *all* of it is past the line.
-            //
-            // On under water as well, now that the sky there is the fog
-            // colour exactly (`fog::UNDERWATER`). It was off, because a
-            // submerged chunk finished on the fog colour and the sky
-            // behind it on 55% of it -- and the note here said nothing was
-            // lost since the frustum threw almost everything away, which
-            // it does not: the frustum reaches the whole streamed disc, so
-            // every chunk in front of a swimmer was drawn in order to land
-            // on one flat colour eighteen blocks out.
-            let fog_cull_squared = match params.fog_cull_distance {
-                // The chunk's own radius is added so a chunk is dropped
-                // only once *all* of it is past the line.
-                Some(limit) => (limit + CHUNK_RADIUS) * (limit + CHUNK_RADIUS),
-                None => f32::INFINITY,
-            };
-
-            let section_cull = self.section_cull;
-
-            let mut draw_order: Vec<DrawEntry> =
-                Vec::with_capacity(self.chunk_meshes.len());
-            for (pos, gpu_mesh) in self.chunk_meshes.iter() {
-                if gpu_mesh.num_indices == 0 {
-                    continue;
-                }
-                // What of the column is in sight, and the frustum asked
-                // about that slab rather than the whole 384 blocks of it.
-                let mut window = None;
-                let column = if section_cull { self.chunk_sections.get(pos) } else { None };
-                let in_frustum = match column.map(|column| (column.shown, column)) {
-                    Some((crate::engine::sections::Shown::Hidden, _)) => false,
-                    Some((crate::engine::sections::Shown::Sections(..), column)) => {
-                        window = Some(column.window);
-                        frustum.contains_column_slab(*pos, origin, column.low, gpu_mesh.top.max(column.low))
-                    }
-                    _ => frustum.contains_chunk(*pos, origin),
-                };
-                if !in_frustum {
-                    continue;
-                }
-                let centre_x = (pos.x as f32 + 0.5) * 16.0;
-                let centre_z = (pos.z as f32 + 0.5) * 16.0;
-                let dx = centre_x - camera.position.x as f32;
-                let dz = centre_z - camera.position.z as f32;
-                let distance_squared = dx * dx + dz * dz;
-                if distance_squared > fog_cull_squared {
-                    continue;
-                }
-                if draw_order.len() >= MAX_CHUNK_DRAWS {
-                    continue;
-                }
-                // Where this chunk's own zero sits, measured from the
-                // frame's origin. Both are whole numbers of blocks and
-                // both are near the camera, so this is exact.
-                let offset = [
-                    (pos.x * primitive_shared::types::CHUNK_SIZE_X as i32) as f32 - origin.x,
-                    -origin.y,
-                    (pos.z * primitive_shared::types::CHUNK_SIZE_Z as i32) as f32 - origin.z,
-                    0.0,
-                ];
-                draw_order.push((distance_squared, offset, gpu_mesh, window));
-            }
-            self.chunks_culled_last_frame =
-                self.chunk_meshes.len().saturating_sub(draw_order.len());
-
             // Near to far.
             //
             // The order does not change what an opaque pass *produces* --
@@ -5818,10 +5837,11 @@ impl GraphicsState {
             // One upload for the whole world, in the order the passes
             // walk it -- so a chunk's place in `draw_order` is also its
             // instance index in every pass.
-            let offsets: Vec<[f32; 4]> = draw_order.iter().map(|(_, offset, _, _)| *offset).collect();
-            if !offsets.is_empty() {
+            self.offset_staging.clear();
+            self.offset_staging.extend(draw_order.iter().map(|(_, offset, _, _)| *offset));
+            if !self.offset_staging.is_empty() {
                 self.queue
-                    .write_buffer(&self.chunk_offsets, 0, bytemuck::cast_slice(&offsets));
+                    .write_buffer(&self.chunk_offsets, 0, bytemuck::cast_slice(&self.offset_staging));
             }
 
             // **And one upload of the sub-draws for the solid pass.**
@@ -6151,18 +6171,19 @@ impl GraphicsState {
                 for (_, _, range, _) in &ranges {
                     cutout_indices_sent += range.end - range.start;
                 }
-                let near: Vec<_> = ranges.iter().filter(|r| r.1).collect();
+                // Filtering preserves draw_order's near-to-far sort.
+                let (near, far) = ranges.split_at(ranges.partition_point(|r| r.1));
                 if !near.is_empty() {
                     for (pipeline, shadow) in [(&self.cutout_prepass.depth, None), (cutout_shade_pipeline, shadow_group)] {
                         pass.set_pipeline(pipeline);
                         bind_terrain(&mut pass, terrain_groups, shadow);
-                        for (slot, _, range, base) in &near {
+                        for (slot, _, range, base) in near {
                             pass.draw_indexed(range.clone(), *base, instance(*slot));
                             draw_calls += 1;
                         }
                     }
                 }
-                for (slot, _, range, base) in ranges.iter().filter(|r| !r.1) {
+                for (slot, _, range, base) in far {
                     if !bound_cutout {
                         pass.set_pipeline(cutout_pipeline);
                         bind_terrain(&mut pass, terrain_groups, shadow_group);
@@ -6224,6 +6245,12 @@ impl GraphicsState {
             }
             pass.draw(0..3, 0..1);
             draw_calls += 1;
+            // Here depth still contains the leaf cutout's per-sample mask.
+            // The later lens pass can already have a freshly cleared depth buffer.
+            if let Some(fx) = self.sun_fx.as_ref().filter(|_| sun_sprites && params.sun_fx.lunar) {
+                fx.draw_sprites(&mut pass, &self.globals_bind_group, &self.cloud_bind_group, false, true);
+                draw_calls += 1;
+            }
             mark(&mut pass, 2); // sky
 
             // Back to the terrain pipeline for what follows -- and the
@@ -6685,8 +6712,8 @@ impl GraphicsState {
             }
             // The glare and the ghosts: in the eye, so over the world and
             // its shafts, and under the hand and the interface.
-            if let Some(fx) = self.sun_fx.as_ref().filter(|_| sun_sprites) {
-                fx.draw_sprites(&mut pass, &self.globals_bind_group, &self.cloud_bind_group, sun_ghosts);
+            if let Some(fx) = self.sun_fx.as_ref().filter(|_| sun_sprites && !params.sun_fx.lunar) {
+                fx.draw_sprites(&mut pass, &self.globals_bind_group, &self.cloud_bind_group, sun_ghosts, false);
                 draw_calls += 1;
             }
 
@@ -6880,7 +6907,7 @@ impl GraphicsState {
         // **Before `present`, because after it the texture is gone.**
         // Taken at most once per run and only when asked for, so the
         // stall it causes is a stall in a run nobody is timing.
-        if let Some(path) = self.pending_shot.take() {
+        if let Some(path) = self.pending_shot.pop_front() {
             match crate::engine::capture::write_png(
                 &self.device,
                 &self.queue,
@@ -7484,6 +7511,11 @@ mod rack_repro;
 #[cfg(test)]
 #[path = "lean_to_repro.rs"]
 mod lean_to_repro;
+/// The far island's pieces, built by hand and photographed before any of
+/// them goes into the generator; a child for the reason `lod_repro` is.
+#[cfg(test)]
+#[path = "island_repro.rs"]
+mod island_repro;
 
 /// A wild hive on a trunk, walked round, through the chunk mesher. A child
 /// for the reason `lod_repro` is.

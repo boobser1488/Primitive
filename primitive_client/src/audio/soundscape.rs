@@ -840,8 +840,8 @@ impl Soundscape {
         // neighbour starts fading in.
         self.fire_left -= frame.dt;
         if self.fire_left <= 0.0 {
-            if let Some(cell) = nearest_fire(frame.chunks, frame.player.position.as_vec3()) {
-                audio.play_at_block(Sfx::FireCrackle, cell, 0.9, 1.0);
+            if let Some((cell, gain)) = nearest_fire(frame.chunks, frame.player.position.as_vec3()) {
+                audio.play_at_block(Sfx::FireCrackle, cell, gain, 1.0);
                 self.fire_left = (self.fire_left + bank::FIRE_SECONDS - bank::FIRE_FADE).max(0.2);
             } else {
                 self.fire_left = 1.0;
@@ -1449,7 +1449,8 @@ impl Soundscape {
         let mut green = 0;
         let mut probes = 0;
         let mut surface = 0;
-        let mut running = false;
+        let mut nearest_flow = None;
+        let coast = matches!(self.biome, Some(Biome::Ocean | Biome::Beach));
         let mut nearest: Option<(f32, glam::DVec3)> = None;
         for step in 0..8 {
             let angle = step as f32 * std::f32::consts::TAU / 8.0;
@@ -1475,7 +1476,14 @@ impl Soundscape {
                         continue;
                     }
                     surface += 1;
-                    running |= primitive_shared::fluid::is_flowing(block);
+                    // Depth isn't speed: a full cell can feed a lower one,
+                    // and a shallow pond can be perfectly still.
+                    if !coast
+                        && nearest_flow.is_none_or(|(d, _)| distance < d)
+                        && audible_current((x, y, z), block, |x, y, z| frame.chunks.block_at(x, y, z))
+                    {
+                        nearest_flow = Some((distance, glam::DVec3::new(f64::from(x) + 0.5, f64::from(y) + 0.9, f64::from(z) + 0.5)));
+                    }
                     if nearest.is_none_or(|(d, _)| distance < d) {
                         nearest = Some((distance, glam::DVec3::new(f64::from(x) + 0.5, f64::from(y) + 0.9, f64::from(z) + 0.5)));
                     }
@@ -1513,9 +1521,10 @@ impl Soundscape {
         self.leaf_share = leaves as f32 / probes as f32;
         self.green_share = green as f32 / probes as f32;
         self.surface_share = surface as f32 / probes as f32;
-        self.running_water = running;
-        self.water_near = nearest.map(|(_, at)| at);
-        self.fire_near = nearest_fire(frame.chunks, at.as_vec3()).is_some_and(|(x, y, z)| {
+        self.running_water = nearest_flow.is_some();
+        // Don't play a distant brook at the edge of a quiet pond.
+        self.water_near = nearest_flow.or(nearest).map(|(_, at)| at);
+        self.fire_near = nearest_fire(frame.chunks, at.as_vec3()).is_some_and(|((x, y, z), _)| {
             let dx = x as f32 + 0.5 - at.x as f32;
             let dy = y as f32 + 0.5 - at.y as f32;
             let dz = z as f32 + 0.5 - at.z as f32;
@@ -1549,7 +1558,12 @@ impl Soundscape {
             return;
         };
         if let Some(bed) = water_bed(self.surface_share, self.running_water, self.biome) {
-            let gain = if bed == Sfx::Surf { 1.0 } else { 0.9 };
+            let gain = if bed == Sfx::Surf {
+                // This clip already contains a whole breaker. Cross-fading
+                // the next one over its tail made every beach a constant roar.
+                self.water_left += bank::BED_FADE + self.rng.range(2.0, 5.0);
+                0.55
+            } else { 0.9 };
             audio.play_at(bed, at, gain, self.jitter(0.03));
         }
     }
@@ -3492,11 +3506,11 @@ fn sky_visible(chunks: &ChunkManager, position: Vec3) -> bool {
 /// otherwise crackle in chorus, which sounds like a bug, and one that is
 /// clearly in the right direction is what a player is actually listening
 /// for.
-fn nearest_fire(chunks: &ChunkManager, position: Vec3) -> Option<(i32, i32, i32)> {
+fn nearest_fire(chunks: &ChunkManager, position: Vec3) -> Option<((i32, i32, i32), f32)> {
     let cx = position.x.floor() as i32;
     let cy = (position.y + 1.0).floor() as i32;
     let cz = position.z.floor() as i32;
-    let mut best: Option<((i32, i32, i32), i32)> = None;
+    let mut best = None;
     for y in (cy - FIRE_RANGE)..=(cy + FIRE_RANGE) {
         if y < 0 || y >= CHUNK_SIZE_Y as i32 {
             continue;
@@ -3513,13 +3527,19 @@ fn nearest_fire(chunks: &ChunkManager, position: Vec3) -> Option<(i32, i32, i32)
                 let dy = y - cy;
                 let dz = z - cz;
                 let distance = dx * dx + dy * dy + dz * dz;
-                if best.is_none_or(|(_, best_distance)| distance < best_distance) {
-                    best = Some(((x, y, z), distance));
+                if best.is_none_or(|(_, _, best_distance)| distance < best_distance) {
+                    best = Some(((x, y, z), block, distance));
                 }
             }
         }
     }
-    best.map(|(cell, _)| cell)
+    best.map(|(cell, block, _)| {
+        // Follow the same stage as the visible flame, including the last
+        // stick burning low. A linear gain still lets the close snaps of
+        // that small fire dominate the room. Kilns have no flame stages.
+        let heat = primitive_shared::campfire::flame_of(block).map_or(1.0, |flame| flame.heat());
+        (cell, 0.9 * heat * heat)
+    })
 }
 
 /// What one stride sounds like.
@@ -3583,30 +3603,30 @@ fn tool_voice(held: Option<BlockId>, struck: Material) -> Option<(Material, f32,
 /// ring never reaches and a shore always does.
 pub(crate) const OPEN_WATER: f32 = 0.3;
 
+fn audible_current(at: (i32, i32, i32), water: types::BlockId, read: impl Fn(i32, i32, i32) -> Option<types::BlockId>) -> bool {
+    primitive_shared::fluid::running(at.0, at.1, at.2, &|x, y, z| {
+        if (x, y, z) == at { Some(water) } else { read(x, y, z) }
+    }) != (0.0, 0.0)
+}
+
 /// Which bed the water around the player is, if any.
 ///
-/// **Running water is a stream wherever it is**; broad water is a shore,
-/// waves on shingle or the lap of a lake; a narrow channel of still water
-/// is a river, because that is what narrow water in this world is --
-/// except in a swamp or a bog, whose pools are still and silent and have
-/// frogs to be heard by instead. Rejected: asking the generator which
-/// columns are river. The client has the blocks and not the generator, and
-/// the answer the ear needs is the shape of the water, which the blocks
-/// already give.
+/// Surface area alone cannot distinguish a brook from a still pool. Only
+/// a current or a river biome earns the stream recording; breaking waves
+/// belong to open coastal water, not a large patch of inland lake.
 pub(crate) fn water_bed(surface_share: f32, running: bool, biome: Option<Biome>) -> Option<Sfx> {
     if surface_share <= 0.0 {
         return None;
     }
-    if running {
+    // Shore cells level out against the sand, but that little exchange
+    // should never turn a coast into a close-miked brook.
+    if matches!(biome, Some(Biome::Ocean | Biome::Beach)) {
+        return (surface_share >= OPEN_WATER).then_some(Sfx::Surf);
+    }
+    if running || biome == Some(Biome::River) {
         return Some(Sfx::Stream);
     }
-    if surface_share >= OPEN_WATER {
-        return Some(Sfx::Surf);
-    }
-    if matches!(biome, Some(Biome::Swamp | Biome::Bog)) {
-        return None;
-    }
-    Some(Sfx::Stream)
+    None
 }
 
 /// Whether `held` is an axe: a tool whose work is timber.

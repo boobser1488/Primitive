@@ -313,9 +313,9 @@ pub const EXTENT: (f32, f32) = (1.62, 0.90);
 
 // The panel's charcoal and the control's 3:1 edge (`Theme::CHARCOAL`):
 // the chat was the menu's old blue-black, a cold box on a warm screen.
-const PLATE_OPEN: [f32; 4] = [0.0048, 0.0044, 0.0040, 0.86];
-const INPUT_PLATE: [f32; 4] = [0.0060, 0.0056, 0.0052, 0.92];
-const INPUT_EDGE: [f32; 4] = [0.1714, 0.1470, 0.1221, 1.0];
+const PLATE_OPEN: [f32; 4] = [0.0000, 0.0000, 0.0000, 0.86];
+const INPUT_PLATE: [f32; 4] = [0.0044, 0.0044, 0.0044, 0.92];
+const INPUT_EDGE: [f32; 4] = [0.1651, 0.1651, 0.1651, 1.0];
 /// Anything the server says in its own name.
 fn system() -> [f32; 4] {
     crate::ui::style::ink(crate::ui::style::Ink::System)
@@ -352,7 +352,7 @@ const MINE: [f32; 4] = [0.96, 0.86, 0.58, 1.0];
 /// Quieter than any of the kinds of line: it is punctuation, and a
 /// timestamp that competes with the sentence beside it is a timestamp
 /// that has to be read past twelve times a screen.
-const QUIET: [f32; 4] = [0.5520, 0.5029, 0.4233, 1.0];
+const QUIET: [f32; 4] = [0.5149, 0.5149, 0.5149, 1.0];
 
 /// What kind of line this is.
 ///
@@ -401,7 +401,7 @@ impl Kind {
 /// Dim, and behind the letters rather than over them: the box is a dark
 /// plate over the world already, and anything brighter here would be the
 /// loudest thing on the screen while somebody is typing into it.
-const SELECTION: [f32; 4] = [0.8070, 0.3663, 0.0423, 0.35];
+const SELECTION: [f32; 4] = [0.7454, 0.7454, 0.7454, 0.35];
 
 /// One edit of the line being typed.
 ///
@@ -443,6 +443,7 @@ struct Row {
 
 #[derive(Default)]
 pub struct Chat {
+    pub(crate) selecting: bool,
     lines: VecDeque<Line>,
     /// `Some` while the box is open, holding what has been typed.
     ///
@@ -522,6 +523,7 @@ impl Chat {
 
     /// Opens the box, empty.
     pub fn open(&mut self, now: Instant) {
+        self.selecting = false;
         self.input = Some(TextField::new());
         self.opened_at = Some(now);
         self.recall = None;
@@ -558,6 +560,7 @@ impl Chat {
 
     /// Closes it, throwing away whatever was half-typed.
     pub fn close(&mut self) {
+        self.selecting = false;
         self.naming = None;
         self.input = None;
         self.opened_at = None;
@@ -1185,6 +1188,16 @@ impl Chat {
         }
     }
 
+    pub fn drag_selection(&mut self, at: (f32, f32), aspect: f32, scale: f32, touch: bool) {
+        if !self.selecting { return; }
+        let (grown, shift) = placement(aspect, scale, touch, true);
+        let (x, _) = widgets::unscale_about((at.0 - shift.0, at.1 - shift.1), widgets::anchor::BOTTOM_LEFT(aspect), grown);
+        let row = input_row(aspect, touch).0;
+        if let Some(Tap::Caret(pos)) = self.tapped(aspect, touch, (x.clamp(row.x0, row.x1), (row.y0 + row.y1) * 0.5)) {
+            if let Some(input) = self.input.as_mut() { input.extend_to(pos); }
+        }
+    }
+
     /// The log as rows, newest first, ready to be drawn upward from the
     /// bottom.
     ///
@@ -1621,7 +1634,7 @@ pub fn input_row(aspect: f32, touch: bool) -> (Rect, Option<(Rect, Rect)>) {
 
 /// The groove the open log's scroll bar runs in, and the bar itself.
 const TRACK: [f32; 4] = [1.0, 1.0, 1.0, 0.08];
-const THUMB: [f32; 4] = [0.5520, 0.5029, 0.4233, 0.85];
+const THUMB: [f32; 4] = [0.5149, 0.5149, 0.5149, 0.85];
 
 /// Where the open log is drawn, and the controls that move it.
 pub struct LogFrame {

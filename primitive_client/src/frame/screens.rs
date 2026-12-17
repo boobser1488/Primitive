@@ -164,4 +164,26 @@ pub fn hand_off(
     if let Some(intent) = station_screen.poll() {
         send_station_intent(intent, station_screen, net, debug_stats, audio);
     }
+    hide_sounds(station_screen, audio);
+}
+
+/// **The knife on the hide, heard**: a dry rasp for every pass that took
+/// fur off or cut into the skin, and the same leather torn lower and louder
+/// for a hole. Once a frame at most, however many cells the frame's stroke
+/// crossed -- a long fast stroke is one long rasp, not a rattle.
+///
+/// The leatherworker's own recording (`Sfx::WorkLeather`), pitched: the bank
+/// is recordings now (`audio::recorded`, CC0 only, every file with its
+/// source), and a scraper on a skin *is* leather being worked -- a sound of
+/// the thing disturbed, never a note.
+pub(crate) fn hide_sounds(station_screen: &mut station_screen::StationScreen, audio: &crate::audio::Audio) {
+    let Some(work) = station_screen.work_mut() else {
+        return;
+    };
+    let (rasps, tears) = work.take_sounds();
+    if tears > 0 {
+        audio.play_flat(crate::audio::Sfx::WorkLeather, 0.9, 0.62);
+    } else if rasps > 0 {
+        audio.play_flat(crate::audio::Sfx::WorkLeather, 0.35, 1.3);
+    }
 }

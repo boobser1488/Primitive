@@ -1,5 +1,29 @@
 
 #[test]
+fn lying_on_straw_does_not_tire_a_fresh_body() {
+    let mut body = Vitals::new();
+    body.set_fatigue(0.0);
+    body.rest(0.05, body::SLEEP_RECOVERY_PER_SECOND, 1.0 - body::Rest::Straw.recovery());
+    assert_eq!(body.fatigue(), 0.0);
+}
+
+#[test]
+fn sleeping_past_the_last_second_of_home_rest_costs_the_same_food_as_living_it() {
+    let ready = || {
+        let mut body = Vitals::new();
+        body.rest_at_home();
+        body.digest(Effort::IDLE, primitive_shared::comfort::RESTED_SECONDS - 1.0);
+        body.set_nourishment(food::MAX_NOURISHMENT);
+        body
+    };
+    let (mut asleep, mut awake) = (ready(), ready());
+    asleep.digest(Effort::IDLE, 600.0);
+    awake.digest(Effort::IDLE, 1.0);
+    awake.digest(Effort::IDLE, 599.0);
+    assert!((asleep.nourishment() - awake.nourishment()).abs() < 1e-4);
+}
+
+#[test]
 fn a_body_that_comes_back_comes_back_mended() {
     // **A leg broken in a life that ended stays in it.** A player
     // who respawned still limping was carrying an injury they could

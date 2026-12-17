@@ -10,6 +10,29 @@ use primitive_shared::types::{
 const CAMPFIRE: Roles = Roles::Hearth(Kind::Campfire);
 
 #[test]
+fn withdrawing_from_a_jug_cannot_swap_an_oversized_stack_into_it() {
+    use primitive_shared::inventory::{Portion, JUG_UNITS};
+    use primitive_shared::types::BLOCK_GRAIN;
+    let mut pack = Inventory::new();
+    let mut vessel = Inventory::chest();
+    pack.put_in_slot(0, Stack::new(BLOCK_GRAIN, JUG_UNITS + 1));
+    vessel.put_in_slot(0, Stack::new(BLOCK_SEEDS, 5));
+    assert!(!container_move(&mut pack, &mut vessel, Roles::Vessel, (Side::Chest, 0), (Side::Pack, 0), Portion::Whole));
+    assert_eq!(vessel.count(BLOCK_SEEDS), 5);
+    assert_eq!(pack.count(BLOCK_GRAIN), JUG_UNITS + 1);
+}
+
+#[test]
+fn different_quality_food_cannot_be_swapped_into_the_output_tray() {
+    let mut pack = Inventory::new();
+    let mut fire = Inventory::chest();
+    pack.put_in_slot(0, Stack::worn(BLOCK_COOKED_MEAT, 2, 1));
+    fire.put_in_slot(OUTPUT_SLOTS.start, Stack::new(BLOCK_COOKED_MEAT, 3));
+    assert!(!container_move(&mut pack, &mut fire, CAMPFIRE, (Side::Chest, OUTPUT_SLOTS.start), (Side::Pack, 0), primitive_shared::inventory::Portion::Whole));
+    assert_eq!(fire.count(BLOCK_COOKED_MEAT), 3);
+}
+
+#[test]
 fn a_worn_pick_shift_clicked_through_a_campfire_comes_back_as_worn_as_it_went() {
     let mut pack = Inventory::new();
     pack.put_in_slot(0, Stack::worn(BLOCK_COPPER_PICKAXE, 1, 150));

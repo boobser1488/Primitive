@@ -183,13 +183,12 @@ const FRAMES: usize = 600;
 /// The walk itself: `STARTS` players, `FRAMES` frames each, turning, jumping,
 /// sprinting and backing off by a fixed sequence, one of them with another
 /// player in the way. Hands every frame's feet and ground to `frame`.
-pub(super) fn fixed_walk(chunks: &ChunkManager, mut frame: impl FnMut(&Player)) {
-    let generator = WorldGen::new(1337);
+fn fixed_walk(chunks: &ChunkManager, height: impl Fn(i32, i32) -> i32, mut frame: impl FnMut(&Player)) {
     let mut rng = Wander(0x0057_E907);
     for start in 0..STARTS {
         let x = -10.5 + 4.0 * start as f64;
         let z = 3.5 - 2.0 * start as f64;
-        let ground = f64::from(generator.height_at(x.floor() as i32, z.floor() as i32)) + 3.0;
+        let ground = f64::from(height(x.floor() as i32, z.floor() as i32)) + 3.0;
         let mut player = Player::new(DVec3::new(x, ground, z), DEFAULT_MOVE_SPEED);
         let others: Vec<DVec3> = if start % 3 == 0 { vec![DVec3::new(x + 1.5, ground, z + 0.4)] } else { Vec::new() };
         let mut wish = Vec3::X;
@@ -209,10 +208,24 @@ pub(super) fn fixed_walk(chunks: &ChunkManager, mut frame: impl FnMut(&Player)) 
 
 /// The hash of the walk, the boxes and the sweeps, as this build computes it.
 fn this_builds_hash() -> (u64, u64, u64) {
-    let chunks = strewn_world();
+    // Seed alone isn't an input fixture: new terrain features used to change
+    // even the two geometry fingerprints when the collider hadn't changed.
+    // These nine chunks and probe heights were exported with the generator
+    // and partial-block list at bb8964c2, in that test's original loop order.
+    let (terrain, heights): (Vec<primitive_shared::types::Chunk>, Vec<i32>) =
+        bincode::deserialize(include_bytes!("fixtures/sweep-bb8964.bin")).expect("historical terrain");
+    let mut chunks = ChunkManager::new(4);
+    for chunk in terrain { chunks.insert(chunk); }
+    let height = |x: i32, z: i32| heights[((z + 14) * 44 + x + 14) as usize];
 
     let mut walk = Fnv(0xcbf2_9ce4_8422_2325);
-    fixed_walk(&chunks, |player| {
+    let mut frame = 0usize;
+    fixed_walk(&chunks, height, |player| {
+        frame += 1;
+        if frame.is_multiple_of(FRAMES) {
+            let end = DVec3::from_array(WALK_ENDS[frame / FRAMES - 1]);
+            assert!(player.position.distance(end) < 0.002, "walk {} ended at {}, expected {end}", frame / FRAMES, player.position);
+        }
         walk.word(player.position.x.to_bits());
         walk.word(player.position.y.to_bits());
         walk.word(player.position.z.to_bits());
@@ -221,13 +234,12 @@ fn this_builds_hash() -> (u64, u64, u64) {
 
     // The walk over the cells, asked directly: every box with its tag, in
     // the order it is handed over, for a grid of collider-sized regions.
-    let generator = WorldGen::new(1337);
     let mut boxes = Fnv(0xcbf2_9ce4_8422_2325);
     let mut sweeps = Fnv(0xcbf2_9ce4_8422_2325);
     for gz in -14..30 {
         for gx in -14..30 {
             let (x, z) = (gx as f32 + 0.37, gz as f32 + 0.61);
-            let y = generator.height_at(gx, gz) as f32 + 0.75;
+            let y = height(gx, gz) as f32 + 0.75;
             let feet = Vec3::new(x, y, z);
             let (min, max) = player_box(feet, UPRIGHT);
             for_each_solid_tagged(&chunks, min - Vec3::splat(0.3), max + Vec3::splat(0.3), |lo, hi, bark| {
@@ -293,19 +305,24 @@ fn this_builds_hash() -> (u64, u64, u64) {
 /// cuttings in it, each is one box fewer, and the walk and the sweeps --
 /// which pass none of them -- are the numbers they were. On Linux the
 /// same change moves the same hash; the walk there is that platform's own.
-#[cfg(not(target_os = "linux"))]
-const BEFORE_STEP_7: (u64, u64, u64) = (0xe0e4_e3f6_abc6_5780, 0xc244_50bc_77e6_b995, 0x15b1_c859_dbd1_9234);
-#[cfg(target_os = "linux")]
-const BEFORE_STEP_7: (u64, u64, u64) = (0x40d8_1650_fc0b_a1aa, 0xc244_50bc_77e6_b995, 0x15b1_c859_dbd1_9234);
+const HISTORICAL_CONTACTS: (u64, u64) = (0xc244_50bc_77e6_b995, 0x15b1_c859_dbd1_9234);
+
+// The softer ground start intentionally changes the route. Test each arrival
+// to two millimetres across libms, and the entire trace bit for bit on the
+// Windows build where it was recorded. Neither changes the contact oracle.
+const WALK_ENDS: [[f64; 3]; STARTS] = [
+    [-15.826485, 69.250099, 16.027344], [-1.301503, 80.525192, 8.177095],
+    [-16.949927, 70.263756, 0.107486], [-3.385918, 93.097061, -5.519689],
+    [-7.344644, 90.430405, -8.719035], [5.496187, 87.000099, 5.671071],
+    [14.213371, 96.397110, 4.100237], [11.342798, 93.500099, 3.333731],
+];
 
 #[test]
 fn a_fixed_walk_through_terrain_strewn_with_partial_blocks_lands_where_it_did_before_the_collider_moved() {
-    let now = this_builds_hash();
-    assert_eq!(
-        now, BEFORE_STEP_7,
-        "the collider no longer gives the numbers it gave before step 7 \
-         (walk, boxes, sweeps as hashed now, on one line so a CI annotation carries it whole: {now:x?})"
-    );
+    let (_walk, boxes, sweeps) = this_builds_hash();
+    assert_eq!((boxes, sweeps), HISTORICAL_CONTACTS, "solid geometry or sweep contacts changed");
+    #[cfg(target_os = "windows")]
+    assert_eq!(_walk, 0x665b_f8ea_502a_0726, "player movement changed");
 }
 
 /// The same walk, timed: the collider's cost before and after a change, on
@@ -321,11 +338,12 @@ fn a_fixed_walk_through_terrain_strewn_with_partial_blocks_lands_where_it_did_be
 #[ignore = "a measurement, not an assertion -- run it explicitly"]
 fn bench_fixed_walk() {
     let chunks = strewn_world();
+    let generator = WorldGen::new(1337);
     let mut best = f64::MAX;
     let mut sink = 0.0f64;
     for _ in 0..7 {
         let started = std::time::Instant::now();
-        fixed_walk(&chunks, |player| sink += player.position.y);
+        fixed_walk(&chunks, |x,z| generator.height_at(x,z), |player| sink += player.position.y);
         best = best.min(started.elapsed().as_secs_f64() * 1e6 / (STARTS * FRAMES) as f64);
     }
     std::hint::black_box(sink);

@@ -55,7 +55,7 @@ const TERMS: [(&str, &str); 5] = [
     ("const WATER_MIRROR: f32 = 0.8;", "const WATER_MIRROR: f32 = 0.0;"),
     ("const WATER_GLITTER: f32 = 0.41;", "const WATER_GLITTER: f32 = 0.0;"),
     ("const WET_DARKEN: f32 = 0.70;", "const WET_DARKEN: f32 = 1.0;"),
-    ("const LEAF_GLOW: f32 = 0.55;", "const LEAF_GLOW: f32 = 0.0;"),
+    ("const LEAF_GLOW: f32 = 0.42;", "const LEAF_GLOW: f32 = 0.0;"),
 ];
 /// ...and the fifth, which is in the vertex stage: a model's ambient coming
 /// from the sky above it rather than from everywhere at once.

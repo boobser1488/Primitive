@@ -47,3 +47,6 @@ test-support = []
 # tool for looking at a screen from a terminal, and for holding a picture
 # to a golden hash; a game turns it on for its tests.
 snapshot = []
+
+[build-dependencies]
+bad_engine_build = { path = "../bad_engine_build" }

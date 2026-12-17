@@ -649,6 +649,8 @@ const SAMPLE_RADIUS: f32 = 20.0;
 /// One thing on the clock.
 #[derive(Debug, Clone, Copy)]
 struct Ripening {
+    /// The exact plant and stage that earned this progress.
+    block: BlockId,
     /// Seconds of growing left, at full pace.
     left: f32,
     /// How many seconds of growing each second is worth, as of the last
@@ -678,21 +680,42 @@ enum Look {
     /// Growing at this pace, in a drought, with no water near it: the
     /// parched clock runs (`Ripening::parched`).
     Thirsty(f32),
+    /// Too cold to grow, but still dry. Pause both clocks.
+    Dormant,
+    /// Park the stage until its chunk is available again.
+    Unloaded,
     /// Killed by frost where it stands.
     Frozen,
-    /// Nothing to look after any more: harvested, dug up, built over, or
-    /// in a chunk nobody has loaded. The sample finds it again if it
-    /// comes back.
+    /// Harvested, dug up, built over or replaced by another plant.
     Gone,
 }
 
 /// Looks at one growing crop: is it still there, is it frozen, and how
 /// fast is it growing.
-fn look(world: &dyn BlockWorld, soil: &dyn Soil, at: Cell) -> Look {
+// Sample nearby shade on the growth clock, not every tick. A single
+// canopy slows photosynthesis; a solid roof stops it. Don't count a
+// prickly pear's own upper pads as a roof.
+fn growing_light(world: &dyn BlockWorld, (x, y, z): Cell) -> f32 {
+    let mut light = 1.0;
+    for dy in 1..=8 {
+        let Some(b) = world.block(x, y + dy, z) else { break };
+        if b == BLOCK_AIR || block_kind(b) == primitive_shared::types::BLOCK_CACTUS {
+            continue;
+        }
+        if is_leafy(b) || is_branch(b) {
+            light = 0.55;
+        } else if primitive_shared::types::is_opaque(b) {
+            return 0.0;
+        }
+    }
+    light
+}
+
+fn look(world: &dyn BlockWorld, soil: &dyn Soil, at: Cell, expected: BlockId) -> Look {
     let Some(here) = world.block(at.0, at.1, at.2) else {
-        return Look::Gone;
+        return Look::Unloaded;
     };
-    if ripens_into(here).is_none() {
+    if here != expected || ripens_into(here).is_none() {
         return Look::Gone;
     }
     // **A picked apple tree asks the air and nothing else** -- no water,
@@ -703,6 +726,12 @@ fn look(world: &dyn BlockWorld, soil: &dyn Soil, at: Cell) -> Look {
         let warm = soil
             .air_c(at.0, at.1, at.2)
             .is_some_and(|air| air.is_finite() && air >= needs);
+        if warm && block_kind(here) == primitive_shared::types::BLOCK_CACTUS {
+            let light = growing_light(world, at);
+            // Pads can establish in partial shade, but flowers need direct sun.
+            let flowering = needs >= primitive_shared::opuntia::FLOWERS_C;
+            return Look::Growing(if flowering && light < 1.0 { 0.0 } else { light });
+        }
         return Look::Growing(if warm { 1.0 } else { 0.0 });
     }
     // **A mussel bed asks the sea bed round it and nothing else.** No air
@@ -720,20 +749,22 @@ fn look(world: &dyn BlockWorld, soil: &dyn Soil, at: Cell) -> Look {
     let Some(needs) = min_growing_c(here) else {
         return Look::Growing(1.0);
     };
-    let Some(air) = soil.air_c(at.0, at.1, at.2).filter(|c| c.is_finite()) else {
-        return Look::Growing(0.0);
-    };
+    let air = soil.air_c(at.0, at.1, at.2).filter(|c| c.is_finite());
     // Frost first: air below the frost line is also below every crop's
     // minimum, and a crop in it has to die rather than merely wait. The
     // line is the crop's own (`frost_kills_at_c`).
-    if air <= frost_kills_at_c(here) {
+    if air.is_some_and(|c| c <= frost_kills_at_c(here)) {
         return Look::Frozen;
     }
-    if air < needs {
+    if air.is_none_or(|c| c < needs) {
+        if world.drought(at.0, at.1, at.2) >= primitive_shared::drought::DROUGHT && !watered(world, at.0, at.1 - 1, at.2) {
+            return Look::Dormant;
+        }
         return Look::Growing(0.0);
     }
+    let light = growing_light(world, at);
     if watered(world, at.0, at.1 - 1, at.2) {
-        return Look::Growing(1.0);
+        return Look::Growing(light);
     }
     // **A drought on a field with no water near it** (`drought`): from the
     // signs on, slower than a dry field already is, by as much again as the
@@ -742,11 +773,41 @@ fn look(world: &dyn BlockWorld, soil: &dyn Soil, at: Cell) -> Look {
     // it within the afternoon. A watered field does not notice: the river
     // is what a drought is a reason to farm beside.
     let severity = world.drought(at.0, at.1, at.2);
-    let pace = 1.0 / (DRY_FIELD_FACTOR * (1.0 + severity.clamp(0.0, 1.0)));
+    let pace = light / (DRY_FIELD_FACTOR * (1.0 + severity.clamp(0.0, 1.0)));
     if severity >= primitive_shared::drought::DROUGHT {
         Look::Thirsty(pace)
     } else {
         Look::Growing(pace)
+    }
+}
+
+// Old worlds have four columns, without the plant identity. Preserve
+// those timers until the corresponding cell is first seen.
+#[derive(Clone, Copy)]
+struct SavedClock {
+    block: Option<BlockId>,
+    seconds: f32,
+}
+
+impl SavedClock {
+    fn parse(line: &str) -> Option<(Cell, Self)> {
+        let mut fields = line.split_whitespace();
+        let cell = (fields.next()?.parse().ok()?, fields.next()?.parse().ok()?, fields.next()?.parse().ok()?);
+        let seconds: f32 = fields.next()?.parse().ok()?;
+        let block = fields.next().map(str::parse).transpose().ok()?;
+        (fields.next().is_none() && seconds.is_finite() && seconds >= 0.0).then_some((cell, Self { block, seconds }))
+    }
+
+    fn row(self, (x, y, z): Cell) -> String {
+        let seconds = self.seconds;
+        match self.block {
+            Some(block) => format!("{x} {y} {z} {seconds} {block}\n"),
+            None => format!("{x} {y} {z} {seconds}\n"),
+        }
+    }
+
+    fn for_block(self, block: BlockId) -> Option<f32> {
+        self.block.is_none_or(|saved| saved == block).then_some(self.seconds)
     }
 }
 
@@ -794,7 +855,7 @@ pub struct Growth {
     /// the drought began and not when the field was last watered; a field
     /// watered an hour before the restart would have come back as dry as one
     /// nobody had touched.
-    parched_carry: HashMap<Cell, f32>,
+    parched_carry: HashMap<Cell, SavedClock>,
     /// Crop, sapling or bush -> the seconds of its stage it still had to
     /// grow, read back from the save and waiting for the sample to find it
     /// again (`Ripening::left`, `load_ripening`).
@@ -804,7 +865,7 @@ pub struct Growth {
     /// began the stage again: a sapling's forty minutes (`TREE_STAGE_SECONDS`)
     /// never ran out for a player who played in half-hours, and a field
     /// sown before a quit was a field sown again after it.
-    left_carry: HashMap<Cell, f32>,
+    left_carry: HashMap<Cell, SavedClock>,
     rng: Rng,
 }
 
@@ -844,11 +905,11 @@ impl Growth {
     /// world with no thirsty field writes nothing -- and clears the file, so
     /// the end of a drought is not undone by the last save made during it.
     pub fn save_parched(&self, dir: &std::path::Path) -> std::io::Result<usize> {
-        let mut rows: Vec<(Cell, f32)> = self
+        let mut rows: Vec<_> = self
             .ripening
             .iter()
             .filter(|(_, r)| r.parched > 0.0)
-            .map(|(&c, r)| (c, r.parched))
+            .map(|(&c, r)| (c, SavedClock { block: Some(r.block), seconds: r.parched }))
             .chain(self.parched_carry.iter().map(|(&c, &p)| (c, p)))
             .collect();
         rows.sort_by_key(|(c, _)| *c);
@@ -858,7 +919,7 @@ impl Growth {
             return Ok(0);
         }
         std::fs::create_dir_all(dir)?;
-        let text: String = rows.iter().map(|((x, y, z), p)| format!("{x} {y} {z} {p}\n")).collect();
+        let text: String = rows.iter().map(|&(cell, clock)| clock.row(cell)).collect();
         crate::stores::put(&path, text)?;
         Ok(rows.len())
     }
@@ -871,16 +932,7 @@ impl Growth {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
             Err(e) => return Err(e),
         };
-        for line in text.lines() {
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            if let [x, y, z, p] = parts.as_slice() {
-                if let (Ok(x), Ok(y), Ok(z), Ok(p)) = (x.parse(), y.parse(), z.parse(), p.parse::<f32>()) {
-                    if p.is_finite() && p > 0.0 {
-                        self.parched_carry.insert((x, y, z), p);
-                    }
-                }
-            }
-        }
+        self.parched_carry.extend(text.lines().filter_map(SavedClock::parse).filter(|(_, clock)| clock.seconds > 0.0));
         Ok(self.parched_carry.len())
     }
 
@@ -888,11 +940,11 @@ impl Growth {
     /// each, to `ripening.txt`, beside the thirst and on the same terms
     /// (`save_parched`). See `left_carry` for why.
     pub fn save_ripening(&self, dir: &std::path::Path) -> std::io::Result<usize> {
-        let mut rows: Vec<(Cell, f32)> = self
+        let mut rows: Vec<_> = self
             .ripening
             .iter()
             .filter(|(_, r)| r.left.is_finite())
-            .map(|(&c, r)| (c, r.left.max(0.0)))
+            .map(|(&c, r)| (c, SavedClock { block: Some(r.block), seconds: r.left.max(0.0) }))
             .chain(self.left_carry.iter().map(|(&c, &l)| (c, l)))
             .collect();
         rows.sort_by_key(|(c, _)| *c);
@@ -902,8 +954,7 @@ impl Growth {
             return Ok(0);
         }
         std::fs::create_dir_all(dir)?;
-        let text: String = rows.iter().map(|((x, y, z), l)| format!("{x} {y} {z} {l}
-")).collect();
+        let text: String = rows.iter().map(|&(cell, clock)| clock.row(cell)).collect();
         crate::stores::put(&path, text)?;
         Ok(rows.len())
     }
@@ -916,16 +967,7 @@ impl Growth {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
             Err(e) => return Err(e),
         };
-        for line in text.lines() {
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            if let [x, y, z, l] = parts.as_slice() {
-                if let (Ok(x), Ok(y), Ok(z), Ok(l)) = (x.parse(), y.parse(), z.parse(), l.parse::<f32>()) {
-                    if l.is_finite() && l >= 0.0 {
-                        self.left_carry.insert((x, y, z), l);
-                    }
-                }
-            }
-        }
+        self.left_carry.extend(text.lines().filter_map(SavedClock::parse));
         Ok(self.left_carry.len())
     }
 
@@ -991,7 +1033,16 @@ impl Growth {
             growing.since_look += dt;
             if growing.look_in <= 0.0 {
                 let since = std::mem::take(&mut growing.since_look);
-                match look(world, soil, at) {
+                match look(world, soil, at, growing.block) {
+                    Look::Dormant => growing.pace = 0.0,
+                    Look::Unloaded => {
+                        let block = Some(growing.block);
+                        self.left_carry.insert(at, SavedClock { block, seconds: growing.left });
+                        if growing.parched > 0.0 {
+                            self.parched_carry.insert(at, SavedClock { block, seconds: growing.parched });
+                        }
+                        return false;
+                    }
                     Look::Growing(pace) => {
                         growing.pace = pace;
                         growing.parched = 0.0;
@@ -1008,16 +1059,19 @@ impl Growth {
                         withered.push(at);
                         return false;
                     }
-                    Look::Gone => return false,
+                    Look::Gone => {
+                        self.pending.push(at);
+                        return false;
+                    }
                 }
                 growing.look_in =
                     LOOK_SECONDS * rng.range(1.0 - REGROW_JITTER, 1.0 + REGROW_JITTER);
             }
             growing.left -= dt * growing.pace;
-            if growing.left > 0.0 {
+            if growing.left > 0.0 || growing.pace == 0.0 {
                 return true;
             }
-            ready.push(at);
+            ready.push((at, growing.block));
             false
         });
 
@@ -1041,14 +1095,22 @@ impl Growth {
             })
             .collect();
 
-        for (x, y, z) in ready {
+        for ((x, y, z), expected) in ready {
             // Still the thing that was growing, and still standing on
             // something that can hold what it grows into. Between the
             // deadline being set and now, a player may have dug the
             // ground out from under it or built a wall through it, and
             // writing a bush over whatever is there instead would be
             // worse than losing the bush.
-            let Some(here) = world.block(x, y, z) else { continue };
+            let Some(here) = world.block(x, y, z) else {
+                // Nests and other flat clocks have no periodic look.
+                self.left_carry.insert((x, y, z), SavedClock { block: Some(expected), seconds: 0.0 });
+                continue;
+            };
+            if here != expected {
+                self.pending.push((x, y, z));
+                continue;
+            }
             let Some(grown) = ripens_into(here) else { continue };
             let Some(under) = world.block(x, y - 1, z) else { continue };
             if !can_grow_on(grown, under) {
@@ -1227,9 +1289,6 @@ impl Growth {
 
     /// Puts a cell on the clock if it grows and is not on it already.
     fn consider(&mut self, world: &dyn BlockWorld, soil: &dyn Soil, at: Cell) {
-        if self.ripening.contains_key(&at) {
-            return;
-        }
         // A cell nobody has loaded says nothing. Dropping it rather than
         // re-queueing is deliberate: the sample will find it again once
         // somebody is standing near enough for it to matter, and a queue
@@ -1238,6 +1297,14 @@ impl Growth {
         let Some(block) = world.block(at.0, at.1, at.2) else {
             return;
         };
+        if let Some(previous) = self.ripening.get(&at) {
+            if previous.block == block {
+                return;
+            }
+            self.ripening.remove(&at);
+        }
+        let carried_left = self.left_carry.remove(&at);
+        let carried_thirst = self.parched_carry.remove(&at).and_then(|saved| saved.for_block(block));
         // A young tree's root goes on its own clock. Asked first and by the
         // blocks round it, because the same twig high in a crown is only
         // wood.
@@ -1350,12 +1417,16 @@ impl Growth {
         self.ripening.insert(
             at,
             Ripening {
-                // What was left of this stage before a restart, if the save
-                // says -- never more than a fresh stage, so a cell whose
-                // plant was changed since cannot be made to grow slower.
+                block,
+                // A known stage keeps its original jitter. Only legacy rows
+                // lack an identity and need the fresh-stage cap.
                 left: {
                     let fresh = seconds * jitter * soil_factor;
-                    self.left_carry.remove(&at).map_or(fresh, |left| left.min(fresh))
+                    match carried_left {
+                        Some(saved) if saved.block == Some(block) => saved.seconds,
+                        Some(saved) if saved.block.is_none() => saved.seconds.min(fresh),
+                        _ => fresh,
+                    }
                 },
                 // A crop is looked at before it grows at all: its first
                 // look is due now, in this same step, so a seed sown
@@ -1364,7 +1435,7 @@ impl Growth {
                 pace: if looked_after { 0.0 } else { 1.0 },
                 look_in: if looked_after { 0.0 } else { f32::INFINITY },
                 // A thirst carried over a restart, if this crop had one.
-                parched: self.parched_carry.remove(&at).unwrap_or(0.0),
+                parched: carried_thirst.unwrap_or(0.0),
                 since_look: 0.0,
             },
         );

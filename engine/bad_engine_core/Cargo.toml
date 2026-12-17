@@ -23,3 +23,5 @@ bincode = { workspace = true }
 # keep in step; the crate itself only reaches for `io-util`.
 tokio = { workspace = true }
 
+[build-dependencies]
+bad_engine_build = { path = "../bad_engine_build" }

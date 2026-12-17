@@ -172,6 +172,31 @@ struct Grower {
 }
 
 impl Grower {
+    /// Thicken a living fork to carry its surviving tips. Count from the ends
+    /// inwards, *after* the ground and neighbouring trees have clipped the
+    /// limbs: a shoot that never grew cannot make its parent heavier. Keep
+    /// the species' original taper as a floor and its foot as a ceiling.
+    fn carry_the_crown(&mut self) {
+        if !modern_limbs() || self.wood.is_empty() { return; }
+        let max = crate::types::branch_width(self.wood[0].1).unwrap();
+        let mut tips = std::collections::HashMap::<(i32,i32,i32),u16>::with_capacity(self.wood.len());
+        for (at, id) in self.wood.iter_mut().rev() {
+            let count = tips.remove(at).unwrap_or(1);
+            let width = (4..=max).step_by(2)
+                .find(|&w| u16::from(w).pow(2) >= 16 * count).unwrap_or(max);
+            *id = branch(width.max(crate::types::branch_width(*id).unwrap()));
+            // Every grown cell has precisely one earlier neighbour (grow's
+            // tree invariant). Mark visited cells so a sibling cannot feed
+            // the fork a second time from the other side.
+            self.taken.remove(at);
+            let (x,y,z) = *at;
+            if let Some(parent) = [(x,y-1,z),(x,y+1,z),(x-1,y,z),(x+1,y,z),(x,y,z-1),(x,y,z+1)]
+                .into_iter().find(|p| self.taken.contains(p)) {
+                *tips.entry(parent).or_default() += count;
+            }
+        }
+    }
+
     /// Adds a piece `width16` across at `at`, grown from `parent`. False,
     /// and nothing added, if the cell is taken or touches other wood.
     fn grow(&mut self, at: (i32, i32, i32), parent: Option<(i32, i32, i32)>, width16: u8) -> bool {
@@ -193,6 +218,7 @@ impl Grower {
 }
 
 thread_local! {
+    static MODERN_LIMBS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
     /// **Whether the masses are torn the way they were before they held on
     /// to their wood** (`blob`), and a fork with no arms stops bare
     /// (`branch_tree_cells`). Set for the length of a chunk by
@@ -213,22 +239,27 @@ thread_local! {
 /// Holds [`TORN_CROWNS`] for as long as it lives, and puts back what was
 /// there, so a thread that drew an old world's chunk and then grows a
 /// sapling does not grow it torn.
-pub(super) struct OldCrowns(bool);
+pub(super) struct OldCrowns(bool, bool);
 
 impl OldCrowns {
-    pub(super) fn when(old: bool) -> OldCrowns {
-        OldCrowns(TORN_CROWNS.with(|torn| torn.replace(old)))
+    pub(super) fn when(old: bool, modern: bool) -> OldCrowns {
+        OldCrowns(TORN_CROWNS.with(|torn| torn.replace(old)), MODERN_LIMBS.with(|m| m.replace(modern)))
     }
 }
 
 impl Drop for OldCrowns {
     fn drop(&mut self) {
         TORN_CROWNS.with(|torn| torn.set(self.0));
+        MODERN_LIMBS.with(|m| m.set(self.1));
     }
 }
 
 fn torn_crowns() -> bool {
     TORN_CROWNS.with(std::cell::Cell::get)
+}
+
+fn modern_limbs() -> bool {
+    MODERN_LIMBS.with(std::cell::Cell::get) && !torn_crowns()
 }
 
 /// A mass of leaves round `centre`: an ellipsoid `across` wide each way from
@@ -464,11 +495,15 @@ pub(super) fn branch_tree_cells(
         // past the thirteenth is one no small variant has -- which is how
         // the border test found every limb in its sample turning aside.
         let straight_on = hash2(i as i32, 0, variant ^ 0x57A1).is_multiple_of(2);
+        // Some limbs sweep sideways before rising, instead of every crown
+        // being carried on the same right-angled bracket.
+        let sweep = modern_limbs() && !straight_on && hash2(i as i32, 1, variant).is_multiple_of(2);
+        let (mx,mz) = if sweep {(dx+px,dz+pz)} else {(2*dx,2*dz)};
         let third = if straight_on { (LIMB_OUT * dx, level + 1, LIMB_OUT * dz) } else { (2 * dx + px, level + 1, 2 * dz + pz) };
         let path = [
             ((dx, level, dz), out),
-            ((2 * dx, level, 2 * dz), middle),
-            ((2 * dx, level + 1, 2 * dz), middle),
+            ((mx, level, mz), middle),
+            ((mx, level + 1, mz), middle),
             (third, tip_width),
             ((third.0, level + 2, third.2), tip_width),
         ];
@@ -495,6 +530,7 @@ pub(super) fn branch_tree_cells(
             }
         }
     }
+    tree.carry_the_crown();
     crown.extend(tree.wood);
     crown
 }
@@ -588,10 +624,13 @@ pub(super) fn birch_tree_cells(
         let (dx, dz) = AROUND[(first + i) % 4];
         let level = lowest + (i as i32 * (highest - lowest + 1)) / limbs as i32;
         let out = (birch_trunk_width(level, height) as i32 - 4).clamp(4, 6) as u8;
+        let turn = hash2(i as i32, 2, variant);
+        let bend = if modern_limbs() && turn.is_multiple_of(3) { if turn & 1 == 0 { 1 } else { -1 } } else { 0 };
+        let (end_x,end_z) = if bend == 0 { (BIRCH_LIMB_OUT*dx,BIRCH_LIMB_OUT*dz) } else { (dx-dz*bend,dz+dx*bend) };
         let path = [
             ((dx, level, dz), out),
-            ((BIRCH_LIMB_OUT * dx, level, BIRCH_LIMB_OUT * dz), 4),
-            ((BIRCH_LIMB_OUT * dx, level + 1, BIRCH_LIMB_OUT * dz), 4),
+            ((end_x, level, end_z), 4),
+            ((end_x, level + 1, end_z), 4),
         ];
         let mut last = (0, level, 0);
         for &(at, width) in &path {
@@ -605,6 +644,7 @@ pub(super) fn birch_tree_cells(
         }
         hung_blob(&mut crown, (last.0, last.1 - 1, last.2), (0, 1, 0), 1, 2, variant ^ (0xB12C * (i as u32 + 1)), leaves);
     }
+    tree.carry_the_crown();
     crown.extend(tree.wood);
     crown
 }

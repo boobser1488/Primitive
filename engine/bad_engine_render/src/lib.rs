@@ -68,6 +68,7 @@
 pub mod arena;
 pub mod atlas;
 pub mod camera;
+pub mod bbmodel;
 pub mod capture;
 pub mod clouds;
 pub mod decal;
@@ -99,7 +100,7 @@ pub mod wgsl;
 
 /// This crate's fingerprint, as compiled into whoever links it: a hash of
 /// its own source, features, target and compiler, worked out by the build
-/// script every Bad Engine crate shares (`bad_engine_core/abi_stamp.rs`).
+/// script every Bad Engine crate shares (`bad_engine_build::stamp_abi`).
 /// A game folds it into the number its native mods are checked against,
 /// because a layout that moved in here moves under a mod too -- a mod's
 /// pass is a [`mod_pass::ModPass`] now.

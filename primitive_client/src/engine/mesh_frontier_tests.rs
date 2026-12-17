@@ -28,6 +28,33 @@ fn mesh_it(chunks: &ChunkManager, light: &LightMap, pos: ChunkPos) -> MeshBuffer
     out
 }
 
+#[test]
+fn a_cliff_straddling_height_256_keeps_all_six_faces_at_the_cliff() {
+    let pos = ChunkPos::new(0, 0);
+    let mut blocks = vec![BLOCK_AIR; CHUNK_VOLUME];
+    for y in 255..259 {
+        blocks[Chunk::index(8, y, 8)] = primitive_shared::types::BLOCK_STONE;
+    }
+    let mut chunks = ChunkManager::new(4);
+    chunks.insert(Chunk { pos, blocks });
+    let mut light = LightMap::new();
+    light.load_chunk(&chunks, pos);
+    let mesh = mesh_it(&chunks, &light, pos);
+    let mut area = [0.0; 3];
+    for tri in mesh.indices[..mesh.solid_index_count as usize].chunks_exact(3) {
+        let p = |i: u32| glam::Vec3::from_array(mesh.vertices[i as usize].position);
+        let (a, b, c) = (p(tri[0]), p(tri[1]), p(tri[2]));
+        for v in [a, b, c] {
+            assert!((255.0..=259.0).contains(&v.y), "cliff face drawn at {v:?}");
+        }
+        let normal = (b - a).cross(c - a).abs() * 0.5;
+        for i in 0..3 {
+            area[i] += normal[i];
+        }
+    }
+    assert_eq!(area, [8.0, 2.0, 8.0]);
+}
+
 /// The quads a pit kiln is drawn with, as boxes' tops: the height of
 /// every upward face, sorted.
 fn pit_tops(block: BlockId, pieces: Option<&[BlockId]>) -> Vec<(i32, i32, i32)> {

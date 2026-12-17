@@ -1459,7 +1459,7 @@ impl Vitals {
             return Outcome::Unchanged;
         }
         let before = self.fatigue;
-        self.fatigue = (self.fatigue - per_second * dt).max(floor).max(0.0);
+        self.fatigue = (self.fatigue - per_second * dt).max(floor.min(before)).max(0.0);
         if (self.fatigue - before).abs() > f32::EPSILON {
             Outcome::Changed
         } else {
@@ -1602,9 +1602,10 @@ impl Vitals {
         // **Slept at home**: a quarter off, for the half day after a night in
         // a bed by a lit fire (`comfort::rests_at_home`). Counted down here,
         // the one place every second of hunger passes through.
-        let rested = if self.rested_for > 0.0 { primitive_shared::comfort::RESTED_HUNGER } else { 1.0 };
+        // A bed bills hours at once; discount only the part the bonus covers.
+        let discounted = self.rested_for.min(dt);
         self.rested_for = (self.rested_for - dt).max(0.0);
-        let drain = effort.drain(dt, self.carried_kg) * shivering * rested;
+        let drain = effort.drain(dt - discounted * (1.0 - primitive_shared::comfort::RESTED_HUNGER), self.carried_kg) * shivering;
         let before = self.nourishment;
         self.nourishment = (before - drain).max(0.0);
         if self.nourishment > 0.0 {
@@ -2232,15 +2233,25 @@ impl Vitals {
             return Outcome::Unchanged;
         }
         // What was swallowed arrives when its time is up.
+        let mut dt = dt;
+        let mut before = Outcome::Unchanged;
         if self.brewing > 0.0 {
-            self.brewing_in -= dt.max(0.0);
+            let waiting = self.brewing_in.max(0.0).min(dt.max(0.0));
+            before = self.suffer_illness(waiting);
+            self.brewing_in -= waiting;
+            dt -= waiting;
             if self.brewing_in <= 0.0 {
                 self.sick_for = self.sick_for.max(self.brewing);
                 self.brewing = 0.0;
                 self.brewing_in = 0.0;
             }
         }
-        if self.sick_for <= 0.0 || dt <= 0.0 {
+        let after = self.suffer_illness(dt);
+        if matches!(after, Outcome::Unchanged) { before } else { after }
+    }
+
+    fn suffer_illness(&mut self, dt: f32) -> Outcome {
+        if self.dead || self.sick_for <= 0.0 || dt <= 0.0 {
             return Outcome::Unchanged;
         }
         let spent = dt.min(self.sick_for);

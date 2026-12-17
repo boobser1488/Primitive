@@ -185,6 +185,10 @@ mod churn_tests;
 // `spit_tests`.
 #[cfg(test)]
 mod spit_tests;
+// A hide scraped on its frame: patiently into a good one, raked into a torn
+// one, cut short by a bite, cancelled. See `scrape_tests`.
+#[cfg(test)]
+mod scrape_tests;
 // A hollow log in a wood: broken, carried, laid again, walked into. See
 // `hollow_tests`.
 #[cfg(test)]
@@ -1539,6 +1543,65 @@ impl Scenario {
         crate::console::commands::step(&mut self.console, &mut game, FRAME);
     }
 
+    /// **The knife drawn across the hide**, through the screen's own pointer:
+    /// laid on the first cell, drawn to each of the rest a frame apart --
+    /// `frames_a_cell` frames on each, the speed of the drag -- and lifted.
+    /// Cells are (`x`, `y`) on the hide's grid, the way its rows are written
+    /// (`scraping::lay_out`); the cursor goes to the middle of each cell as
+    /// the screen draws it (`scrape_screen::Panel::cell`), so a stroke here is
+    /// the stroke a mouse makes there.
+    pub fn scrape_stroke(&mut self, cells: &[(u8, u8)], frames_a_cell: u32) {
+        let Some(work) = self.station_screen.work() else {
+            return;
+        };
+        let panel = work.panel();
+        let centre = |(x, y): (u8, u8)| {
+            let rect = panel.cell(x, y);
+            (rect.centre_x(), rect.centre_y())
+        };
+        let Some((&first, rest)) = cells.split_first() else {
+            return;
+        };
+        self.station_screen.set_cursor(Some(centre(first)));
+        if let Some(intent) = self.station_screen.click() {
+            crate::send_station_intent(intent, &mut self.station_screen, &self.net, &mut self.debug, &self.audio);
+        }
+        for &cell in rest {
+            self.frames(frames_a_cell.max(1));
+            self.station_screen.set_cursor(Some(centre(cell)));
+        }
+        self.frames(frames_a_cell.max(1));
+        self.station_screen.release();
+        self.station_screen.set_cursor(None);
+        // The knife is lifted and laid down again a few frames later, as a
+        // hand does: a stroke begun the frame the last one ended would be a
+        // touch the worker refuses (`handwork::Hand::lift_ms`).
+        self.frames(4);
+    }
+
+    /// A press on one of the hide's two buttons -- `done` or CANCEL --
+    /// through the screen's own hit test.
+    pub fn scrape_button(&mut self, done: bool) {
+        let Some(work) = self.station_screen.work() else {
+            return;
+        };
+        let panel = work.panel();
+        let rect = if done { panel.done } else { panel.cancel };
+        self.station_screen.set_cursor(Some((rect.centre_x(), rect.centre_y())));
+        let intent = self.station_screen.click();
+        self.station_screen.release();
+        self.station_screen.set_cursor(None);
+        match intent {
+            Some(crate::ui::station_screen::Intent::Close) => {
+                crate::close_station(&mut self.station_screen, Some(&self.net), &mut self.debug);
+            }
+            Some(intent) => {
+                crate::send_station_intent(intent, &mut self.station_screen, &self.net, &mut self.debug, &self.audio);
+            }
+            None => {}
+        }
+    }
+
     /// The space bar at an open station, through the screen's own `press`.
     pub fn station_press(&mut self) {
         if let Some(intent) = self.station_screen.press() {
@@ -1730,11 +1793,11 @@ impl Scenario {
         // The body under the eye, once the eye is where this frame put it,
         // working on the hand's blow (`OwnBody::follow_hand`).
         let held = self.inventory.block_in(self.input.hotbar_slot);
-        self.own_body.follow_hand(self.hand.body_motion(held).stroke);
         // The deck under the feet came about and moved on: so does the body,
         // as `run` carries it.
         self.own_body.carried(self.riding.turned_this_frame(), self.riding.shifted_this_frame());
-        self.own_body.step(
+        self.own_body.set_local_view(self.camera.aspect, self.player.crouched, self.player.eye_drop());
+        self.own_body.step_local(
             FRAME,
             &crate::logic::own_body::Moment {
                 feet: self.player.position - self.trail(),
@@ -1747,11 +1810,15 @@ impl Scenario {
                 free_look: None,
                 fov_y: self.camera.fov_y_radians,
             },
+            held,
+            None,
         );
+        self.own_body.follow_hand(self.hand.body_motion(self.own_body.visual_slot(held)).stroke);
         // ...and what of it is in a wall left out, as `run` leaves it --
         // `PRIMITIVE_SCENARIO_BODY_IN_WALLS=1` draws all of it, walls or not,
         // the "before" of `backing_tests` from the same binary.
         if std::env::var_os("PRIMITIVE_SCENARIO_BODY_IN_WALLS").is_none() {
+            self.own_body.fit_to_walls(&self.chunks, self.player.position.y);
             let (chunks, drawn_at, floor) = (&self.chunks, self.player.position - self.trail(), self.player.position.y);
             self.own_body.leave_out_the_buried(FRAME, |corners| crate::logic::physics::box_in_solid(chunks, drawn_at, floor, corners));
         }
@@ -1817,6 +1884,7 @@ impl Scenario {
         if let Some(intent) = self.station_screen.poll() {
             crate::send_station_intent(intent, &mut self.station_screen, &self.net, &mut self.debug, &self.audio);
         }
+        crate::frame::screens::hide_sounds(&mut self.station_screen, &self.audio);
         self.chunks.advance_lids(FRAME);
         self.input.end_frame();
         self.jump_edge = false;
@@ -2274,6 +2342,18 @@ impl Scenario {
                 }
                 ServerMessage::StationBegun { seed } => self.station_screen.begun(*seed),
                 ServerMessage::StationResult { verdict, made } => self.station_screen.finished(*verdict, *made),
+                // The hide, as `drain_network` has it: opened from the seed,
+                // handed in at once when a blow knocks the knife off, judged.
+                ServerMessage::WorkOpen { seed, skin, slip, .. } => {
+                    self.audio.play(crate::audio::Sfx::StationOpen);
+                    self.station_screen.show_work(*seed, *skin, *slip);
+                }
+                ServerMessage::WorkInterrupted => {
+                    if let Some(intent) = self.station_screen.work_knocked_off() {
+                        crate::send_station_intent(intent, &mut self.station_screen, &self.net, &mut self.debug, &self.audio);
+                    }
+                }
+                ServerMessage::WorkEnded { ending } => self.station_screen.work_judged(*ending),
                 ServerMessage::ChestState { global_x, global_y, global_z, inventory, kind, hearth, rack } => {
                     let at = (*global_x, *global_y, *global_z);
                     if self.chest_screen.wants_state_for(at) {

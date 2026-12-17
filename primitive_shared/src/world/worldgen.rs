@@ -7729,7 +7729,7 @@ impl WorldGen {
         }
         // The crowns an older scale drew, for as long as this chunk takes:
         // see `branches::TORN_CROWNS`.
-        let _crowns = branches::OldCrowns::when(!self.scale.landformed());
+        let _crowns = branches::OldCrowns::when(!self.scale.landformed(), self.edition >= Edition::Globe);
         // **The whole of what makes a seed one planet**, and it is a
         // relabelling rather than a generation: the chunk is cut from the
         // patch of the globe this world was laid on, and then told which
@@ -8711,6 +8711,23 @@ impl WorldGen {
                             .is_multiple_of(spacing.max(2))
                     {
                         blocks[air_index] = BLOCK_ROOTS;
+                        continue;
+                    }
+                }
+
+                // Small wild vegetable patches. The patch chooses the
+                // species; individual cells leave gaps between rosettes.
+                if matches!(biome, Biome::Plains | Biome::Hills | Biome::Forest | Biome::BirchForest | Biome::Steppe)
+                    && crate::types::can_grow_on(BLOCK_ROOTS, ground)
+                {
+                    let x = self.wrap_x(gx);
+                    let patch = hash2(x.div_euclid(6), gz.div_euclid(6), self.seed.wrapping_add(0xC417));
+                    if patch.is_multiple_of(19) && hash2(x, gz, self.seed.wrapping_add(0xA713)).is_multiple_of(5) {
+                        blocks[air_index] = match patch % 3 {
+                            0 => crate::types::BLOCK_WILD_CARROT,
+                            1 => crate::types::BLOCK_WILD_TURNIP,
+                            _ => crate::types::BLOCK_WILD_ONION,
+                        };
                         continue;
                     }
                 }
@@ -10831,6 +10848,11 @@ fn broken_course(hash: u32) -> i32 {
                     if self.is_cave(gx + dx, column.height, gz + dz) {
                         continue;
                     }
+                    // Structures have already edited this chunk. A dry
+                    // column in the terrain cache need not still be there.
+                    if self.edition >= Edition::Globe && !read_block(blocks, lx + dx, column.height, lz + dz).is_some_and(crate::types::has_full_top) {
+                        continue;
+                    }
                     put_block(blocks, lx + dx, column.height + 1, lz + dz, stone, false);
                     // An erratic stands a head high at its middle: a block the
                     // size of a hut, not a stone in the grass.
@@ -11390,7 +11412,10 @@ fn broken_course(hash: u32) -> i32 {
                         wood,
                     ),
                     TreeKind::Broadleaf => {
-                        place_tree(blocks, lx, ground, lz, trunk, canopy, wood)
+                        place_tree(blocks, lx, ground, lz, trunk, canopy, wood);
+                        if biome == Biome::DeadForest && self.edition >= Edition::Globe {
+                            burnt_snag(blocks, lx, ground, lz, trunk, variant);
+                        }
                     }
                     // **A planet's fir is a spruce's cone** (`place_spruce`);
                     // every older world's, and every pine, keeps its rings.
@@ -13663,6 +13688,29 @@ fn place_tree(
 
     for y in ground + 1..=top {
         put(lx, y, lz, log, true);
+    }
+}
+
+/// Leave one snag in four stripped clean. On the others the foot stays a
+/// log, but the shaft and broken limbs are connected branch pieces: an oak
+/// twig next to a plain log does not reach its bark (`branch::joins`).
+/// The hash belongs to the root, not the chunk drawing the tip across a seam.
+fn burnt_snag(blocks: &mut [BlockId], x: i32, ground: i32, z: i32, height: i32, variant: u32) {
+    if variant >> 30 == 0 || height < 4 || ground + height + 2 >= CHUNK_SIZE_Y as i32 {
+        return;
+    }
+    let piece = crate::types::branch;
+    for level in 2..=height {
+        put_block(blocks, x, ground + level, z, piece(branches::trunk_width(level, height)), true);
+    }
+    let dirs = [(1, 0), (0, 1), (-1, 0), (0, -1)];
+    let dir = ((variant >> 8) & 3) as usize;
+    let upper = height - ((variant >> 12) & 1) as i32;
+    let (dx, dz) = dirs[dir];
+    put_block(blocks, x + dx, ground + upper, z + dz, piece(6), false);
+    if variant & (1 << 16) != 0 {
+        let (dx, dz) = dirs[(dir + 1 + ((variant >> 18) % 3) as usize) % 4];
+        put_block(blocks, x + dx, ground + (upper - 2).max(2), z + dz, piece(8), false);
     }
 }
 

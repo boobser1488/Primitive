@@ -411,7 +411,9 @@ pub(crate) fn frame_params(
     // same number the cave fog is settled by: a mist lies on the ground
     // under the open sky, and one that filled a mine under a marsh would
     // be a cave that fogs up at dawn.
-    fog.lie_as_mist(mist * (1.0 - underground).clamp(0.0, 1.0));
+    // A bog at dawn must not paint a fair-weather white veil over the
+    // storm horizon after the rain curtain has already been chosen.
+    fog.lie_as_mist(mist * (1.0 - underground).clamp(0.0, 1.0) * (1.0 - fog::storm_cover(sky)));
     fog.clamp_to(loaded_radius);
 
     FrameParams {

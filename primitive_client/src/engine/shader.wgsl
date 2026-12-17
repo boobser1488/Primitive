@@ -633,17 +633,12 @@ struct VertexOutput {
 // artist put in the image. These shift the hue and let the pixels keep
 // their shape.
 //
-// The spread is deliberately wide, and the red channel carries most of
-// it -- 0.45 in a swamp against 1.55 in dry steppe. A player never sees
-// the whole climate square at once: the fields turn over about every
-// seven hundred blocks, so a render distance of eight covers perhaps a
-// third of the range. A palette whose corners are only just distinct
-// reads as one colour from inside the world, however well it looks laid
-// out side by side.
-const TINT_COLD_DRY: vec3<f32> = vec3<f32>(0.80, 0.92, 0.72);  // tundra, washed out
-const TINT_COLD_WET: vec3<f32> = vec3<f32>(0.55, 0.85, 0.62);  // taiga, dark and blue
-const TINT_HOT_DRY: vec3<f32> = vec3<f32>(1.55, 1.15, 0.40);   // steppe, straw
-const TINT_HOT_WET: vec3<f32> = vec3<f32>(0.45, 1.05, 0.32);   // swamp, deep green
+// Linear reflectance multipliers after the foliage pigment correction.
+// Keep blue in cold needles and bring out the straw in sun-dried grass.
+const TINT_COLD_DRY: vec3<f32> = vec3<f32>(1.14, 0.96, 1.12); // tundra, faded sage
+const TINT_COLD_WET: vec3<f32> = vec3<f32>(0.72, 0.84, 1.36); // taiga, cool needles
+const TINT_HOT_DRY: vec3<f32> = vec3<f32>(1.85, 0.95, 0.69);  // steppe, warm olive
+const TINT_HOT_WET: vec3<f32> = vec3<f32>(0.74, 0.88, 0.86);  // wet woods, deep green
 
 // Unpacks the tint byte the mesher wrote. Zero means "not foliage",
 // which is most of the world, and comes back as white.
@@ -665,7 +660,7 @@ fn foliage_tint(code: u32) -> vec3<f32> {
         // stone's grain -- dark where the rock is dark -- and never as dark as
         // soot, so a mossy wall and a sooted one are not one wall.
         if (stage == 9u) {
-            return -vec3<f32>(0.62, 0.86, 0.42);
+            return -vec3<f32>(0.69, 0.82, 0.52);
         }
         // A tired furrow (`TIRED_FURROW_TINT`, stage 10): the earth paled
         // and dried towards straw. Before the weather's arm, which would
@@ -1135,7 +1130,7 @@ const WET_DARKEN: f32 = 0.70;
 // loudest thing a real canopy does; without it a tree against a low sun is a
 // green cut-out. Scaled by how green the texel already is, so this happens
 // to foliage and costs stone a multiply by nought.
-const LEAF_GLOW: f32 = 0.55;
+const LEAF_GLOW: f32 = 0.42;
 
 // **How much of a model's ambient comes from the sky rather than from every
 // direction at once.** See `model_openness`.
@@ -2267,7 +2262,7 @@ const GROUND_PERIOD: i32 = 4096;
 // How far the wetness moves the climate along its wet axis, in the climate
 // square's own units (a whole axis is one). A third of the axis is a patch
 // that reads from a hill and is not a different biome under the player's feet.
-const GROUND_WET_REACH: f32 = 0.8;
+const GROUND_WET_REACH: f32 = 0.56;
 // ...and how much of that a patch moves the warmth the other way: dry ground
 // is the warmer ground, and the warm-dry corner is the one whose grass is
 // yellow, which is the colour a dry patch is seen by.
@@ -2276,7 +2271,7 @@ const GROUND_WARM_SHARE: f32 = 0.5;
 // the green channel carries the grass picture's brightness and the climate's
 // wet axis hardly moves it, so without this a lush patch is a different hue
 // at the same value and reads from a hill as nothing at all.
-const GROUND_LUSH_DARK: f32 = 0.2;
+const GROUND_LUSH_DARK: f32 = 0.15;
 // How much of the blocks' own shade (`mottled_shade`) open ground keeps. A
 // hash a block is a chessboard on a meadow -- each cell five per cent off its
 // neighbours, square-edged -- which is the very grid this section exists to
@@ -2288,14 +2283,14 @@ const GROUND_MOTTLE: f32 = 0.3;
 const GROUND_WET_CONTRAST: f32 = 4.5;
 // What clover does to the climate's colour: cooler and a touch lighter,
 // because a drift of clover is bluer than the grass round it.
-const CLOVER_TINT: vec3<f32> = vec3<f32>(0.72, 1.10, 1.45);
+const CLOVER_TINT: vec3<f32> = vec3<f32>(0.87, 1.05, 1.20);
 // How far damp and dry move the tone of bare ground, and how warm dry is.
 const GROUND_DAMP: f32 = 0.10;
 const GROUND_WARMTH: f32 = 0.04;
 // The colour thin turf goes toward, as a multiple of the texel's own
 // luminance: last year's dead grass with the soil between, which from any
 // distance is straw over brown. A grey-brown here read as a stain.
-const BARE_SOIL: vec3<f32> = vec3<f32>(1.30, 1.02, 0.52);
+const BARE_SOIL: vec3<f32> = vec3<f32>(1.21, 0.94, 0.60);
 // How much of the picture's green a patch of thin turf gives up at most. Never
 // all of it: a meadow with brown holes in it is a meadow somebody has dug.
 const GROUND_BARE: f32 = 0.5;
@@ -2421,12 +2416,14 @@ const CUT_BAND: f32 = 4.0;
 // two of the picture at the most.
 const CUT_BLADES_TO: f32 = 3.0;
 // Texels to the pixel over which the painted strands fade into the picture.
-const CUT_FADE_FROM: f32 = 0.6;
-const CUT_FADE_TO: f32 = 1.2;
+// Narrow roots alias before a whole texel fits inside a screen pixel,
+// especially along a bank seen edge-on. Let the filtered soil take over.
+const CUT_FADE_FROM: f32 = 0.35;
+const CUT_FADE_TO: f32 = 0.95;
 // Linear colours, the picture's own palette's: the humus of the band, moss,
 // the fine dark roots of wet ground, the pale roots of a meadow, a blade of
 // grass (green, so the climate tints it), the dry country's straw.
-const CUT_HUMUS: vec3<f32> = vec3<f32>(0.020, 0.015, 0.011);
+const CUT_HUMUS: vec3<f32> = vec3<f32>(0.029, 0.022, 0.016);
 const CUT_MOSS: vec3<f32> = vec3<f32>(0.10, 0.13, 0.06);
 const CUT_DARK_ROOT: vec3<f32> = vec3<f32>(0.035, 0.024, 0.016);
 const CUT_PALE_ROOT: vec3<f32> = vec3<f32>(0.20, 0.14, 0.085);
@@ -2460,9 +2457,11 @@ fn cut_fringe(in: VertexOutput, colour: vec3<f32>, cell_px: f32) -> vec3<f32> {
     if (row < CUT_BLADES_TO) {
         let hangs = ground_hash(at + vec2<f32>(0.0, 4099.0));
         let length = select(select(2.0, 1.0, hangs < 0.9), 0.0, hangs < 0.35);
-        let blade = colour.g > max(colour.r, colour.b) * 1.5;
-        if (blade && row > length) {
-            return mix(colour, CUT_HUMUS * (1.1 + 0.4 * kind), seen);
+        // A filtered blade changes colour continuously as the camera moves.
+        // A binary green test made its entire edge blink between leaf and soil.
+        let blade = smoothstep(1.35, 1.65, colour.g / max(0.001, max(colour.r, colour.b)));
+        if (row > length) {
+            return mix(colour, CUT_HUMUS * (1.1 + 0.4 * kind), seen * blade);
         }
         return colour;
     }
@@ -3236,9 +3235,12 @@ fn fs_water(in: VertexOutput) -> @location(0) vec4<f32> {
         // the eye higher up the sky than a flat mirror would (`WATER_RIPPLE_LIFT`).
         let level = length(mirrored.xz);
         let lifted = vec3<f32>(mirrored.x, mirrored.y + WATER_RIPPLE_LIFT * max(level, 1e-3), mirrored.z);
-        water_sky_seen = textureSampleLevel(water_sky, water_linear, reflection_dome_uv(lifted), 0.0).rgb;
-        if (WATER_REFLECT >= 3u) {
-            // The Full step's sky is the frame's own, wherever the frame
+        // The screen and the dome must sample the same ray.
+        // Switching to the dome at a shoreline used to displace the cloud.
+        let dome_ray = select(lifted, mirrored, WATER_REFLECT >= 2u);
+        water_sky_seen = textureSampleLevel(water_sky, water_linear, reflection_dome_uv(dome_ray), 0.0).rgb;
+        if (WATER_REFLECT >= 2u) {
+            // Both settings that copy the scene can reuse its clouds wherever it
             // holds it: see `water_frame_sky`.
             let framed = water_frame_sky(mirrored);
             water_sky_seen = mix(water_sky_seen, ungrade(framed.rgb), framed.a);
@@ -3419,6 +3421,7 @@ fn water_screen(start: vec3<f32>, dir: vec3<f32>) -> vec4<f32> {
     var near = 0.0;
     var step = SCREEN_FIRST;
     var last = vec2<f32>(0.5, 0.5);
+    var last_depth = 0.0;
     for (var i = 0; i < SCREEN_STEPS; i++) {
         let far = near + step;
         let at = water_screen_uv(start + unit * far);
@@ -3443,20 +3446,39 @@ fn water_screen(start: vec3<f32>, dir: vec3<f32>) -> vec4<f32> {
                     lo = mid;
                 }
             }
+            // A depth discontinuity (e.g. the near shore against the sky)
+            // can pass the coarse thickness test without intersecting the
+            // ray. As the eye moved, that foreground pixel was dragged into
+            // an arc. Check the refined hit, not the whole march step.
+            let candidate = start + unit * hi;
+            let offset = candidate - eye;
+            let radial = max(length(offset), 1e-4);
+            let depth = textureLoad(water_scene, vec2<i32>(min(hit * size, size - 1.0)), 0).a;
+            let error = radial - depth;
+            let surface_y = eye.y + offset.y * (depth / radial);
+            if (error > max(0.06, step / 16.0 + radial * 0.002) || surface_y < start.y - 0.03) {
+                return vec4<f32>(0.0);
+            }
             let colour = textureSampleLevel(water_scene, water_linear, hit, 0.0).rgb;
             let edge = min(min(hit.x, 1.0 - hit.x), min(hit.y, 1.0 - hit.y));
             let reach = SCREEN_FIRST * (pow(SCREEN_GROWTH, f32(SCREEN_STEPS)) - 1.0) / (SCREEN_GROWTH - 1.0);
             let sure = smoothstep(0.0, SCREEN_EDGE, edge) * (1.0 - smoothstep(0.6, 1.0, hi / reach));
-            return vec4<f32>(colour, sure);
+            // The captured bank is already graded, just like the planar
+            // mirror. The water will grade the composite once more.
+            return vec4<f32>(ungrade(colour), sure);
         }
         near = far;
         step = step * SCREEN_GROWTH;
         last = at.xy;
+        last_depth = shown;
     }
     // The whole reach on the frame and nothing met: open sky if the last
     // look was at the sky, and a distance too great to tell if it was not.
-    if (textureLoad(water_scene, vec2<i32>(min(last * size, size - 1.0)), 0).a > SCREEN_SKY) {
-        water_open = 1.0;
+    if (last_depth > SCREEN_SKY) {
+        // The adjacent ray can end just off-screen. Fade the open-sky
+        // evidence as well as hits, or that boundary cuts a wedge in the sea.
+        let edge = min(min(last.x, 1.0 - last.x), min(last.y, 1.0 - last.y));
+        water_open = smoothstep(0.0, SCREEN_EDGE, edge);
     }
     return vec4<f32>(0.0);
 }
@@ -4083,7 +4105,13 @@ fn shade_lit_sky(in: VertexOutput, drawn: vec4<f32>, lambert: f32, sky_for_sun: 
     // 0.397, which is the noise. The same answer the sine-free hash and
     // the anisotropy gave, and for the same reason: this shader is not
     // waiting on its arithmetic.
-    let greenness = clamp((sampled.g - max(sampled.r, sampled.b)) * 4.0, 0.0, 1.0);
+    let green_excess = max(sampled.g - max(sampled.r, sampled.b), 0.0);
+    let greenness = min(green_excess * 4.0, 1.0);
+    // The source turf has very little red or blue. Redistribute only the
+    // surplus green, in linear light, before both sunlight and backlighting.
+    // Bark, petals, dry blades, snow and autumn litter keep their own hues.
+    let pigment = select(0.0, green_excess, (in.mottled & FOLIAGE_BIT) != 0u);
+    let albedo = sampled.rgb + pigment * vec3<f32>(0.23, -0.11, 0.12);
     // **The ground's own variation**, which moves the climate before it
     // tints anything: see `ground_variation`. Behind a flat flag, so a stone,
     // a plank and every model skip all of it, and behind a constant, so the
@@ -4115,7 +4143,7 @@ fn shade_lit_sky(in: VertexOutput, drawn: vec4<f32>, lambert: f32, sky_for_sun: 
     // meadow soaked by a sky that is merely grey is the same lie the other
     // way round. See `WET_DARKEN`.
     let wet = globals.weather.x * sky_level;
-    var color = sampled.rgb * tinted * light * mix(1.0, WET_DARKEN, wet);
+    var color = albedo * tinted * light * mix(1.0, WET_DARKEN, wet);
     // The ground's tone on what is not green (the soil, the sand, the dry
     // turf's straw), and its thin patches on what is: see `ground_tone`.
     // White and nought everywhere else, which is a multiply and a mix by
@@ -4146,7 +4174,7 @@ fn shade_lit_sky(in: VertexOutput, drawn: vec4<f32>, lambert: f32, sky_for_sun: 
         // How far this face is from facing the sun, 0 lit and 1 turned away.
         let turned = clamp((1.0 - lambert) / (1.0 - LAMBERT_FLOOR), 0.0, 1.0);
         let glow = LEAF_GLOW * greenness * t4 * t4 * turned * sun_sky * globals.sun.w;
-        color = color + sampled.rgb * tinted * globals.sun_color.rgb * glow;
+        color = color + albedo * tinted * globals.sun_color.rgb * glow;
     }
     // Before the water and the fog, so it shapes the lit surface and
     // never the colour the world fades into: the fog's end has to be the
@@ -4154,7 +4182,7 @@ fn shade_lit_sky(in: VertexOutput, drawn: vec4<f32>, lambert: f32, sky_for_sun: 
     if (LIGHTING >= 1u) {
         color = shoulder(color);
     }
-    let distance = in.view_distance;
+    var distance = in.view_distance;
 
     // Under water, before fog and independently of it.
     //
@@ -4308,6 +4336,7 @@ fn shade_lit_sky(in: VertexOutput, drawn: vec4<f32>, lambert: f32, sky_for_sun: 
     // (the old alpha below, the step that was called Off) was a window at
     // every angle, and from a marsh bank a window shows the mud.
     var lid_alpha = -1.0;
+    var reflected_share = 0.0;
     if (in.translucent != 0u && (in.mottled & UPWARD_BIT) != 0u && globals.extra.z < 0.5) {
         // `shade_cell` sits half a block under the face, as the alpha below
         // has to put back for the same reason.
@@ -4320,6 +4349,10 @@ fn shade_lit_sky(in: VertexOutput, drawn: vec4<f32>, lambert: f32, sky_for_sun: 
         // Fresnel made it a mirror, and it mirrored the sky. That is the
         // first half of "цвета неба" -- see the water lid.
         let reach = length(ray);
+        // The corners of a merged ocean lid may already be in full fog
+        // while the fragment is near. Interpolating their lengths drew
+        // the quad's diagonal in sky colour near the edge of wide views.
+        distance = reach;
         let steep = clamp(abs(ray.y) / max(reach, 0.001), 0.0, 1.0);
         // Schlick over water's own reflectance at normal incidence.
         let grazing = 1.0 - steep;
@@ -4342,7 +4375,10 @@ fn shade_lit_sky(in: VertexOutput, drawn: vec4<f32>, lambert: f32, sky_for_sun: 
         // as a bank darker than the sky over it and lost into the haze as
         // far off as the bank is likely to be; where something looked and
         // saw open sky (`water_open`), none.
-        let bank = water_bank(steep, in.water_depth) * (1.0 - water_open);
+        // At the scene-reflection steps a miss means unknown, not land.
+        // The angle-only guess on a level pond is a circle centred on
+        // the camera. Use the reflected sky for missing scene pixels.
+        let bank = select(water_bank(steep, in.water_depth), 0.0, WATER_REFLECT >= 2u) * (1.0 - water_open);
         // The bank is as far again as the water it is mirrored in, and the
         // fog takes it as it takes any hill that far off: the same ramp.
         let bank_at = 2.0 * reach + WATER_BANK_BEYOND;
@@ -4363,10 +4399,17 @@ fn shade_lit_sky(in: VertexOutput, drawn: vec4<f32>, lambert: f32, sky_for_sun: 
         // multiplies by the alpha again; what is divided is never more than
         // the alpha's own share of it, so this cannot run away -- at its
         // smallest the lid is the water's colour.
-        let lid = vec2<f32>(WATER_MIRROR * schlick, exp(-WATER_EXTINCTION * max(in.water_depth, 1.0) / max(steep, WATER_GRAZE)));
+        // A broader shoulder keeps a reflected bank legible halfway between
+        // the horizon and straight down. Keep the narrow sun glitter below.
+        let mirror_curve = WATER_F0 + (1.0 - WATER_F0) * g2 * g2;
+        let lid = vec2<f32>(WATER_MIRROR * mirror_curve, exp(-WATER_EXTINCTION * max(in.water_depth, 1.0) / max(steep, WATER_GRAZE)));
         let alpha = 1.0 - (1.0 - lid.x) * lid.y;
         color = (color * (WATER_BODY_LIGHT * (1.0 - lid.x) * (1.0 - lid.y)) + seen * lid.x) / max(alpha, 1e-3);
         lid_alpha = alpha;
+        // The reflected scene already contains the air to the bank, and
+        // the reflected sky its own horizon. Fogging that light again
+        // replaced the grazing reflection with a pale strip in the distance.
+        if (water_probed) { reflected_share = lid.x / max(alpha, 1e-3); }
         // ...and the sun itself, where the mirrored ray points at it. Two
         // squarings and a cube rather than a `pow`, the way `glow_over`
         // shapes its halo -- through the same Fresnel as the sky, because
@@ -4446,7 +4489,7 @@ fn shade_lit_sky(in: VertexOutput, drawn: vec4<f32>, lambert: f32, sky_for_sun: 
         if (LIGHTING >= 1u && t > 0.0) {
             fog_colour = glow_over(fog_colour, in.shade_cell - globals.camera_pos.xyz);
         }
-        color = mix(color, fog_colour, t * t);
+        color = mix(color, fog_colour, t * t * (1.0 - reflected_share));
     }
 
     var alpha = sampled.a;
@@ -4792,7 +4835,7 @@ fn sunlit_share(coord: vec3<f32>, view_distance: f32, open_sky: bool) -> f32 {
             let centre_depth = texel_lookup.z - globals.shadow_bias.y;
             // On Hard nothing is asked: every texel takes its middle's
             // answer, and the four compares are not paid for.
-            var snap = hard;
+            var snap = 1.0;
             if (!hard) {
                 let range = DEPTH_BIAS_BLOCKS_SHADER / max(globals.shadow_bias.y, 1e-9);
                 let lifted = centre_depth - TEXEL_SHADOW_FROM / range;
@@ -4801,12 +4844,12 @@ fn sunlit_share(coord: vec3<f32>, view_distance: f32, open_sky: bool) -> f32 {
                     + sample_compare(true, centre + vec2<f32>(r, -r), lifted)
                     + sample_compare(true, centre + vec2<f32>(-r, r), lifted)
                     + sample_compare(true, centre + vec2<f32>(r, r), lifted);
-                snap = high < 3.99;
+                // A single grazing tap should not move the entire lookup to
+                // a different point. Blend across partly covered corners.
+                snap = smoothstep(0.0, 1.0, 4.0 - high);
             }
-            if (snap) {
-                near_uv = centre;
-                near_depth = centre_depth;
-            }
+            near_uv = mix(near_uv, centre, snap);
+            near_depth = mix(near_depth, centre_depth, snap);
         }
         seen = filtered_share(true, near_uv, near_depth, lamps.near_soft.x, lamps.near_soft.y);
     }
@@ -5121,6 +5164,10 @@ fn sun_ray(start: vec3<f32>) -> u32 {
     let inverse = 1.0 / max(abs(flat_dir), vec2<f32>(1e-6));
     let base = floor(start.xz);
     var t_max = select(start.xz - base, base + 1.0 - start.xz, flat_dir > vec2<f32>(0.0)) * inverse;
+    // A parallel ray never crosses this axis, even if the receiver is
+    // exactly on the grid line. Clip the upward walk to the volume top.
+    let sky_exit = (f32(top + 2) - start.y) / dir.y;
+    t_max = select(t_max, vec2<f32>(sky_exit), flat_dir == vec2<f32>(0.0));
     var t_enter = 0.0;
     for (var n = 0; n < SUN_COLUMNS; n = n + 1) {
         let t_exit = min(t_max.x, t_max.y);
@@ -5128,7 +5175,7 @@ fn sun_ray(start: vec3<f32>) -> u32 {
         if (y_enter > top) {
             return 1u;
         }
-        let y_exit = i32(floor(start.y + dir.y * t_exit));
+        let y_exit = max(y_enter, i32(ceil(start.y + dir.y * t_exit)) - 1);
         let own_column = all(column == origin.xz);
         let bounds = lamp_column(column);
         let last = min(min(y_exit, bounds.x - 1), side - 1);
@@ -5151,10 +5198,13 @@ fn sun_ray(start: vec3<f32>) -> u32 {
         if (y_exit > top) {
             return 1u;
         }
-        if (t_max.x < t_max.y) {
+        // At a corner the ray enters the diagonal column directly. Visiting
+        // a side column for zero distance let its block cast a dark seam.
+        if (t_max.x == t_exit) {
             column.x = column.x + stride.x;
             t_max.x = t_max.x + inverse.x;
-        } else {
+        }
+        if (t_max.y == t_exit) {
             column.y = column.y + stride.y;
             t_max.y = t_max.y + inverse.y;
         }
@@ -5505,7 +5555,13 @@ fn texel_snapped(coord: vec3<f32>, uv: vec2<f32>) -> vec4<f32> {
     let d = (floor(uv * resolution) + 0.5) / resolution - uv;
     let a = (d.x * du_y.y - d.y * du_y.x) / det;
     let b = (du_x.x * d.y - du_x.y * d.x) / det;
-    return vec4<f32>(coord + dc_x * a + dc_y * b, resolution);
+    // Once several texture texels share a screen pixel, snapping that
+    // pixel's shadow to whichever texel centre it happens to cover is
+    // temporal aliasing. Ease back to the continuous shadow coordinate
+    // as the receiver is minified, keeping the close-up pixel-art edge.
+    let footprint = max(length(du_x), length(du_y)) * resolution;
+    let snap = 1.0 - smoothstep(0.75, 1.5, footprint);
+    return vec4<f32>(coord + (dc_x * a + dc_y * b) * snap, resolution);
 }
 
 // `fs_solid`, shadowed. The hole shading is `fs_solid`'s, and the note

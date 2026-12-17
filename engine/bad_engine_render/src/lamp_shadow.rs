@@ -504,7 +504,7 @@ impl Volume {
         for axis in 0..2 {
             let base = column[axis] as f32;
             let boundary = if flat[axis] > 0.0 { base + 1.0 - start[axis] } else { start[axis] - base };
-            t_max[axis] = boundary * inverse[axis];
+            t_max[axis] = if stride[axis] == 0 { (self.top as f32 + 2.0 - from.y) / dir.y } else { boundary * inverse[axis] };
         }
         let mut t_enter = 0.0f32;
         for _ in 0..MAX_SUN_COLUMNS {
@@ -513,7 +513,7 @@ impl Volume {
             if y_enter > self.top {
                 return SunRay::OpenSky;
             }
-            let y_exit = (from.y + dir.y * t_exit).floor() as i32;
+            let y_exit = y_enter.max((from.y + dir.y * t_exit).ceil() as i32 - 1);
             let own_column = column == [origin[0], origin[2]];
             let height = i32::from(self.heights[column[0] as usize + SIDE * column[1] as usize]);
             let low = i32::from(self.lows[column[0] as usize + SIDE * column[1] as usize]) - 1;
@@ -538,9 +538,12 @@ impl Volume {
             if y_exit > self.top {
                 return SunRay::OpenSky;
             }
-            let axis = if t_max[0] < t_max[1] { 0 } else { 1 };
-            column[axis] += stride[axis];
-            t_max[axis] += inverse[axis];
+            for axis in 0..2 {
+                if t_max[axis] == t_exit {
+                    column[axis] += stride[axis];
+                    t_max[axis] += inverse[axis];
+                }
+            }
             t_enter = t_exit;
             if column.iter().any(|&c| c < 0 || c >= side) {
                 return SunRay::Unknown;

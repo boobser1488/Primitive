@@ -497,19 +497,6 @@ const SWIM_UP_SPEED: f32 = 3.0;
 /// is to say at the surface.
 const LEDGE_CLIMB_SPEED: f32 = 3.0;
 
-/// **How fast a body is stepped out of its heels' way**, blocks a
-/// second (`Player::out_of_the_heels_way`): under half a walk, so a turn with
-/// the back to a wall is a shuffle off it rather than a shove -- the quarter
-/// of a block a figure on its feet needs takes an eighth of a second, the
-/// half a crouch needs a quarter, and meanwhile what of the figure is still
-/// in the wall is drawn over it as it was before there were heels
-/// (`OwnBody::leave_out_the_buried`). Not chosen by eye against a faster
-/// and a slower one: it is the pace the scenarios hold the step to
-/// (`scenario::heels_tests`). Inside every budget the anti-cheat keeps: a
-/// crouch's three blocks a second (`anticheat::FASTEST_CROUCH`) and backing
-/// off's 5.2 (`anticheat::BACKING_SPEED`), which a step out at a slant to the
-/// facing is billed to.
-const HEELS_STEP_SPEED: f32 = 2.0;
 /// How fast a player walks, in blocks a second.
 ///
 /// **Five and a half was a run, and the whole game was played at it.**
@@ -604,35 +591,10 @@ pub fn sprints_toward(wish: Vec3, ahead: Vec3) -> bool {
 // Everything interesting falls out of choosing different caps for ground
 // and air.
 
-/// How hard the player accelerates on the ground, per unit of desired
-/// speed.
-///
-/// **Eleven rather than fourteen, and it is the other half of making
-/// the walk feel like a walk.** Fourteen brought a standing player to
-/// full speed inside a tenth of a second, which is not walking, it is
-/// a switch; the body reads as weightless whatever its top speed is.
-/// At eleven it takes about a fifth of a second -- still immediate to
-/// the hand, and long enough that starting to move is a thing that
-/// happens rather than a state change. Much below this and the controls
-/// go soft, which is the failure this number is bounded by at the
-/// bottom.
-///
-/// **It must stay above `GROUND_FRICTION`, and that is not a matter of
-/// taste.** Friction and acceleration are integrated one step at a
-/// time; while acceleration wins, the player reaches the speed cap and
-/// is *clamped* there, which is the same number at every frame rate.
-/// Drop it below friction and there is no clamp any more -- the two
-/// balance somewhere short of the cap, and where they balance depends
-/// on the size of the step. The first attempt at this change set 11
-/// against a friction of 12 and the two frame-rate independence tests
-/// went red immediately: a running jump carried 4.49 blocks at 144 Hz
-/// against 4.73 at 60. So both numbers came down together.
-const GROUND_ACCEL: f32 = 11.0;
-/// Speed bled off per second while standing on something.
-///
-/// Lowered with `GROUND_ACCEL` and for two reasons: the ordering above
-/// has to hold, and a heavier walk that stopped dead would be a body
-/// with mass in one direction only.
+/// Seconds to reach the requested pace from rest on ordinary ground. A
+/// separate drive ramp keeps a softer first step from lengthening a stop.
+const GROUND_RUN_UP: f32 = 0.40;
+/// Speed lost across the requested direction, or in every direction on release.
 const GROUND_FRICTION: f32 = 9.0;
 /// Acceleration available in mid-air.
 const AIR_ACCEL: f32 = 8.0;
@@ -1556,8 +1518,12 @@ impl Player {
             // you have to steer through rather than turn on the spot.
             // See `types::surface_grip`.
             let grip = self.surface_grip(chunks);
+            // Keep the traction of the planted foot along its intended step;
+            // otherwise a gentle drive has to fight the brake just to walk.
+            let along = self.velocity.dot(wish_dir).clamp(0.0, speed);
             self.apply_friction(GROUND_FRICTION * grip, dt);
-            self.accelerate(wish_dir, speed, GROUND_ACCEL * grip, dt);
+            let lost = (along - self.velocity.dot(wish_dir).max(0.0)).max(0.0);
+            self.accelerate(wish_dir, speed, lost + speed * grip * dt / GROUND_RUN_UP);
 
             if jump_pressed {
                 self.velocity.y = JUMP_VELOCITY * self.wade_jump();
@@ -1570,7 +1536,7 @@ impl Player {
             // Airborne. No friction -- there is nothing to rub against
             // -- and acceleration capped so hard that it can redirect a
             // jump but never speed one up. See `AIR_CONTROL_SPEED`.
-            self.accelerate(wish_dir, AIR_CONTROL_SPEED, AIR_ACCEL, dt);
+            self.accelerate(wish_dir, AIR_CONTROL_SPEED, AIR_ACCEL * AIR_CONTROL_SPEED * dt);
             let before = self.velocity.y;
             self.velocity.y = (before + GRAVITY * dt).max(TERMINAL_VELOCITY);
             gravity_gained = self.velocity.y - before;
@@ -1693,9 +1659,8 @@ impl Player {
         // whole of this case -- lifts them rather than trapping them.
         self.settle_onto_step(chunks, other_players, !was_grounded);
 
-        // ...and the heels out of what a turn put them in: see
-        // `out_of_the_heels_way`.
-        self.out_of_the_heels_way(chunks, other_players, wish_dir, dt);
+        // Turning can put the drawn figure's heels inside a wall. The
+        // first-person buried-part pass handles that without moving the eye.
 
         // A frame that moved the player no distance downward -- standing
         // still in water, or coming to rest exactly on a surface --
@@ -1704,8 +1669,16 @@ impl Player {
         // frame into a jump is still a hair off the ground, and calling
         // that grounded would hand them a second jump.
         if !self.grounded && !self.flying && self.velocity.y <= 0.0 {
-            let probe = self.at - Vec3::new(0.0, 4.0 * CONTACT_SKIN, 0.0);
-            self.grounded = aabb_intersects_solid(chunks, probe, self.span());
+            // Only an upward face at sole height carries weight. Testing the
+            // whole lowered body also counts a wall intersecting the shoulder.
+            let (min, max) = player_box(self.at, self.span());
+            let lo = min - Vec3::Y * (4.0 * CONTACT_SKIN);
+            let hi = Vec3::new(max.x, min.y + CONTACT_SKIN, max.z);
+            for_each_solid(chunks, lo, hi, |a, b| {
+                self.grounded |= b[1] >= lo.y && b[1] <= hi.y &&
+                    b[0] > min.x + CONTACT_SKIN && a[0] < max.x - CONTACT_SKIN &&
+                    b[2] > min.z + CONTACT_SKIN && a[2] < max.z - CONTACT_SKIN;
+            });
         }
 
         // **A step down is eased like a step up.** Walking off a slab is
@@ -2292,7 +2265,7 @@ impl Player {
     /// moving across it can still turn. Ground movement sets the cap to
     /// full walking speed and air movement to almost nothing, and that
     /// single number is the difference between the two.
-    fn accelerate(&mut self, wish_dir: Vec3, wish_speed: f32, accel: f32, dt: f32) {
+    fn accelerate(&mut self, wish_dir: Vec3, wish_speed: f32, available: f32) {
         if wish_dir.length_squared() < 1e-6 || wish_speed <= 0.0 {
             return;
         }
@@ -2302,7 +2275,7 @@ impl Player {
         if missing <= 0.0 {
             return;
         }
-        let step = (accel * wish_speed * dt).min(missing);
+        let step = available.min(missing);
         self.velocity.x += wish_dir.x * step;
         self.velocity.z += wish_dir.z * step;
 
@@ -2559,60 +2532,6 @@ impl Player {
         self.heels.filter(|_| !self.swimming && !self.lying_along && !self.flying)
     }
 
-    /// **Steps the body out of its heels' way** -- the figure behind the
-    /// eye, which a turn with the back to a wall puts in it -- by the wall's
-    /// side and never back against the facing (`Heels::way_out`), at
-    /// [`HEELS_STEP_SPEED`] at most, as a push out of a collision.
-    ///
-    /// **Only where it can go all the way**: the collider where the push ends
-    /// has to be in nothing and, for a body on the ground, on something. In
-    /// a corridor too narrow for the figure to stand across it, or with the
-    /// back to a wall and a ledge's lip in front, it does nothing at all, and
-    /// the figure's heels are left where they were before there were heels
-    /// -- in the wall, out of the world's draw and drawn over it
-    /// (`OwnBody::leave_out_the_buried`). Rejected: going as far as there is
-    /// room for, which in a corridor a block across walked a body into the
-    /// wall it faced for a figure that still did not fit.
-    ///
-    /// **Swept, never set**: the way is walked by the collider's own sweep,
-    /// so a post or another player between here and there stops it.
-    ///
-    /// **Never against the keys** (`wish`): a step out that goes back the way
-    /// the player is walking waits until they stop. The figure faces where
-    /// it faced a moment ago (`player_pose::TURN_FROM`), and a crouch
-    /// strafing into a corridor too narrow for it to stand across, its body
-    /// still half turned, had its heels in the corridor's end and a way out
-    /// back along the strafe at two blocks a second -- faster than a crouch
-    /// walks, so the player stood still at the corridor's mouth, holding the
-    /// key, for as long as they held it.
-    fn out_of_the_heels_way(&mut self, chunks: &impl Solids, other_players: &[Vec3], wish: Vec3, dt: f32) {
-        let Some(heels) = self.heels_now() else {
-            return;
-        };
-        let Some([wx, wz]) = heels.way_out(chunks, self.at.into()) else {
-            return;
-        };
-        let way = Vec3::new(wx, 0.0, wz);
-        if way.dot(Vec3::new(wish.x, 0.0, wish.z)) < 0.0 {
-            return;
-        }
-        let there = self.at + way;
-        if overlaps_anything(chunks, other_players, there, self.span()) {
-            return;
-        }
-        let under = Vec3::new(0.0, 4.0 * CONTACT_SKIN, 0.0);
-        let on_ground = aabb_intersects_solid(chunks, self.at - under, self.span());
-        if on_ground && !aabb_intersects_solid(chunks, there - under, self.span()) {
-            return;
-        }
-        let step = way * (HEELS_STEP_SPEED * dt.max(0.0) / way.length()).min(1.0);
-        for axis in [X, Z] {
-            if step[axis] != 0.0 {
-                let hit = sweep_axis(chunks, other_players, self.at, self.span(), step[axis], axis);
-                self.at[axis] += hit.allowed;
-            }
-        }
-    }
 
     /// Tries to finish a blocked horizontal move by rising over what
     /// blocked it. Returns whether it worked.
@@ -2692,6 +2611,8 @@ impl Player {
         let mut trapped = false;
         let mut up = 0.0f32;
         let mut push = [0.0f32; 4]; // +x, -x, +z, -z
+        let mut near = [0.0f32; 4];
+        const GRAZE: f32 = 1.0 / 16.0;
         for_each_overlap(
             chunks,
             other_players,
@@ -2709,6 +2630,9 @@ impl Player {
                 push[1] = push[1].max(max[0] - bmin[0]);
                 push[2] = push[2].max(bmax[2] - min[2]);
                 push[3] = push[3].max(max[2] - bmin[2]);
+                for (slot, depth) in near.iter_mut().zip([bmax[0] - min[0], max[0] - bmin[0], bmax[2] - min[2], max[2] - bmin[2]]) {
+                    if depth > 0.0 && depth < GRAZE { *slot = slot.max(depth); }
+                }
             },
         );
         if !trapped {
@@ -2719,6 +2643,29 @@ impl Player {
             !overlaps_anything(chunks, other_players, player.at + offset, player.span())
         };
         let step = CONTACT_SKIN * 2.0;
+        // In an inside corner each wall has a close face, but neither
+        // single-axis move clears both. Trying only those moves can put the
+        // player on the wall's roof for two millimetres of penetration.
+        // Accept a short diagonal only if it really clears every collider.
+        let mut corner: Option<Vec3> = None;
+        for (ix, sx) in [(0, 1.0), (1, -1.0)] {
+            for (iz, sz) in [(2, 1.0), (3, -1.0)] {
+                if near[ix] == 0.0 || near[iz] == 0.0 { continue; }
+                let d = Vec3::new(sx * (near[ix] + step), 0.0, sz * (near[iz] + step));
+                if push.iter().copied().fold(up, f32::min) > d.length()
+                    && corner.is_none_or(|best| d.length_squared() < best.length_squared())
+                    && clear(self, d) {
+                    corner = Some(d);
+                }
+            }
+        }
+        if let Some(d) = corner {
+            self.at += d;
+            for axis in [X, Z] {
+                if self.velocity[axis] * d[axis] < 0.0 { self.velocity[axis] = 0.0; }
+            }
+            return;
+        }
         // Sideways, shallowest first, so the player leaves by the face
         // they are nearest to rather than crossing the block.
         let mut sides = [
@@ -2750,7 +2697,10 @@ impl Player {
             .map(|&(distance, _)| distance)
             .filter(|distance| *distance > 0.0)
             .fold(f32::INFINITY, f32::min);
-        if up > 0.0 && up <= MAX_ESCAPE && up <= nearest_side + PLAYER_STEP_HEIGHT {
+        // Grazing a wall isn't standing on a newly arrived block: resolve
+        // a thin overlap at the nearest face, never by climbing its lip.
+        let climb_allowance = if nearest_side < GRAZE { 0.0 } else { PLAYER_STEP_HEIGHT };
+        if up > 0.0 && up <= MAX_ESCAPE && up <= nearest_side + climb_allowance {
             let offset = Vec3::new(0.0, up + step, 0.0);
             if clear(self, offset) {
                 self.at += offset;
@@ -3369,6 +3319,50 @@ pub fn box_in_solid(chunks: &ChunkManager, feet: DVec3, floor: f64, corners: &[V
         });
     });
     inside
+}
+
+/// Free horizontal space around the eye axis, relative to the player's
+/// feet. Use the movement shapes (including slabs), in local coordinates.
+pub(crate) fn body_room(chunks: &ChunkManager, feet: DVec3, floor: f64, height: f32) -> Option<(Vec3, Vec3)> {
+    let frame = Local::around(chunks, feet);
+    let at = frame.local(feet);
+    let mut low = Vec3::splat(f32::NEG_INFINITY);
+    let mut high = Vec3::splat(f32::INFINITY);
+    let mut bounded = false;
+    let reach = Vec3::new(1.25, 0.0, 1.25);
+    for_each_solid(&frame, at - reach, at + reach + Vec3::Y * height, |min, max| {
+        if max[1] <= floor as f32 + FLOOR_UNDER_THE_SOLES || min[1] >= at.y + height {
+            return;
+        }
+        let (a, b) = (Vec3::from(min) - at, Vec3::from(max) - at);
+        // For a diagonal obstacle only one separating plane is needed.
+        let gap = a.max(-b);
+        let axis = if gap.x >= gap.z { 0 } else { 2 };
+        if gap[axis] <= 0.01 {
+            return;
+        }
+        bounded = true;
+        if a[axis] > 0.0 {
+            high[axis] = high[axis].min(a[axis] - 0.005);
+        } else {
+            low[axis] = low[axis].max(b[axis] + 0.005);
+        }
+    });
+    bounded.then_some((low, high))
+}
+
+/// Is there a load-bearing top at the visual foot anchor, at the height
+/// the collider is standing on? Neighbour boxes can be returned by the
+/// broad phase (slabs, lips), so test their actual horizontal footprint.
+pub fn supports_visual_feet(chunks: &ChunkManager, anchor: DVec3, floor: f64) -> bool {
+    let frame = Local::around(chunks, anchor);
+    let p = frame.local(DVec3::new(anchor.x, floor, anchor.z));
+    let e = Vec3::new(0.02, 0.05, 0.02);
+    let mut supported = false;
+    for_each_solid(&frame, p-e, p+e, |lo, hi| {
+        supported |= (p.y-hi[1]).abs() <= e.y && p.x >= lo[0] && p.x <= hi[0] && p.z >= lo[2] && p.z <= hi[2];
+    });
+    supported
 }
 
 /// How deep into something a box of the body has to go to be in it

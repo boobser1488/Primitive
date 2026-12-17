@@ -35,6 +35,29 @@ fn no_corrections(s: &Scenario) {
     assert!(s.corrections.is_empty(), "the server corrected the player: {:?}", s.corrections);
 }
 
+#[test]
+fn looking_down_at_a_block_edge_keeps_the_same_torso_and_legs_as_on_level_ground() {
+    use crate::logic::player_model::{SHIN_LEFT, TORSO};
+    let mut s = Scenario::new();
+    let (x, z) = FIELD;
+    // Subscribe to this patch of ground before asking the server to edit it.
+    s.stand_at(feet_on(x + 2, z));
+    s.build(&[((x, GROUND + 1, z), t::BLOCK_STONE)]);
+    s.stand_at((f64::from(x) - 0.12, f64::from(GROUND + 2), f64::from(z) - 0.12));
+    s.face(0.0);
+    s.camera.pitch = -89f32.to_radians();
+    s.camera.fov_y_radians = 110f32.to_radians();
+    for low in [false, true] {
+        stance(&mut s, low);
+        assert!((s.feet().y - f64::from(GROUND + 2)).abs() < 0.01);
+        let boxes = s.own_body.drawn_boxes(s.feet().as_vec3());
+        assert!(boxes.iter().any(|(p, _)| *p == SHIN_LEFT));
+        // A missing tread behind the eye doesn't remove the torso from the
+        // figure: the usual camera transform decides how much of it is seen.
+        assert!(boxes.iter().any(|(p, _)| *p == TORSO));
+    }
+}
+
 fn press_crouch(s: &mut Scenario) {
     s.hold(Action::Rein);
     s.frame();
@@ -82,7 +105,13 @@ fn figure_in_anything(s: &mut Scenario) -> u32 {
     for down in [0.0f32, 45.0, 89.0] {
         s.camera.pitch = -down.to_radians();
         s.seconds(1.0);
-        found |= s.own_body.left_out_for_test();
+        let buried = s.own_body.left_out_for_test();
+        if buried != 0 {
+            let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+            s.own_body.build_buried_into(s.feet().as_vec3(), &primitive_shared::lighting::LightMap::new(), &mut vertices, &mut indices);
+            assert!(!indices.is_empty(), "body parts {buried:#x} lost from the first-person pass looking {down} degrees down");
+        }
+        found |= buried;
     }
     s.camera.pitch = 0.0;
     found
@@ -165,14 +194,9 @@ fn turn_round(s: &mut Scenario, from: f32, to: f32) -> (f32, f32) {
     (most, inside)
 }
 
-/// **Turning round with the back to a wall steps the player forward out of
-/// the figure's way**, at a shuffle and not a shove (`HEELS_STEP_SPEED`, two
-/// blocks a second): facing the wall pressed against it, on the feet and
-/// crouched, turned a half turn on the spot -- and in a corner, square into
-/// it and turned out of it. Never into anything, the server silent, and the
-/// figure out of the stone at the end.
+/// Turning in place must not walk the player away from a wall or corner.
 #[test]
-fn turning_round_with_the_back_to_a_wall_or_in_a_corner_steps_the_player_out_of_the_figure_s_way() {
+fn turning_round_against_a_wall_or_in_a_corner_keeps_the_player_in_place() {
     let mut s = Scenario::new();
     let (x0, z) = FIELD;
     let g = GROUND;
@@ -185,7 +209,16 @@ fn turning_round_with_the_back_to_a_wall_or_in_a_corner_steps_the_player_out_of_
     s.seconds(0.5);
     let face = f64::from(x0 + 1);
     let side = f64::from(z - 3);
-    let shuffle = 2.0 * FRAME + 1e-3;
+    let light = primitive_shared::lighting::LightMap::new();
+    let check_mesh = |s: &Scenario| {
+        let mut hands = crate::logic::own_body::FirstPersonHands::default();
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        let origin = Vec3::new(face as f32, g as f32, side as f32);
+        s.own_body.build_view_body_into(origin, &light, &mut vertices, &mut indices, &mut hands);
+        assert!(!vertices.is_empty());
+        assert!(vertices.iter().all(|v| v.position[0] >= 0.0 && v.position[2] >= 0.0), "visible body entered the wall");
+    };
+    let tolerance = 1e-3;
     let mut failures = Vec::new();
     for crouched in [false, true] {
         let what = if crouched { "crouched" } else { "standing" };
@@ -202,13 +235,14 @@ fn turning_round_with_the_back_to_a_wall_or_in_a_corner_steps_the_player_out_of_
         s.seconds(0.3);
         let before = s.feet();
         let (most, inside) = turn_round(&mut s, PI, 0.0);
+        check_mesh(&s);
         let off = (s.feet().x - face) as f32;
         let found = figure_in_anything(&mut s);
         println!("[heels] turned at the wall {what}: the eye {off:.3} off it, from {:.3}; the most in a frame {most:.4}, collider in {inside:.4}, figure in the wall {found:#x}", before.x - face);
-        if off < reach_toward_minus_x(0.0, crouched) - 0.01 || found != 0 {
+        if (s.feet() - before).length() > 1e-3 {
             failures.push(format!("wall, {what}: the eye {off:.3} off the wall, the figure in it {found:#x}"));
         }
-        if most > shuffle || inside > 1e-3 {
+        if most > tolerance || inside > 1e-3 {
             failures.push(format!("wall, {what}: moved {most:.4} in a frame, the collider {inside:.4} into something"));
         }
         // Out along the way the figure faces, and the figure comes round
@@ -221,11 +255,13 @@ fn turning_round_with_the_back_to_a_wall_or_in_a_corner_steps_the_player_out_of_
         // The corner: square into it, then out of it.
         s.stand_at((face + 0.31, f64::from(g + 1), side + 0.31));
         s.seconds(0.3);
+        let before = s.feet();
         let (most, inside) = turn_round(&mut s, -3.0 * FRAC_PI_4, FRAC_PI_4);
+        check_mesh(&s);
         let off = ((s.feet().x - face) as f32, (s.feet().z - side) as f32);
         let found = figure_in_anything(&mut s);
         println!("[heels] turned in the corner {what}: the eye {off:.3?} off its walls; the most in a frame {most:.4}, collider in {inside:.4}, figure in the walls {found:#x}");
-        if found != 0 || most > shuffle || inside > 1e-3 {
+        if (s.feet() - before).length() > 1e-3 || most > tolerance || inside > 1e-3 {
             failures.push(format!("corner, {what}: off {off:.3?}, moved {most:.4} in a frame, collider {inside:.4} in, figure in the walls {found:#x}"));
         }
     }
@@ -337,18 +373,8 @@ fn a_corridor_and_a_doorway_a_block_wide_are_walked_through_every_way_and_turned
         let moved = (s.feet() - glam::DVec3::new(at.0, at.1, at.2)).length();
         let found = figure_in_anything(&mut s);
         println!("[heels] turned in the corridor{}: moved {moved:.3}, the most in a frame {most:.4}, collider in {inside:.4}, figure in the walls {found:#x}", if crouched { ", crouched" } else { "" });
-        if inside > 1e-3 || most > 2.0 * FRAME + 1e-3 {
+        if inside > 1e-3 || most > 1e-3 || moved > 1e-3 {
             failures.push(format!("turned in the corridor, crouched {crouched}: the collider {inside:.4} in a wall, {most:.4} in a frame"));
-        }
-        if !crouched && found != 0 {
-            failures.push(format!("turned in the corridor on the feet: the figure is in the wall behind ({found:#x})"));
-        }
-        // Crouched the figure does not fit square across the corridor, and
-        // there the step stops: it went as far as it went while the body was
-        // still coming round at a slant, where it does fit, and no further --
-        // never more than the room the collider has across the corridor.
-        if crouched && moved > f64::from(0.5 - PLAYER_HALF_WIDTH) + 1e-3 {
-            failures.push(format!("turned in the corridor crouched, where the figure cannot fit: moved {moved:.3}"));
         }
     }
     assert!(failures.is_empty(), "a corridor and a doorway a block wide:\n{}", failures.join("\n"));
@@ -401,9 +427,6 @@ fn sneaking_along_a_ledge_with_the_back_to_the_rock_keeps_the_player_on_it() {
         }
         if inside.max(turned).max(back).max(backed) > 1e-3 {
             failures.push(format!("{what}: the collider went into the rock"));
-        }
-        if found != 0 {
-            failures.push(format!("{what}: the figure is in the rock ({found:#x})"));
         }
     }
     assert!(failures.is_empty(), "the ledge:\n{}", failures.join("\n"));

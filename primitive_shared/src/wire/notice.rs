@@ -395,6 +395,24 @@ pub enum Notice {
     /// Refused: a loaded spit is turned with an empty hand, and the meat
     /// taken off crouched.
     SpitTurnOrTake,
+    // ---- appended: scraping a hide (scraping, handwork) ----
+    /// Refused: a stroke that left the skin, or jumped across it.
+    StrokeOffThePiece,
+    /// Refused: work claimed on a skin that had already stiffened.
+    PieceHasSet,
+    /// Refused: a knife at an empty frame with no fresh skin in the pack.
+    NoSkinToScrape,
+    /// Refused: more than one skin on the frame; it is scraped one at a time.
+    OneSkinToScrape,
+    /// Refused: the skin on the frame has been scraped already.
+    SkinAlreadyScraped,
+    /// Refused: somebody else is working at that frame.
+    FrameInUse,
+    /// Refused: the skin was taken off the frame while it was being worked.
+    SkinTakenOff,
+    /// News: a blow knocked the knife off the hide, and the work stops where
+    /// it was.
+    KnockedOffTheHide,
 }
 
 impl Notice {
@@ -595,6 +613,14 @@ impl Notice {
         Notice::SpitWillNotTake,
         Notice::SpitHoldsMeat,
         Notice::SpitTurnOrTake,
+        Notice::StrokeOffThePiece,
+        Notice::PieceHasSet,
+        Notice::NoSkinToScrape,
+        Notice::OneSkinToScrape,
+        Notice::SkinAlreadyScraped,
+        Notice::FrameInUse,
+        Notice::SkinTakenOff,
+        Notice::KnockedOffTheHide,
     ];
 
     /// Whether this is news rather than a refusal: said the same way, but
@@ -658,6 +684,8 @@ impl Notice {
                 | Notice::TooHeavyToMove
                 // Nothing refused: the feed went in, and this is what it did.
                 | Notice::AnimalTamed
+                // Nothing refused: a blow came, and the work stopped.
+                | Notice::KnockedOffTheHide
         )
     }
 }
@@ -729,7 +757,7 @@ mod tests {
         // append one** -- that is the whole check, and a notice appended
         // to the enum and forgotten in `ALL` is a notice the client is
         // never asked to have words for.
-        assert_eq!(Notice::ALL.len(), Notice::SpitTurnOrTake as usize + 1);
+        assert_eq!(Notice::ALL.len(), Notice::KnockedOffTheHide as usize + 1);
         for (i, notice) in Notice::ALL.iter().enumerate() {
             assert_eq!(*notice as usize, i, "{notice:?} is out of place in `ALL`");
         }

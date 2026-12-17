@@ -205,6 +205,7 @@ fn a_strike_on_the_dip_or_the_take_hooks_the_fish_and_one_after_it_does_not() {
     too_late.cast(1, a_line(Some(primitive_shared::fishing::Bait::Worm), 0.5));
     assert_eq!(until(&mut too_late, |e| matches!(e, CastEvent::Missed), |_| {}), Some(CastEvent::Missed));
     assert!(matches!(too_late.cast_of(1).expect("still in").phase, Phase::Waiting));
+    assert!(too_late.cast_of(1).unwrap().bait.is_none(), "the next fish still smells the worm that was eaten");
     assert_eq!(too_late.strike(1), Strike::TooEarly, "a strike after the take hooked a fish");
 }
 

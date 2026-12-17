@@ -1901,3 +1901,32 @@ fn a_loosed_bow_jumps_forward_and_settles() {
     }
     assert_eq!(hand.bow_kick(), 0.0, "a third of a second on, the bow was still jumping");
 }
+
+#[test]
+fn drawing_again_during_recoil_shows_the_new_arrow_immediately() {
+    use primitive_shared::arms::{BLOCK_BOW, BLOCK_FLINT_ARROW};
+    let mut hand = Hand::new();
+    let dt = 1.0 / 60.0;
+    hand.set_arms(Some(1.0), None, dt);
+    hand.loose();
+    hand.set_arms(None, None, dt);
+    assert!(hand.bow_kick() > 0.0);
+    hand.nock(Some(BLOCK_FLINT_ARROW));
+    hand.set_arms(Some(0.25), None, dt);
+    let bow = hand.body_motion(Some(BLOCK_BOW)).bow.unwrap();
+    assert_eq!(bow.arrow, Some(BLOCK_FLINT_ARROW));
+    assert_eq!(bow.draw, 0.25);
+    assert_eq!(bow.kick, 0.0);
+}
+
+#[test]
+fn lowering_a_shield_frees_the_left_hand_on_the_first_draw_frame() {
+    use primitive_shared::arms::{BLOCK_BOW, BLOCK_WOODEN_SHIELD};
+    let mut hand = super::Hand::new();
+    let dt = 1.0 / 60.0;
+    hand.set_arms(None, Some(BLOCK_WOODEN_SHIELD), dt);
+    assert!(hand.body_motion(Some(BLOCK_BOW)).shield);
+    hand.set_arms(Some(0.1), None, dt);
+    let motion = hand.body_motion(Some(BLOCK_BOW));
+    assert!(!motion.shield && motion.bow.is_some());
+}

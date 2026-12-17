@@ -51,6 +51,9 @@ pub mod admin;
 pub mod logic;
 pub mod net;
 pub mod settings;
+mod directory;
+#[cfg(not(target_os = "android"))]
+mod analytics;
 // The short way in, and the owner's own rules written in it. Neither is a
 // layer: `game` is a facade over both of the above, and `my_rules` is the
 // one file in the crate meant to be edited by somebody who has not read
@@ -100,7 +103,7 @@ pub(crate) use events::*;
 pub(crate) use saving::*;
 pub use tick::*;
 pub(crate) use acts::{
-    breaking::*, burning::*, calls::*, chests::*, churning::*, corpses::*, creatures::*, fishing::*, grinding::*, hands::*,
+    breaking::*, burning::*, calls::*, chests::*, churning::*, corpses::*, creatures::*, fishing::*, grinding::*, hands::*, handwork::*,
     roasting::*, sleep::*, trail::*, vitals::*, wearing::*,
 };
 pub use acts::crafting::*;
@@ -329,6 +332,10 @@ pub struct Context {
     /// unchanged. What differs is which slots take what, and that is
     /// `primitive_shared::hearth`.
     pub chests: std::sync::Mutex<containers::Chests>,
+    // The skin lives in a chest but the sitting lives on a player. Two
+    // connection tasks must not both find the same frame free, or open it
+    // between the previous player handing in the run and replacing the skin.
+    handwork_gate: std::sync::Mutex<()>,
     /// Hides on racks, and how far along each of them is.
     ///
     /// Its own field rather than a `CellMechanic`, for the reason the
@@ -1980,6 +1987,17 @@ impl Server {
         }
     }
 
+    /// A blow of `damage` on the one connected player, **through the one door
+    /// every blow comes in by** (`strike_player`): the armour, the wound, the
+    /// knock -- and a knife knocked off a hide (`interrupt_work`), which is
+    /// what the scraping scenario asks it for. `hurt_player` takes health and
+    /// nothing else, and a blow that skipped the door would test nothing.
+    pub fn strike_player(&self, damage: f32, cause: &str, blow: primitive_shared::injury::Blow) {
+        if let Some(handle) = self.ctx.registry.handles().into_iter().next() {
+            let _ = strike_player(&self.ctx, &handle, damage, cause, blow);
+        }
+    }
+
     /// The one connected player's clock on the ground, as the server has it.
     pub fn player_downed(&self) -> Option<primitive_shared::downed::Down> {
         let handle = self.ctx.registry.handles().into_iter().next()?;
@@ -2278,7 +2296,26 @@ pub async fn start(settings: ServerSettings, options: RunOptions) -> anyhow::Res
 /// Ctrl-C handling lives here rather than in `start` because an embedded
 /// server has no business intercepting the *game's* interrupt.
 pub async fn run(settings: ServerSettings, options: RunOptions) -> anyhow::Result<()> {
+    let name = settings.server_name.clone();
     let server = start(settings, options).await?;
+    let address = server.address();
+    #[cfg(not(target_os = "android"))]
+    let reporting_ctx = Arc::clone(&server.ctx);
+    let announcement = tokio::spawn(async move {
+        #[cfg(not(target_os = "android"))]
+        {
+            let text = match directory::settings_text() {
+                Ok(text) => text,
+                Err(e) => { eprintln!("[server-settings] {e}"); return; }
+            };
+            tokio::join!(
+                async { if let Err(e) = directory::maintain(address, name, &text).await { eprintln!("[directory] {e}"); } },
+                async { if let Err(e) = analytics::maintain(&reporting_ctx, address.port(), &text).await { eprintln!("[analytics] {e}"); } },
+            );
+        }
+        #[cfg(target_os = "android")]
+        let _ = (address, name);
+    });
     let ctx = Arc::clone(&server.ctx);
     {
         let ctx = Arc::clone(&ctx);
@@ -2334,6 +2371,7 @@ pub async fn run(settings: ServerSettings, options: RunOptions) -> anyhow::Resul
         }
     }
     server.wait().await;
+    announcement.abort();
     Ok(())
 }
 
@@ -2581,6 +2619,7 @@ fn build_context_keyed(
     // world saved before animals were kept has none, and every animal in it
     // is as wild as it always was -- see `Animals::load_herd`.
     let mut herd = animals::Animals::new();
+    herd.wrap = world.wrap();
     if let Some(dir) = &world_dir {
         match herd.load_herd(dir) {
             Ok(0) => {}
@@ -2925,6 +2964,7 @@ fn build_context_keyed(
         sky: std::sync::Mutex::new(weather::Sky::new()),
         storm: std::sync::Mutex::new(lightning::Storm::new()),
         chests: std::sync::Mutex::new(chests),
+        handwork_gate: std::sync::Mutex::new(()),
         drying: std::sync::Mutex::new(racks),
         peat: std::sync::Mutex::new(sods),
         walls: std::sync::Mutex::new(wet_walls),
@@ -2979,8 +3019,6 @@ fn load_rust_mods(settings: &ServerSettings, options: RunOptions) -> &'static ru
     rustmod::RustModSet::empty()
 }
 
-/// Hands new sockets to `connection::handle_connection` and nothing else.
-/// Returns when the server is asked to stop.
 /// **Whether «команды и тестирование» makes this connection an operator**:
 /// the switch is on (`RunOptions::local_operator`) and the connection came
 /// in over loopback -- the world's own player, at the keyboard the server
@@ -2993,25 +3031,12 @@ pub fn host_by_switch(ctx: &Context, addr: SocketAddr) -> bool {
 }
 
 async fn accept_loop(ctx: Arc<Context>, listener: TcpListener) {
-    loop {
-        tokio::select! {
-            accepted = listener.accept() => {
-                match accepted {
-                    Ok((socket, addr)) => {
-                        let ctx = Arc::clone(&ctx);
-                        tokio::spawn(net::connection::handle_connection(ctx, socket, addr));
-                    }
-                    Err(e) => {
-                        // A per-connection accept error (fd exhaustion,
-                        // for instance) must not take the server down.
-                        say!(err ctx.admin.log, "[net] accept failed: {e}");
-                        tokio::time::sleep(Duration::from_millis(50)).await;
-                    }
-                }
-            }
-            _ = ctx.shutdown_requested() => break,
-        }
-    }
+    bad_engine_server::listener::serve(
+        listener,
+        ctx.shutdown_requested(),
+        |socket, addr| net::connection::handle_connection(Arc::clone(&ctx), socket, addr),
+        |e| { say!(err ctx.admin.log, "[net] accept failed: {e}"); },
+    ).await;
 }
 
 /// One pass per tick over every connected player. Everything that is

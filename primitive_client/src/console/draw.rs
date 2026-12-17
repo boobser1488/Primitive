@@ -125,6 +125,21 @@ pub enum Clicked {
     Panel,
 }
 
+// The prompt and the invisible part of a long command take no clicks.
+// Use exactly the slice the painter shows, even while dragging past it.
+fn line_window(f: &Frame, field: &crate::ui::field::TextField) -> (f32, usize, usize) {
+    let start = f.input.x0 + 0.010 * f.growth + widgets::measure("> ", f.scale);
+    let (from, to) = widgets::window(field.text(), field.caret(), f.scale, f.input.x1 - start - 0.02 * f.growth);
+    (start, from, to)
+}
+
+pub fn caret_at(console: &Console, layout: Layout, at: (f32, f32), dragging: bool) -> Option<usize> {
+    let f = frame(layout);
+    let field = &console.state.input;
+    let (start, from, to) = line_window(&f, field);
+    (dragging || f.input.contains(at.0, at.1)).then(|| widgets::caret_in_run(field.text(), from, to, f.scale, start, at.0))
+}
+
 /// What `at` is on, with the console open: a candidate, the panel, or
 /// nothing of the console's (the world below it).
 pub fn clicked(console: &Console, layout: Layout, at: (f32, f32)) -> Option<Clicked> {
@@ -226,9 +241,7 @@ pub fn build_into(
     p.text(prompt, left, text_top(baseline), f.scale, widgets::ink::accent());
     let field = &console.state.input;
     let text = field.text();
-    let start = left + widgets::measure(prompt, f.scale);
-    let usable = f.input.x1 - start - 0.02 * f.growth;
-    let (from, to) = widgets::window(text, field.caret(), f.scale, usable);
+    let (start, from, to) = line_window(&f, field);
     if let Some((low, high)) = field.selection() {
         let (low, high) = (low.clamp(from, to), high.clamp(from, to));
         if high > low {

@@ -668,7 +668,18 @@ impl Fishing {
                     cast.phase = Phase::Waiting;
                     cast.hooked = None;
                     cast.bite_in = rolled.wait;
-                    events.push((player, *cast, CastEvent::Missed));
+                    let spent = cast.bait;
+                    // The event spends the old bait. The live float now
+                    // fishes bare, except for a fly, which is reusable.
+                    if let Some((_, bait)) = cast.bait.filter(|(_, b)| !b.keeps()) {
+                        cast.bait = None;
+                        let old = cast.mean;
+                        cast.mean = (old * bait.appeal() / primitive_shared::fishing::BARE_HOOK)
+                            .min(primitive_shared::fishing::ROD_LONGEST_SECONDS);
+                        if old > 0.0 { cast.bite_in *= cast.mean / old; }
+                        cast.liveliness = crate::liveliness_of(cast.mean);
+                    }
+                    events.push((player, Cast { bait: spent, ..*cast }, CastEvent::Missed));
                     true
                 }
                 Phase::Fighting(mut fight) => {

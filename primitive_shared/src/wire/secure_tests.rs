@@ -44,7 +44,7 @@ async fn the_game_s_own_messages_carry_a_handshake_and_a_sealed_chat_line() {
 #[test]
 fn the_prologue_is_the_old_word_and_the_protocol_number() {
     let mut expected = b"primitive ".to_vec();
-    expected.extend_from_slice(&PROTOCOL_VERSION.to_be_bytes());
+    expected.extend_from_slice(PROTOCOL_VERSION.as_bytes());
     assert_eq!(Door::prologue(), expected);
 }
 
@@ -58,7 +58,7 @@ async fn a_protocol_refusal_reaches_the_client_as_the_reason() {
     let (mut sr, mut sw) = tokio::io::split(server_end);
     let server = tokio::spawn(async move {
         let _: ClientMessage = read_message(&mut sr).await.unwrap();
-        let reason = DisconnectReason::ProtocolMismatch { server_version: PROTOCOL_VERSION + 1 };
+        let reason = DisconnectReason::ProtocolMismatch { server_version: "1.5.4".into() };
         write_message(&mut sw, &ServerMessage::Rejected(reason)).await.unwrap();
     });
     let refused = client_handshake(&mut cr, &mut cw).await;
@@ -90,7 +90,7 @@ async fn what_a_client_says_before_the_seal_fits_its_cap_many_times_over() {
     }
     assert_eq!(frames.len(), 2, "expected a hello and a handshake: {frames:?}");
     let old_hello = ClientMessage::Hello {
-        protocol_version: 59,
+        protocol_version: "1.5.2".into(),
         username: "𝔄".repeat(crate::protocol::MAX_USERNAME_LEN),
     };
     frames.push(frame_message(&old_hello).unwrap().len() - 4);

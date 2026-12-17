@@ -571,6 +571,19 @@ pub(crate) fn use_block(
         return;
     }
 
+    // A harvested patch can be transplanted onto bare stone. Reuse the
+    // worldgen bit so scraping and persistence work identically.
+    if primitive_shared::types::block_kind(held) == primitive_shared::types::BLOCK_MOSS && !primitive_shared::wood::is_log(block) {
+        let grown = primitive_shared::ground::with_moss(block);
+        if grown != block && ctx.world.set_block(at.0, at.1, at.2, grown) {
+            spend_held(ctx, handle);
+            ctx.metrics.block_edits.fetch_add(1, Ordering::Relaxed);
+            notify_mechanics(ctx, at.0, at.1, at.2);
+            broadcast_block(ctx, at, grown);
+        }
+        return;
+    }
+
     // **Ash dug into a field.** See `wildfire::ASH_DRESSING_FACTOR` for why
     // this is what ash is for.
     if primitive_shared::types::block_kind(held) == primitive_shared::types::BLOCK_ASH {

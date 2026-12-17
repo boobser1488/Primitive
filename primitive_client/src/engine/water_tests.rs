@@ -327,7 +327,8 @@ fn the_shader_composes_the_lid_from_the_numbers_this_file_reads() {
     // ...and the composition is the one the shader writes, not merely
     // its numbers.
     for line in [
-        "let lid = vec2<f32>(WATER_MIRROR * schlick, exp(-WATER_EXTINCTION * max(in.water_depth, 1.0) / max(steep, WATER_GRAZE)));",
+        "let mirror_curve = WATER_F0 + (1.0 - WATER_F0) * g2 * g2;",
+        "let lid = vec2<f32>(WATER_MIRROR * mirror_curve, exp(-WATER_EXTINCTION * max(in.water_depth, 1.0) / max(steep, WATER_GRAZE)));",
         "let alpha = 1.0 - (1.0 - lid.x) * lid.y;",
         "color = (color * (WATER_BODY_LIGHT * (1.0 - lid.x) * (1.0 - lid.y)) + seen * lid.x) / max(alpha, 1e-3);",
     ] {

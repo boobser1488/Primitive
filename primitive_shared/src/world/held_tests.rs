@@ -6,6 +6,25 @@ fn log(axis: Axis) -> BlockId {
 }
 
 #[test]
+fn the_middle_of_a_submerged_crown_is_wet_but_overhanging_leaves_stay_dry() {
+    use crate::types::{BLOCK_BUSH_LEAVES, BLOCK_FIR_NEEDLES, BLOCK_LEAVES};
+    for leaf in [BLOCK_LEAVES, BLOCK_BUSH_LEAVES, BLOCK_FIR_NEEDLES] {
+        let block = |x, y, z| match (x, y, z) {
+            (2..=6, 10, 5) | (2, 11, 5) => leaf,
+            (1, 10, 5) | (2, 9, 5) => BLOCK_WATER,
+            _ => BLOCK_AIR,
+        };
+        assert!(generated_at(5, 10, 5, block));
+        assert!(!generated_at(2, 11, 5, block));
+        for depth in 1..=8 {
+            let water = fluid::with_depth(depth);
+            assert_eq!(as_water(leaf, kept_in(water, 0, leaf)), water);
+            assert_eq!(refilled(leaf, depth), leaf);
+        }
+    }
+}
+
+#[test]
 fn a_hollow_log_lets_water_through_its_two_ends_and_through_nothing_else() {
     for axis in [Axis::X, Axis::Z] {
         let id = log(axis);

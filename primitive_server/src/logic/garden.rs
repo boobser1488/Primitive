@@ -236,7 +236,10 @@ pub(crate) fn uproot(ctx: &Arc<Context>, handle: &Arc<PlayerHandle>, at: (i32, i
         let Some(dug) = garden::rooted(target) else {
             return put_back(target);
         };
-        if !replace(ctx, at, target, BLOCK_AIR) {
+        let snow = primitive_shared::drift::left_behind(target, |x,y,z| {
+            ctx.world.cached_block(at.0+x, at.1+y, at.2+z).unwrap_or(BLOCK_AIR)
+        });
+        if !replace(ctx, at, target, snow) {
             return put_back(ctx.world.cached_block(at.0, at.1, at.2).unwrap_or(target));
         }
         // **The clod comes out of the turf**, and leaves it mown -- the

@@ -91,8 +91,8 @@ def coal(host, rng):
     # water), so the biggest lens runs long and low across one corner, the
     # next stands high on the far side, and the small ones sit at heights
     # neither of those has.
-    lenses = [(10.5, 4.0, 5.4, 2.0, -0.14), (3.0, 8.5, 2.8, 1.4, 0.20), (6.5, 13.5, 3.8, 1.5, 0.05),
-              (14.0, 10.5, 2.2, 1.0, -0.30)]
+    lenses = [(9.5, 4.5, 5.6, 1.65, -0.34), (2.0, 9.0, 3.1, 1.45, -0.55),
+              (8.0, 11.5, 4.0, 1.65, -0.22), (13.5, 14.0, 1.8, 0.9, -0.40)]
     nz = vnoise(random.Random(31), 8)
     f = [[-9.0] * N for _ in range(N)]
     for y in range(N):
@@ -122,7 +122,7 @@ def coal(host, rng):
                 px[y][x] = blend(px[y][x], [44, 41, 43], 0.5)
     # Vitreous glints on the lit faces of the larger bodies: short streaks of
     # two along the cleat, never a lone dot.
-    for (x, y) in [(3, 3), (8, 10), (11, 12)]:
+    for (x, y) in [(8, 4), (1, 8), (7, 11)]:
         if f[y][x] > 0.2 and f[y][(x + 1) % N] > 0.2:
             px[y][x] = [84, 84, 94]
             px[y][(x + 1) % N] = [62, 62, 70]
@@ -133,7 +133,8 @@ def copper(host, rng):
     px = [row[:] for row in host]
     # Malachite along a crack: green blebs strung on one fracture, with the
     # host stained a little green round them (the oxidised edge of the lode).
-    centres = [(3.5, 12.5, 2.4), (6.5, 9.5, 2.0), (9.0, 7.5, 2.2), (11.5, 4.5, 2.6), (14.0, 13.0, 1.6)]
+    centres = [(2.5, 12.5, 1.6), (5.5, 9.5, 2.0), (8.0, 8.0, 1.6), (11.5, 5.5, 2.1),
+               (9.0, 3.5, 1.4), (14.0, 12.0, 1.4)]
     f = blob_field(centres, random.Random(21), rough=0.9, cells=8)
     tone = vnoise(random.Random(22), 8)
     for y in range(N):
@@ -142,7 +143,7 @@ def copper(host, rng):
             v = f[y][x]
             if v > 0.0:
                 l = lit(f, x, y)
-                base = [56, 146, 92] if tone[y][x] > 0.45 else [36, 108, 68]
+                base = [69, 132, 99] if tone[y][x] > 0.45 else [41, 96, 74]
                 k = 1.0 + max(-0.25, min(0.3, l * 1.2))
                 px[y][x] = shade(base, k)
             elif on_crack:
@@ -151,8 +152,8 @@ def copper(host, rng):
                 px[y][x] = blend(px[y][x], [70, 124, 92], 0.32)
     # Chalcopyrite: one brassy streak on the fracture, the primary ore the
     # green grew out of.
-    for (x, y) in [(7, 10), (8, 10)]:
-        px[y][x] = [188, 158, 64]
+    for x, y in [(5, 9), (6, 9), (10, 6), (11, 5)]:
+        px[y][x] = [164, 124, 71]
     return px
 
 
@@ -162,7 +163,10 @@ def tin(host, rng):
     # pinching out inside the face, with cassiterite crystals in it.
     for y in range(N):
         for x in range(N):
-            d = seg_dist(x + 0.5, y + 0.5, 3.0, 2.0, 12.5, 14.0)
+            # An offset at a fracture, rather than one straight white bar.
+            d = min(seg_dist(x + 0.5, y + 0.5, 2.5, 2.0, 6.5, 7.5),
+                    seg_dist(x + 0.5, y + 0.5, 7.0, 7.5, 13.5, 11.0),
+                    seg_dist(x + 0.5, y + 0.5, 9.5, 9.0, 10.5, 13.5)+0.7)
             if d < 1.9:
                 k = 1.0 + (rng.random() - 0.5) * 0.08
                 px[y][x] = shade([206, 202, 192], k * (0.92 if d > 0.9 else 1.0))
@@ -171,7 +175,7 @@ def tin(host, rng):
                 px[y][x] = blend(px[y][x], [84, 80, 76], 0.45)
     # Cassiterite: squat black-brown crystals with a resinous glint on the
     # upper left face, in and beside the vein.
-    crystals = [(4, 3, 2), (6, 6, 3), (8, 8, 2), (10, 11, 3)]
+    crystals = [(3, 3, 2), (5, 6, 3), (9, 8, 2), (12, 10, 2)]
     for (cx, cy, s) in crystals:
         for dy in range(s):
             for dx in range(s):
@@ -189,7 +193,8 @@ def iron(host, rng):
     px = [row[:] for row in host]
     # Hematite: red-brown masses with a steel-grey specular face, the host
     # rusted round them, as an iron lode weathers in a wall.
-    centres = [(5.0, 5.0, 3.2), (11.5, 10.5, 3.4), (3.5, 12.5, 1.8), (12.5, 3.0, 1.6)]
+    centres = [(3.0, 5.0, 2.4), (6.0, 3.0, 2.0), (10.5, 9.0, 3.0),
+               (8.0, 11.0, 2.2), (3.5, 13.5, 1.4), (14.5, 4.0, 1.2)]
     f = blob_field(centres, random.Random(41), rough=0.9, cells=8)
     tone = vnoise(random.Random(42), 8)
     stain = vnoise(random.Random(43), 4)
@@ -204,7 +209,7 @@ def iron(host, rng):
             elif v > -0.6 and stain[y][x] > 0.42:
                 px[y][x] = blend(px[y][x], [164, 92, 50], 0.45)
     # Specularite: steel-grey flakes in two short streaks.
-    for (x, y) in [(4, 4), (5, 4), (11, 10), (12, 10), (12, 11)]:
+    for (x, y) in [(3, 4), (4, 4), (5, 3), (9, 9), (10, 8), (11, 8)]:
         px[y][x] = [118, 112, 118] if x % 2 else [92, 86, 94]
     return px
 
@@ -277,7 +282,12 @@ def malachite():
             if alpha[y][x] == 0:
                 continue
             light = 1.0 - 0.09 * (x - cx) - 0.11 * (y - cy)
-            c = [58, 142, 90] if tone[y][x] > 0.5 else [34, 100, 62]
+            # Fractured bands cross the exposed face; the dark host
+            # showing at the heel distinguishes this from a loose emerald.
+            band = (x + 2*y + int(tone[y][x]*4)) % 9
+            c = ([93, 154, 117] if band < 2 else [52, 122, 85] if band < 6 else [39, 87, 66])
+            if y > 10 and band > 3:
+                c = [84, 74, 59]
             if y + 1 < N and alpha[y + 1][x] == 0:
                 light *= 0.75
             px[y][x] = shade(c, max(0.6, min(1.3, light)))

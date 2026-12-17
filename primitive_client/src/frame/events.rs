@@ -30,7 +30,7 @@ use crate::settings;
 use crate::ui;
 use crate::ui::debug::DebugStats;
 use crate::ui::menu::Menu;
-use crate::ui::menu::{Action, Screen};
+use crate::ui::menu::{self, Action, Screen};
 use crate::logic::chunk_manager::ChunkManager;
 use crate::net::remote_players::RemotePlayers;
 use primitive_shared::lighting::LightMap;
@@ -145,6 +145,29 @@ pub fn touch_to_event(
                 }
             }
             send_journal_command(journal, net, debug_stats);
+            return None;
+        }
+        // **The hide takes the finger whole**, for the map's reason: a
+        // stroke is a drag, and `Pointer` would make it a scroll or
+        // nothing. Down lays the knife on, moving draws it, up lifts it;
+        // the two buttons answer the finger landing on them. See
+        // `ui::scrape_screen`.
+        if station_screen.is_working() && net.is_some() && !paused && !death.is_open() {
+            let at = widgets::cursor_to_ui((x as f64, y as f64), (graphics.size.width, graphics.size.height), 1.0);
+            let layout = widgets::Layout::for_screen(graphics.aspect(), graphics.ui_scale());
+            let at = layout.hit(at, station_screen.grow_by(layout));
+            match station_screen.work_touch(id, phase, at) {
+                Some(station_screen::Intent::Close) => {
+                    audio.play(audio::Sfx::Back);
+                    close_station(station_screen, net, debug_stats);
+                }
+                Some(intent) => {
+                    if let Some(net) = net {
+                        send_station_intent(intent, station_screen, net, debug_stats, audio);
+                    }
+                }
+                None => {}
+            }
             return None;
         }
         // A pointer that is wherever the finger is. Placed
@@ -784,6 +807,32 @@ pub fn on_key(
         // method has no opinion about any of that.
         let ime_holds_the_field =
             menu.accepts_text() && window.ime_owns_text();
+        // Some keyboard layouts deliver printable text alongside a physical
+        // shortcut. Handle it before the letter replaces the selection.
+        if *held_ctrl && menu.accepts_text() {
+            match key {
+                Some(KeyCode::KeyA | KeyCode::KeyC | KeyCode::KeyX | KeyCode::KeyV) if ime_holds_the_field => return None,
+                Some(KeyCode::KeyA) => return menu.key(menu::Key::SelectAll),
+                Some(KeyCode::KeyC | KeyCode::KeyX) => {
+                    if let Some(text) = menu.selected_text() {
+                        platform::clipboard::set_text(text);
+                        if key == Some(KeyCode::KeyX) {
+                            menu.key(menu::Key::Delete { word: false });
+                        }
+                    }
+                    return None;
+                }
+                Some(KeyCode::KeyV) => {
+                    if let Some(text) = platform::clipboard::text() {
+                        for c in text.chars() {
+                            menu.type_char(c);
+                        }
+                    }
+                    return None;
+                }
+                _ => {}
+            }
+        }
         // Text first: a character typed into a field must
         // not also be read as a shortcut.
         if keys_may_type_into_the_field(
@@ -893,7 +942,7 @@ pub fn on_key(
         // mirror and a key that also made them would
         // make them twice.
         let ime_holds_the_line = window.ime_owns_text();
-        if !ime_holds_the_line {
+        if !ime_holds_the_line && !(*held_ctrl && matches!(key, Some(KeyCode::KeyA | KeyCode::KeyC | KeyCode::KeyX | KeyCode::KeyV))) {
             for c in text.chars() {
                 chat.type_char(c);
             }
@@ -1030,7 +1079,19 @@ pub fn on_key(
                 }
             }
             Some(KeyCode::Tab) => journal.switch_tab(),
-            Some(KeyCode::Backspace) if journal.takes_text() => journal.backspace(),
+            Some(KeyCode::KeyC | KeyCode::KeyX) if *held_ctrl && journal.takes_text() => {
+                if let Some(selected) = journal.selected_text() {
+                    platform::clipboard::set_text(selected);
+                    if key == Some(KeyCode::KeyX) { journal.edit_search(menu::Key::Delete { word: false }); }
+                }
+            }
+            Some(KeyCode::KeyV) if *held_ctrl && journal.takes_text() => {
+                if let Some(value) = platform::clipboard::text() {
+                    for c in value.chars() { journal.type_char(c); }
+                }
+            }
+            Some(code) if journal.takes_text() && menu_key(code, None, false, *held_shift, *held_ctrl)
+                .is_some_and(|edit| journal.edit_search(edit)) => {}
             _ => {
                 let mut typed = false;
                 if journal.takes_text() {
@@ -1689,6 +1750,7 @@ pub fn on_mouse_button(
     // path above, which is where that arithmetic is
     // explained.
     if chat.is_typing() {
+        if button == MouseButton::Left { chat.selecting = false; }
         if button == MouseButton::Left && pressed {
             if let Some(at) = last_cursor {
                 let (grown, shift) = chat::placement(graphics.aspect(), graphics.ui_scale(), touch_controls, true);
@@ -1703,6 +1765,7 @@ pub fn on_mouse_button(
                 {
                     if !window.ime_owns_text() {
                         chat.place_caret(caret);
+                        chat.selecting = true;
                     }
                 }
             }
@@ -1710,6 +1773,10 @@ pub fn on_mouse_button(
         return None;
     }
     if !pressed {
+        // The knife comes off the hide with the button.
+        if button == MouseButton::Left {
+            station_screen.release();
+        }
         on_mouse_release(button, menu, journal);
         return None;
     }

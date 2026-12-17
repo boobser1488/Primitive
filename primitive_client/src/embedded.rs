@@ -77,6 +77,8 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     ("plants/fishing_fly.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/fishing_fly.png"))),
     ("plants/fiber.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/fiber.png"))),
     ("plants/moss_patch.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/moss_patch.png"))),
+    ("plants/moss_patch_2.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/moss_patch_2.png"))),
+    ("plants/moss_patch_3.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/moss_patch_3.png"))),
     ("plants/stake.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/stake.png"))),
     ("plants/prop_item.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/prop_item.png"))),
     ("plants/stake_item.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/stake_item.png"))),
@@ -397,6 +399,12 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     ("hide/wool_block.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/hide/wool_block.png"))),
     ("terrain/drying_rack.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/drying_rack.png"))),
     ("plants/roots.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/roots.png"))),
+    ("plants/wild_carrot.png", include_bytes!("../../assets/textures/plants/wild_carrot.png")),
+    ("plants/wild_turnip.png", include_bytes!("../../assets/textures/plants/wild_turnip.png")),
+    ("plants/wild_onion.png", include_bytes!("../../assets/textures/plants/wild_onion.png")),
+    ("food/carrot.png", include_bytes!("../../assets/textures/food/carrot.png")),
+    ("food/turnip.png", include_bytes!("../../assets/textures/food/turnip.png")),
+    ("food/onion.png", include_bytes!("../../assets/textures/food/onion.png")),
     ("plants/toadstool.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/toadstool.png"))),
     // The tinder bracket, which grows on a fallen trunk in the woods
     // that have no grass to make a torch wad out of.

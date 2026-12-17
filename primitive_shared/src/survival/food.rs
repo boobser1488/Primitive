@@ -203,7 +203,8 @@ pub fn group(block: BlockId) -> Option<Group> {
         | BLOCK_ROASTED_RIBS
         | crate::types::BLOCK_HUMAN_FLESH
         | crate::types::BLOCK_ROAST_HUMAN_FLESH => Some(Group::Meat),
-        BLOCK_BERRIES | BLOCK_MUSHROOM | BLOCK_ROOT | BLOCK_ROASTED_ROOT | BLOCK_APPLE => {
+        crate::types::BLOCK_CARROT | crate::types::BLOCK_TURNIP | crate::types::BLOCK_ONION
+        | BLOCK_BERRIES | BLOCK_MUSHROOM | BLOCK_ROOT | BLOCK_ROASTED_ROOT | BLOCK_APPLE => {
             Some(Group::Plant)
         }
         crate::types::BLOCK_COCONUT => Some(Group::Plant),
@@ -380,6 +381,9 @@ pub fn nutrition(block: BlockId) -> Option<f32> {
         // under a haunch: a root is what you eat when you did not manage
         // to kill anything, and it should feel like it.
         BLOCK_ROOT => Some(1.5),
+        crate::types::BLOCK_CARROT => Some(2.5),
+        crate::types::BLOCK_TURNIP => Some(3.0),
+        crate::types::BLOCK_ONION => Some(1.0),
         BLOCK_ROASTED_ROOT => Some(7.0),
         // **The best thing you can eat without a fire, and it grows on
         // one spot.** Worth more than a handful of berries because it
@@ -690,6 +694,9 @@ pub fn rot_per_step(block: BlockId) -> u8 {
         | crate::types::BLOCK_PRICKLY_PEAR
         | crate::types::BLOCK_ROASTED_PAD
         | BLOCK_ROOT
+        | crate::types::BLOCK_CARROT
+        | crate::types::BLOCK_TURNIP
+        | crate::types::BLOCK_ONION
         | BLOCK_MUSHROOM
         // An apple keeps as long as a berry does and no longer: it is
         // picked fruit, and the tree it came off is the only larder

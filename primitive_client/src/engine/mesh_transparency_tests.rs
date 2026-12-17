@@ -1,4 +1,22 @@
 use super::*;
+
+#[test]
+fn both_tuft_layouts_stay_inside_the_picking_box() {
+    let block = primitive_shared::types::BLOCK_WILD_CARROT;
+    let mut counts = std::collections::HashSet::new();
+    for x in -20..20 {
+        let cell = [x, 62, 3];
+        let (min, max) = primitive_shared::plant_spot::spot(cell, block).bounds();
+        let planes: Vec<_> = tuft_planes(cell, [0.0; 3], block).collect();
+        counts.insert(planes.len());
+        for point in planes.iter().flatten() {
+            for i in 0..3 {
+                assert!(point[i] >= min[i] - 1e-5 && point[i] <= max[i] + 1e-5);
+            }
+        }
+    }
+    assert_eq!(counts, [2, 4].into_iter().collect());
+}
 use crate::engine::texture::FaceLayers;
 use primitive_shared::types::{
     BLOCK_LEAVES, BLOCK_STONE, BLOCK_WATER, CHUNK_VOLUME,

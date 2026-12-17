@@ -1,5 +1,16 @@
 use super::*;
 
+#[test]
+fn a_full_cell_feeding_a_lower_one_sounds_of_flow_but_level_water_does_not() {
+    use primitive_shared::fluid::with_depth;
+    let flows = |here, east| audible_current((0, 1, 0), with_depth(here), |x, _, z| {
+        Some(if (x, z) == (1, 0) { with_depth(east) } else { types::BLOCK_STONE })
+    });
+    assert!(flows(8, 4));
+    assert!(!flows(8, 8));
+    assert!(!flows(3, 3));
+}
+
 /// **A jump onto rock sounds of rock and a jump into snow of snow.**
 /// The landing was a recording of a boot on soil laid over the ground's
 /// footstep and trimmed to come out nearly twice as loud as it, so every
@@ -127,9 +138,27 @@ fn a_fire_is_found_and_an_unlit_one_is_not() {
     chunk.set(6, 8, 6, BLOCK_CAMPFIRE_LIT);
     chunks.insert(chunk);
     assert_eq!(
-        nearest_fire(&chunks, Vec3::new(4.5, 8.0, 4.5)),
+        nearest_fire(&chunks, Vec3::new(4.5, 8.0, 4.5)).map(|(cell, _)| cell),
         Some((6, 8, 6))
     );
+}
+
+#[test]
+fn a_hearth_grows_louder_as_it_catches_and_quiets_again_on_its_last_stick() {
+    use primitive_shared::campfire::{flame_for, with_flame};
+    let mut chunks = flat_world(8);
+    let mut gain = |fuel, degrees, smoky| {
+        let mut chunk = chunks.get(ChunkPos::new(0, 0)).unwrap().clone();
+        chunk.set(6, 8, 6, with_flame(BLOCK_CAMPFIRE_LIT, flame_for(fuel, degrees, smoky)));
+        chunks.insert(chunk);
+        nearest_fire(&chunks, Vec3::new(4.5, 8.0, 4.5)).unwrap().1
+    };
+    let catching = gain(240.0, 30.0, false);
+    let steady = gain(220.0, 650.0, false);
+    let roaring = gain(620.0, 700.0, false);
+    let fading = gain(20.0, 650.0, false);
+    assert!(catching > 0.0 && steady > 2.0 * catching && roaring > steady);
+    assert!(fading < steady * 0.5 && gain(600.0, 700.0, true) < fading);
 }
 
 /// **The owner's `on_blow` is the dig knock**, not a clock beside it: a
@@ -1297,11 +1326,17 @@ fn an_axe_into_a_log_is_one_chop() {
 fn water_is_heard_as_a_stream_a_shore_or_not_at_all() {
     use primitive_shared::worldgen::Biome;
     assert_eq!(water_bed(0.0, false, None), None, "dry land had water in it");
-    assert_eq!(water_bed(0.1, false, Some(Biome::Plains)), Some(Sfx::Stream), "a river channel was silent");
+    assert_eq!(water_bed(0.1, false, Some(Biome::Plains)), None, "a still pond sounded like a river");
+    assert_eq!(water_bed(0.7, false, Some(Biome::Forest)), None, "an inland lake played ocean surf");
+    assert_eq!(water_bed(0.1, false, Some(Biome::River)), Some(Sfx::Stream));
     assert_eq!(water_bed(0.6, false, Some(Biome::Beach)), Some(Sfx::Surf), "the sea was a brook");
+    for coast in [Biome::Ocean, Biome::Beach] {
+        assert_eq!(water_bed(0.7, true, Some(coast)), Some(Sfx::Surf));
+        assert_eq!(water_bed(0.1, true, Some(coast)), None);
+    }
     assert_eq!(water_bed(0.6, true, Some(Biome::Plains)), Some(Sfx::Stream), "running water was a shore");
     assert_eq!(water_bed(0.1, false, Some(Biome::Swamp)), None, "a swamp pool babbled");
-    assert_eq!(water_bed(OPEN_WATER - 0.01, false, None), Some(Sfx::Stream));
+    assert_eq!(water_bed(OPEN_WATER - 0.01, false, None), None);
 }
 
 /// **A spade into a meadow is earth under the grass.** Every blow into turf

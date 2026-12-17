@@ -132,7 +132,13 @@ async fn run_connection(
         Ok(Err(e)) => return Err(e),
         // The name in `Hello` is not read: since sixty it comes sealed, in
         // `Login`. See `PROTOCOL_VERSION`'s sixty.
-        Ok(Ok(ClientMessage::Hello { protocol_version, .. })) => protocol_version,
+        Ok(Ok(ClientMessage::Hello { protocol_version, username })) => {
+            if let Some(response) = crate::directory::reply(&protocol_version, &username) {
+                plain_write_half.write_all(response.as_bytes()).await?;
+                return Ok(());
+            }
+            protocol_version
+        }
         Ok(Ok(_)) => {
             // Anything before Hello is a protocol violation, not a
             // message to be helpfully interpreted.
@@ -153,7 +159,7 @@ async fn run_connection(
         let _ = write_message(
             &mut plain_write_half,
             &ServerMessage::Rejected(DisconnectReason::ProtocolMismatch {
-                server_version: PROTOCOL_VERSION,
+                server_version: PROTOCOL_VERSION.into(),
             }),
         )
         .await;
@@ -469,7 +475,7 @@ async fn run_connection(
 
     handle.send(ServerMessage::Welcome {
         your_id: id,
-        protocol_version: PROTOCOL_VERSION,
+        protocol_version: PROTOCOL_VERSION.into(),
         server_name: ctx.settings.server_name.clone(),
         tick_rate_hz: ctx.settings.tick_rate_hz,
         view_distance_chunks: ctx.settings.view_distance_chunks,
@@ -642,7 +648,7 @@ async fn run_connection(
     // message is serialised here, a broadcast arrives as bytes that were
     // serialised once for everyone. See `Outgoing`.
     let metrics = Arc::clone(&ctx.metrics);
-    let writer = tokio::spawn(async move {
+    let writer = async move {
         while let Some(out) = rx.recv().await {
             // Framed here rather than by `write_message`, which is the same
             // two steps, so the bytes going out can be counted without
@@ -666,10 +672,10 @@ async fn run_connection(
         }
         // Best-effort: let the peer see the close rather than a reset.
         let _ = write_half.shutdown().await;
-    });
+    };
 
     // ---- chunk pump ----
-    let pump = tokio::spawn(chunk_pump(
+    let tasks = bad_engine_server::session::SessionTasks::start(writer, chunk_pump(
         Arc::clone(&ctx),
         Arc::clone(&handle),
         chunk_rx,
@@ -758,9 +764,7 @@ async fn run_connection(
         }
     }
 
-    pump.abort();
-    drop(handle); // release our clone so the writer's queue can close
-    let _ = tokio::time::timeout(Duration::from_secs(2), writer).await;
+    tasks.finish(move || drop(handle), Duration::from_secs(2)).await;
 
     read_result
 }
@@ -1809,6 +1813,18 @@ async fn read_loop(
                 crate::close_station(&handle);
             }
 
+            ClientMessage::OpenWork {
+                global_x,
+                global_y,
+                global_z,
+            } => {
+                crate::open_work(&ctx, &handle, (global_x, global_y, global_z));
+            }
+
+            ClientMessage::WorkDone { strokes } => {
+                crate::work_done(&ctx, &handle, strokes);
+            }
+
             ClientMessage::ChestMove { from, to, half } => {
                 let portion = if half { Portion::Half } else { Portion::Whole };
                 crate::chest_move(&ctx, &handle, from, to, portion);
@@ -2155,6 +2171,10 @@ fn barred_while_downed(msg: &ClientMessage) -> bool {
         // ...and the pull against a python's coils: a body on the ground in
         // them is still being squeezed, and writhing is what it has left.
         | ClientMessage::Struggle
+        // ...and the hand-in of work already done at a frame: a blow that put
+        // the body down knocked the knife off first (`interrupt_work`), and
+        // what was scraped before it is still the player's to be judged on.
+        | ClientMessage::WorkDone { .. }
         // A mod's own message: the game cannot know what it is, and the mod
         // that took the channel decides what a downed body may say on it.
         | ClientMessage::Mod { .. }
@@ -2252,6 +2272,10 @@ fn barred_while_downed(msg: &ClientMessage) -> bool {
         | ClientMessage::StationBegin { .. }
         | ClientMessage::StationRun { .. }
         | ClientMessage::CloseStation
+        // ...nor scrapes a hide: a body on the ground has no reach to a frame.
+        // `WorkDone` is not here: it is the hand-in of work already done,
+        // and a player knocked down at the frame still hands it in.
+        | ClientMessage::OpenWork { .. }
         | ClientMessage::CastLine { .. }
         | ClientMessage::Strike
         | ClientMessage::Reel { .. }
@@ -3376,7 +3400,11 @@ pub(crate) fn set_block_from_client(
     // ...and any other crown the cut left joined to no wood: a
     // bough taken off, a trunk cut down from the top. See
     // `drop_orphaned_crown`.
-    crate::drop_orphaned_crown(ctx, (global_x, global_y, global_z));
+    // A placement removed no branch. Treating its cell as a cut made the
+    // previous leaf of a player's hedge fall as the next leaf was placed.
+    if block_id == BLOCK_AIR && was.is_some_and(|b| crate::logic::felling::is_wood(b) || primitive_shared::types::is_canopy(b)) {
+        crate::drop_orphaned_crown(ctx, (global_x, global_y, global_z));
+    }
 
     // Sand above or at this cell may now be unsupported.
     // The falling blocks let go before the mechanics are told:

@@ -376,6 +376,7 @@ impl Material {
             // rattles.
             "hide" | "leather" | "fiber" | "leaf_handful" | "backpack" | "corpse" | "raw_meat" | "cooked_meat"
                 | "bread" | "dough" | "grain" | "seeds" | "berries" | "root" | "roasted_root"
+                | "carrot" | "turnip" | "onion"
         ) || name.starts_with("leather_")
         {
             return Material::Cloth;

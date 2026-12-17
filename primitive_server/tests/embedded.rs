@@ -125,7 +125,7 @@ async fn an_embedded_server_refuses_a_client_speaking_another_protocol() {
     write_message(
         &mut socket,
         &ClientMessage::Hello {
-            protocol_version: PROTOCOL_VERSION + 100,
+            protocol_version: "9.9.9".into(),
             username: "old client".to_string(),
         },
     )

@@ -38,3 +38,6 @@ noise = { workspace = true }
 # (`lighting::real_terrain_lighting`).
 bad_engine_voxel = { path = "../engine/bad_engine_voxel", features = ["test-support"] }
 image = { version = "0.24", default-features = false, features = ["png"] }
+
+[build-dependencies]
+bad_engine_build = { path = "../engine/bad_engine_build" }

@@ -110,6 +110,7 @@ pub(super) fn think_hunter(
         }
     }
     let Some((id, at, distance)) = nearest else {
+        animal.biting_player = None;
         animal.target = None;
         animal.flank_to = None;
         // **Nobody about: go and find dinner.**
@@ -260,6 +261,7 @@ pub(super) fn think_hunter(
     };
 
     animal.target = Some(id);
+    if animal.biting_player != Some(id) { animal.biting_player = None; }
     // A person in reach outranks whatever it was eating.
     animal.quarry = None;
     let (dx, dz) = (at.0 - animal.at().0, at.2 - animal.at().2);
@@ -293,6 +295,7 @@ pub(super) fn think_hunter(
     if animal.species.falls_back_when_hurt()
         && animal.health <= animal.species.health() * WOLF_SHADOWS_BELOW
     {
+        animal.biting_player = None;
         shadow(animal, world, facing, distance, rng);
         return;
     }
@@ -323,6 +326,7 @@ pub(super) fn think_hunter(
             lit_fire_near(world, at, FIRE_RADIUS)
         };
         if let Some(fire) = fire {
+            animal.biting_player = None;
             animal.charge_at = None;
             animal.flank_to = None;
             let (fx, fz) = (fire.0 - animal.at().0, fire.2 - animal.at().2);
@@ -361,6 +365,19 @@ pub(super) fn think_hunter(
             }
             return;
         }
+    }
+
+    // Stalking finds an opening; once in reach, stop running past the
+    // opening. The strike still checks facing, shield, stun and cooldown.
+    if animal.biting_player == Some(id) || (animal.species == Species::Wolf
+        && (animal.angry_for > 0.0 || matches!(animal.mind, Mind::Charge | Mind::Chase))
+        && distance <= GORE_RANGE * 1.4) {
+        animal.charge_at = None;
+        animal.flank_to = None;
+        animal.wants_yaw = facing;
+        animal.mind = if distance <= GORE_RANGE * 0.8 { Mind::Watch } else { Mind::Chase };
+        animal.next_thought = 0.12;
+        return;
     }
 
     // **A sleeper after dark is the one opening a lone wolf takes.** Lying
@@ -686,7 +703,7 @@ pub(super) fn gore(
         return None;
     }
     let target = animal.target?;
-    let (_, at) = players.iter().find(|&&(id, _)| id == target)?;
+    let (_, at) = target_copy(players, target, animal.position.0, |&(id, at)| (id, at.0))?;
     let (dx, dy, dz) = (
         at.0 - animal.at().0,
         at.1 - animal.at().1,
@@ -728,6 +745,11 @@ pub(super) fn gore(
     }
     // ...and a foreleg that has been struck is slower to strike again.
     animal.gore_cooldown = GORE_INTERVAL * wounds::strike_interval(animal);
+    if animal.species == Species::Wolf {
+        animal.biting_player = Some(target);
+        animal.next_thought = 0.0;
+        animal.charge_at = None;
+    }
     Some(Blow {
         victim: target,
         damage: animal.species.damage() * youth::strength(animal.growth),
@@ -744,7 +766,9 @@ pub(super) fn gore(
 /// of teeth, and one that could bite a deer and a person in the same
 /// tick would be two wolves.
 pub(super) fn bite(animal: &mut Animal, seen: &Neighbours) -> Option<Bite> {
-    if animal.gore_cooldown > 0.0 {
+    // A dazed hunter can't strike a player; prey already within reach
+    // shouldn't still take damage from the same motionless jaws.
+    if animal.gore_cooldown > 0.0 || wounds::dazed(animal) {
         return None;
     }
     let quarry = animal.quarry?;

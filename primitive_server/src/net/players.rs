@@ -197,6 +197,10 @@ pub struct PlayerRuntime {
     /// timings are checked against (`minigame`, rule 4). A clock a client
     /// could name would be a clock a client could stop.
     pub station: Option<crate::StationSeat>,
+    /// The piece of handwork this player is at -- a knife at a hide frame --
+    /// and the moment it opened, for the station's reason: the clock the
+    /// strokes are replayed against lives here (`handwork`).
+    pub work: Option<crate::WorkSeat>,
     /// The last air reading this player was sent.
     ///
     /// Kept so the meter can be told when it goes *back to full*. It was
@@ -590,6 +594,7 @@ impl PlayerHandle {
                 inventory_dirty: true,
                 open_chest: None,
                 station: None,
+                work: None,
                 breath_reported: 1.0,
                 smoke_reported: 0.0,
                 shelter_reported: None,

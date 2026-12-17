@@ -175,6 +175,33 @@ fn centre_of(side: Side, slot: usize) -> (f32, f32) {
 }
 
 #[test]
+fn a_chest_stack_can_be_carried_to_every_rucksack_square_and_back() {
+    use primitive_shared::inventory::BACKPACK_RANGE;
+    let mut screen = opened();
+    let mut pack = stocked();
+    pack.open_backpack();
+    screen.set_cursor(Some(centre_of(Side::Chest, 0)));
+    screen.click(&pack, Button::Left, false, false);
+    let tab = pack_page_rect(true);
+    screen.set_cursor(Some((tab.centre_x(), tab.centre_y())));
+    assert!(screen.click(&pack, Button::Left, false, false).is_none());
+    assert_eq!(screen.held(), Some((Side::Chest, 0)));
+    for (place, slot) in BACKPACK_RANGE.enumerate() {
+        screen.set_cursor(Some(centre_of(Side::Pack, HOTBAR_SLOTS + place)));
+        assert_eq!(screen.hovered(), Some((Side::Pack, slot)));
+        assert!(screen.square_rect((Side::Pack, slot)).is_some());
+    }
+    assert!(matches!(screen.click(&pack, Button::Left, false, false),
+        Some(Intent::Move { from: (Side::Chest, 0), to: (Side::Pack, slot), half: false }) if slot == BACKPACK_RANGE.end - 1));
+    screen.set_cursor(Some(centre_of(Side::Pack, 0)));
+    assert_eq!(screen.hovered(), Some((Side::Pack, 0)));
+    assert!(pack.close_backpack());
+    screen.sync_with(&pack);
+    screen.set_cursor(Some(centre_of(Side::Pack, HOTBAR_SLOTS)));
+    assert_eq!(screen.hovered(), Some((Side::Pack, HOTBAR_SLOTS)));
+}
+
+#[test]
 fn a_shut_screen_draws_nothing_and_holds_nothing() {
     let screen = ChestScreen::new();
     assert!(!screen.is_open());

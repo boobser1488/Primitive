@@ -61,6 +61,7 @@ pub mod sleep;
 pub mod split_bar;
 pub mod style;
 pub mod station_screen;
+pub mod scrape_screen;
 pub mod snapshot;
 pub mod widgets;
 pub mod words;

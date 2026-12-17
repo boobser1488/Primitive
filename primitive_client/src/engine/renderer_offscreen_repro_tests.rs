@@ -5774,6 +5774,16 @@ fn what_the_climate_looks_like() {
 #[test]
 #[ignore = "a tool: needs a GPU; photographs maples and a baobab"]
 fn what_a_maple_and_a_baobab_look_like() {
+    photograph_tree_country(false);
+}
+
+#[test]
+#[ignore = "a tool: photographs the generated burnt wood from a fixed seat"]
+fn what_the_burnt_trunks_look_like() {
+    photograph_tree_country(true);
+}
+
+fn photograph_tree_country(burnt: bool) {
     let Some((device, queue)) = gpu() else {
         println!("no GPU adapter on this machine; skipping");
         return;
@@ -5789,7 +5799,12 @@ fn what_a_maple_and_a_baobab_look_like() {
         ChunkPos, BLOCK_GRASS, BLOCK_LOG, CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z,
     };
     use primitive_shared::worldgen::{Biome, WorldGen};
-    let generator = WorldGen::new(1337);
+    let generator = if burnt {
+        use primitive_shared::worldgen::{Preset, Scale, Zone};
+        WorldGen::with_scale(7, Preset::Normal, Zone::Temperate, Scale::Landforms)
+    } else {
+        WorldGen::new(1337)
+    };
     const SPAN: i32 = 7;
 
     // A square of real chunks round `centre`, lit and meshed with their
@@ -5838,6 +5853,20 @@ fn what_a_maple_and_a_baobab_look_like() {
         let _ = picture.save(format!("{out}/{name}.png"));
     };
     let size = SPAN * CHUNK_SIZE_X as i32;
+
+    if burnt {
+        // Pick the seat by biome and ground alone: adding a limb must not
+        // move the camera or choose a different patch for the second shot.
+        let (x,z) = (-4096..4096).step_by(32).flat_map(|z| (-4096..4096).step_by(32).map(move |x|(x,z)))
+            .find(|&(x,z)| [(-16,-16),(0,0),(16,16)].iter().all(|&(dx,dz)| generator.biome_at(x+dx,z+dz)==Biome::DeadForest))
+            .expect("no burnt wood on the photograph's seed");
+        let (v,i,(ox,oz))=scene(ChunkPos::new(x.div_euclid(16),z.div_euclid(16)));
+        let eye=Vec3::new((x-ox-10) as f32,generator.height_at(x-10,z-13) as f32+6.0,(z-oz-13) as f32);
+        let look=Vec3::new((x-ox+5) as f32,generator.height_at(x+5,z+5) as f32+3.5,(z-oz+5) as f32);
+        println!("burnt wood: {x},{z}; eye {eye:?}, look {look:?}");
+        shoot("burnt_wood",&v,&i,eye,look);
+        return;
+    }
 
     // ---- maples: the first closed forest, seven samples a side ----
     let forest = |gx: i32, gz: i32| generator.biome_at(gx, gz) == Biome::Forest;

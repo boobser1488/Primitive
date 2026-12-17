@@ -2,6 +2,14 @@ use super::*;
 use crate::types::*;
 
 #[test]
+fn digging_the_top_or_side_does_not_leave_a_print_over_empty_space() {
+    let lowered = crate::dig::next_bite(BLOCK_DIRT, crate::dig::Side::PosY).unwrap();
+    assert_eq!(print_height(10, lowered), 10.75);
+    let side = crate::dig::next_bite(BLOCK_DIRT, crate::dig::Side::PosX).unwrap();
+    assert!(!takes_prints(side));
+}
+
+#[test]
 fn snow_sand_mud_and_earth_keep_a_print_and_stone_and_turf_do_not() {
     for block in [BLOCK_SNOW, BLOCK_SNOW_COVER, BLOCK_SAND, BLOCK_MUD, BLOCK_DIRT, BLOCK_SANDY_SOIL, BLOCK_ASH, BLOCK_LOAM, BLOCK_GRANITE_SAND] {
         assert!(takes_prints(block), "{} kept no print", block_name(block));

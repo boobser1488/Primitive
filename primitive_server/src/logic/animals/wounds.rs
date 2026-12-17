@@ -60,7 +60,7 @@ pub const LAME_SLOWS: f32 = 0.75;
 pub const FORE_SLOWS: f32 = 0.6;
 
 /// Everything wrong with an animal's body, beyond its health.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Wounds {
     /// 0 sound .. `MOST_LAME`. **Never heals**: an animal that has been
     /// lamed is lame until it is dead or out of the world. A deer that
@@ -247,6 +247,7 @@ impl Animals {
     /// The part a blow from `eye` along `dir` lands on.
     pub fn aimed_part(&self, id: EntityId, eye: (f64, f64, f64), dir: (f32, f32, f32)) -> Option<Part> {
         let pose = self.pose(id)?;
+        let eye = (self.wrap.near(eye.0, primitive_shared::wrap::Row::of(eye.2), pose.centre.0), eye.1, eye.2);
         Some(primitive_shared::hit::animal_part_along(pose.species, eye, dir, pose.centre, pose.yaw, pose.half))
     }
 

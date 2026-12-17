@@ -255,7 +255,6 @@ pub fn build(
     render_origin: glam::Vec3,
     world_ready: bool,
     loading: Option<f32>,
-    paused: bool,
     face_layers: &FaceLayers,
     light: &LightMap,
     camera: &Camera,
@@ -502,10 +501,13 @@ pub fn build(
     // waving over the inventory is worse than no arm.
     dynamic.hand_vertices.clear();
     dynamic.hand_indices.clear();
-    let shown_in_hand = shown_in_hand(inventory.block_in(input.hotbar_slot));
+    let selected = shown_in_hand(inventory.block_in(input.hotbar_slot));
+    // Without a pose the body cannot emit geometry yet. Keep the standalone
+    // hand until the first snapshot. Both paths must agree during Equip.
+    let own_body = own_body.filter(|body| body.pose().is_some());
+    let shown_in_hand = own_body.map_or(selected, |body| body.visual_slot(selected));
     let hand_shown = world_ready
         && loading.is_none()
-        && !paused
         && !death.is_open()
         && !inventory_screen.open
         && !chest_screen.is_open()
@@ -518,10 +520,9 @@ pub fn build(
     let screen_hands = own_body.is_none_or(|own_body| own_body.screen_hands());
     // The raised shield and the rod go as the figure's arms come in, which
     // hold their own (`OwnBody::figure_arms`): a shield in each.
-    let view_model = own_body.is_none_or(|own_body| !own_body.figure_arms());
     hand.set_body_holds(own_body.is_some() && hand_shown);
     hand.build_into(
-        hand_shown && view_model,
+        hand_shown && screen_hands,
         shown_in_hand,
         face_layers,
         Some(&graphics.textures),
@@ -634,36 +635,23 @@ pub fn build(
     if chunk_borders {
         mining_mod::chunk_borders_into(camera.position, render_origin, &mut dynamic.actor_vertices, &mut dynamic.actor_indices);
     }
-    // ...and the player's own torso and legs, in the same pass as
-    // everybody else's: the same skin, the same light.
-    // ...and its arms, with what the right hand holds in its fist, in
-    // meshes of their own: drawn in the hand's slice of the depth range
-    // (`OwnBody::build_hands_into`).
-    // **...and the figure's own arms and what its fists hold, into the
-    // same meshes**, at every look and whether the hand is shown or not --
-    // they are the figure's: whatever is in the hands is drawn over the
-    // world, so no hand goes into a wall (`OwnBody::build_arms_into`).
-    // **...and the torso and legs once more, as depth alone in the hand's
-    // slice** before the arms, so an arm is behind the chest where the chest
-    // is in front of it (`renderer::own_trunk_depth_pipeline`).
+    // Walls occlude the local torso and legs; only hands and items overlay them.
     dynamic.own_hands.clear();
     if let Some(own_body) = own_body {
-        own_body.build_into(render_origin, light, &mut dynamic.actor_vertices, &mut dynamic.actor_indices);
-        own_body.build_into(render_origin, light, &mut dynamic.own_hands.trunk.0, &mut dynamic.own_hands.trunk.1);
-        own_body.build_arms_into(render_origin, light, &mut dynamic.own_hands.arms.0, &mut dynamic.own_hands.arms.1);
-        // ...and what of the trunk is in a wall, over it with the arms
-        // rather than not at all (`OwnBody::build_buried_into`).
-        own_body.build_buried_into(render_origin, light, &mut dynamic.own_hands.arms.0, &mut dynamic.own_hands.arms.1);
-        own_body.build_held_into(
-            render_origin,
-            face_layers,
-            light,
-            Some(&graphics.textures),
-            &mut dynamic.own_hands.held.0,
-            &mut dynamic.own_hands.held.1,
-            &mut dynamic.own_hands.items.0,
-            &mut dynamic.own_hands.items.1,
-        );
+        own_body.build_view_body_into(render_origin, light, &mut dynamic.actor_vertices, &mut dynamic.actor_indices, &mut dynamic.own_hands);
+        if hand_shown {
+            own_body.build_arms_into(render_origin, light, &mut dynamic.own_hands.arms.0, &mut dynamic.own_hands.arms.1);
+            own_body.build_held_into(
+                render_origin,
+                face_layers,
+                light,
+                Some(&graphics.textures),
+                &mut dynamic.own_hands.held.0,
+                &mut dynamic.own_hands.held.1,
+                &mut dynamic.own_hands.items.0,
+                &mut dynamic.own_hands.items.1,
+            );
+        }
         if hand_shown && screen_hands {
             own_body.build_hands_into(
                 render_origin,
@@ -686,7 +674,7 @@ pub fn build(
 
     dynamic.break_vertices.clear();
     dynamic.break_indices.clear();
-    if let Some(stage) = mining.break_stage() {
+    if let Some(stage) = mining.break_stage().filter(|_| mining.still_breaking(|x,y,z| chunks.block_at(x,y,z))) {
         // The lid as the frame is drawing it, so the cracks
         // go on the lid where it is. See `mining::model_faces`.
         let lid = mining.target().and_then(|cell| {

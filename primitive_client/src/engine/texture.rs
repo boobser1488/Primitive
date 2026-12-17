@@ -487,6 +487,8 @@ pub const EXTRA_TEXTURES: &[&str] = &[
     // atlas is built (`mossy_over`). It used to be a *tint* -- the whole face
     // pushed toward green -- and a player asked for moss to be a picture.
     "plants/moss_patch.png",
+    "plants/moss_patch_2.png",
+    "plants/moss_patch_3.png",
     "furniture/timber.png",
     "furniture/post.png",
     "furniture/iron.png",
@@ -910,7 +912,8 @@ pub const ANIMATED_LAYERS: u32 = FLAME_FRAMES * FLAME_SHEETS * 2;
 /// ends; see `mesh::Material::layer`.
 /// The moss overlay, before the furniture's materials in `EXTRA_TEXTURES`.
 pub const EXTRA_MOSS: usize = EXTRA_STRETCHED_HIDE + 1;
-pub const EXTRA_FURNITURE: usize = EXTRA_MOSS + 1;
+const MOSS_PATTERNS: usize = 3;
+pub const EXTRA_FURNITURE: usize = EXTRA_MOSS + MOSS_PATTERNS;
 
 /// What a wood's run of furniture pictures holds, in order. See
 /// `extra_in_wood`.
@@ -1752,11 +1755,12 @@ impl FaceLayers {
     /// can wear moss (`ground::may_grow_moss`). `None` for everything else,
     /// and for a pack whose atlas was built before this existed.
     #[inline]
-    pub fn mossy(&self, block_id: BlockId) -> Option<u32> {
+    pub fn mossy(&self, block_id: BlockId, seed: u32) -> Option<u32> {
         let kind = primitive_shared::types::block_kind(block_id) as usize;
         match self.mossy.get(kind).copied().unwrap_or(0) {
             0 => None,
-            layer => Some(layer),
+            layer if primitive_shared::wood::is_log(block_id) => Some(layer),
+            layer => Some(layer + seed % MOSS_PATTERNS as u32),
         }
     }
 
@@ -2326,7 +2330,7 @@ impl TextureManager {
         // rather than an argument on fifty-six constructors.
         crate::ui::widgets::publish_skin(extra_layers[EXTRA_UI_SKIN]);
 
-        // **The mossy faces**, one picture per block that can wear moss
+        // **The mossy faces**, consecutive patterns per stone, one per log
         // (`ground::may_grow_moss`): the block's own side with the overlay
         // laid over it. Six woods and fifteen rocks in two forms is a few
         // dozen layers out of the hundreds spare, and it buys moss that is a
@@ -2335,17 +2339,19 @@ impl TextureManager {
         // Rejected: a second quad over the face. That is a quad per mossy
         // block in the densest loop the client has, for a surface that never
         // moves -- and it has to be lit, sorted and culled like any other.
-        let moss_overlay = images[extra_layers[EXTRA_MOSS] as usize].clone();
         let mut mossy_layers = vec![0u32; max_block_id as usize + 1];
         for &(block_id, _) in ALL_BLOCK_IDS {
             if !primitive_shared::ground::may_grow_moss(block_id) {
                 continue;
             }
             let base = face_layers[block_id as usize * SLOTS + 2] as usize;
-            let mut grown = images[base].clone();
-            image::imageops::overlay(&mut grown, &moss_overlay, 0, 0);
-            images.push(grown);
-            mossy_layers[block_id as usize] = (images.len() - 1) as u32;
+            mossy_layers[block_id as usize] = images.len() as u32;
+            let count = if primitive_shared::wood::is_log(block_id) { 1 } else { MOSS_PATTERNS };
+            for &layer in &extra_layers[EXTRA_MOSS..EXTRA_MOSS + count] {
+                let mut grown = images[base].clone();
+                image::imageops::overlay(&mut grown, &images[layer as usize], 0, 0);
+                images.push(grown);
+            }
         }
 
         // **The year's pictures** (`engine::year`): every `seasons/` file the

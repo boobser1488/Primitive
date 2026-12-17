@@ -412,7 +412,7 @@ pub(super) fn hold(
     let Some(mut grip) = animal.grip else {
         return (None, None);
     };
-    let Some(&(_, them)) = players.iter().find(|&&(id, _)| id == grip.who) else {
+    let Some(&(_, them)) = target_copy(players, grip.who, grip.at.0, |&(id, at)| (id, at.0)) else {
         release(animal);
         return (None, None);
     };

@@ -246,20 +246,36 @@ impl ServerForm {
             };
             Some((std::mem::discriminant(e), text))
         };
+        // Labels need not be unique. Match occurrences one-to-one so that
+        // rebuilding a form cannot copy the first answer over the second.
+        let mut used = vec![false; self.elements.len()];
+        let mut focus = None;
         let slots = elements
             .iter()
-            .map(|new| {
-                let kept = self
+            .enumerate()
+            .map(|(new_index, new)| {
+                let old_index = self
                     .elements
                     .iter()
-                    .position(|old| label(old).is_some() && label(old) == label(new))
-                    .map(|at| self.slots[at].clone());
+                    .enumerate()
+                    .find(|(i, old)| !used[*i] && label(old).is_some() && label(old) == label(new)
+                        && !matches!((old, new), (FormElement::Input {kind: a, ..}, FormElement::Input {kind: b, ..}) if a != b))
+                    .map(|(i, _)| i);
+                if let Some(i) = old_index {
+                    used[i] = true;
+                    if self.focus == Some(i) { focus = Some(new_index); }
+                }
+                let kept = old_index.map(|at| self.slots[at].clone());
                 match (new, kept) {
                     (FormElement::Input { kind: InputKind::Secret, .. }, _) => Slot::Text(TextField::new()),
-                    (FormElement::Dropdown { options, .. }, Some(Slot::Choice(c))) if (c as usize) < options.len() => {
-                        Slot::Choice(c)
+                    (FormElement::Dropdown { options, selected, .. }, Some(Slot::Choice(c))) => {
+                        let chosen = old_index.and_then(|i| match &self.elements[i] {
+                            FormElement::Dropdown { options, .. } => options.get(c as usize),
+                            _ => None,
+                        });
+                        Slot::Choice(chosen.and_then(|name| options.iter().position(|o| o == name)).map_or(*selected, |i| i as u16))
                     }
-                    (FormElement::Slider { min, max, .. }, Some(Slot::Value(v))) => Slot::Value(v.clamp(*min, *max)),
+                    (FormElement::Slider { min, max, step, .. }, Some(Slot::Value(v))) => Slot::Value(snap(v, *min, *max, *step)),
                     (FormElement::Input { max_chars, .. }, Some(Slot::Text(text)))
                         if text.chars() <= *max_chars as usize =>
                     {
@@ -272,6 +288,7 @@ impl ServerForm {
             .collect();
         self.elements = elements;
         self.slots = slots;
+        self.focus = focus;
         if !matches!(self.focus.and_then(|f| self.elements.get(f)), Some(FormElement::Input { .. })) {
             self.focus = self.elements.iter().position(|e| matches!(e, FormElement::Input { .. }));
         }
@@ -350,6 +367,11 @@ impl ServerForm {
         }
     }
 
+    pub fn unfinished_number(&self) -> Option<usize> {
+        (0..self.slots.len()).find(|&i| self.kind(i) == Some(InputKind::Number)
+            && self.text(i).is_some_and(|field| !field.text().is_empty() && !form::is_number_text(field.text())))
+    }
+
     /// Whether `c` may go into box `index` at all: a number box takes a
     /// number and nothing else. The glyph filter and the length are the
     /// caller's, as they are for every other field.
@@ -359,7 +381,7 @@ impl ServerForm {
                 let Some(text) = self.text(index) else { return false };
                 let mut after = text.clone();
                 after.insert(c);
-                after.text() == "-" || form::is_number_text(after.text())
+                matches!(after.text(), "-" | "." | "-.") || form::is_number_text(after.text())
             }
             Some(_) => !c.is_control(),
             None => false,
@@ -412,8 +434,7 @@ impl ServerForm {
         {
             let along = ((x - track.x0) / track.width().max(1e-6)).clamp(0.0, 1.0);
             let raw = min + along * (max - min);
-            let snapped = min + ((raw - min) / step).round() * step;
-            *v = snapped.clamp(*min, *max);
+            *v = snap(raw, *min, *max, *step);
         }
     }
 
@@ -478,8 +499,11 @@ impl ServerForm {
             match element {
                 FormElement::Text(text) => {
                     let lines = wrap_to(text, inner, text_scale);
-                    let height = widgets::line_height(text_scale) * lines.len() as f32;
-                    column.push((index, RowKind::Paragraph(lines), None, height));
+                    // Scroll a long paragraph a line at a time. A single
+                    // row taller than the viewport can never be wholly visible.
+                    for line in lines {
+                        column.push((index, RowKind::Paragraph(vec![line]), None, widgets::line_height(text_scale)));
+                    }
                 }
                 FormElement::Input { label: text, .. } => {
                     label(text, &mut column);
@@ -514,7 +538,7 @@ impl ServerForm {
             if i > 0 {
                 let previous = column[i - 1].0;
                 let own_label = previous == *element && !matches!(kind, RowKind::Paragraph(_));
-                y += if own_label { layout.at(0.006) } else { gap };
+                y += if own_label { layout.at(0.006) } else if previous == *element { 0.0 } else { gap };
             }
             tops.push(y);
             y += height;
@@ -645,9 +669,7 @@ impl ServerForm {
                         // Stars, one a character, and the caret where it is
                         // among them: the length is visible to whoever is
                         // holding the phone, the password is not.
-                        let before = text.text()[..text.caret()].chars().count();
-                        let mut masked = TextField::with("*".repeat(text.chars()));
-                        masked.place_caret(before);
+                        let masked = super::menu::masked(text);
                         p.text_field(row.rect, &masked, "", focused, focused && caret);
                     } else {
                         p.text_field(row.rect, text, "", focused, focused && caret);
@@ -676,12 +698,12 @@ impl ServerForm {
                     let Slot::Value(value) = self.slots[row.element] else { continue };
                     let track = slider_track(row.rect, layout.content());
                     p.well(track, theme.field);
-                    let along = ((value - min) / (max - min).max(1e-6)).clamp(0.0, 1.0);
+                    let along = ((value - min) / (max - min)).clamp(0.0, 1.0);
                     let knob_x = track.x0 + along * track.width();
                     let knob = Rect::centred(knob_x, row.rect.centre_y(), layout.at(0.03), row.rect.height() * 0.8);
                     p.pressable(knob, "", widgets::Press::Idle, true);
                     let reading = Rect::new(track.x1 + layout.at(0.02), row.rect.y0, row.rect.x1, row.rect.y1);
-                    let shown = if (value - value.round()).abs() < 1e-4 { format!("{value:.0}") } else { format!("{value:.2}") };
+                    let shown = value.to_string();
                     p.label_in(reading, &shown, plan.label_scale, theme.ink);
                 }
                 (RowKind::Choice, FormElement::Dropdown { options, .. }) => {
@@ -693,6 +715,7 @@ impl ServerForm {
                     let open = self.open_choice == Some(row.element);
                     let word = options.get(chosen as usize).map(String::as_str).unwrap_or("");
                     let shown = format!("{word}  {}", if open { "^" } else { "v" });
+                    let shown = widgets::fit(&shown, plan.label_scale, row.rect.width() - layout.at(0.04));
                     p.label_left(row.rect, &shown, layout.at(0.02), plan.label_scale, theme.ink);
                 }
                 (RowKind::Pick(option), FormElement::Dropdown { options, .. }) => {
@@ -725,3 +748,9 @@ impl ServerForm {
 #[cfg(test)]
 #[path = "server_form_tests.rs"]
 mod tests;
+
+fn snap(value: f32, min: f32, max: f32, step: f32) -> f32 {
+    let value = value.clamp(min, max);
+    let regular = (min + ((value - min) / step).round() * step).clamp(min, max);
+    if max - value < (regular - value).abs() { max } else { regular }
+}

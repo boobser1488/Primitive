@@ -215,6 +215,12 @@ pub(crate) fn strike_player_aimed(
             .then(|| (chest_of(primitive_shared::geometry::narrow(state.position), lying_down(&state)), blow.drops()));
         (state.vitals.hurt(through, cause), broke, bled, shield_wear, disarm, state.position)
     };
+    // **A blow that would daze knocks the knife off a hide** (`scraping::
+    // INTERRUPTS_FROM`): the work stops where it is. Here, at the one door,
+    // so no damage source can reach a player at a frame without being asked.
+    if through >= primitive_shared::scraping::INTERRUPTS_FROM {
+        interrupt_work(victim);
+    }
     // With the victim's lock let go: telling everybody near takes each of
     // their locks in turn, the victim's among them.
     if let Some((at, drops)) = bled {

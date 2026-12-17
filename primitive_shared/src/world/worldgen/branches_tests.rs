@@ -7,6 +7,18 @@ fn level_ground(_dx: i32, _dz: i32) -> i32 {
     0
 }
 
+#[test]
+fn a_fork_feeds_two_leaf_tips_without_thickening_either_tip() {
+    let mut tree = Grower::default();
+    tree.grow((0,1,0), None, 12);
+    tree.grow((0,2,0), Some((0,1,0)), 4);
+    tree.grow((1,2,0), Some((0,2,0)), 4);
+    tree.grow((-1,2,0), Some((0,2,0)), 4);
+    tree.carry_the_crown();
+    let widths: Vec<_> = tree.wood.iter().map(|&(_, id)| branch_width(id).unwrap()).collect();
+    assert_eq!(widths, [12,6,4,4]);
+}
+
 /// No other tree rooted anywhere near.
 fn no_neighbours(_dx: i32, _dz: i32) -> bool {
     false

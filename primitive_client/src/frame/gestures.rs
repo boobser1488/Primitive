@@ -67,6 +67,16 @@ pub(crate) enum UseGesture {
     /// because none of those is a station and a block that is both does not
     /// exist.
     Station,
+    /// **Scrape the skin on the hide frame being looked at** with the knife in
+    /// the hand -- or lace one in out of the pack and scrape that
+    /// (`ui::scrape_screen`, the server's `open_work`).
+    ///
+    /// Before `Open`, because a frame is a container and the container's
+    /// screen would take the click: with a knife in the hand at a frame, the
+    /// knife is the point. A frame is opened to load or empty it with
+    /// anything else in the hand, or nothing -- and a knife-holder loading
+    /// a skin is loading it anyway, since the work laces one in.
+    Scrape,
     /// Build, light, empty or ask after a fire in the ground: a pit kiln
     /// or a log pile, or pottery into an empty pit, or flint at the makings
     /// of a firepit. Everything it does is the server's to decide
@@ -211,6 +221,7 @@ pub(crate) fn tends(block: BlockId, held: BlockId) -> bool {
     match block_kind(held) {
         _ if is_knife(held) => standing_trunk,
         BLOCK_ASH => dressed(block).is_some() || primitive_shared::wildfire::is_dressed(block),
+        primitive_shared::types::BLOCK_MOSS => primitive_shared::ground::may_grow_moss(block) && !primitive_shared::wood::is_log(block),
         BLOCK_RESIN => is_standing_torch(block),
         BLOCK_TORCH => block_kind(block) == BLOCK_STANDING_TORCH_LIT,
         _ => false,
@@ -333,6 +344,11 @@ pub(crate) fn use_gesture(aimed: Option<BlockId>, held: Option<BlockId>) -> UseG
         // board their own door up.
         if primitive_shared::types::is_door(block) {
             return UseGesture::Swing;
+        }
+        if held.is_some_and(primitive_shared::types::is_knife)
+            && primitive_shared::rack::Trade::of(block) == Some(primitive_shared::rack::Trade::Skins)
+        {
+            return UseGesture::Scrape;
         }
         if is_container(block)
             && !((striking || lighting_a_torch) && primitive_shared::hearth::Kind::of(block).is_some())
@@ -612,6 +628,7 @@ pub(crate) struct Cut {
     pub(crate) cell: (i32, i32, i32),
     pub(crate) block: BlockId,
     pub(crate) slot: usize,
+    pub(crate) held: Option<BlockId>,
     pub(crate) started: Instant,
 }
 
@@ -628,8 +645,8 @@ pub(crate) enum CutStep {
 }
 
 impl Cut {
-    pub(crate) fn due(&self, aimed: Option<((i32, i32, i32), BlockId)>, slot: usize, now: Instant) -> CutStep {
-        if aimed != Some((self.cell, self.block)) || slot != self.slot {
+    pub(crate) fn due(&self, aimed: Option<((i32, i32, i32), BlockId)>, slot: usize, held: Option<BlockId>, now: Instant) -> CutStep {
+        if aimed != Some((self.cell, self.block)) || slot != self.slot || held != self.held {
             return CutStep::Abandoned;
         }
         if now.saturating_duration_since(self.started).as_secs_f32() >= CUT_SECONDS {
@@ -726,14 +743,17 @@ mod drinking_tests {
         use std::time::{Duration, Instant};
         let start = Instant::now();
         let at = ((4, 10, 4), BLOCK_CARCASS_DEER);
-        let cut = Cut { cell: at.0, block: at.1, slot: 2, started: start };
-        assert_eq!(cut.due(Some(at), 2, start), CutStep::Cutting, "a cut was instant");
-        assert_eq!(cut.due(Some(at), 2, start + Duration::from_millis(900)), CutStep::Cutting);
-        assert_eq!(cut.due(Some(at), 2, start + Duration::from_secs(2)), CutStep::Through, "the knife never got through");
-        assert_eq!(cut.due(None, 2, start + Duration::from_secs(2)), CutStep::Abandoned, "a cut sent at nothing");
-        assert_eq!(cut.due(Some(at), 3, start + Duration::from_secs(2)), CutStep::Abandoned, "a cut made with a different hand");
+        let held = Some(primitive_shared::types::BLOCK_FLINT_KNIFE);
+        let cut = Cut { cell: at.0, block: at.1, slot: 2, held, started: start };
+        assert_eq!(cut.due(Some(at), 2, held, start), CutStep::Cutting, "a cut was instant");
+        assert_eq!(cut.due(Some(at), 2, held, start + Duration::from_millis(900)), CutStep::Cutting);
+        assert_eq!(cut.due(Some(at), 2, held, start + Duration::from_secs(2)), CutStep::Through, "the knife never got through");
+        assert_eq!(cut.due(None, 2, held, start + Duration::from_secs(2)), CutStep::Abandoned, "a cut sent at nothing");
+        assert_eq!(cut.due(Some(at), 3, held, start + Duration::from_secs(2)), CutStep::Abandoned, "a cut made with a different hand");
+        assert_eq!(cut.due(Some(at), 2, None, start + Duration::from_secs(2)), CutStep::Abandoned);
+        assert_eq!(cut.due(Some(at), 2, Some(primitive_shared::types::BLOCK_STONE), start), CutStep::Abandoned);
         let cut_by_someone_else = ((4, 10, 4), BLOCK_CARCASS_DEER | (1 << primitive_shared::types::VARIANT_SHIFT));
-        assert_eq!(cut.due(Some(cut_by_someone_else), 2, start + Duration::from_secs(2)), CutStep::Abandoned);
+        assert_eq!(cut.due(Some(cut_by_someone_else), 2, held, start + Duration::from_secs(2)), CutStep::Abandoned);
     }
 
     #[test]

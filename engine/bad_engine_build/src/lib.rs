@@ -1,5 +1,5 @@
-// The fingerprint a native Rust mod is checked against. Included by the
-// build script of every crate that has one (`include!`) -- each engine
+// The fingerprint a native Rust mod is checked against. Called by the
+// build script of every crate that has one -- each engine
 // crate, and each crate of a game built on them -- so they are all worked
 // out one way. A game folds the fingerprint of every engine crate it links
 // into its own (`bad_engine_core::fingerprint::fold`), because its own
@@ -89,7 +89,7 @@ fn rustc_commit() -> String {
 /// crates of one build saying the same name would not collide -- a
 /// `rustc-env` belongs to the crate whose script printed it -- but a reader
 /// of the engine should not find the name of a game in it.
-fn stamp_abi(prefix: &str) {
+pub fn stamp_abi(prefix: &str) {
     let manifest = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
     let src = manifest.join("src");
     println!("cargo:rerun-if-changed=src");

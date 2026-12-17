@@ -97,6 +97,27 @@ Each step is one branch merged into `content-1.5` only when: clippy silent; `car
 
 ### Progress
 
+**Standalone build:** `python tools/export_engine.py <new-directory>` writes a
+Cargo workspace containing only the engine crates and `examples/cubes`. From
+that directory run `cargo check --workspace --all-targets` and `cargo run -p
+cubes`. The root workspace remains the integration build. The TCP listener
+and per-peer task dispatch now live in `bad_engine_server::listener`; the
+game supplies shutdown, logging, the handshake and session handler. This
+does not move the remaining terrain renderer, mesher or game tick into the
+engine or publish a repository/tag. `bad_engine_server::session` now owns
+the writer/producer task lifetime; profile saving and unregistering happen
+before it releases the sender. The first 9a geometry slice is
+`bad_engine_voxel::faces`: face order, winding, per-face UVs, tiled UVs,
+quarter turns and corner AO. The client re-exports the old paths.
+`bad_engine_voxel::rectangles` closes T-junctions between merged faces and
+owns the exhaustive triangulation test; the game provides the material
+keys and extra corners and still tests the resulting terrain meshes.
+The same module scans keyed unit faces into greedy rectangles. Blockbench
+JSON, geometry and project writing are in `bad_engine_render::bbmodel`;
+the game's model catalogue and texture lookup stay in the client. Native
+mod fingerprints use `bad_engine_build` as a Cargo build dependency: a
+consumer no longer includes a source file from the engine checkout.
+
 | # | State | Where it is told |
 |---|---|---|
 | 0 | done | `engine_gates/`, CHANGELOG "Движок выходит из игры" |

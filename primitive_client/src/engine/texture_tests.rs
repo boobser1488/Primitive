@@ -1764,3 +1764,20 @@ fn every_rocks_lump_wears_the_icon_named_for_its_rock() {
     }
     assert_eq!(lump_icon(primitive_shared::types::BLOCK_PEBBLE), None, "a pebble is not a lump");
 }
+#[test]
+fn a_burning_hearth_flickers_without_changing_size_between_frames() {
+    let mut heights = Vec::new();
+    let mut areas = Vec::new();
+    for frame in 0..FLAME_FRAMES {
+        let path = format!("effects/flame.{frame}.png");
+        let image = image::load_from_memory(crate::embedded::texture(&path).unwrap()).unwrap().to_rgba8();
+        let mut visible = image.enumerate_pixels().filter(|(_, _, p)| p[3] >= 128);
+        let (_, tip, _) = visible.next().expect("a visible flame");
+        heights.push(image.height() - tip);
+        areas.push(1 + visible.count());
+    }
+    // The tongue may move a texel; growth of the whole silhouette
+    // belongs to the stage chosen from the hearth's fuel and heat.
+    assert!(heights.iter().max().unwrap() - heights.iter().min().unwrap() <= 1);
+    assert!(areas.iter().max().unwrap() * 10 <= areas.iter().min().unwrap() * 11);
+}

@@ -293,6 +293,31 @@ fn a_hole_in_the_ground_has_the_countrys_own_broken_rock_spread_round_it() {
     );
 }
 
+#[test]
+fn cutting_a_ruin_floor_below_the_cached_surface_leaves_no_floating_scree() {
+    let gen = landformed(1337).in_edition(super::Edition::Globe);
+    for cz in -8..8 {
+        for cx in -8..8 {
+            let (ox, oz) = (cx * CHUNK_SIZE_X as i32, cz * CHUNK_SIZE_Z as i32);
+            let columns = ColumnCache::build(&gen, ox, oz);
+            let mut blocks = vec![BLOCK_AIR; CHUNK_SIZE_X * CHUNK_SIZE_Y * CHUNK_SIZE_Z];
+            for z in 0..CHUNK_SIZE_Z {
+                for x in 0..CHUNK_SIZE_X {
+                    let h = columns.at(x as i32, z as i32).height as usize;
+                    blocks[Chunk::index(x,h,z)] = BLOCK_STONE;
+                }
+            }
+            gen.place_cave_mouths(&mut blocks, ox, oz, &columns);
+            if !blocks.iter().any(|&id| crate::ground::is_pebble(id)) { continue; }
+            blocks.fill(BLOCK_AIR);
+            gen.place_cave_mouths(&mut blocks, ox, oz, &columns);
+            assert!(blocks.iter().all(|&id| id == BLOCK_AIR));
+            return;
+        }
+    }
+    panic!("no control site with scree found");
+}
+
 /// **Copper shows on the high ground and nowhere else**, which is what makes
 /// "the copper is over the hill" a thing a player can see rather than a
 /// thing the ore table knows.

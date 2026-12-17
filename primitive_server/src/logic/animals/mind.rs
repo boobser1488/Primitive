@@ -30,20 +30,8 @@ pub(super) fn think(
     animal.angry_for = (animal.angry_for - dt).max(0.0);
     animal.next_thought -= dt;
     woods::tick(animal, dt);
-    wounds::tick(animal, dt);
     snakes::tick(animal, dt);
     hoard::tick(animal, dt);
-
-    // **What the fly agaric is still doing.** A poisoned point does
-    // its damage twice: the thrust, and then a few seconds of this.
-    // The rate is small on purpose (see `POISON_PER_SECOND`) -- the
-    // paste is one thrust long, and a poison that killed on its own
-    // would make the spear behind it beside the point.
-    if animal.poison_for > 0.0 {
-        let spent = dt.min(animal.poison_for);
-        animal.poison_for -= spent;
-        animal.health -= POISON_PER_SECOND * spent;
-    }
 
     // ---- the meters a body keeps, whether or not it thinks this tick ----
     //
@@ -135,7 +123,7 @@ pub(super) fn think(
         if let Some(target) = animal.target {
             animal.looks = animal.looks.wrapping_add(1);
             if animal.looks.is_multiple_of(LOOK_EVERY) {
-                if let Some(figure) = senses.figures.iter().find(|f| f.who == target) {
+                if let Some(figure) = target_copy(senses.figures, target, animal.position.0, |f| (f.who, f.at.0)) {
                     let acuity = seabird_reach(animal, 1.0, world, time_of_day);
                     match perceive(world, animal, figure, senses.wind, acuity, senses.rays) {
                         Perception::Sure | Perception::Maybe => {
@@ -345,7 +333,7 @@ pub(super) fn think(
                 _ => None,
             }
         };
-        let figure = nearest.and_then(|(id, _, _)| senses.figures.iter().find(|f| f.who == id).copied());
+        let figure = nearest.and_then(|(id, at, _)| target_copy(senses.figures, id, f64::from(at.0), |f| (f.who, f.at.0)).copied());
         think_hunter(animal, nearest, figure, fire_bearers, seen, world, rng, time_of_day);
         return;
     }
@@ -369,10 +357,8 @@ pub(super) fn think(
     // scent from the far edge of its reach is a maybe, which lifts its head
     // rather than sending it off (`ALERT_BAND`).
     let running_from = match animal.target {
-        Some(target) if animal.mind == Mind::Flee && animal.hidden_for < HIDDEN_SECONDS => senses
-            .figures
-            .iter()
-            .find(|f| f.who == target)
+        Some(target) if animal.mind == Mind::Flee && animal.hidden_for < HIDDEN_SECONDS =>
+            target_copy(senses.figures, target, animal.position.0, |f| (f.who, f.at.0))
             .map(|f| (Some(target), f.at, (f.at.0 - animal.at().0).hypot(f.at.2 - animal.at().2)))
             // Not past anything any of its senses could reach, however
             // recently it was running: a person who has been carried off
@@ -2303,6 +2289,12 @@ pub(super) fn way_is_open(world: &dyn BlockWorld, animal: &Animal, yaw: f32) -> 
         let Some(y) = footing(world, ahead, animal.species) else {
             return false;
         };
+        // Prefer a path between beds. Escape scoring uses clear_run instead:
+        // a field is not a fence when a predator is closing in.
+        let under = world.block(ahead.0.floor() as i32, y as i32 - 1, ahead.2.floor() as i32);
+        if under.is_some_and(|b| primitive_shared::types::block_kind(b) == primitive_shared::types::BLOCK_FARMLAND) {
+            return false;
+        }
         at = (ahead.0, y, ahead.2);
         left -= 1.0;
     }
@@ -2326,6 +2318,10 @@ pub(super) fn footing(world: &dyn BlockWorld, at: (f32, f32, f32), species: Spec
         // animal must not plan a route through terrain that has not
         // arrived.
         let under = world.block(at.0.floor() as i32, y - 1, at.2.floor() as i32)?;
+        // Even a short cutting the animal could step over is prickly.
+        if primitive_shared::opuntia::stage(under).is_some() {
+            return None;
+        }
         if stand_height(under) <= 0.0 {
             continue;
         }

@@ -244,8 +244,10 @@ pub const CVARS: &[Cvar] = &[
         shape: Shape::Steps {
             read: |s| {
                 match s.sky_scale {
+                    0 => "ultra",
                     1 => "high",
                     2 => "medium",
+                    4 => "potato",
                     _ => "low",
                 }
                 .to_string()
@@ -809,7 +811,11 @@ impl Host for Run<'_> {
             }
             "shot" => {
                 let name = match args {
-                    [] => format!("primitive-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())),
+                    [] => {
+                        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                        format!("primitive-{}-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()),
+                            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                    }
                     [name] => name.clone(),
                     _ => return Err("usage: shot [name]".into()),
                 };
@@ -1018,7 +1024,7 @@ pub fn step(console: &mut Console, game: &mut dyn Game, dt: f32) {
     }
     let fps = game.stats().and_then(|s| s.fps_now()).map(|f| format!("{f:.0}"));
     let settings_now = Some(game.settings().clone());
-    let Console { machine, state } = console;
+    let Console { machine, state, .. } = console;
     if !machine.busy() {
         return;
     }

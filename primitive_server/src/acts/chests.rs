@@ -597,13 +597,12 @@ pub(crate) fn container_move(
     // out of a container is fine only if the slot it lands back in takes
     // it; otherwise the gesture does nothing, exactly as a refused drop in
     // does.
-    let swap_back_allowed = |slot: usize,
-                             moving: primitive_shared::types::BlockId,
-                             in_the_way: Option<primitive_shared::types::BlockId>| {
-        match in_the_way {
-            Some(there) if there != moving => allowed(slot, there),
-            _ => true,
-        }
+    let swap_back_allowed = |target: &primitive_shared::inventory::Inventory| {
+        let Some(there) = target.slots().get(to_slot).copied().flatten() else { return true };
+        let Some(moving) = chest.slots().get(from_slot).copied().flatten() else { return false };
+        // The same food at another quality is a swap, not a merge.
+        moving.stacks_with(&there) || (allowed(from_slot, there.block)
+            && (roles != Roles::Vessel || there.count <= primitive_shared::inventory::JUG_UNITS))
     };
     match (from_side, to_side) {
         // Within one inventory: the pack's own rules, which
@@ -620,7 +619,7 @@ pub(crate) fn container_move(
                 Some(block) if allowed(to_slot, block) => {
                     if let Some(wanted) = part(chest.count_in(from_slot)) {
                         chest.split_some_into(from_slot, to_slot, wanted)
-                    } else if swap_back_allowed(from_slot, block, chest.block_in(to_slot)) {
+                    } else if swap_back_allowed(chest) {
                         chest.move_or_merge(from_slot, to_slot)
                     } else {
                         false
@@ -657,7 +656,7 @@ pub(crate) fn container_move(
                 let wanted = portion.of(chest.count_in(from_slot));
                 split_some_between(chest, from_slot, pack, to_slot, wanted)
             }
-            Some(block) if swap_back_allowed(from_slot, block, pack.block_in(to_slot)) => {
+            Some(_) if swap_back_allowed(pack) => {
                 move_between(chest, from_slot, pack, to_slot)
             }
             _ => false,

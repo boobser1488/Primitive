@@ -249,6 +249,12 @@ impl TextField {
     /// Cyrillic letter is not a wrong caret, it is a panic the next time
     /// anything slices the string.
     pub fn place_caret(&mut self, at: usize) {
+        self.extend_to(at);
+        self.anchor = self.caret;
+    }
+
+    /// A drag moves the active end while the original press stays put.
+    pub fn extend_to(&mut self, at: usize) {
         // Walked back rather than sliced back: slicing at an offset
         // that is not a boundary is the panic this is here to prevent,
         // so the fix cannot be written with a slice.
@@ -257,7 +263,10 @@ impl TextField {
             at -= 1;
         }
         self.caret = at;
-        self.anchor = at;
+    }
+
+    pub fn selected_text(&self) -> Option<&str> {
+        self.selection().map(|(start, end)| &self.text[start..end])
     }
 
     /// Selects the lot, which is how a field is thrown away and retyped

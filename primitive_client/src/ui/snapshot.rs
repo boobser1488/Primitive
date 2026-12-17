@@ -1615,7 +1615,11 @@ fn journal_snapshot() {
             .iter()
             .position(|e| primitive_shared::crafting::RECIPES[e.index].station == primitive_shared::crafting::Station::Forge)
             .unwrap_or(0);
-        let row = crate::ui::recipe_book::row_rect(smelting, body_rect(aspect));
+        let size = crate::ui::recipe_book::visible_rows(body_rect(aspect));
+        for _ in 0..smelting / size {
+            journal.wheel(-1.0, aspect, player);
+        }
+        let row = crate::ui::recipe_book::row_rect(smelting % size, body_rect(aspect));
         journal.set_cursor(Some((row.centre_x(), row.centre_y())), aspect, player);
         journal.press(aspect, player);
         for (language, tag) in [(Language::English, ""), (Language::Russian, "_ru")] {
@@ -5084,4 +5088,73 @@ fn phone_ui_snapshot() {
         }
     }
     println!("wrote the phone's pictures to {out}");
+}
+/// The hide on its frame, mid-work: the back scraped clean, a flank cut
+/// thin, a hole in the belly, the rest furred, a cell under the knife --
+/// every state a cell can be drawn in, in one picture. In English and in
+/// Russian, at whatever `UI_SNAPSHOT_SIZE` says, and the pelt's smaller
+/// screen beside them.
+///
+/// ```text
+/// UI_SNAPSHOT_SIZE=2712x1220 UI_SNAPSHOT_SCALE=1.5 PRIMITIVE_TOUCH_UI=1 \
+///   UI_SNAPSHOT_DIR=shots cargo test -p primitive_client --lib \
+///   scrape_snapshot -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "a tool: writes PNGs of the hide's screen for a person to look at"]
+fn scrape_snapshot() {
+    use crate::ui::scrape_screen::ScrapeScreen;
+    use primitive_shared::types::{BLOCK_HIDE, BLOCK_PELT};
+    wear_the_skin();
+    let out = std::env::var("UI_SNAPSHOT_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let font = FontAtlas::for_size(32, 1_000);
+    let tag = std::env::var("UI_SNAPSHOT_TAG").unwrap_or_else(|_| format!("{}x{}", width(), height()));
+    // Taps, each a stroke one cell long: the knife laid on and lifted.
+    let tap = |screen: &mut ScrapeScreen, x: u8, y: u8| {
+        let rect = screen.panel().cell(x, y);
+        screen.set_cursor(Some((rect.centre_x(), rect.centre_y())));
+        let _ = screen.press();
+        screen.release();
+    };
+    let mut hide = ScrapeScreen::opened_ago(0x5EED, BLOCK_HIDE, 0.0, 41_000);
+    for x in 1..7 {
+        for _ in 0..4 {
+            tap(&mut hide, x, 2);
+        }
+        tap(&mut hide, x, 3);
+    }
+    // A flank one pass past clean, and a belly cell torn through.
+    for _ in 0..4 {
+        tap(&mut hide, 3, 1);
+    }
+    for _ in 0..3 {
+        tap(&mut hide, 0, 0);
+    }
+    // ...and the knife on a cell, held there.
+    let rect = hide.panel().cell(5, 4);
+    hide.set_cursor(Some((rect.centre_x(), rect.centre_y())));
+    let _ = hide.press();
+    let layout = snapshot_layout();
+    let grow = layout.no_more_than(crate::ui::widgets::screen_growth(layout), hide.extent());
+    for (language, name) in [(Language::English, "en"), (Language::Russian, "ru")] {
+        let mut v = Vec::new();
+        hide.build_into(font, language, &mut v);
+        write_grown(&format!("{out}/scrape_{tag}_{name}.png"), &v, font, grow);
+    }
+    // The pelt: smaller, judged, the one button left.
+    let mut pelt = ScrapeScreen::opened_ago(7, BLOCK_PELT, 0.0, 9_000);
+    for x in 1..5 {
+        tap(&mut pelt, x, 1);
+        tap(&mut pelt, x, 2);
+    }
+    pelt.judged(primitive_shared::scraping::Ending::Scraped {
+        quality: primitive_shared::quality::Quality::from_fraction(0.75),
+        leather: 2,
+    });
+    let grow = layout.no_more_than(crate::ui::widgets::screen_growth(layout), pelt.extent());
+    let mut v = Vec::new();
+    pelt.build_into(font, Language::English, &mut v);
+    write_grown(&format!("{out}/scrape_{tag}_pelt_judged.png"), &v, font, grow);
+    println!("wrote the hide's screens to {out}");
 }

@@ -139,6 +139,41 @@ fn a_refusal_is_taken_out_of_the_chat_and_a_stranger_s_line_is_not() {
 }
 
 #[test]
+fn a_mouse_drag_selects_only_the_search_text_and_stops_on_release() {
+    let mut journal = a_journal_with_a_map();
+    let aspect = 16.0 / 9.0;
+    let player = PlayerMark::default();
+    journal.toggle(Tab::Recipes);
+    for c in "медь".chars() { journal.type_char(c); }
+    let rect = recipe_book::search_rect(body_rect(aspect));
+    let right = Some((rect.x1 - 0.002, rect.centre_y()));
+    journal.set_cursor(right, aspect, player);
+    journal.press(aspect, player);
+    journal.set_cursor(Some((rect.x0 - 0.1, rect.y0 - 0.1)), aspect, player);
+    journal.release();
+    journal.set_cursor(right, aspect, player);
+    assert_eq!(journal.selected_text(), Some("медь"));
+}
+
+#[test]
+fn both_search_boxes_replace_a_unicode_selection_even_at_the_character_limit() {
+    use crate::ui::menu::Key;
+    let mut journal = a_journal_with_a_map();
+    journal.set_operator(true);
+    for tab in [Tab::Recipes, Tab::Give] {
+        journal.toggle(tab);
+        for _ in 0..24 { journal.type_char('я'); }
+        journal.edit_search(Key::Left { word: false, extend: true });
+        assert_eq!(journal.selected_text(), Some("я"));
+        journal.type_char('ю');
+        journal.edit_search(Key::SelectAll);
+        assert_eq!(journal.selected_text().unwrap(), format!("{}ю", "я".repeat(23)));
+        journal.edit_search(Key::Delete { word: false });
+        assert_eq!(journal.selected_text(), None);
+    }
+}
+
+#[test]
 fn the_give_page_takes_typing_and_the_map_does_not() {
     let mut journal = a_journal_with_a_map();
     // An operator, because the give page is only theirs to open --
@@ -152,7 +187,7 @@ fn the_give_page_takes_typing_and_the_map_does_not() {
         journal.type_char(c);
     }
     assert_eq!(journal.give.query(), "stone");
-    journal.backspace();
+    journal.edit_search(super::super::menu::Key::Backspace { word: false });
     assert_eq!(journal.give.query(), "ston");
 }
 
@@ -498,7 +533,7 @@ fn letters_are_a_search_only_in_the_book() {
     assert_eq!(journal.book.query(), "", "a letter typed on the map searched the book");
     journal.type_char('a');
     journal.type_char('x');
-    journal.backspace();
+    journal.edit_search(super::super::menu::Key::Backspace { word: false });
     assert_eq!(journal.book.query(), "a");
 }
 

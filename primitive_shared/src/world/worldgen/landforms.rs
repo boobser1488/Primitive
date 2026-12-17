@@ -1186,6 +1186,12 @@ impl WorldGen {
                 };
                 let (gx, gz) = (origin_x + lx, origin_z + lz);
                 let air = super::Chunk::index(lx as usize, (height + 1) as usize, lz as usize);
+                // A brick ruin may have cut the original slope down to its
+                // paving. The height map still describes the uncut slope.
+                let floor = super::Chunk::index(lx as usize, height as usize, lz as usize);
+                if self.edition >= super::Edition::Globe && !crate::types::can_grow_on(crate::types::BLOCK_PEBBLE, blocks[floor]) {
+                    continue;
+                }
                 // **Into air, and into nothing else.** It overwrote
                 // anything that was not solid, which reads as "the talus
                 // beats a tuft of grass" and is in fact "the talus beats

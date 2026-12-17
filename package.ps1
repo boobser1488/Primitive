@@ -219,7 +219,7 @@ if (-not $SkipBuild) {
 # somebody has been playing from used to delete their worlds with the old
 # build. Everything the game writes there is carried aside first and put
 # back after; nothing the package ships has these names.
-$playerData = @("saves", "client_settings.toml", "settings.toml", "servers.toml", "server_settings.toml", "screenshots", "crash.log")
+$playerData = @("saves", "client_settings.toml", "settings.toml", "servers.toml", "server_settings.toml", "server-settings.toml", "screenshots", "crash.log")
 $keep = Join-Path ([System.IO.Path]::GetTempPath()) ("primitive-keep-" + [guid]::NewGuid())
 if (Test-Path $target) {
     New-Item -ItemType Directory -Force -Path $keep | Out-Null

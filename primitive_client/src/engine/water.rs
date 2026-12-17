@@ -482,8 +482,8 @@ impl Lid {
     pub fn seen(steep: f32, depth: f32) -> Lid {
         let steep = steep.clamp(0.0, 1.0);
         let grazing = 1.0 - steep;
-        let schlick = LID_F0 + (1.0 - LID_F0) * grazing.powi(5);
-        let mirror = LID_MIRROR * schlick;
+        let mirror_curve = LID_F0 + (1.0 - LID_F0) * grazing.powi(4);
+        let mirror = LID_MIRROR * mirror_curve;
         let through = (-LID_EXTINCTION * depth.max(1.0) / steep.max(LID_GRAZE)).exp();
         Lid { mirror, bed: (1.0 - mirror) * through, water: (1.0 - mirror) * (1.0 - through) }
     }

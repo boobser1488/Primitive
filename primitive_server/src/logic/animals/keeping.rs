@@ -96,7 +96,11 @@ pub(super) struct KeptRecord {
 /// new shape would take the next animal's species for this one's gear. The
 /// old shape is read and comes in with no gear, which is what every animal
 /// in it had -- nothing was ever saddled before this.
-pub(super) const HERD_FORMAT_VERSION: u32 = 2;
+/// Three keeps the V2 record layout and appends one (stallion, remaining
+/// poison) pair per record. Old saves have neither piece of information.
+// Four appends the loose animal's wind and wounds; neither a trip to
+// the title screen nor saving while mounted is a night of recovery.
+pub(super) const HERD_FORMAT_VERSION: u32 = 4;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct HerdFile {
@@ -174,6 +178,7 @@ impl Animals {
             return Tended::Refused(Notice::AnimalGone);
         };
         let at = animal.at();
+        let from = super::herd::beside(self.wrap, from, at.0);
         let (dx, dy, dz) = (at.0 - from.0, at.1 - from.1, at.2 - from.2);
         if (dx * dx + dy * dy + dz * dz).sqrt() > TEND_REACH + animal.species.width() * 0.5 {
             return Tended::Refused(Notice::TooFarAway);
@@ -324,6 +329,7 @@ impl Animals {
             return Tended::Refused(Notice::AnimalGone);
         };
         let at = animal.at();
+        let from = super::herd::beside(self.wrap, from, at.0);
         let (dx, dy, dz) = (at.0 - from.0, at.1 - from.1, at.2 - from.2);
         if (dx * dx + dy * dy + dz * dz).sqrt() > TEND_REACH + animal.species.width() * 0.5 {
             return Tended::Refused(Notice::TooFarAway);
@@ -386,6 +392,7 @@ impl Animals {
             return Unbuckled::Refused(Notice::AnimalGone);
         };
         let at = animal.at();
+        let from = super::herd::beside(self.wrap, from, at.0);
         let (dx, dy, dz) = (at.0 - from.0, at.1 - from.1, at.2 - from.2);
         if (dx * dx + dy * dy + dz * dz).sqrt() > TEND_REACH + animal.species.width() * 0.5 {
             return Unbuckled::Refused(Notice::TooFarAway);
@@ -430,6 +437,7 @@ impl Animals {
             return Mounting::Refused(Notice::CannotRideThat);
         }
         let at = animal.at();
+        let from = super::herd::beside(self.wrap, from, at.0);
         if (at.0 - from.0).hypot(at.2 - from.2) > horse::MOUNT_REACH + animal.species.width() * 0.5
             || (at.1 - from.1).abs() > 2.5
         {
@@ -484,7 +492,10 @@ impl Animals {
         };
         let fettle = fettle_of(animal.keep.as_ref(), animal.gear.as_deref());
         let (x, y, z) = animal.position;
-        let body = horse::Mount::standing(x, y, z, animal.yaw, fettle.most_wind);
+        // Convert the remaining fraction: the rider and the loose horse
+        // have different gallop budgets, but changing seats is not rest.
+        let wind = fettle.most_wind * (animal.stamina / animal.species.stamina_seconds()).clamp(0.0, 1.0);
+        let body = horse::Mount::standing(x, y, z, animal.yaw, wind);
         animal.ride = Some(Ride { rider, body, reins: horse::Reins::SLACK, reins_age: 0.0, jump_for: 0.0 });
         animal.mind = Mind::Idle;
         animal.target = None;
@@ -497,6 +508,8 @@ impl Animals {
     pub fn dismount(&mut self, id: EntityId, rider: PlayerId) -> Option<horse::Mount> {
         let animal = self.animals.iter_mut().find(|a| a.id == id)?;
         let ride = animal.ride.filter(|r| r.rider == rider)?;
+        let cap = fettle_of(animal.keep.as_ref(), animal.gear.as_deref()).most_wind;
+        animal.stamina = animal.species.stamina_seconds() * (ride.body.wind / cap.max(f32::EPSILON)).clamp(0.0, 1.0);
         animal.ride = None;
         animal.velocity = (0.0, 0.0, 0.0);
         animal.mind = Mind::Idle;
@@ -537,11 +550,8 @@ impl Animals {
 
     /// A player went away: off whatever they were riding.
     pub fn forget_rider(&mut self, rider: PlayerId) {
-        for animal in &mut self.animals {
-            if animal.ride.is_some_and(|r| r.rider == rider) {
-                animal.ride = None;
-                animal.velocity = (0.0, 0.0, 0.0);
-            }
+        if let Some((id, _, _)) = self.ridden_by(rider) {
+            self.dismount(id, rider);
         }
     }
 
@@ -550,6 +560,7 @@ impl Animals {
     pub fn bags_within(&mut self, id: EntityId, from: (f32, f32, f32), reach: f32) -> Option<&mut primitive_shared::inventory::Inventory> {
         let animal = self.animals.iter_mut().find(|a| a.id == id)?;
         let at = animal.at();
+        let from = super::herd::beside(self.wrap, from, at.0);
         if (at.0 - from.0).hypot(at.2 - from.2) > reach + animal.species.width() * 0.5 || (at.1 - from.1).abs() > 3.0 {
             return None;
         }
@@ -701,6 +712,13 @@ impl Animals {
         // Bites already promised out of each stack this call, so two sheep
         // met again together do not both eat the stack's last bite.
         let mut parked_bites = std::collections::HashMap::new();
+        // Snapshot when each ewe was milked before restoring any of them:
+        // her lamb's ration must not depend on their order in the save.
+        let until = self.calendar.unwrap_or_default() - self.days_pending;
+        let milkings: std::collections::HashMap<_, _> = self.parked.iter().map(|(a, day)| (a, *day))
+            .chain(self.animals.iter().map(|a| (a, until)))
+            .filter_map(|(a, day)| Some((a.young?, day - a.keep?.since_milked)))
+            .collect();
         let mut index = 0;
         while index < self.parked.len() {
             let at = self.parked[index].0.at();
@@ -750,7 +768,24 @@ impl Animals {
                     }
                 }
                 if youth::is_young(animal.growth) {
-                    animal.growth = (animal.growth + away / youth::GROWN_DAYS).min(youth::GROWN);
+                    let before = youth::strength(animal.growth);
+                    let short = milkings.get(&animal.id).map_or(0.0, |&milked| {
+                        ((milked + husbandry::MILK_EVERY_DAYS).min(until) - milked.max(since)).clamp(0.0, away)
+                    });
+                    let growth_days = away - short * (1.0 - husbandry::MILKED_LAMB_GROWTH);
+                    animal.growth = (animal.growth + growth_days / youth::GROWN_DAYS).min(youth::GROWN);
+                    animal.health += animal.species.health() * (youth::strength(animal.growth) - before);
+                    if !youth::is_young(animal.growth) {
+                        // The mare can still be parked, including when she
+                        // is about to return later in this very loop.
+                        if let Some(mother) = animal.mother.take() {
+                            for parent in self.animals.iter_mut().chain(self.parked.iter_mut().map(|(a, _)| a)) {
+                                if parent.id == mother && parent.young == Some(animal.id) {
+                                    parent.young = None;
+                                }
+                            }
+                        }
+                    }
                 }
                 animal.birth_rest = (animal.birth_rest - away).max(0.0);
             }
@@ -977,7 +1012,13 @@ impl Animals {
             })
             .collect();
         let count = animals.len();
-        let bytes = bincode::serialize(&HerdFile { version: HERD_FORMAT_VERSION, day, animals })
+        let extras: Vec<_> = kept.iter().filter(|(a, _)| a.keep.is_some()).map(|(a, _)| (a.stallion, a.poison_for)).collect();
+        let bodies: Vec<_> = kept.iter().filter(|(a, _)| a.keep.is_some()).map(|(a, _)| {
+            let stamina = a.ride.map_or(a.stamina, |r| a.species.stamina_seconds()
+                * (r.body.wind / fettle_of(a.keep.as_ref(), a.gear.as_deref()).most_wind.max(f32::EPSILON)).clamp(0.0, 1.0));
+            (stamina, a.wounds)
+        }).collect();
+        let bytes = bincode::serialize(&(HerdFile { version: HERD_FORMAT_VERSION, day, animals }, extras, bodies))
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         std::fs::create_dir_all(dir)?;
         let final_path = dir.join("herd.bin");
@@ -999,8 +1040,25 @@ impl Animals {
         let Ok(version) = bincode::deserialize::<HerdVersion>(&bytes) else {
             return Ok(0);
         };
+        let mut extras = Vec::new();
+        let mut bodies = Vec::new();
         let file = match version.version {
-            HERD_FORMAT_VERSION => match bincode::deserialize::<HerdFile>(&bytes) {
+            HERD_FORMAT_VERSION => match bincode::deserialize::<(HerdFile, Vec<(bool, f32)>, Vec<(f32, super::wounds::Wounds)>)>(&bytes) {
+                Ok((file, saved, conditions)) if saved.len() == file.animals.len() && conditions.len() == saved.len() => {
+                    extras = saved;
+                    bodies = conditions;
+                    file
+                }
+                _ => return Ok(0),
+            },
+            3 => match bincode::deserialize::<(HerdFile, Vec<(bool, f32)>)>(&bytes) {
+                Ok((file, saved)) if saved.len() == file.animals.len() => {
+                    extras = saved;
+                    file
+                }
+                _ => return Ok(0),
+            },
+            2 => match bincode::deserialize::<HerdFile>(&bytes) {
                 Ok(file) => file,
                 Err(_) => return Ok(0),
             },
@@ -1041,6 +1099,14 @@ impl Animals {
                 continue;
             }
             let mut animal = self.make(record.species, primitive_shared::geometry::narrow(record.position));
+            if let Some(&(stamina, wounds)) = bodies.get(made.len()) {
+                if stamina.is_finite() { animal.stamina = stamina.clamp(0.0, animal.species.stamina_seconds()); }
+                animal.wounds = wounds;
+            }
+            if let Some(&(stallion, poison)) = extras.get(made.len()) {
+                animal.stallion = stallion && animal.species == Species::Horse;
+                animal.poison_for = if poison.is_finite() { poison.max(0.0) } else { 0.0 };
+            }
             animal.position = record.position;
             animal.yaw = record.yaw;
             animal.wants_yaw = record.yaw;

@@ -1,0 +1,10 @@
+# Dedicated server listing in Primitive Launcher. Restart after editing.
+[directory]
+enabled = true
+# External TCP port after forwarding; zero uses the actual listening port.
+public_port = 0
+
+# Dedicated servers only. Restart after changing. Sends online nicknames,
+# server name, player counts, measured TPS, tick load and uptime every minute.
+[analytics]
+enabled = true

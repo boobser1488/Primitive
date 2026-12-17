@@ -134,8 +134,11 @@ pub(crate) fn sleep_until(ctx: &Arc<Context>, handles: &[Arc<players::PlayerHand
     // lies down exactly at dawn sleeps the day round rather than
     // finding the clock refusing to move.
     let ahead = (until - now).rem_euclid(1.0);
+    let ahead = if ahead == 0.0 { 1.0 } else { ahead };
     let seconds = ahead * ctx.clock.day_length_seconds();
-    ctx.clock.set_time_of_day(until);
+    // Setting just the hour is the operator command: it keeps yesterday's
+    // date when the bed crosses midnight.
+    ctx.clock.set_world_days(ctx.clock.world_days() + ahead);
     // A night cut short is not a morning: nobody else wakes, nobody is
     // told they slept well, and no lean-to falls in.
     let morning = found.is_empty();
@@ -193,10 +196,13 @@ pub(crate) fn sleep_until(ctx: &Arc<Context>, handles: &[Arc<players::PlayerHand
             // A player reported exactly that: lay down, felt a blow, and
             // woke immortal at zero health.
             let died = |outcome: &survival::Outcome| matches!(outcome, survival::Outcome::Died { .. });
+            let illness = state.vitals.sicken(seconds);
             if died(&hunger) {
                 hunger
             } else if died(&thirst) {
                 thirst
+            } else if died(&illness) {
+                illness
             } else {
                 survival::Outcome::Changed
             }

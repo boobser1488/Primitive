@@ -40,10 +40,8 @@ use primitive_shared::worldgen::{Edition, PlanetSize, Preset, Scale, Zone};
 ///
 /// Nearly opaque: a menu is what you look at *instead of* the world, and
 /// a legible list matters more than a glimpse of the sky behind it.
-// Charcoal, not the old blue-black: the menu's ground is the
-// panel's own warm near-black (`Theme::CHARCOAL`), so a panel on it
-// reads as the same material a step up rather than as a second program.
-const MENU_SCRIM: [f32; 4] = [0.0048, 0.0044, 0.0040, 0.88];
+// A neutral veil darkens the world without tinting it.
+const MENU_SCRIM: [f32; 4] = [0.0000, 0.0000, 0.0000, 0.88];
 
 /// How bright the menu's own world actually gets, as a luminance, and
 /// how hard the interface has to push it back.
@@ -91,7 +89,7 @@ const SCENE_HIGHLIGHT_UNDERGROUND: f32 = 0.04;
 /// `SCENE_HIGHLIGHT_OUTDOORS` at the 4.5:1 body-text floor. Both halves
 /// of that -- that it is enough, and that it is not more than enough --
 /// are checked by `every_word_over_the_menu_scene_is_readable_at_its_worst`.
-const VEIL_OUTDOORS: [f32; 4] = [0.0048, 0.0044, 0.0040, 0.88];
+const VEIL_OUTDOORS: [f32; 4] = [0.0000, 0.0000, 0.0000, 0.88];
 
 /// ...and a cave.
 ///
@@ -103,7 +101,7 @@ const VEIL_OUTDOORS: [f32; 4] = [0.0048, 0.0044, 0.0040, 0.88];
 /// having it on. What this alpha is for is the interface: enough
 /// separation that the dark panels read as panels standing in front of
 /// rock rather than as holes in it.
-const VEIL_UNDERGROUND: [f32; 4] = [0.0048, 0.0044, 0.0040, 0.35];
+const VEIL_UNDERGROUND: [f32; 4] = [0.0000, 0.0000, 0.0000, 0.35];
 
 /// Which of the two a place gets.
 const fn veil_for(place: Place) -> [f32; 4] {
@@ -825,10 +823,12 @@ const MAX_SERVER_PASSWORD: usize = 128;
 
 /// A password box as it is drawn: one star a character, the caret among
 /// them where it is in the real text.
-fn masked(field: &TextField) -> TextField {
+pub(super) fn masked(field: &TextField) -> TextField {
     let before = field.text()[..field.caret()].chars().count();
     let mut stars = TextField::with("*".repeat(field.chars()));
-    stars.place_caret(before);
+    let anchor = field.selection().map_or(field.caret(), |(lo, hi)| if field.caret() == lo { hi } else { lo });
+    stars.place_caret(field.text()[..anchor].chars().count());
+    stars.extend_to(before);
     stars
 }
 
@@ -1340,8 +1340,10 @@ impl Setting {
             // player did not ask.
             Setting::SkyQuality => language
                 .text(match settings.sky_scale {
+                    0 => Msg::PresetUltra,
                     1 => Msg::QualityHigh,
                     2 => Msg::QualityMedium,
+                    4 => Msg::PresetPotato,
                     _ => Msg::QualityLow,
                 })
                 .to_string(),
@@ -1661,8 +1663,8 @@ impl Setting {
                 // which every other row on this screen answers by
                 // making the number bigger -- makes the picture better.
                 // The stored value runs the other way: it is a divisor,
-                // and 1 is the finest sky there is.
-                let steps: [u32; 3] = [3, 2, 1];
+                // except that zero requests native-resolution clouds as well.
+                let steps = [4, 3, 2, 1, 0];
                 let current = steps
                     .iter()
                     .position(|v| *v == settings.sky_scale)
@@ -2377,6 +2379,7 @@ pub struct Menu {
     /// second copy of the layout: the whole point of `hot` is that the
     /// pass which draws is the pass which decides where things are.
     field_boxes: Vec<(Rect, Field)>,
+    selecting_field: Option<Field>,
     /// The content scale the last build lettered with, which is the
     /// other half of what `caret_at_x` needs.
     content_drawn: f32,
@@ -2881,6 +2884,7 @@ impl Menu {
             came_from: Box::new(Screen::Main),
             hot: Vec::new(),
             field_boxes: Vec::new(),
+            selecting_field: None,
             content_drawn: 1.0,
             ime_owns_text: false,
             caret_phase: 0.0,
@@ -2936,6 +2940,13 @@ impl Menu {
 
     pub fn set_cursor(&mut self, position: Option<(f32, f32)>) {
         self.cursor = position;
+        if let Some(field) = self.selecting_field {
+            if position.is_some() && self.accepts_text() && self.focus == field {
+                self.place_caret_under_cursor(field, true);
+            } else {
+                self.selecting_field = None;
+            }
+        }
         if position.is_some() {
             self.button_focus = None;
         }
@@ -3335,6 +3346,10 @@ impl Menu {
             return None;
         }
         let action = self.hovered().cloned()?;
+        self.selecting_field = match &action {
+            Action::Focus(field) if !self.ime_owns_text => Some(*field),
+            _ => None,
+        };
         Some(self.apply(action))
     }
 
@@ -3794,15 +3809,7 @@ impl Menu {
         if !self.accepts_text() {
             return;
         }
-        let field = self.field_mut();
-        match edit {
-            Edit::Backspace { word: false } => field.backspace(),
-            Edit::Backspace { word: true } => field.backspace_word(),
-            Edit::Delete { word: false } => field.delete(),
-            Edit::Delete { word: true } => field.delete_word(),
-            Edit::Move { motion, extend } => field.move_caret(motion, extend),
-            Edit::SelectAll => field.select_all(),
-        }
+        edit.apply(self.field_mut());
     }
 
     /// What the focused field holds.
@@ -3821,6 +3828,14 @@ impl Menu {
             return "";
         }
         self.field().text()
+    }
+
+    pub fn selected_text(&self) -> Option<&str> {
+        // A masked server-form box is as private as the login prompt.
+        if !self.accepts_text() || self.secret_field(self.focus) {
+            return None;
+        }
+        self.field().selected_text()
     }
 
     /// Replaces the focused field with what an outside editor says it
@@ -4045,7 +4060,7 @@ impl Menu {
                     Field::Seed => FormRow::Seed,
                     _ => self.explaining,
                 };
-                self.place_caret_under_cursor(*field);
+                self.place_caret_under_cursor(*field, false);
             }
             Action::StepPreset(delta) => {
                 self.world_preset = self.world_preset.step(*delta);
@@ -4369,7 +4384,7 @@ impl Menu {
     /// that would be a caret dropped at a coordinate nobody aimed with.
     /// So the caret moves only when the pointer is inside the box the
     /// field was drawn in -- which is what a click *is*.
-    fn place_caret_under_cursor(&mut self, field: Field) {
+    fn place_caret_under_cursor(&mut self, field: Field, extend: bool) {
         if self.ime_owns_text {
             return;
         }
@@ -4380,7 +4395,7 @@ impl Menu {
             .field_boxes
             .iter()
             .copied()
-            .find(|(rect, which)| *which == field && rect.contains(x, y))
+            .find(|(rect, which)| *which == field && (extend || rect.contains(x, y)))
         else {
             return;
         };
@@ -4389,15 +4404,7 @@ impl Menu {
         // the letter under it -- so the click is read against the stars
         // that were drawn, and the star it landed on is turned back into a
         // place in the real text.
-        let secret = match field {
-            Field::Password => true,
-            Field::Form(index) => self
-                .server_form
-                .as_ref()
-                .and_then(|f| f.kind(index))
-                .is_some_and(|k| k == primitive_shared::form::InputKind::Secret),
-            _ => false,
-        };
+        let secret = self.secret_field(field);
         let at = {
             let text = self.field();
             if secret {
@@ -4408,7 +4415,23 @@ impl Menu {
                 widgets::caret_at_x(rect, content, text.text(), text.caret(), x)
             }
         };
-        self.field_mut().place_caret(at);
+        if extend {
+            self.field_mut().extend_to(at);
+        } else {
+            self.field_mut().place_caret(at);
+        }
+    }
+
+    fn secret_field(&self, field: Field) -> bool {
+        match field {
+            Field::Password => true,
+            Field::Form(index) => self
+                .server_form
+                .as_ref()
+                .and_then(|f| f.kind(index))
+                .is_some_and(|k| k == primitive_shared::form::InputKind::Secret),
+            _ => false,
+        }
     }
 
     /// Validates and stores the form. Returns `Action::Save` on success
@@ -4612,7 +4635,12 @@ impl Menu {
         if self.last_answer.is_some_and(|at| now.duration_since(at).as_secs_f32() < 0.25) {
             return;
         }
-        if let Some(form) = &self.server_form {
+        if let Some(form) = &mut self.server_form {
+            if let Some(index) = form.unfinished_number() {
+                self.focus = Field::Form(index);
+                form.set_focus(index);
+                return;
+            }
             self.form_outbox.push(form.submit(button));
             self.last_answer = Some(now);
         }
@@ -4677,7 +4705,7 @@ impl Menu {
         if matches!(*self.before_form, Screen::Paused) {
             // Over the world, dimmed rather than covered -- the pause
             // screen's rule, since that is where the world is.
-            p.scrim([0.02, 0.03, 0.05, 0.62]);
+            p.scrim([0.0, 0.0, 0.0, 0.62]);
         } else {
             self.backdrop(p, ctx);
         }
@@ -5867,6 +5895,7 @@ impl Menu {
 
     /// The finger has come off.
     pub fn release_control(&mut self) {
+        self.selecting_field = None;
         if let Some(orbit) = self.orbit.as_mut() {
             orbit.release();
         }
@@ -7223,7 +7252,7 @@ impl Menu {
         let bar = Rect::new(-half, bar_top - thick, half, bar_top);
         let rim = layout.at(0.005);
         p.quad(Rect::new(bar.x0 - rim, bar.y0 - rim, bar.x1 + rim, bar.y1 + rim), [0.85, 0.88, 0.92, 0.85]);
-        p.quad(bar, [0.06, 0.08, 0.11, 0.95]);
+        p.quad(bar, [0.04, 0.04, 0.04, 0.95]);
         let filled = bar.x0 + bar.width() * made;
         if made > 0.0 {
             p.quad(Rect::new(bar.x0, bar.y0, filled, bar.y1), [0.42, 0.78, 0.45, 1.0]);
@@ -7836,11 +7865,24 @@ pub enum Key {
 /// happens to text -- and exactly one of those two is what a phone,
 /// which has neither Home nor control, would ever be able to send.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Edit {
+pub(super) enum Edit {
     Backspace { word: bool },
     Delete { word: bool },
     Move { motion: Motion, extend: bool },
     SelectAll,
+}
+
+impl Edit {
+    pub(super) fn apply(self, field: &mut TextField) {
+        match self {
+            Self::Backspace { word: false } => field.backspace(),
+            Self::Backspace { word: true } => field.backspace_word(),
+            Self::Delete { word: false } => field.delete(),
+            Self::Delete { word: true } => field.delete_word(),
+            Self::Move { motion, extend } => field.move_caret(motion, extend),
+            Self::SelectAll => field.select_all(),
+        }
+    }
 }
 
 /// What a key does to the text in a field, or nothing when it is not an
@@ -7849,7 +7891,7 @@ enum Edit {
 /// A free function rather than a method, so the two screens that have
 /// fields share one answer -- which is the whole of the fix for a
 /// settings row that only knew about Backspace.
-fn edit_for(key: Key) -> Option<Edit> {
+pub(super) fn edit_for(key: Key) -> Option<Edit> {
     Some(match key {
         Key::Backspace { word } => Edit::Backspace { word },
         Key::Delete { word } => Edit::Delete { word },

@@ -24,6 +24,8 @@ use super::*;
 /// afterwards, to fold into the same hazard list fire and held breath
 /// use. See `Animals::step`.
 pub(super) fn walk(animal: &mut Animal, world: &dyn BlockWorld, dt: f32) -> f32 {
+    // Both the anticipatory rise and the actual riser use this clearance.
+    let step_height = climb_height(animal);
     let mut wanted = match animal.mind {
         Mind::Idle | Mind::Watch | Mind::Recover | Mind::Drink => 0.0,
         Mind::Wander => animal.species.walk_speed(),
@@ -748,55 +750,7 @@ pub(super) fn walk(animal: &mut Animal, world: &dyn BlockWorld, dt: f32) -> f32 
         animal.velocity.1 = 0.0;
     }
 
-    // **A fall is judged the instant the ground catches it**, the same
-    // moment `Vitals::on_transform` judges a player's landing.
-    // `fall_peak_y` is that function's `fall_peak_y` again: the highest
-    // point reached since the animal was last standing on something,
-    // `None` while it still is. Landing turns the gap between that peak
-    // and where it came down into a distance, and asks
-    // `survival::fall_damage` -- the player's own formula, not a second
-    // copy of it -- the same question a player's landing does. Zero
-    // kilograms throughout: nothing here carries a pack.
-    let mut fall_damage = 0.0f32;
-    if flying {
-        // **A bird coming down under its own wings is not falling.**
-        //
-        // The descent from `FLIGHT_HEIGHT` is a spring, not gravity --
-        // it is capped at `FLIGHT_SPEED` and it is the animal's own
-        // decision -- but the bookkeeping below could not tell the two
-        // apart: it measured the drop from the highest point since the
-        // feet last touched anything and charged the player's own fall
-        // formula for it. Three and a half blocks is on the edge of what
-        // that formula forgives, so a bird that had merely been
-        // *startled* landed hurt, and one that had flown over a wood --
-        // which is a longer way down the other side -- landed at half
-        // health and died of the third fright of its life. Nobody would
-        // read that as a fall; they would read it as birds dying for no
-        // reason.
-        //
-        // Cleared rather than skipped, so the tick the bird actually
-        // touches down has no peak on record and is a landing rather
-        // than an arrival.
-        animal.fall_peak_y = None;
-    } else if !animal.on_ground {
-        animal.fall_peak_y = Some(match animal.fall_peak_y {
-            Some(peak) => peak.max(animal.at().1),
-            None => animal.at().1,
-        });
-    } else if let Some(peak) = animal.fall_peak_y.take() {
-        // How deep the water under it is, on the player's terms
-        // (`survival::water_cushion`): an animal is not saved by a puddle.
-        let depth = if in_liquid(world, animal.position, animal.species) {
-            let (x, y, z) = (animal.position.0.floor() as i32, animal.position.1.floor() as i32, animal.position.2.floor() as i32);
-            (0..crate::logic::survival::DEEP_ENOUGH_TO_DIVE_INTO as i32)
-                .take_while(|&dy| world.block(x, y - dy, z).is_some_and(primitive_shared::types::is_liquid))
-                .count()
-                .max(1) as u32
-        } else {
-            0
-        };
-        fall_damage = crate::logic::survival::fall_damage(peak - animal.at().1, depth, 0.0);
-    }
+    let fall_damage = landing_damage(animal, world, flying);
 
     if animal.velocity.0 == 0.0 && animal.velocity.2 == 0.0 {
         return fall_damage;
@@ -832,8 +786,8 @@ pub(super) fn walk(animal: &mut Animal, world: &dyn BlockWorld, dt: f32) -> f32 
             let (ux, uz) = (f64::from(animal.velocity.0 / speed), f64::from(animal.velocity.2 / speed));
             let ahead = (animal.position.0 + ux * by, animal.position.1, animal.position.2 + uz * by);
             let a_step = !fits(world, ahead, animal.frame())
-                && fits(world, (ahead.0, ahead.1 + f64::from(STEP_HEIGHT), ahead.2), animal.frame());
-            let rise = f64::from((CLIMB_SPEED * dt).min(STEP_HEIGHT));
+                && fits(world, (ahead.0, ahead.1 + f64::from(step_height), ahead.2), animal.frame());
+            let rise = f64::from((CLIMB_SPEED * dt).min(step_height));
             let up = (animal.position.0, animal.position.1 + rise, animal.position.2);
             if a_step && fits(world, up, animal.frame()) {
                 animal.position = up;
@@ -922,9 +876,9 @@ pub(super) fn walk(animal: &mut Animal, world: &dyn BlockWorld, dt: f32) -> f32 
         // first half (`shore_heading`, in `think`) is worth nothing
         // without it: an animal that knows exactly where the bank is and
         // cannot climb it is a worse sight than one that never knew.
-        let stepped = (want.0, want.1 + f64::from(STEP_HEIGHT), want.2);
+        let stepped = (want.0, want.1 + f64::from(step_height), want.2);
         if (was_on_ground || wading) && fits(world, stepped, animal.frame()) {
-            let rise = (CLIMB_SPEED * dt).min(STEP_HEIGHT);
+            let rise = (CLIMB_SPEED * dt).min(step_height);
             let climbing = (animal.position.0, animal.position.1 + f64::from(rise), animal.position.2);
             if fits(world, climbing, animal.frame()) {
                 animal.position = climbing;
@@ -1105,7 +1059,11 @@ pub(super) fn nose_in_a_wall_at(world: &dyn BlockWorld, animal: &Animal, yaw: f3
         }
         false
     };
-    blocked(animal.position.1) && blocked(animal.position.1 + f64::from(STEP_HEIGHT))
+    blocked(animal.position.1) && blocked(animal.position.1 + f64::from(climb_height(animal)))
+}
+
+fn climb_height(animal: &Animal) -> f32 {
+    if animal.species == Species::Crab { 0.26 } else { STEP_HEIGHT }
 }
 
 /// A number in 0..1 from an id and a salt.
@@ -1505,11 +1463,55 @@ pub(super) fn carry(animal: &mut Animal, world: &dyn BlockWorld, dt: f32) {
     } else {
         primitive_shared::protocol::Attitude::Easy
     };
-    animal.fall_peak_y = None;
+}
+
+pub(super) fn landing_damage(animal: &mut Animal, world: &dyn BlockWorld, flying: bool) -> f32 {
+    let mut fall_damage = 0.0f32;
+    if flying {
+        // **A bird coming down under its own wings is not falling.**
+        //
+        // The descent from `FLIGHT_HEIGHT` is a spring, not gravity --
+        // it is capped at `FLIGHT_SPEED` and it is the animal's own
+        // decision -- but the bookkeeping below could not tell the two
+        // apart: it measured the drop from the highest point since the
+        // feet last touched anything and charged the player's own fall
+        // formula for it. Three and a half blocks is on the edge of what
+        // that formula forgives, so a bird that had merely been
+        // *startled* landed hurt, and one that had flown over a wood --
+        // which is a longer way down the other side -- landed at half
+        // health and died of the third fright of its life. Nobody would
+        // read that as a fall; they would read it as birds dying for no
+        // reason.
+        //
+        // Cleared rather than skipped, so the tick the bird actually
+        // touches down has no peak on record and is a landing rather
+        // than an arrival.
+        animal.fall_peak_y = None;
+    } else if !animal.on_ground {
+        animal.fall_peak_y = Some(match animal.fall_peak_y {
+            Some(peak) => peak.max(animal.at().1),
+            None => animal.at().1,
+        });
+    } else if let Some(peak) = animal.fall_peak_y.take() {
+        // How deep the water under it is, on the player's terms
+        // (`survival::water_cushion`): an animal is not saved by a puddle.
+        let depth = if in_liquid(world, animal.position, animal.species) {
+            let (x, y, z) = (animal.position.0.floor() as i32, animal.position.1.floor() as i32, animal.position.2.floor() as i32);
+            (0..crate::logic::survival::DEEP_ENOUGH_TO_DIVE_INTO as i32)
+                .take_while(|&dy| world.block(x, y - dy, z).is_some_and(primitive_shared::types::is_liquid))
+                .count()
+                .max(1) as u32
+        } else {
+            0
+        };
+        fall_damage = crate::logic::survival::fall_damage(peak - animal.at().1, depth, 0.0);
+    }
+
+    fall_damage
 }
 
 pub(super) fn burn(animal: &Animal, world: &dyn BlockWorld, dt: f32) -> f32 {
-    let middle = animal.species.height() * 0.5;
+    let middle = animal.frame().height * 0.5;
     if !crate::logic::survival::touches_fire(animal.at(), &[middle], |x, y, z| world.block(x, y, z)) {
         return 0.0;
     }
@@ -1529,6 +1531,8 @@ pub(super) fn stakes(animal: &Animal, world: &dyn BlockWorld) -> f32 {
         return 0.0;
     }
     let (hx, hy, hz) = animal.species.half_extents();
+    let scale = animal.size();
+    let (hx, hy, hz) = (hx * scale, hy * scale, hz * scale);
     let (x, y, z) = animal.position;
     let min = [x - f64::from(hx), y, z - f64::from(hz)];
     let max = [x + f64::from(hx), y + 2.0 * f64::from(hy), z + f64::from(hz)];
@@ -1568,7 +1572,7 @@ pub(super) fn suffocate(animal: &mut Animal, world: &dyn BlockWorld, dt: f32) ->
     // drowning.
     let head = (
         animal.at().0,
-        animal.at().1 + animal.species.height() - 0.05,
+        animal.at().1 + animal.frame().height - 0.05,
         animal.at().2,
     );
     // **Under the drawn surface, not merely in a cell of water**: the top

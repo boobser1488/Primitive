@@ -267,7 +267,9 @@ impl PartsModel {
                     .ok_or_else(|| format!("\"{}\" wears \"{}\", which is no picture in the atlas", part.name, face.texture))?;
                 let [top_left, top_right, bottom_right, bottom_left] =
                     face_corners(index, part.from, part.to).map(|c| part.transform.transform_point3(c).to_array());
-                let [u0, v0, u1, v1] = face.uv.map(|t| t / 16.0);
+                let [a, b, c, d] = face.uv;
+                let [u0, u1] = crate::engine::item_model::face_uv_span(a, c).map(|t| t / 16.0);
+                let [v0, v1] = crate::engine::item_model::face_uv_span(b, d).map(|t| t / 16.0);
                 quads.push(Quad {
                     corners: [bottom_left, bottom_right, top_right, top_left],
                     uv: [[u0, v1], [u1, v1], [u1, v0], [u0, v0]],

@@ -84,6 +84,7 @@ fn vs_patch_clear(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<
 /// goes on and dropped when it goes off, so a player who never turns it
 /// on never pays for the sixteen megabytes of depth texture either.
 pub struct ShadowMap {
+    pub(crate) fixed_hard: bool,
     /// Kept alive for `view`, which is all anyone draws into.
     _texture: wgpu::Texture,
     pub view: wgpu::TextureView,
@@ -217,6 +218,17 @@ impl Target {
     }
 }
 
+/// On Hard the GPU need not compile the soft filter into each receiver.
+/// Keep the dynamic path for Soft and for tools that compare both modes
+/// with one map: specialising Soft measured no win.
+pub(crate) fn receiver_source(text: std::borrow::Cow<'_, str>, fixed_hard: bool) -> std::borrow::Cow<'_, str> {
+    if fixed_hard {
+        text.replace("globals.shadow_bias.w > 0.5", "true").replace("globals.shadow_bias.w < 0.5", "false").into()
+    } else {
+        text
+    }
+}
+
 impl ShadowMap {
     /// Builds the texture and the four pipelines.
     ///
@@ -245,6 +257,7 @@ impl ShadowMap {
         indirect_bytes: u64,
         lighting: crate::engine::lighting::Quality,
         atlas: crate::engine::texture::AtlasSplit,
+        fixed_hard: bool,
     ) -> Self {
         use crate::engine::mesh::Vertex;
 
@@ -492,6 +505,7 @@ impl ShadowMap {
         };
         #[cfg(not(test))]
         let text: std::borrow::Cow<'static, str> = include_str!("shader.wgsl").into();
+        let text = receiver_source(text, fixed_hard);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("chunk shader, for the shadow pipelines"),
             // Graded like the ordinary receivers, or a sunny day with shadows on
@@ -764,6 +778,7 @@ impl ShadowMap {
         });
 
         Self {
+            fixed_hard,
             _texture: texture,
             view,
             resolution,

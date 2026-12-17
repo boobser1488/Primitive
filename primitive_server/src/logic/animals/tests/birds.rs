@@ -303,6 +303,9 @@ fn a_bird_goes_to_roost_after_dark_and_leaves_the_branch_at_dawn() {
     let world = wood(40);
     tree(&world, (0, 0), 26, Some(primitive_shared::types::BLOCK_NEST));
     let mut animals = Animals::seeded(1102);
+    // A predator flushing the bird at dawn is not evidence it woke
+    // to forage. Give this clock test the one bird it describes.
+    animals.hold_spawning();
     let id = animals.spawn(Species::Fowl, (12.5, 21.0, 0.5)).expect("a bird");
     {
         let bird = animals.animals.iter_mut().find(|a| a.id == id).expect("alive");
@@ -340,7 +343,11 @@ fn a_bird_goes_to_roost_after_dark_and_leaves_the_branch_at_dawn() {
     // Dawn: it has something to do again.
     let mut stirred = false;
     for _ in 0..3600 {
-        animals.step(&world, &watcher, 0.05, NOON);
+        // Follow at the same unobtrusive distance. From a fixed lookout
+        // a bird flying away could cross the 96-block unloading radius
+        // and disappear from this test with all its health intact.
+        let at = animals.find(id).expect("alive").at();
+        animals.step(&world, &player((at.0, 21.0, at.2 + 70.0)), 0.05, NOON);
         let bird = animals.find(id).expect("alive");
         let at = bird.at();
         stirred |= (at.0 - home.0).hypot(at.2 - home.1) > HOME_REACH * 2.0;

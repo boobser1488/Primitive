@@ -506,6 +506,7 @@ impl<'a> Rig<'a> {
             (MAX_CHUNK_DRAWS * Ranges::MAX * std::mem::size_of::<IndirectDraw>()) as u64,
             quality,
             crate::engine::texture::AtlasSplit::ONE,
+            false,
         );
         let zero_offset = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("shadow tool zero offset"),

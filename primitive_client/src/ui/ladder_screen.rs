@@ -357,8 +357,8 @@ use crate::ui::inventory_screen::TRAY_PAD;
 
 // The charcoal theme's chosen and hovered faces (`Theme::CHARCOAL`):
 // linear 0.22 came out a pale khaki slab with the age's name on it.
-const CHOSEN: [f32; 4] = [0.0423, 0.0284, 0.0130, 1.0];
-const HOVER: [f32; 4] = [0.0382, 0.0331, 0.0284, 1.0];
+const CHOSEN: [f32; 4] = [0.0529, 0.0529, 0.0529, 1.0];
+const HOVER: [f32; 4] = [0.0382, 0.0382, 0.0382, 1.0];
 const GOOD: [f32; 4] = [0.35, 0.62, 0.30, 1.0];
 
 /// Greyed until it has been held: the same promise-versus-thing the recipe

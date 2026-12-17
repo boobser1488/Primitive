@@ -6,6 +6,134 @@ use primitive_shared::types::BLOCK_LEATHER_CAP;
 
 const FEET: DVec3 = DVec3::new(10.5, 64.0, -3.5);
 const FRAME: f32 = 1.0 / 60.0;
+
+#[test]
+fn looking_down_during_a_slot_change_never_restores_a_delayed_server_item() {
+    use primitive_shared::arms::BLOCK_BOW;
+    use primitive_shared::types::{BLOCK_AIR, BLOCK_APPLE};
+    let own = me(Posture::Standing, dressed_with(BLOCK_APPLE));
+    let mut body = OwnBody::new();
+    for slot in [Some(BLOCK_APPLE), Some(BLOCK_BOW), None, Some(BLOCK_APPLE)] {
+        for frame in 0..36 {
+            let pitch = if frame % 2 == 0 { -1.4 } else { -0.2 };
+            let moment = Moment { feet: FEET, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: 1.6 };
+            body.step_local(FRAME, &moment, slot, None);
+            let visible = body.visual_slot(slot);
+            assert_eq!(body.pose().unwrap().outfit.holding, visible.unwrap_or(BLOCK_AIR));
+            if frame >= 8 {
+                assert_eq!(visible, slot);
+            }
+        }
+    }
+    assert_eq!(own.outfit.holding, BLOCK_APPLE);
+}
+
+#[test]
+fn both_bow_contacts_survive_the_turn_from_screen_to_body() {
+    for name in ["bow", "composite_bow"] {
+        let (_, _, nock, _, _) = drawn_bow(name);
+        for angle in [0.0f32, 25.0, 55.0, 89.0] {
+            let arm = Mat4::from_rotation_x(view_model_lag(angle.to_radians()));
+            let item = Mat4::from_rotation_y(angle.to_radians() * 0.4) * Mat4::from_scale(Vec3::new(1.2, 1.2, 1.0));
+            let mut contacts = Vec::new();
+            for fist in [BOW_GRIP, nock] {
+                let pinned = pin_fist(arm, item, fist);
+                contacts.push(pinned.transform_point3(fist));
+                assert!(pinned.transform_vector3(Vec3::Y).distance(arm.transform_vector3(Vec3::Y)) < 1e-5);
+            }
+            assert!((contacts[1] - contacts[0]).distance(item.transform_vector3(nock - BOW_GRIP)) < 1e-5);
+        }
+    }
+}
+
+#[test]
+fn wall_contact_never_switches_the_walking_body_between_depth_passes() {
+    for posture in [Posture::Standing, Posture::Crouching] {
+        let own = me(posture, dressed_with(primitive_shared::arms::BLOCK_BOW));
+        let mut body = OwnBody::new();
+        let moment = Moment { feet: FEET, look_yaw: 0.0, pitch: -1.3, on_ground: true, own: Some(&own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: 1.6 };
+        for _ in 0..60 {
+            body.step(FRAME, &moment);
+        }
+        let light = LightMap::new();
+        let mut reference = (Vec::new(), Vec::new());
+        body.build_into(Vec3::ZERO, &light, &mut reference.0, &mut reference.1);
+        assert!(!reference.1.is_empty());
+        for contact in [false, true, false] {
+            body.leave_out_the_buried(1.0, |_| contact);
+            let (mut world, mut indices) = (Vec::new(), Vec::new());
+            let mut hands = FirstPersonHands::default();
+            body.build_view_body_into(Vec3::ZERO, &light, &mut world, &mut indices, &mut hands);
+            assert!(hands.arms.0.is_empty() && hands.arms.1.is_empty());
+            assert_eq!(indices, reference.1);
+            assert_eq!(hands.trunk.1, indices);
+            assert!(world.iter().map(|v| v.position).eq(reference.0.iter().map(|v| v.position)));
+            assert!(hands.trunk.0.iter().map(|v| v.position).eq(world.iter().map(|v| v.position)));
+        }
+    }
+}
+
+#[test]
+fn crouch_at_a_corner_keeps_shoulders_below_the_eased_eye_during_mouse_turns() {
+    use primitive_shared::geometry::{CROUCH_EYE, EYE_HEIGHT};
+    let mut body = OwnBody::new();
+    let mut drop = 0.0;
+    let light = LightMap::new();
+    let mut previous = None;
+    for frame in 0..180 {
+        let crouched = (30..100).contains(&frame) || (112..120).contains(&frame);
+        let target = if crouched { EYE_HEIGHT - CROUCH_EYE } else { 0.0 };
+        drop += (target - drop) * (1.0 - (-FRAME / 0.1).exp());
+        // Deliberately late server stance, even on rapid changes of direction.
+        let echoed = if (46..116).contains(&frame) { Posture::Crouching } else { Posture::Standing };
+        let own = me(echoed, dressed_with(primitive_shared::arms::BLOCK_BOW));
+        let yaw = 0.78 + 1.1 * (frame as f32 * 0.22).sin();
+        let moment = Moment { feet: FEET, look_yaw: yaw, pitch: -1.54, on_ground: true, own: Some(&own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: 100f32.to_radians() };
+        body.set_local_view(16.0 / 9.0, crouched, drop);
+        body.step_local(FRAME, &moment, Some(primitive_shared::arms::BLOCK_BOW), None);
+        let pose = body.pose().unwrap();
+        assert_eq!(pose.posture == Posture::Crouching, crouched);
+        let neck = crate::logic::player_model::neck_front(pose, &body.rig, (body.drawn_feet().unwrap() - FEET).as_vec3());
+        let gap = EYE_HEIGHT - drop - neck.y;
+        assert!(gap > 0.02, "frame {frame}: eye inside shoulder, gap {gap}");
+        if let Some(last) = previous {
+            assert!(f32::abs(gap - last) < 0.045, "frame {frame}: gap {last} -> {gap}");
+        }
+        previous = Some(gap);
+        body.body_room = Some((Vec3::new(-0.305, f32::NEG_INFINITY, -0.305), Vec3::splat(f32::INFINITY)));
+        let mut hands = FirstPersonHands::default();
+        let (mut world, mut indices) = (Vec::new(), Vec::new());
+        body.build_view_body_into(FEET.as_vec3(), &light, &mut world, &mut indices, &mut hands);
+        assert!(!world.is_empty() && hands.arms.0.is_empty(), "frame {frame}: torso on top of wall");
+        assert!(world.iter().all(|v| v.position[0] > -0.31 && v.position[2] > -0.31), "frame {frame}: body in corner");
+    }
+}
+
+#[test]
+fn the_knife_alternates_only_on_new_blows_and_field_work_draws_back_toward_the_player() {
+    use crate::logic::hand::{BodyMotion, Hand};
+    use primitive_shared::types::{BLOCK_COPPER_HOE, BLOCK_FLINT_KNIFE};
+    let knife = Some(BLOCK_FLINT_KNIFE);
+    let mut hand = Hand::new();
+    let reach = |motion: BodyMotion, held| right_hand(EyeHold::Haft(REACH_OF), &motion, held, Vec3::ZERO).fist;
+    for jab in [false, true, false] {
+        hand.strike(knife);
+        hand.strike(knife);
+        let mut motion = hand.body_motion(knife);
+        assert_eq!(motion.knife_jab, jab);
+        let stroke = motion.stroke.as_mut().unwrap();
+        stroke.phase = stroke.impact;
+        let fist = reach(motion, knife);
+        assert!(if jab { fist.z < -0.25 } else { fist.x < -0.14 });
+        for _ in 0..120 { hand.update(FRAME, false, 0.0, true, knife); }
+    }
+    let till = |t| reach(BodyMotion { till: Some(t), ..Default::default() }, Some(BLOCK_COPPER_HOE));
+    assert!(till(0.76).z - till(0.47).z > 0.2);
+    let cut = |t| reach(BodyMotion { cut: Some(t), ..Default::default() }, knife);
+    assert!(cut(0.41).z > cut(0.18).z && cut(0.82).z > cut(0.56).z);
+    assert_eq!(cut(1.0), Vec3::ZERO);
+}
+
 /// The field the tests look through unless they say otherwise: the
 /// default slider (`ClientSettings::fov_degrees`).
 const FOV: f32 = 70.0 * std::f32::consts::PI / 180.0;
@@ -1781,7 +1909,7 @@ fn what_the_eye_s_fist_holds_moves_with_the_arm_as_one_body() {
 /// The corners of the box the screen's right arm is drawn as, and whether a
 /// point is inside it, for an arm resting where `build_hands_holding` rests
 /// it at work, looking along +x.
-fn resting_right_arm() -> (crate::logic::player_model::Figure, Pose, Mat3, Vec3) {
+fn resting_right_arm() -> (crate::logic::player_model::Figure, Mat3, Vec3) {
     use crate::logic::player_model::{first_person_arm_figure, first_person_shoulders};
     use crate::logic::player_pose::Side;
     let pose = Pose { posture: Posture::Standing, ..Pose::default() };
@@ -1792,7 +1920,7 @@ fn resting_right_arm() -> (crate::logic::player_model::Figure, Pose, Mat3, Vec3)
     let shoulder = eye + level * view_shoulder(Side::Right, HELD_AT, RIGHT_ARM_FROM);
     let shift = shoulder - first_person_shoulders(&pose, &rig, Vec3::ZERO)[0];
     let figure = first_person_arm_figure(&pose, &rig, shift, [Some(eye + level * HELD_AT), None]);
-    (figure, pose, level, eye)
+    (figure, level, eye)
 }
 
 /// Whether `p` is inside the forearm of the arm's box -- all of it but the
@@ -1823,8 +1951,8 @@ fn inside_the_forearm(arm: (Mat4, Vec3, Vec3), p: Vec3) -> bool {
 fn nothing_the_eye_s_fist_holds_is_inside_its_arm() {
     use crate::logic::player_model::{eye_arm_box, eye_held_transform, fist_of, Grip, SPEAR_CARRIED};
     use crate::logic::player_pose::Side;
-    let (figure, pose, level, _) = resting_right_arm();
-    let arm = eye_arm_box(&figure, &pose, Side::Right);
+    let (figure, level, _) = resting_right_arm();
+    let arm = eye_arm_box(&figure, Side::Right);
     let fist = fist_of(&figure, Side::Right);
     let (to_unit, low, high) = arm;
     for (name, grip) in [
@@ -3359,8 +3487,8 @@ fn the_eye_s_spear_never_comes_near_the_eye_carried_thrust_or_wound_back() {
     use crate::logic::hand::BodyMotion;
     use crate::logic::player_model::{eye_arm_box, eye_held_transform, fist_of, Grip, SPEAR_AIMED, SPEAR_CARRIED, SPEAR_DRIVEN};
     use crate::logic::player_pose::Side;
-    let (figure, pose, level, eye) = resting_right_arm();
-    let arm = eye_arm_box(&figure, &pose, Side::Right);
+    let (figure, level, eye) = resting_right_arm();
+    let arm = eye_arm_box(&figure, Side::Right);
     let rest = fist_of(&figure, Side::Right);
     for name in ["flint_spear", "bone_spear", "copper_spear", "bronze_spear", "iron_spear"] {
         let model = crate::logic::models::item(name).and_then(|item| item.build(|_| Some(0), |_| true).ok()).unwrap_or_else(|| panic!("{name}: no model"));
@@ -3479,7 +3607,7 @@ fn eye_spear_middle(model: &crate::engine::item_model::ItemModel, motion: &crate
     let across = turned * (level * Vec3::Y);
     let transform = eye_held_transform(model, Grip::Spear, fist_of(&right, Side::Right), along, across);
     let corners: Vec<Vec3> = model.quads.iter().flat_map(|q| q.corners.map(|c| transform.transform_point3(Vec3::from(c)))).collect();
-    let slide = along.normalize() * seat_out_of_the_arm(corners.iter().copied(), along, eye_arm_box(&right, &pose, Side::Right));
+    let slide = along.normalize() * seat_out_of_the_arm(corners.iter().copied(), along, eye_arm_box(&right, Side::Right));
     corners.iter().map(|p| *p + slide).sum::<Vec3>() / corners.len() as f32
 }
 
@@ -3574,8 +3702,8 @@ fn a_spear_turned_against_the_forearm_slides_up_its_haft_a_little_at_a_time() {
     use crate::logic::player_model::{eye_arm_box, eye_held_transform, fist_of, Grip};
     use crate::logic::player_pose::Side;
     let model = crate::logic::models::item("flint_spear").and_then(|item| item.build(|_| Some(0), |_| true).ok()).expect("a spear model");
-    let (figure, pose, level, _) = resting_right_arm();
-    let arm = eye_arm_box(&figure, &pose, Side::Right);
+    let (figure, level, _) = resting_right_arm();
+    let arm = eye_arm_box(&figure, Side::Right);
     let fist = fist_of(&figure, Side::Right);
     let slide_at = |up: f32, side: f32| {
         // Up off the look and across it, in degrees, in the eye's level frame.

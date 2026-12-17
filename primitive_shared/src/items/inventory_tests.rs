@@ -1139,6 +1139,21 @@ fn taking_from_a_slot_that_is_not_there_is_not_a_panic() {
 }
 
 #[test]
+fn rejected_and_partial_transfers_preserve_legacy_stack_counts() {
+    let mut pack = Inventory::new();
+    let mut chest = Inventory::chest();
+    pack.slots[0] = Some(Stack::new(BLOCK_STONE, MAX_STACK + 5));
+    chest.slots.fill(Some(Stack::new(BLOCK_DIRT, MAX_STACK)));
+    assert!(!move_between(&mut pack, 0, &mut chest, 0));
+    assert!(!quick_move_between(&mut pack, 0, &mut chest));
+    assert_eq!(pack.count_in(0), MAX_STACK + 5);
+    chest.slots[0] = Some(Stack::new(BLOCK_STONE, MAX_STACK - 1));
+    assert!(split_some_between(&mut pack, 0, &mut chest, 0, 7));
+    assert_eq!(pack.count_in(0), MAX_STACK + 4);
+    assert_eq!(chest.count_in(0), MAX_STACK);
+}
+
+#[test]
 fn an_overfull_stack_has_no_room_rather_than_panicking() {
     // Stacks over the limit are not supposed to exist, and arrive
     // anyway: `sanitize` exists because inventories come off sockets

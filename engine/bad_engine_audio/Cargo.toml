@@ -40,3 +40,6 @@ cpal = "0.15"
 # against. Statically linking a second copy is how you get two C++
 # runtimes in one process and a crash nobody can read.
 cpal = { version = "0.15", features = ["oboe-shared-stdcxx"] }
+
+[build-dependencies]
+bad_engine_build = { path = "../bad_engine_build" }

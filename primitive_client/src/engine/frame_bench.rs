@@ -142,6 +142,9 @@ fn frame_bench() {
     // The row, or `PRIMITIVE_OPT_BLOCK_SHINE` over it (`opt::block_shine`):
     // the shine's price is a run with it and a run without.
     graphics.set_block_shine(settings.block_shine);
+    // Otherwise the Ultra measurement inherits the process default instead
+    // of paying for the mirror and the scene copy the game actually uses.
+    graphics.set_water_reflections(settings.water_reflections);
     for line in graphics.adapter_lines() {
         println!("[bench] {line}");
     }

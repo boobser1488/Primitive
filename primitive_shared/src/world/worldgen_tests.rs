@@ -57,6 +57,38 @@ fn how_steep_the_ground_is() {
 use super::*;
 use crate::types::BlockId;
 
+#[test]
+fn wild_vegetable_patches_yield_three_perishable_foods() {
+    use crate::types::*;
+    let gen = WorldGen::new(4242);
+    let mut missing = vec![BLOCK_CARROT, BLOCK_TURNIP, BLOCK_ONION];
+    for cx in -12..12 {
+        for cz in -12..12 {
+            let biome = gen.biome_at(cx * CHUNK_SIZE_X as i32 + 8, cz * CHUNK_SIZE_Z as i32 + 8);
+            if !matches!(biome, Biome::Plains | Biome::Hills | Biome::Forest | Biome::BirchForest | Biome::Steppe) {
+                continue;
+            }
+            let chunk = gen.generate_chunk(ChunkPos::new(cx, cz));
+            for z in 0..CHUNK_SIZE_Z {
+                for x in 0..CHUNK_SIZE_X {
+                    for y in 1..CHUNK_SIZE_Y {
+                        let plant = chunk.get(x, y, z);
+                        if matches!(plant, BLOCK_WILD_CARROT | BLOCK_WILD_TURNIP | BLOCK_WILD_ONION) {
+                            assert!(can_grow_on(plant, chunk.get(x, y - 1, z)));
+                            let food = crate::blocks::definition(plant).drop.unwrap();
+                            assert!(crate::food::nutrition(food).unwrap() > 0.0);
+                            assert!(crate::food::rot_per_step(food) > 0);
+                            missing.retain(|&id| id != food);
+                            if missing.is_empty() { return; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    panic!("no wild plants yielded {missing:?}");
+}
+
 /// Chunks over a wide area, for the tests that need to see enough of
 /// the world for a rare feature to show up at all.
 pub(super) fn sample_chunks(seed: u32, radius: i32) -> Vec<Chunk> {

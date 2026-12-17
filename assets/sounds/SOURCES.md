@@ -1393,6 +1393,11 @@ rule; the fish's splashes are left as they are).
 | `wild/zebra_idle_2.ogg` | 0.10-3.50 s |
 | `wild/zebra_death_2.ogg` | 2.50-5.70 s |
 
+### Historical sources for the four retired splash clips
+
+The following four entries describe the previous contents of `world/drip_*.ogg`.
+The current clips are cuts of **Rain on Shed Roof** below.
+
 ## Freesound 792932: Slow Single Water Drop Splash
 
 - Author: qubodup (freesound.org)
@@ -1462,6 +1467,10 @@ rule; the fish's splashes are left as they are).
 | `world/rain_roof_1.ogg` | 58.0-61.2 s, below 5 kHz |
 | `world/rain_roof_2.ogg` | 50.0-53.2 s, below 5 kHz |
 | `world/rain_roof_3.ogg` | 14.0-17.2 s, below 5 kHz |
+| `world/drip_1.ogg` | 95 ms impact from `rain_roof_1` at 1.183 s, tapered |
+| `world/drip_2.ogg` | 95 ms impact from `rain_roof_2` at 1.449 s, tapered |
+| `world/drip_3.ogg` | 95 ms impact from `rain_roof_3` at 1.548 s, tapered |
+| `world/drip_4.ogg` | 95 ms impact from `rain_roof_1` at 1.893 s, tapered |
 
 ## Freesound 352421: wind_gust.aif
 

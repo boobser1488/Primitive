@@ -14,7 +14,7 @@
 **скачать:** [GitHub Releases](https://github.com/boobser1488/Primitive/releases),
 [itch.io](https://primitivesurvival.itch.io/primitive)
 
-Текущий выпуск — **1.5.2** (30 сентября 2026). Что менялось и почему —
+Текущий выпуск — **1.5.3** (17 декабря 2026). Что менялось и почему —
 в [`CHANGELOG.md`](CHANGELOG.md).
 
 ![Усадьба на берегу реки: дом под соломой, рыба на сушилке, шкуры на рамах](wiki/img/homestead.jpg)

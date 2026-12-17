@@ -154,6 +154,7 @@ pub(super) const ROWS: &[Row] = &[
     // `Heat` rather than `Forge`: this is a root in the embers, not
     // something that has to be melted.
     r(142, "roast a root", &[(BLOCK_ROOT, 1)], (BLOCK_ROASTED_ROOT, 1)),
+    r(360, "roast veggies", &[(BLOCK_CARROT, 1), (BLOCK_TURNIP, 1), (BLOCK_ONION, 1)], (BLOCK_ROASTED_ROOT, 2)),
 
     // **A prickly pear's pad on the embers**: the fire takes the spines off
     // and makes the pad a meal (`opuntia`). The same pad pushed into sand is a

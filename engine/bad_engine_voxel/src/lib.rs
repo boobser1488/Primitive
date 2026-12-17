@@ -12,6 +12,8 @@
 //! names a block but air.
 
 pub mod collide;
+pub mod faces;
+pub mod rectangles;
 pub mod lighting;
 
 /// **This crate's layout fingerprint**, which a game folds into its own

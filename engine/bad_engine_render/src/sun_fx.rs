@@ -245,6 +245,8 @@ pub struct Conditions {
 /// every tool that never heard of this hands the renderer.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct SunFx {
+    /// Lunar glow belongs to the sky behind cutout leaves, not to the lens.
+    pub lunar: bool,
     /// Toward the light, unit length.
     pub toward: Vec3,
     /// The glare's colour times its strength.
@@ -303,6 +305,7 @@ pub fn effects(level: SunEffects, sky: &Conditions, sun_seen: f32, moon_seen: f3
         let seen = sun_seen.clamp(0.0, 1.0);
         let strength = (GLARE_NOON + GLARE_LOW_EXTRA * low) * up * open * seen;
         return SunFx {
+            lunar: false,
             toward: sky.sun_toward.normalize_or_zero(),
             glare: GLARE_HIGH.lerp(GLARE_LOW, low) * strength,
             reach: 0.40 + 0.25 * low,
@@ -322,6 +325,7 @@ pub fn effects(level: SunEffects, sky: &Conditions, sun_seen: f32, moon_seen: f3
         return SunFx::default();
     }
     SunFx {
+        lunar: true,
         toward: sky.moon_toward.normalize_or_zero(),
         glare: GLARE_MOON * (GLARE_MOON_STRENGTH * moon),
         reach: 0.30,
@@ -466,6 +470,7 @@ pub struct SunFxGpu {
     uniform: wgpu::Buffer,
     pub group: wgpu::BindGroup,
     sprites: wgpu::RenderPipeline,
+    lunar: wgpu::RenderPipeline,
     frame_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     rays_pipeline: Option<RaysPipelines>,
@@ -565,8 +570,8 @@ impl SunFxGpu {
             bind_group_layouts: &[globals, clouds, &uniform_layout],
             push_constant_ranges: &[],
         });
-        let sprites = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("sun glare and flare"),
+        let sprite_pipeline = |label, depth_stencil| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
             layout: Some(&sprites_layout),
             vertex: wgpu::VertexState { module: &sky, entry_point: "vs_sun_fx", buffers: &[] },
             fragment: Some(wgpu::FragmentState {
@@ -575,10 +580,15 @@ impl SunFxGpu {
                 targets: &[Some(wgpu::ColorTargetState { format, blend: Some(additive), write_mask: wgpu::ColorWrites::ALL })],
             }),
             primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: over.clone(),
+            depth_stencil,
             multisample,
             multiview: None,
         });
+        let sprites = sprite_pipeline("sun glare and flare", over.clone());
+        let lunar = sprite_pipeline("moon glow in sky samples", over.clone().map(|mut depth| {
+            depth.depth_compare = wgpu::CompareFunction::Equal;
+            depth
+        }));
         let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("sun rays frame layout"),
             entries: &[
@@ -661,7 +671,7 @@ impl SunFxGpu {
                 shafts,
             }
         });
-        SunFxGpu { uniform, group, sprites, frame_layout, sampler, rays_pipeline, rays: None, format, samples, level }
+        SunFxGpu { uniform, group, sprites, lunar, frame_layout, sampler, rays_pipeline, rays: None, format, samples, level }
     }
 
     pub fn write(&self, queue: &wgpu::Queue, block: &SunUniform) {
@@ -777,8 +787,8 @@ impl SunFxGpu {
 
     /// The glare, and the ghosts when `ghosts`: one draw, a quad an
     /// instance. `globals` and `clouds` are the sky's own groups.
-    pub fn draw_sprites<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, globals: &'a wgpu::BindGroup, clouds: &'a wgpu::BindGroup, ghosts: bool) {
-        pass.set_pipeline(&self.sprites);
+    pub fn draw_sprites<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, globals: &'a wgpu::BindGroup, clouds: &'a wgpu::BindGroup, ghosts: bool, lunar: bool) {
+        pass.set_pipeline(if lunar { &self.lunar } else { &self.sprites });
         pass.set_bind_group(0, globals, &[]);
         pass.set_bind_group(1, clouds, &[]);
         pass.set_bind_group(2, &self.group, &[]);

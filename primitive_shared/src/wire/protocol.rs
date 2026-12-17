@@ -872,7 +872,21 @@ pub type PlayerId = u64;
 /// and loaded); a 93 server calls them invented, and a 93
 /// client reads the message as a variant it has never heard of. The churn's
 /// strokes ride the mortar's `Pounded`, unchanged.
-pub const PROTOCOL_VERSION: u32 = 94;
+///
+/// **95: work by hand, cell by cell** (`handwork`, `scraping`) --
+/// `ClientMessage::OpenWork` and `ClientMessage::WorkDone` appended (a knife
+/// at a hide frame, and every stroke of the work in one message), and
+/// `ServerMessage::WorkOpen`, `WorkInterrupted` and `WorkEnded` appended (the
+/// seed and the knife's slip, a blow that stopped the work, and how the skin
+/// came out), with eight notices after the spit's (`StrokeOffThePiece` to
+/// `KnockedOffTheHide`). No block id is new: a scraped skin is the same skin
+/// with its judgement in the stack's word (`quality`), which a 94 build
+/// carries and shows as a word without knowing why it is there -- and cures
+/// into one leather, where a 95 frame gives two for a good one
+/// (`rack::cured_count`). A 94 peer reads any of the five messages as a
+/// variant it has never heard of.
+/// From 1.5.3 onward the handshake names the wire version as UTF-8.
+pub const PROTOCOL_VERSION: &str = "1.5.3";
 
 /// The longest frame a server reads from a client once the line is sealed.
 ///
@@ -2061,7 +2075,7 @@ pub struct BlockChange {
 /// free string so a client (or a future admin UI) can react per-reason.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum DisconnectReason {
-    ProtocolMismatch { server_version: u32 },
+    ProtocolMismatch { server_version: String },
     ServerFull,
     Banned,
     Timeout,
@@ -2140,7 +2154,7 @@ pub enum Side {
 pub enum ClientMessage {
     /// Must be the first message on the connection.
     Hello {
-        protocol_version: u32,
+        protocol_version: String,
         username: String,
     },
     RequestChunk(ChunkPos),
@@ -3087,6 +3101,28 @@ pub enum ClientMessage {
         paste: u8,
         garment: u8,
     },
+    /// **"Work the piece at that cell with what is in my hand"** -- a knife at
+    /// a hide frame (`handwork`, `scraping`). Appended on ninety-five.
+    ///
+    /// The station's arrangement (`OpenStation`): the server checks the reach,
+    /// the knife and the skin, answers with `WorkOpen`, and remembers the
+    /// frame. What follows carries no position, so nobody scrapes a frame
+    /// across the map by naming one.
+    OpenWork {
+        global_x: i32,
+        global_y: i32,
+        global_z: i32,
+    },
+    /// **"Here is the whole of the work"**: every stroke, each the cells the
+    /// tool entered and the millisecond it did, from the moment `WorkOpen`
+    /// was sent. Sent once, when the player is done, cancels, the piece
+    /// stiffens, or the server said a blow stopped them (`WorkInterrupted`);
+    /// the server replays it against its own clock (`handwork::replay`) and
+    /// answers `WorkEnded`. One message rather than one a stroke, for the
+    /// reason `StationRun` is.
+    WorkDone {
+        strokes: Vec<crate::handwork::Stroke>,
+    },
 }
 
 /// Messages the server sends to the client.
@@ -3098,7 +3134,7 @@ pub enum ServerMessage {
     /// tick rate is, and the current time of day for lighting.
     Welcome {
         your_id: PlayerId,
-        protocol_version: u32,
+        protocol_version: String,
         server_name: String,
         tick_rate_hz: f32,
         view_distance_chunks: i32,
@@ -4150,6 +4186,32 @@ pub enum ServerMessage {
         at: (i32, i32, i32),
         sides: [u8; 4],
     },
+    /// **The piece is yours to work** (`ClientMessage::OpenWork`): which work,
+    /// the seed the piece is laid out from (`scraping::lay_out`), which skin
+    /// it is, and the chance a pass of the knife in the hand slips
+    /// (`scraping::knife_slip`). Appended on ninety-five.
+    ///
+    /// **The slip and not the knife**, for `StationOpen`'s reason: one number
+    /// decided once from the knife the work began with, carried, so a client
+    /// drawing one slip while the server replays another cannot happen, and
+    /// a player swapping to a better knife half way buys nothing.
+    WorkOpen {
+        work: crate::handwork::Work,
+        seed: u32,
+        skin: BlockId,
+        slip: f32,
+    },
+    /// **A blow knocked the tool off the piece**: hand in what was done now
+    /// (`ClientMessage::WorkDone`). Strokes the client stamps after this
+    /// arrived are not work -- the server stopped counting at the blow.
+    /// Appended on ninety-five.
+    WorkInterrupted,
+    /// **How the work came out**, to the one who did it. The skin on the frame
+    /// and the pack follow in their usual messages; this is what the screen
+    /// says. Appended on ninety-five.
+    WorkEnded {
+        ending: crate::scraping::Ending,
+    },
 }
 
 impl ClientMessage {
@@ -4182,6 +4244,7 @@ impl ClientMessage {
             | ClientMessage::PileLog { global_x, global_z, .. }
             | ClientMessage::SetDown { global_x, global_z, .. }
             | ClientMessage::OpenStation { global_x, global_z, .. }
+            | ClientMessage::OpenWork { global_x, global_z, .. }
             | ClientMessage::Dig { global_x, global_z, .. }
             | ClientMessage::Build { global_x, global_z, .. }
             | ClientMessage::Blaze { global_x, global_z, .. }
@@ -4260,6 +4323,8 @@ impl ClientMessage {
             // Slots in the pack, not places in the world.
             | ClientMessage::SealJug { .. }
             | ClientMessage::Dye { .. }
+            // The strokes are cells of a piece, not places in the world.
+            | ClientMessage::WorkDone { .. }
             | ClientMessage::BreakSeal { .. }
             | ClientMessage::ButcherInPack { .. }
             // The door and the server's windows: names, keys and fields.
@@ -4410,6 +4475,9 @@ impl ServerMessage {
             | ServerMessage::StationOpen { .. }
             | ServerMessage::StationBegun { .. }
             | ServerMessage::StationResult { .. }
+            | ServerMessage::WorkOpen { .. }
+            | ServerMessage::WorkInterrupted
+            | ServerMessage::WorkEnded { .. }
             | ServerMessage::Caught { .. }
             | ServerMessage::RackRefused { .. }
             | ServerMessage::Shelter { .. }

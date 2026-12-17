@@ -26,7 +26,7 @@ dedicated = ["primitive_server/plugins"]
 # Rust mod. The server is asked for with exactly the features the client
 # asks for (`primitive_client/Cargo.toml`), because a different feature set
 # is a different layout of `Context`, and the loader refuses a mod whose
-# fingerprint says so (`engine/bad_engine_core/abi_stamp.rs`).
+# fingerprint says so (`engine/bad_engine_build/src/lib.rs`).
 primitive_client = { path = "../../primitive_client" }
 primitive_server = { path = "../../primitive_server", default-features = false, features = ["mods"] }
 primitive_shared = { path = "../../primitive_shared" }

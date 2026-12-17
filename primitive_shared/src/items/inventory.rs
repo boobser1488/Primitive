@@ -1952,11 +1952,8 @@ impl Inventory {
 // the chest, and the two are symmetric.
 //
 // The one rule that makes all of them safe: **a stack is never in
-// neither**. Each of these takes the source out, tries to put it down,
-// and puts back whatever did not fit -- into the slot it came from,
-// which is guaranteed to be empty because it was just emptied. There is
-// no path out of any of them where a count goes missing, which is the
-// only bug in an inventory that players will not forgive.
+// neither**. Only subtract what landed. Re-inserting a rejected stack
+// through put_in_slot can truncate an old save's oversized stack.
 
 /// Moves a whole slot from one inventory into a slot of another.
 ///
@@ -1977,26 +1974,13 @@ pub fn move_between(
         // word (`Stack::stacks_with`): swap the two slots outright. Both
         // are whole stacks, so nothing has to fit anywhere.
         Some(target) if !target.stacks_with(&source) => {
-            from.take_slot(from_slot);
-            to.take_slot(to_slot);
-            from.put_in_slot(from_slot, target);
-            to.put_in_slot(to_slot, source);
+            if source.count > stack_limit(source.block) || target.count > stack_limit(target.block) {
+                return false;
+            }
+            std::mem::swap(&mut from.slots[from_slot], &mut to.slots[to_slot]);
             true
         }
-        _ => {
-            let Some(taken) = from.take_slot(from_slot) else {
-                return false;
-            };
-            let left = to.put_in_slot(to_slot, taken);
-            match left {
-                None => true,
-                Some(left) => {
-                    // Whatever did not fit goes back where it came from.
-                    from.put_in_slot(from_slot, left);
-                    left.count < taken.count
-                }
-            }
-        }
+        _ => split_some_between(from, from_slot, to, to_slot, source.count),
     }
 }
 
@@ -2064,18 +2048,13 @@ pub fn split_some_between(
             return false;
         }
     }
-    let taken = from.take_from(from_slot, wanted.min(source.count));
+    let taken = wanted.min(source.count);
     if taken == 0 {
         return false;
     }
     let left = to.put_in_slot(to_slot, Stack::worn(source.block, taken, source.damage));
-    match left {
-        None => true,
-        Some(left) => {
-            from.put_in_slot(from_slot, left);
-            left.count < taken
-        }
-    }
+    let moved = taken - left.map_or(0, |rest| rest.count);
+    moved > 0 && from.take_from(from_slot, moved) > 0
 }
 
 /// Sends a whole slot to wherever it fits in another inventory.
@@ -2088,19 +2067,9 @@ pub fn quick_move_between(from: &mut Inventory, from_slot: usize, to: &mut Inven
     let Some(source) = from.slots().get(from_slot).copied().flatten() else {
         return false;
     };
-    let Some(taken) = from.take_slot(from_slot) else {
-        return false;
-    };
-    let left = to.add_worn(source.block, taken.count, taken.damage);
-    if left == taken.count {
-        // Nowhere for any of it: put it back exactly as it was.
-        from.put_in_slot(from_slot, taken);
-        return false;
-    }
-    if left > 0 {
-        from.put_in_slot(from_slot, Stack::worn(source.block, left, source.damage));
-    }
-    true
+    let left = to.add_worn(source.block, source.count, source.damage);
+    let moved = source.count - left;
+    moved > 0 && from.take_from(from_slot, moved) > 0
 }
 
 #[cfg(test)]

@@ -2227,7 +2227,7 @@ impl Entities {
                     Some((ridden, moved, speed)) if ridden == *id => (moved, speed),
                     _ => (moved, speed),
                 };
-                entity.strode = (entity.strode + moved * crate::logic::animal_model::stride_factor(entity.gait))
+                entity.strode = (entity.strode + moved * crate::logic::animal_model::stride_advance(species, entity.gait))
                     .rem_euclid(STRIDE_WRAP);
                 let gait = crate::logic::animal_model::gait_of(species, speed);
                 entity.gait += (gait - entity.gait).clamp(-GAIT_RATE * dt, GAIT_RATE * dt);
@@ -2833,6 +2833,9 @@ fn dropped_scale(model: &crate::engine::item_model::ItemModel) -> f32 {
 fn dropped_boost(item: primitive_shared::types::BlockId) -> f32 {
     match item {
         primitive_shared::arms::BLOCK_BOW | primitive_shared::arms::BLOCK_COMPOSITE_BOW => 1.35,
+        // Long and thin like the bow: a twig on the ground otherwise
+        // reads as a chip of flint until the player picks it up.
+        primitive_shared::types::BLOCK_STICK => 1.5,
         _ => 1.0,
     }
 }

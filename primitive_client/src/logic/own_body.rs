@@ -771,6 +771,19 @@ const SLASH: Swing = Swing {
     through: Reach { fist: Vec3::new(-0.24, -0.10, -0.10), shoulder: Vec3::new(-0.03, -0.03, -0.05), roll: 0.50 },
     rebound: Reach { fist: Vec3::new(0.03, 0.02, 0.03), shoulder: Vec3::ZERO, roll: -0.10 },
 };
+// A hoe catches the soil ahead and draws it back; a spade pushes it away.
+const RAKE: Swing = Swing {
+    wind: Reach { fist: Vec3::new(0.04, 0.22, -0.05), shoulder: Vec3::new(0.0, 0.06, 0.02), roll: -0.14 },
+    hit: Reach { fist: Vec3::new(-0.08, -0.12, -0.24), shoulder: Vec3::new(0.0, 0.07, -0.06), roll: 0.08 },
+    through: Reach { fist: Vec3::new(-0.06, -0.14, 0.07), shoulder: Vec3::new(0.0, 0.02, 0.04), roll: 0.15 },
+    rebound: Reach::REST,
+};
+const JAB: Swing = Swing {
+    wind: Reach::fist(Vec3::new(0.03, 0.05, 0.14)),
+    hit: Reach { fist: Vec3::new(-0.07, 0.06, -0.30), shoulder: Vec3::new(-0.02, 0.0, -0.08), roll: -0.12 },
+    through: Reach::fist(Vec3::new(-0.07, 0.05, -0.32)),
+    rebound: Reach::fist(Vec3::new(0.0, 0.01, 0.04)),
+};
 /// **A block is pushed, not swung**, and an empty fist punches, straight
 /// in: drawn back to the shoulder and driven along the look. A block tipped
 /// forward in the fist as it was struck once, which an arm with no wrist
@@ -926,7 +939,6 @@ const PLACE_DEEPEST: f32 = 0.35;
 /// goes back without one.
 const MOUTH: Vec3 = Vec3::new(0.04, -0.17, -0.40);
 const MOUTH_ROLL: f32 = 0.30;
-const MOUTH_UP: (f32, f32) = (0.15, 0.75);
 const CHEW: f32 = 0.015;
 /// **A change of slot lowers the thing out of the frame and raises the new
 /// one** (vanilla's `equippedProgress`): where the lowered fist is, from
@@ -1275,6 +1287,12 @@ pub struct OwnBody {
     pitch: f32,
     /// The frame's height, radians (`Moment::fov_y`).
     fov_y: f32,
+    /// Width / height of the viewport. Headless pose callers use 16:9.
+    viewport_aspect: Option<f32>,
+    /// Local physics owns both the crouch button's accepted state and the
+    /// eased camera height. A server snapshot can be several frames behind.
+    local_stance: Option<(bool, f32)>,
+    body_room: Option<(Vec3, Vec3)>,
     /// The eye looking about on its own (`logic::free_look`), held or still
     /// coming back.
     looking_about: bool,
@@ -1423,6 +1441,8 @@ fn eye_hold(held: Option<primitive_shared::types::BlockId>, models: Option<&crat
 fn stroke_swing(held: Option<primitive_shared::types::BlockId>, hold: EyeHold, stroke: &crate::logic::hand::Stroke) -> (Swing, f32) {
     use primitive_shared::blocks::Work;
     use primitive_shared::combat::Heft;
+    if held.is_some_and(primitive_shared::types::is_hoe) { return (RAKE, 1.0); }
+    if held.is_some_and(primitive_shared::types::is_knife) { return (SLASH, 1.0); }
     // **By what the thing is to a blow** (`combat::heft`): a log heaved, a
     // stone brought down, anything soft or nothing at all punched.
     match (hold, primitive_shared::combat::heft(held)) {
@@ -1497,6 +1517,21 @@ fn stroke_at(swing: Swing, size: f32, stroke: &crate::logic::hand::Stroke) -> Re
 /// one body with the arm (`OwnBody::build_hands_holding`).
 fn right_hand(hold: EyeHold, motion: &crate::logic::hand::BodyMotion, held: Option<primitive_shared::types::BlockId>, rest: Vec3) -> Reach {
     use primitive_shared::protocol::Action;
+    if let Some(t) = motion.cut {
+        let low = Reach { fist: Vec3::new(-0.08, -0.08, -0.17), shoulder: Vec3::new(0.0, -0.02, -0.04), roll: -0.22 };
+        let draw = low.add(Reach { fist: Vec3::new(-0.12, 0.015, 0.14), shoulder: Vec3::ZERO, roll: 0.34 });
+        return sample(&[key(0.0, Reach::REST, Ease::Linear), key(0.18, low, Ease::InOutQuad),
+            key(0.41, draw, Ease::OutQuad), key(0.56, low, Ease::InOutQuad), key(0.82, draw, Ease::OutQuad),
+            key(1.0, Reach::REST, Ease::InOutQuad)], t);
+    }
+    if let Some(t) = motion.till.filter(|_| held.is_some_and(primitive_shared::types::is_hoe)) {
+        return sample(&[key(0.0, Reach::REST, Ease::Linear), key(0.23, RAKE.wind, Ease::OutQuad),
+            key(0.47, RAKE.hit, Ease::InQuad), key(0.76, RAKE.through, Ease::InOutQuad),
+            key(1.0, Reach::REST, Ease::InOutQuad)], t);
+    }
+    if motion.knife_jab && held.is_some_and(primitive_shared::types::is_knife) {
+        if let Some(stroke) = &motion.stroke { return stroke_at(JAB, 1.0, stroke); }
+    }
     let mut reach = Reach::REST;
     match hold {
         EyeHold::Spear => {
@@ -1524,17 +1559,19 @@ fn right_hand(hold: EyeHold, motion: &crate::logic::hand::BodyMotion, held: Opti
             let keys = [key(0.0, Reach::REST, Ease::Linear), key(PLACE_DEEPEST, PLACE, Ease::OutCubic), key(1.0, Reach::REST, Ease::InOutQuad)];
             reach = reach.add(sample(&keys, t));
         }
-        Some((Action::Eat | Action::Drink, t)) => {
-            let mouth = Reach { fist: MOUTH - rest, shoulder: Vec3::ZERO, roll: MOUTH_ROLL };
-            let keys = [
-                key(0.0, Reach::REST, Ease::Linear),
-                key(MOUTH_UP.0, mouth, Ease::InOutQuad),
-                key(MOUTH_UP.1, mouth, Ease::Linear),
-                key(1.0, Reach::REST, Ease::InOutQuad),
-            ];
-            // Chewing, while it is at the mouth: four bites a mouthful.
-            let at_mouth = crate::logic::player_model::held_up(t);
-            reach = reach.add(sample(&keys, t)).add(Reach::fist(Vec3::Y * CHEW * at_mouth * (t * 4.0 * std::f32::consts::TAU).sin()));
+        Some((action @ (Action::Eat | Action::Drink), t)) => {
+            use crate::logic::player_pose::{bite, mouth_raise};
+            let drinking = matches!(action, Action::Drink);
+            let target = if drinking { Vec3::new(0.075, -0.22, -0.48) } else { MOUTH };
+            let mouth = Reach {
+                fist: target - rest,
+                shoulder: if drinking { Vec3::new(-0.08, -0.16, -0.12) } else { Vec3::ZERO },
+                roll: if drinking { 0.12 } else { MOUTH_ROLL },
+            };
+            reach = reach.add(mouth.scaled(mouth_raise(t)));
+            if !drinking {
+                reach = reach.add(Reach::fist(Vec3::Y * CHEW * bite(t)));
+            }
         }
         _ => {}
     }
@@ -1826,9 +1863,20 @@ const IN_FRONT: f32 = 0.02;
 /// no crouch and the feet on the ground the two targets are one, so a walk,
 /// a run and a look down are drawn exactly as they were. Returns the rig to
 /// draw, and the eased still one to carry to the next frame.
-fn still_under_the_blow(pose: &Pose, whole: &Rig, last_still: Option<Rig>, dt: f32) -> (Rig, Rig) {
-    let target = crate::logic::player_pose::rig(&Pose { arm: None, crouch: 0.0, air: 0.0, rise: 0.0, land: 0.0, ..*pose });
-    let still = last_still.map_or(*whole, |last| last.toward(&target, dt));
+fn still_under_the_blow(pose: &Pose, whole: &Rig, last_still: Option<Rig>, dt: f32, crouch: Option<f32>) -> (Rig, Rig) {
+    let rest = Pose { arm: None, crouch: 0.0, air: 0.0, rise: 0.0, land: 0.0, ..*pose };
+    let target = crate::logic::player_pose::rig(&rest);
+    let mut still = last_still.map_or(*whole, |last| last.toward(&target, dt));
+    if let Some(t) = crouch.filter(|&t| t > 0.0 && t < 1.0 && rest.from.is_none_or(|(from, _)| on_feet(from))) {
+        // Do not damp the crouch twice: the camera has already eased it.
+        let standing = crate::logic::player_pose::rig(&Pose { posture: Posture::Standing, from: None, ..rest });
+        let low = crate::logic::player_pose::rig(&Pose { posture: Posture::Crouching, from: None, ..rest });
+        let aligned = standing.lerp(&low, t);
+        still.drop = aligned.drop;
+        still.lean = aligned.lean;
+        still.hip = aligned.hip;
+        still.knee = aligned.knee;
+    }
     (Rig { shoulder: whole.shoulder, elbow: whole.elbow, wrist: whole.wrist, ..still }, still)
 }
 
@@ -1867,6 +1915,23 @@ fn fixed_facing(own: &PlayerState, horse_yaw: Option<f32>, oars_yaw: Option<f32>
 impl OwnBody {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Set before stepping so the hand-over and the screen grip use the same lens.
+    pub(crate) fn set_local_view(&mut self, aspect: f32, crouched: bool, eye_drop: f32) {
+        self.viewport_aspect = (aspect.is_finite() && aspect > 0.0).then_some(aspect);
+        self.local_stance = Some((crouched, eye_drop));
+    }
+
+    fn eye_height(&self, posture: Posture) -> f32 {
+        if let Some((_, drop)) = self.local_stance.filter(|_| on_feet(posture)) {
+            return primitive_shared::geometry::EYE_HEIGHT - drop;
+        }
+        eye_over_feet(posture)
+    }
+
+    fn half_width(&self, half_height: f32) -> f32 {
+        half_height * self.viewport_aspect.unwrap_or(16.0 / 9.0)
     }
 
     /// One frame of the body's clocks. Stepped whether it is drawn or not,
@@ -1978,7 +2043,11 @@ impl OwnBody {
         if let Some(yaw) = facing {
             pose.yaw = yaw;
         }
-        let (rig, still) = still_under_the_blow(&pose, &self.whole, self.still, dt);
+        let crouch = self.local_stance.filter(|_| on_feet(pose.posture)).map(|(_, drop)| {
+            use primitive_shared::geometry::{CROUCH_EYE, EYE_HEIGHT};
+            (drop / (EYE_HEIGHT - CROUCH_EYE)).clamp(0.0, 1.0)
+        });
+        let (rig, still) = still_under_the_blow(&pose, &self.whole, self.still, dt, crouch);
         self.rig = rig;
         self.still = Some(still);
         self.pose = Some(pose);
@@ -2178,7 +2247,7 @@ impl OwnBody {
         match pose.posture {
             Posture::Standing | Posture::Crouching | Posture::Sitting | Posture::Mounted => {
                 let neck = crate::logic::player_model::neck_front(pose, rig, Vec3::ZERO);
-                let under = (eye_over_feet(pose.posture) - neck.y).max(0.0);
+                let under = (self.eye_height(pose.posture) - neck.y).max(0.0);
                 neck.dot(facing) + under * (self.fov_y.max(NARROWEST_FIELD) * 0.5 - SHOULDERS_INSIDE_THE_FRAME).tan()
             }
             _ => PRONE_BACK,
@@ -2222,7 +2291,7 @@ impl OwnBody {
         let facing = Vec3::new(pose.yaw.cos(), 0.0, pose.yaw.sin());
         let fist = |pose: &Pose, rig: &Rig, back: &Rig| {
             let feet = -facing * self.stood_back(pose, back);
-            fist_of(&Figure::new(pose, rig, feet), side) - Vec3::Y * eye_over_feet(pose.posture)
+            fist_of(&Figure::new(pose, rig, feet), side) - Vec3::Y * self.eye_height(pose.posture)
         };
         let wanted = fist(&still_pose, &still, &still);
         // ...the hand cocked back by as much, and by the run's lean, so what
@@ -2394,10 +2463,13 @@ impl OwnBody {
         let Some((_, local)) = self.held_middle.get().filter(|&(of, _)| of == held) else {
             return true;
         };
-        let middle = Self::holding_fist(&figure, held).transform_point3(local) - Vec3::Y * eye_over_feet(pose.posture);
+        let middle = Self::holding_fist(&figure, held).transform_point3(local) - Vec3::Y * self.eye_height(pose.posture);
         let look = Vec3::new(self.look_yaw.cos() * self.pitch.cos(), self.pitch.sin(), self.look_yaw.sin() * self.pitch.cos());
         let seen = Mat4::look_to_rh(Vec3::ZERO, look, Vec3::Y).transform_point3(middle);
-        -seen.z >= FLOOR_NEAREST && seen.y / -seen.z >= -floor * (self.fov_y * 0.5).tan()
+        let half_height = -seen.z * (self.fov_y * 0.5).tan();
+        -seen.z >= FLOOR_NEAREST
+            && seen.y.abs() <= floor * half_height
+            && seen.x.abs() <= floor * self.half_width(half_height)
     }
 
     /// **The look down the arms go by**, radians under the level: the
@@ -2416,6 +2488,7 @@ impl OwnBody {
         let t = ((self.hand_down() - from) / (to - from)).clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
     }
+
 
     /// **Whether the figure's own arms are drawn**: whenever the screen's
     /// are not -- one pair of arms at every look. They took over at thirty
@@ -2542,10 +2615,8 @@ impl OwnBody {
         }
     }
 
-    /// The pose last stepped to, if there is a body to draw: what the tests
-    /// and the scenarios ask; the frame only draws it.
-    #[cfg(test)]
-    pub fn pose(&self) -> Option<&Pose> {
+    /// The frame falls back to the standalone hand until a pose is available.
+    pub(crate) fn pose(&self) -> Option<&Pose> {
         self.pose.as_ref()
     }
 
@@ -2590,8 +2661,9 @@ impl OwnBody {
             return Vec3::ZERO;
         };
         let size = self.sway.stride * (PUMP_WALK + (1.0 - PUMP_WALK) * self.sway.run) * (1.0 - (1.0 - PUMP_AT_WORK) * ready);
-        let forward = -(pose.phase * std::f32::consts::TAU).cos();
-        PUMP_FIST * forward * size
+        let (side, forward) = (pose.phase * std::f32::consts::TAU).sin_cos();
+        let settle = Vec3::new(0.018 * side, -0.014 * (2.0 * forward * forward - 1.0), 0.0);
+        (settle - PUMP_FIST * forward) * size
     }
 
     /// **Where the right fist is held this frame** before anything is done
@@ -2599,6 +2671,35 @@ impl OwnBody {
     /// run.
     fn right_rest(&self, ready: f32) -> Vec3 {
         HELD_DOWN.lerp(HELD_AT, ready) + self.pump(ready)
+    }
+
+    /// Both renderers must switch at the bottom of the same equip animation.
+    pub(crate) fn visual_slot(&self, selected: Option<primitive_shared::types::BlockId>) -> Option<primitive_shared::types::BlockId> {
+        self.equip.shows(selected)
+    }
+
+    /// The local inventory is ahead of the server's figure. Step Equip once,
+    /// before building either pose, without modifying the network snapshot.
+    pub(crate) fn step_local(
+        &mut self,
+        dt: f32,
+        moment: &Moment,
+        selected: Option<primitive_shared::types::BlockId>,
+        models: Option<&crate::engine::texture::TextureManager>,
+    ) {
+        self.equip.step(dt.max(0.0), selected);
+        let shown = self.visual_slot(selected);
+        let own = moment.own.copied().map(|mut own| {
+            own.outfit.holding = shown.unwrap_or(primitive_shared::types::BLOCK_AIR);
+            if let Some((crouched, _)) = self.local_stance.filter(|_| on_feet(own.posture)) {
+                own.posture = if crouched { Posture::Crouching } else { Posture::Standing };
+            }
+            own
+        });
+        self.step(dt, &Moment { own: own.as_ref(), ..*moment });
+        if self.pose.is_some() {
+            self.update_hand_rig(dt, shown, eye_hold(shown, models), models);
+        }
     }
 
     /// **The weight of what the right fist holds**, a frame of it: how
@@ -2617,6 +2718,19 @@ impl OwnBody {
         hold: EyeHold,
         models: Option<&crate::engine::texture::TextureManager>,
     ) {
+        self.equip.step(dt.max(0.0), held);
+        let shown = self.visual_slot(held);
+        let hold = if shown == held { hold } else { eye_hold(shown, models) };
+        self.update_hand_rig(dt, shown, hold, models);
+    }
+
+    fn update_hand_rig(
+        &mut self,
+        dt: f32,
+        held: Option<primitive_shared::types::BlockId>,
+        hold: EyeHold,
+        models: Option<&crate::engine::texture::TextureManager>,
+    ) {
         let length = match hold {
             EyeHold::Haft(length) => length,
             EyeHold::Spear => 1.0,
@@ -2625,7 +2739,6 @@ impl OwnBody {
         let bow = held.is_some_and(primitive_shared::arms::is_bow);
         let heavy = if bow || length <= 0.0 { 0.0 } else { heaviness(held, length) };
         self.sway.heavy += (heavy - self.sway.heavy) * (1.0 - (-dt.max(0.0) * STRIDE_EASE).exp());
-        self.equip.step(dt.max(0.0), held);
         self.eye_rig = Some(self.eye_rig(models));
     }
 
@@ -2682,11 +2795,15 @@ impl OwnBody {
             return worked;
         }
         let at = (feet - self.feet).as_vec3();
-        let eye = Vec3::Y * eye_over_feet(pose.posture);
+        let eye = Vec3::Y * self.eye_height(pose.posture);
         let look = Vec3::new(self.look_yaw.cos() * self.pitch.cos(), self.pitch.sin(), self.look_yaw.sin() * self.pitch.cos());
         let view = Mat4::look_to_rh(eye, look, Vec3::Y);
-        let seen = |rig: &Rig| {
-            let points: Vec<Vec3> = held_points_on(pose, &Figure::new(pose, rig, at), models).iter().map(|p| view.transform_point3(*p)).collect();
+        // A constrained swing probes up to fourteen poses. Reuse one
+        // camera-space buffer across the whole search, skipping the world copy.
+        let mut points = Vec::new();
+        let mut seen = |rig: &Rig| {
+            points.clear();
+            held_points_on(pose, &Figure::new(pose, rig, at), models, |p| points.push(view.transform_point3(p)));
             seen_in_view(&points, self.fov_y)
         };
         // **Never nearer, nor bigger, than at rest** where the rest itself is
@@ -2696,7 +2813,7 @@ impl OwnBody {
         let rest = self.swung_back(self.resting_carry);
         let (near_at_rest, cover_at_rest) = seen(&rest);
         let (nearest_let, cover_let) = (BLOW_CLEARS_THE_EYE.min(near_at_rest) - 1e-3, BLOW_FILLS_AT_MOST.max(cover_at_rest) + 1e-3);
-        let clears = |rig: &Rig| {
+        let mut clears = |rig: &Rig| {
             let (nearest, cover) = seen(rig);
             nearest >= nearest_let && cover <= cover_let
         };
@@ -2793,6 +2910,69 @@ impl OwnBody {
         self.light_the_figure(light, &mut vertices[first..]);
     }
 
+    pub(crate) fn body_on_foot(&self) -> bool {
+        self.pose.as_ref().is_some_and(|pose| on_feet(pose.posture))
+    }
+
+    pub(crate) fn fit_to_walls(&mut self, chunks: &crate::logic::chunk_manager::ChunkManager, floor: f64) {
+        self.body_room = self.pose.as_ref().filter(|pose| on_feet(pose.posture)).and_then(|pose| {
+            crate::logic::physics::body_room(chunks, self.feet, floor, self.eye_height(pose.posture))
+        });
+    }
+
+    // Fit the complete mesh about the eye axis. A single transform keeps
+    // knees, clothes and the pack joined; clamping vertices flattens faces.
+    fn fit_trunk(&self, origin: Vec3, vertices: &mut [ActorVertex]) {
+        let Some((low, high)) = self.body_room else { return };
+        let centre = (self.feet - origin.as_dvec3()).as_vec3();
+        let (mut min, mut max) = (Vec3::ZERO, Vec3::ZERO);
+        for vertex in vertices.iter() {
+            let p = Vec3::from(vertex.position) - centre;
+            min = min.min(p);
+            max = max.max(p);
+        }
+        let mut scale = Vec3::ONE;
+        for axis in [0, 2] {
+            if min[axis] < low[axis] {
+                scale[axis] = low[axis] / min[axis];
+            }
+            if max[axis] > high[axis] {
+                scale[axis] = scale[axis].min(high[axis] / max[axis]);
+            }
+        }
+        if scale != Vec3::ONE {
+            for vertex in vertices {
+                vertex.position = (centre + (Vec3::from(vertex.position) - centre) * scale).to_array();
+            }
+        }
+    }
+
+    /// Keep the walking body in a single depth range. Switching individual
+    /// limbs between passes at a voxel boundary makes them appear to jump.
+    pub(crate) fn build_view_body_into(
+        &self, origin: Vec3, light: &LightMap, world: &mut Vec<ActorVertex>, indices: &mut Vec<u32>, hands: &mut FirstPersonHands,
+    ) {
+        if self.body_on_foot() {
+            let (Some(pose), Some(feet)) = (self.pose.as_ref(), self.drawn_feet()) else { return };
+            // Draw colour only at world depth. A turn at a corner can put
+            // the pack behind either wall; neither should show it through stone.
+            // Keep a depth-only copy for occlusion of the screen arms.
+            let (vertices, local_indices) = &mut hands.trunk;
+            let (first, start) = (vertices.len(), local_indices.len());
+            crate::logic::player_model::append_first_person(pose, &self.drawn_rig(), (feet - origin.as_dvec3()).as_vec3(), false, 0, vertices, local_indices);
+            self.fit_trunk(origin, &mut vertices[first..]);
+            self.light_the_figure(light, &mut vertices[first..]);
+            let base = world.len() as u32;
+            world.extend_from_slice(&vertices[first..]);
+            indices.extend(local_indices[start..].iter().map(|&i| base + (i - first as u32)));
+        } else {
+            // Beds and saddles must still be able to obscure the body.
+            self.build_into(origin, light, world, indices);
+            self.build_into(origin, light, &mut hands.trunk.0, &mut hands.trunk.1);
+            self.build_buried_into(origin, light, &mut hands.arms.0, &mut hands.arms.1);
+        }
+    }
+
     /// **What of the torso, the legs and the pack is in a wall, drawn over
     /// the world rather than nowhere** (`leave_out_the_buried`): into the
     /// arms' mesh, after the world, in the hand's slice of the depth range.
@@ -2866,16 +3046,32 @@ impl OwnBody {
             return;
         }
         let rig = self.drawn_rig();
-        let mut scratch = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        let (vertices, indices, item_vertices, item_indices) =
-            if drawn { (vertices, indices, item_vertices, item_indices) } else { (&mut scratch.0, &mut scratch.1, &mut scratch.2, &mut scratch.3) };
+        // During hand-over only the centre is needed. Use the caller's
+        // reusable buffers and roll back just this append after measuring it.
+        let (first_index, first_item_index) = (indices.len(), item_indices.len());
         let (first, first_item) = (vertices.len(), item_vertices.len());
-        model::append_held_rigged(pose, &rig, feet, origin, layers, light, models, vertices, indices, item_vertices, item_indices);
+        let figure = model::Figure::new(pose, &rig, (feet - origin.as_dvec3()).as_vec3());
+        model::append_held_on(pose, &figure, model::HeldFor::OTHERS, origin, layers, light, models, vertices, indices, item_vertices, item_indices);
         let corners = vertices[first..].iter().map(|v| Vec3::from(v.position)).chain(item_vertices[first_item..].iter().map(|v| Vec3::from(v.position)));
         let (sum, count) = corners.fold((Vec3::ZERO, 0usize), |(sum, count), p| (sum + p, count + 1));
-        self.note_held_middle(&model::Figure::new(pose, &rig, (feet - origin.as_dvec3()).as_vec3()), (count > 0).then(|| sum / count as f32));
-        if drawn {
+        self.note_held_middle(&figure, (count > 0).then(|| sum / count as f32));
+        if !drawn {
+            vertices.truncate(first);
+            indices.truncate(first_index);
+            item_vertices.truncate(first_item);
+            item_indices.truncate(first_item_index);
+        } else {
             model::append_shield(pose, &rig, feet, origin, layers, light, models, item_vertices, item_indices);
+            // Looking down hands the item back to the rigged figure. Its
+            // visual fist can be inside stone even with the player in air.
+            let (sky, lamp) = crate::logic::entities::sampled_light(self.feet + DVec3::Y * CHEST, light);
+            let illumination = u32::from(sky.min(15)) | (u32::from(lamp.min(15)) << 4);
+            for v in &mut vertices[first..] {
+                v.packed = (v.packed & !0xff) | illumination;
+            }
+            for v in &mut item_vertices[first_item..] {
+                v.packed = (v.packed & !0xff) | illumination;
+            }
         }
     }
 
@@ -2914,7 +3110,7 @@ impl OwnBody {
         out: &mut FirstPersonHands,
     ) {
         // The old thing while it is lowered out of the frame (`Equip`).
-        let held = self.equip.shows(held);
+        let held = self.visual_slot(held);
         self.build_hands_holding(origin, light, to_world, fov_y, motion, held, eye_hold(held, models), layers, models, out);
     }
 
@@ -2945,6 +3141,7 @@ impl OwnBody {
             return;
         }
         let eye = to_world.transform_point3(Vec3::ZERO);
+        let hand_light = crate::logic::entities::sampled_light(self.feet + DVec3::Y * CHEST, light);
         // The view model's space, levelled: the look's yaw and none of its
         // pitch, so the fists are placed the same whatever the look.
         let yaw = self.look_yaw;
@@ -3023,9 +3220,8 @@ impl OwnBody {
                     BOW_HEIGHT,
                     bow.draw,
                     full_draw,
-                    origin,
                     layers,
-                    light,
+                    hand_light,
                     textures,
                     &mut out.items.0,
                     &mut out.items.1,
@@ -3045,7 +3241,12 @@ impl OwnBody {
         } else {
             // The rod is the view model's: its line hangs from that tip.
             if held.is_none_or(crate::logic::hand::body_can_hold) {
-                let rest = self.right_rest(motion.ready);
+                let mut rest = self.right_rest(motion.ready);
+                if held.is_some_and(model::compact_material) {
+                    // A small lump should show above the knuckles, even
+                    // at a narrow FOV. Bring the entire arm with it.
+                    rest += Vec3::new(-0.065, 0.15, -0.08);
+                }
                 let reach = right_hand(hold, &motion, held, rest).add(equip);
                 arms[0] = arm(0, rest, RIGHT_ARM_FROM, reach);
                 let held = held.filter(|_| !(hold == EyeHold::Spear && spear_let_go(&motion)));
@@ -3059,6 +3260,12 @@ impl OwnBody {
                         }
                         EyeHold::Palm => (EYE_PALM_UP, EYE_PALM_ACROSS),
                         EyeHold::Block | EyeHold::Empty => (EYE_BLOCK_UP, EYE_BLOCK_ACROSS),
+                        EyeHold::Haft(_) if motion.knife_jab && primitive_shared::types::is_knife(block) => {
+                            let level = motion.stroke.map_or(0.0, |s| {
+                                (s.phase / s.impact.max(0.01)).min((1.0 - s.phase) / (1.0 - s.impact).max(0.01)).clamp(0.0, 1.0)
+                            });
+                            (HAFT_UP.normalize().lerp(Vec3::NEG_Z, level), HEAD_WAY)
+                        }
                         EyeHold::Haft(_) => (HAFT_UP, HEAD_WAY),
                     };
                     // **Turned only as the arm is** ("ведёт себя как
@@ -3084,9 +3291,8 @@ impl OwnBody {
                         fist,
                         along,
                         across,
-                        origin,
                         layers,
-                        light,
+                        hand_light,
                         models,
                         &mut out.held.0,
                         &mut out.held.1,
@@ -3097,7 +3303,7 @@ impl OwnBody {
                     // (`seat_out_of_the_arm`), the anchor the hand-over
                     // carries with it.
                     let corners = out.held.0[held_from..].iter().map(|v| Vec3::from(v.position)).chain(out.items.0[item_from..].iter().map(|v| Vec3::from(v.position)));
-                    let slide = along.normalize_or_zero() * seat_out_of_the_arm(corners, along, model::eye_arm_box(right, &pose, Side::Right));
+                    let slide = along.normalize_or_zero() * seat_out_of_the_arm(corners, along, model::eye_arm_box(right, Side::Right));
                     for vertex in &mut out.held.0[held_from..] {
                         vertex.position = (Vec3::from(vertex.position) + slide).to_array();
                     }
@@ -3111,12 +3317,15 @@ impl OwnBody {
         // **Each arm one straight box**, shoulder to fist, in the figure's
         // own section and skin -- it runs in from off the frame's edge and
         // nothing of it ends in the frame.
+        let mut arm_ranges = [0..0, 0..0];
         for (side, arm) in arms.iter().enumerate() {
             let Some(arm) = arm else { continue };
             let shown = if side == 0 { [true, false] } else { [false, true] };
+            let start = out.arms.0.len();
             model::append_straight_arms(arm, &pose, shown, &mut out.arms.0, &mut out.arms.1);
+            arm_ranges[side] = start..out.arms.0.len();
         }
-        let (sky, block) = crate::logic::entities::sampled_light(self.feet + DVec3::Y * CHEST, light);
+        let (sky, block) = hand_light;
         let word = crate::engine::mesh::pack_light(sky, block, 3, 0);
         for vertex in &mut out.arms.0[first_arm..] {
             vertex.light = word | (vertex.light & crate::net::remote_players::SKIN_BITS);
@@ -3132,7 +3341,8 @@ impl OwnBody {
         let held_middle = (count > 0).then(|| sum / count as f32);
         // The arms lag a look at the feet turned about their fist
         // (`VIEW_MODEL_LOOK`); what the fist holds does not.
-        let pivot = arms[0].as_ref().map(|right| model::fist_of(right, sides[0])).or_else(|| arms[1].as_ref().map(|left| model::fist_of(left, sides[1])));
+        let grip_side = if bow.is_some() || arms[0].is_none() { 1 } else { 0 };
+        let pivot = arms[grip_side].as_ref().map(|arm| model::fist_of(arm, sides[grip_side]));
         let mut into_eye = self.view_model_to_world(to_world, fov_y, level, eye, handed, pivot);
         let mut into_held = self.view_model_to_world(to_world, fov_y, level, eye, handed, None);
         if handed > 0.0 {
@@ -3140,7 +3350,7 @@ impl OwnBody {
             // the figure carries it in too (`player_pose::upper_body`). The
             // drawing hand's carried the bow to the figure's right fist and
             // let it jump to the left at the hand-over.
-            let side = if bow.is_some() || arms[0].is_none() { 1 } else { 0 };
+            let side = grip_side;
             if let (Some(screen_arm), Some(figure), Some(still)) = (arms[side].as_ref(), self.figure_seen(origin), self.unswung(origin)) {
                 let unwidened = self.view_model_to_world(to_world, fov_y, level, eye, 1.0, None);
                 let fist = model::fist_of(screen_arm, sides[side]);
@@ -3199,7 +3409,7 @@ impl OwnBody {
                 // to come back from a wall ("предметы и анимации не
                 // адаптированы к взгляду на свои ноги";
                 // `looking_at_one_s_own_feet`, `aside`).
-                let (to_unit, low, high) = model::eye_arm_box(screen_arm, &pose, sides[side]);
+                let (to_unit, low, high) = model::eye_arm_box(screen_arm, sides[side]);
                 let middle = (low + high) * 0.5;
                 let from_unit = to_unit.inverse();
                 let (top, end) = (from_unit.transform_point3(Vec3::new(middle.x, high.y, middle.z)), from_unit.transform_point3(Vec3::new(middle.x, low.y, middle.z)));
@@ -3240,21 +3450,35 @@ impl OwnBody {
         if let Some(middle) = held_middle.map(|middle| middle - level * equip.fist) {
             let view = to_world.inverse();
             let seen = view.transform_point3(into_held.transform_point3(middle));
-            // Where it is let be: on the floor straight over where it is,
+            // Where it is let be: inside the edges of the frame,
             // and no nearer the eye than `FLOOR_NEAREST` -- at a field of a
             // hundred and twenty the figure stands far enough back that its
             // fist at the hip is behind the eye's own plane at forty degrees
             // down, and nothing lifted there comes into the frame.
             let ahead = (-seen.z).max(FLOOR_NEAREST);
             let floor = -FLOOR * (fov_y * 0.5).tan() * ahead;
-            if seen.y < floor || -seen.z < FLOOR_NEAREST {
-                let to = Vec3::new(seen.x, seen.y.max(floor), -ahead);
+            // Move the grip and the item together. A narrow lens or a tall
+            // viewport can put the entire item past either side of the frame.
+            let edge = self.half_width(-floor);
+            if seen.y.abs() > -floor || -seen.z < FLOOR_NEAREST || seen.x.abs() > edge {
+                let to = Vec3::new(seen.x.clamp(-edge, edge), seen.y.clamp(floor, -floor), -ahead);
                 let lift = Mat4::from_translation(to_world.transform_vector3(to - seen));
                 into_eye = lift * into_eye;
                 into_held = lift * into_held;
             }
         }
-        into_view_model(into_eye, &mut out.arms.0[first_arm..], &mut [], &mut []);
+        if bow.is_some() {
+            // Keep the shoulder rotations but pin each fist to its own
+            // contact point during the hand-over and the drawing animation.
+            for (side, range) in arm_ranges.into_iter().enumerate() {
+                let Some(arm) = &arms[side] else { continue };
+                let fist = model::fist_of(arm, sides[side]);
+                let pinned = pin_fist(into_eye, into_held, fist);
+                into_view_model(pinned, &mut out.arms.0[range], &mut [], &mut []);
+            }
+        } else {
+            into_view_model(into_eye, &mut out.arms.0[first_arm..], &mut [], &mut []);
+        }
         into_view_model(into_held, &mut [], &mut out.held.0[first_held..], &mut out.items.0[first_item..]);
     }
 
@@ -3418,6 +3642,10 @@ fn carried_over(to_figure: Mat4, pivot: Vec3, at: Vec3, handed: f32, held: bool,
         * Mat4::from_quat(working * glam::Quat::IDENTITY.slerp(at_rest, handed) * working.inverse())
         * Mat4::from_scale(Vec3::splat(size))
         * Mat4::from_translation(-pivot)
+}
+
+fn pin_fist(arm: Mat4, item: Mat4, fist: Vec3) -> Mat4 {
+    Mat4::from_translation(item.transform_point3(fist) - arm.transform_point3(fist)) * arm
 }
 
 /// **The view model carried into the eye's frame by `into_eye`**: every

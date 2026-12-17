@@ -25,3 +25,6 @@ bad_engine_core = { path = "../bad_engine_core" }
 # feature in its `[dev-dependencies]` (the arrangement `bad_engine_render`
 # has for its test device).
 test-support = []
+
+[build-dependencies]
+bad_engine_build = { path = "../bad_engine_build" }

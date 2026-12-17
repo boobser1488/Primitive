@@ -249,7 +249,7 @@ fn the_search_is_a_search_and_not_a_way_to_type_anything() {
     assert_eq!(screen.query().chars().count(), QUERY_LIMIT);
     screen.type_char('\n');
     assert_eq!(screen.query().chars().count(), QUERY_LIMIT, "a control character got in");
-    screen.backspace();
+    screen.edit_query(crate::ui::menu::Edit::Backspace { word: false });
     assert_eq!(screen.query().chars().count(), QUERY_LIMIT - 1);
 }
 

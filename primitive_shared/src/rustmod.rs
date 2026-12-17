@@ -41,7 +41,7 @@ use crate::types::BlockId;
 // ---------------------------------------------------------------- stamp
 
 /// This crate's fingerprint, as compiled into whoever links it: the game,
-/// or a mod's copy of it. See `engine/bad_engine_core/abi_stamp.rs` for
+/// or a mod's copy of it. See `engine/bad_engine_build/src/lib.rs` for
 /// what goes into it.
 ///
 /// **This crate's own hash with the engine core's folded in.** The build

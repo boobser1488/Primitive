@@ -101,6 +101,28 @@ impl Wander {
 }
 
 #[test]
+fn grazing_two_corner_faces_pushes_out_sideways_without_lifting_standing_or_crouching_feet() {
+    let mut chunks = floor_with(7, 8, BLOCK_STONE);
+    let mut chunk = chunks.get(ChunkPos::new(0, 0)).unwrap().clone();
+    chunk.set(8, 10, 7, BLOCK_STONE);
+    chunks.insert(chunk);
+    for crouched in [false, true] {
+        let c = 8.0 + PLAYER_HALF_WIDTH - 0.003;
+        let start = Vec3::new(c, 10.0, c);
+        let mut player = Player::new(start.as_dvec3(), DEFAULT_MOVE_SPEED);
+        player.at = start;
+        player.crouched = crouched;
+        player.escape_solids(&chunks, &[]);
+        assert_eq!(player.at.y, start.y);
+        assert!(player.at.distance(start) < 0.006);
+        assert!(!overlaps_anything(&chunks, &[], player.at, player.span()));
+        let clear = player.at;
+        player.escape_solids(&chunks, &[]);
+        assert_eq!(player.at, clear);
+    }
+}
+
+#[test]
 fn a_player_never_ends_a_frame_inside_a_wall() {
     let chunks = obstacle_course();
     let mut rng = Wander(0x5EED);

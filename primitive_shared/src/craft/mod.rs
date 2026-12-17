@@ -17,6 +17,8 @@
 //! | `mortar`    | the mortar and pestle: what goes in, how many strokes, what comes out |
 //! | `dye`       | the six dyes the mortar makes, and the wool and cloth they colour |
 //! | `churn`     | the plunge churn: milk in, the dasher worked, butter and buttermilk out |
+//! | `handwork`  | a piece worked by hand cell by cell: the grid, the strokes, the replay and the cheat rules every grid craft shares |
+//! | `scraping`  | the first of them: a fresh skin on its frame, fleshed with a knife |
 
 pub mod crafting;
 pub mod discovery;
@@ -32,6 +34,8 @@ pub mod butchery;
 pub mod mortar;
 pub mod dye;
 pub mod churn;
+pub mod handwork;
+pub mod scraping;
 /// The ladder from bare hands to steel, walked and totalled. Test-only: it is
 /// a measurement of the recipe table, not a part of the game.
 #[cfg(test)]

@@ -245,6 +245,16 @@ fn the_volume_is_taken_again_only_when_the_eye_leaves_its_middle_or_the_world_ch
 }
 
 #[test]
+fn a_sun_ray_grazing_a_block_corner_casts_no_shadow_until_it_enters_the_block() {
+    let volume = volume_of(|x,y,z| if (x,y,z)==(20,11,21) { BLOCK_STONE } else { BLOCK_AIR });
+    let dir = Vec3::new(1.0,0.5,1.0).normalize();
+    let eye = Vec3::new(20.5,11.1,20.5);
+    assert_eq!(volume.sun_ray(eye,dir), SunRay::OpenSky);
+    assert_eq!(volume.sun_ray(eye + Vec3::Z * 0.01,dir), SunRay::Blocked);
+    assert_eq!(volume.sun_ray(eye - Vec3::Z * 0.01,dir), SunRay::OpenSky);
+}
+
+#[test]
 fn a_crown_shades_the_sand_under_it_and_open_sand_sees_the_sky() {
     // A tree the sun is nearly over: a trunk three pieces high and a crown
     // three across over it, on stone.

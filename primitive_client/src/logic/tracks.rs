@@ -163,10 +163,11 @@ impl Prints {
                 (dx * dx + dz * dz <= reach2 && strength(age) > 0.0).then_some((held.print, age))
             })
             .collect();
-        if near.len() > MAX_DRAWN {
-            near.sort_by(|a, b| a.1.total_cmp(&b.1));
-            near.truncate(MAX_DRAWN);
-        }
+        // The geometry keeps the first print on contested ground, even on
+        // a quiet trail that has not reached the draw limit.
+        near.reverse();
+        near.sort_by(|a, b| a.1.total_cmp(&b.1));
+        near.truncate(MAX_DRAWN);
         near
     }
 }

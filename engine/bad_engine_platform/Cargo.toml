@@ -107,3 +107,6 @@ libc = "0.2"
 # re-export of exactly the version it was built against -- and a game
 # built on this crate gets the one it needs as `AndroidApp` from here,
 # so it has no reason to name either crate itself.
+
+[build-dependencies]
+bad_engine_build = { path = "../bad_engine_build" }

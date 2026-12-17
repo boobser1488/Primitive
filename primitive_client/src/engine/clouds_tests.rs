@@ -522,6 +522,40 @@ fn difference(a: &image::RgbaImage, b: &image::RgbaImage) -> (f32, f32) {
     (sum / (a.width() * a.height()) as f32, worst)
 }
 
+/// A frozen hour and wind isolate camera sampling from a moving cloud.
+/// The second difference measures flashes rather than steady brightening
+/// as a rim crosses the pixel. Keep the history warm for a whole cycle
+/// before counting; the flat deck is a control, not the same geometry.
+#[test]
+#[ignore = "GPU measurement: matched cloud paths through a slow pan"]
+fn measure_cloud_shimmer_during_a_slow_pan() {
+    let rig = rig(Quality::High).expect("the cloud comparison needs a GPU");
+    let sky = Sky::new(0.5, 900.0);
+    let eye = DVec3::new(0.5, 90.0, 0.5);
+    let size = (512, 288);
+    let looks: Vec<_> = (0..36).map(|i| (30.0 + i as f32 * 0.04, 6.0)).collect();
+    for (mode, scale, history) in [
+        ("high", march_scale_for(Quality::High), false),
+        ("full", 1, false),
+        ("temporal", MARCH_SCALE, true),
+        ("flat", 1, false),
+    ] {
+        let frames = if mode == "flat" {
+            looks.iter().map(|look| rig.shot(&sky, eye, *look, size, CloudPath::Flat)).collect()
+        } else {
+            run(&rig, &sky, eye, &looks, size, history, scale)
+        };
+        let mut tail = Vec::new();
+        for trio in frames[16..].windows(3) {
+            for ((a,b),c) in trio[0].pixels().zip(trio[1].pixels()).zip(trio[2].pixels()) {
+                tail.push((luma(a) - 2.0 * luma(b) + luma(c)).abs());
+            }
+        }
+        let index = tail.len() * 999 / 1000;
+        println!("{mode}: p99.9 inter-frame curvature {:.2}/255", tail.select_nth_unstable_by(index, f32::total_cmp).1);
+    }
+}
+
 /// **Sixteen frames march every pixel of a small texel once**, and two
 /// frames running never march neighbours: a camera that turns mid-cycle
 /// leaves its stale pixels spread, not a half of every texel.

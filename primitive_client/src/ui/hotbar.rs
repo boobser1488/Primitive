@@ -118,10 +118,10 @@ pub(crate) fn backdrop() -> [f32; 4] {
 /// a little see-through so the belt does not wall off the bottom of the
 /// view. The bar used to be frames drawn straight over the world, and an
 /// empty slot was a rectangle of whatever was behind it.
-const CELL_TOP: [f32; 4] = [0.0060, 0.0056, 0.0052, 0.85];
-/// ...and the amber's brown under the slot in hand, so the selection
+const CELL_TOP: [f32; 4] = [0.0044, 0.0044, 0.0044, 0.85];
+/// ...and a lighter grey under the slot in hand, so the selection
 /// reads even where its ring is against something pale.
-const CELL_SELECTED_TOP: [f32; 4] = [0.0423, 0.0284, 0.0130, 0.90];
+const CELL_SELECTED_TOP: [f32; 4] = [0.0529, 0.0529, 0.0529, 0.90];
 
 /// The ring round the square in hand: the accent, the pack's own mark
 /// for "this one".
@@ -253,7 +253,7 @@ pub fn build_into(
         // cell (`Painter::cell`), so the belt's ten squares are the pack's
         // ten squares -- and so the test that keeps a count off a slot's
         // edge, which reads the cells a painter put down, sees these too.
-        // The one in hand stands on the amber's brown.
+        // The selected slot keeps its tint even against a bright sky.
         p.cell(cell, if is_selected { CELL_SELECTED_TOP } else { CELL_TOP });
 
         // Which one is in hand: an amber ring *inside* the cell, the mark

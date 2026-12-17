@@ -164,7 +164,7 @@ pub fn gather(
         // at a lower one, and the number a frame time
         // has to be read against is the one in force.
         msaa: graphics.sample_count(),
-        sky_scale: settings.sky_scale,
+        sky_scale: settings.sky_scale.max(1),
         // The mode in force, not the setting that asked
         // for it: on Android those are routinely
         // different, and the difference is the whole

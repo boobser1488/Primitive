@@ -49,6 +49,52 @@ impl Window {
         self.window.clone()
     }
 
+    /// Paint before a GPU device or font atlas exists. All handles except
+    /// the borrowed window/DC and the stock brush stay owned by winit.
+    #[cfg(windows)]
+    pub fn startup_card(&self, message: &str, progress: u32) {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        #[repr(C)]
+        struct Rect { left: i32, top: i32, right: i32, bottom: i32 }
+        #[link(name = "user32")]
+        extern "system" {
+            fn GetDC(hwnd: isize) -> isize;
+            fn ReleaseDC(hwnd: isize, dc: isize) -> i32;
+            fn GetClientRect(hwnd: isize, rect: *mut Rect) -> i32;
+            fn FillRect(dc: isize, rect: *const Rect, brush: isize) -> i32;
+            fn DrawTextW(dc: isize, text: *const u16, len: i32, rect: *mut Rect, flags: u32) -> i32;
+        }
+        #[link(name = "gdi32")]
+        extern "system" {
+            fn GetStockObject(i: i32) -> isize;
+            fn SetBkMode(dc: isize, mode: i32) -> i32;
+            fn SetTextColor(dc: isize, rgb: u32) -> u32;
+        }
+        let Ok(handle) = self.window.window_handle() else { return };
+        let RawWindowHandle::Win32(raw) = handle.as_raw() else { return };
+        let hwnd = raw.hwnd.get();
+        let text: Vec<u16> = message.encode_utf16().collect();
+        unsafe {
+            let dc = GetDC(hwnd);
+            if dc == 0 { return }
+            let mut rect = Rect { left: 0, top: 0, right: 0, bottom: 0 };
+            if GetClientRect(hwnd, &mut rect) != 0 {
+                FillRect(dc, &rect, GetStockObject(4)); // BLACK_BRUSH
+                SetBkMode(dc, 1);
+                SetTextColor(dc, 0x00def2eb);
+                DrawTextW(dc, text.as_ptr(), text.len() as i32, &mut rect, 1 | 4 | 32);
+                let width = (rect.right / 3).clamp(1, 480);
+                let left = (rect.right - width) / 2;
+                let top = rect.bottom / 2 + 32;
+                let mut bar = Rect { left, top, right: left + width, bottom: top + 8 };
+                FillRect(dc, &bar, GetStockObject(3));
+                bar.right = left + width * progress.min(100) as i32 / 100;
+                FillRect(dc, &bar, GetStockObject(0));
+            }
+            ReleaseDC(hwnd, dc);
+        }
+    }
+
     /// Which window this is, for telling our own events from anyone
     /// else's. winit's own identity type, and deliberately not on the
     /// `platform::Window` trait: "which of several windows" is a

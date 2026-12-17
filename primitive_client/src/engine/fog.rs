@@ -179,6 +179,10 @@ const MIST: Vec3 = Vec3::new(0.80, 0.83, 0.86);
 /// decision.
 const MIST_END: f32 = 32.0;
 
+pub(crate) fn storm_cover(sky: &Sky) -> f32 {
+    crate::engine::sky::smoothstep(primitive_shared::weather::Weather::Rain.intensity(), 1.0, sky.overcast())
+}
+
 /// How far from the eye the ring of columns is asked about the sky, in
 /// blocks.
 ///
@@ -361,6 +365,9 @@ impl Fog {
         underwater: Option<WaterTint>,
     ) -> Self {
         let submerged = underwater.is_some();
+        // Follow the arriving deck rather than snapping the horizon on a
+        // weather packet. An ordinary shower still sees the normal skyline.
+        let storm = if submerged { 0.0 } else { storm_cover(sky) };
         let (start, end) = if submerged {
             // ...as far as *this* water lets a swimmer see: a reef is
             // clearer than a bog (`WaterTint::clarity`).
@@ -368,7 +375,9 @@ impl Fog {
             (end * UNDERWATER_START, end)
         } else {
             let (start, end) = settings.fog_range(render_distance_chunks);
-            (start * Self::low_sun_start(sky, settings.lighting), end)
+            // Let distant chunks arrive behind the rain curtain. Merely
+            // moving the end would squeeze the fade into a visible wall.
+            (start * Self::low_sun_start(sky, settings.lighting) * (1.0 - 0.55 * storm), end * (1.0 - 0.30 * storm))
         };
 
         // Under water there is no horizon to glow: the colour is the
@@ -379,7 +388,9 @@ impl Fog {
             (sky.horizon_glow(settings.lighting), sky.sun_haze(settings.lighting))
         };
         Self {
-            color: Self::color(sky, underwater, settings.lighting),
+            // The fair-weather haze is deliberately pale. Under dark
+            // clouds that same lift outlined each new ridge in silver.
+            color: Self::color(sky, underwater, settings.lighting) * (1.0 - 0.55 * storm),
             start,
             end,
             enabled,

@@ -118,6 +118,7 @@ pub struct Mining {
     /// The cell aimed at and the near bottom of the two-by-two rack it is a
     /// cell of, when it is one of four standing whole. See `fit_rack`.
     whole_rack: Option<(Cell, Cell)>,
+    standing_drop: Option<(Cell, BlockId, f32)>,
     /// Whether the dig under way lifts the thing whole (`garden::uproots`),
     /// and whether the caller wants the next one to. See `set_careful`.
     careful: bool,
@@ -231,6 +232,10 @@ impl Mining {
         self.target.map(|(cell, _)| cell)
     }
 
+    pub fn still_breaking(&self, read: impl Fn(i32, i32, i32) -> Option<BlockId>) -> bool {
+        self.target.is_some_and(|((x,y,z), block)| read(x,y,z) == Some(block))
+    }
+
     pub fn progress(&self) -> f32 {
         self.progress
     }
@@ -292,6 +297,10 @@ impl Mining {
     /// the mesher draws by: a lone cell is still outlined as the small frame
     /// it is drawn as.
     pub fn fit_rack(&mut self, block_at: impl Fn((i32, i32, i32)) -> Option<BlockId>) {
+        self.standing_drop = self.target.filter(|&(_, b)| primitive_shared::types::rests_on_its_ground(b)).map(|(cell,b)| {
+            let drop = primitive_shared::geometry::standing_rest(b, |x,y,z| block_at((cell.0+x,cell.1+y,cell.2+z)).unwrap_or(primitive_shared::types::BLOCK_AIR));
+            (cell,b,drop)
+        });
         self.whole_rack = self.target.and_then(|(cell, block)| {
             primitive_shared::types::rack_whole(cell, block, &block_at)
                 .then(|| (cell, primitive_shared::types::rack_anchor(cell, block)))
@@ -670,7 +679,9 @@ impl Mining {
     /// pebble sunk a quarter into a lip were outlined at the floor of the
     /// cell, a quarter of a block over the stone.
     fn outline_at(&self, origin: glam::Vec3, cell: (i32, i32, i32), block: BlockId) -> [f32; 3] {
-        let drop = if primitive_shared::types::is_flat(block) || primitive_shared::types::is_corpse(block) {
+        let drop = if let Some((_, _, drop)) = self.standing_drop.filter(|&(at, b, _)| at == cell && b == block) {
+            drop
+        } else if primitive_shared::types::is_flat(block) || primitive_shared::types::is_corpse(block) {
             self.target_box(cell, block).map_or(0.0, |(min, _)| (cell.1 as f32 - min[1]).max(0.0))
         } else {
             0.0
@@ -741,7 +752,9 @@ impl Mining {
         // ...and a plant, which is drawn on the real top of its ground
         // (`types::stand_drop`) and fitted by the same aim.
         // ...and a body, on the lip it lies on (`types::rests_on_its_ground`).
-        let drop = if primitive_shared::types::is_flat(block)
+        let drop = if let Some((_, _, drop)) = self.standing_drop.filter(|&(at, b, _)| at == cell && b == block) {
+            drop
+        } else if primitive_shared::types::is_flat(block)
             || primitive_shared::types::is_cross(block)
             || primitive_shared::types::is_corpse(block)
         {
@@ -843,7 +856,7 @@ impl Mining {
         // grass is being cut".
         if self.mows(cell, block) {
             let top = [at[0], at[1] + primitive_shared::dig::left(block), at[2]];
-            for plane in crate::engine::mesh::cross_planes(
+            for plane in crate::engine::mesh::tuft_planes(
                 [cell.0, cell.1 + 1, cell.2],
                 top,
                 primitive_shared::types::BLOCK_TALL_GRASS,
@@ -853,7 +866,7 @@ impl Mining {
             return;
         }
         if primitive_shared::types::is_cross(block) {
-            for plane in crate::engine::mesh::cross_planes([cell.0, cell.1, cell.2], at, block) {
+            for plane in crate::engine::mesh::tuft_planes([cell.0, cell.1, cell.2], at, block) {
                 // Once, not once per winding. A plane has no outside and
                 // the pass does not cull, so the quad is drawn from
                 // either side already -- the second copy was the same

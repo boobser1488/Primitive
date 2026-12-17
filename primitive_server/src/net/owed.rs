@@ -232,7 +232,10 @@ fn kind_of(message: &ServerMessage) -> Kind {
         | M::Kick(_)
         | M::Extensions(_)
         | M::Handshake(_)
-        | M::DeviceKey { .. } => Kind::Event,
+        | M::DeviceKey { .. }
+        // The client must see the opening before an interruption or result;
+        // none of these is a replaceable snapshot of the frame.
+        | M::WorkOpen { .. } | M::WorkInterrupted | M::WorkEnded { .. } => Kind::Event,
     }
 }
 

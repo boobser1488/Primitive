@@ -169,7 +169,7 @@ pub fn face_toward((dx, dy, dz): (i32, i32, i32)) -> Option<usize> {
 /// up ([`floor`]) over its top.
 #[inline]
 pub fn holds(id: BlockId) -> bool {
-    crate::hollow::is_hollow_log(id) || floor(id) > 0 || stands_in(id)
+    crate::hollow::is_hollow_log(id) || floor(id) > 0 || stands_in(id) || crate::types::is_leafy(id)
 }
 
 /// **A fire or a torch standing in its cell with the water round it**: every
@@ -428,6 +428,23 @@ pub fn generated_at(x: usize, y: usize, z: usize, block: impl Fn(usize, usize, u
     let here = block(x, y, z);
     if !holds(here) {
         return false;
+    }
+    if crate::types::is_leafy(here) {
+        // Look through the crown: the middle of several submerged leaves
+        // is no air pocket. Water below alone must not wet an overhang.
+        return [(0, 1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)].into_iter().any(|(dx, dy, dz)| {
+            let (mut x, mut y, mut z) = (x as i32, y as i32, z as i32);
+            loop {
+                x += dx;
+                y += dy;
+                z += dz;
+                if !(0..CHUNK_SIZE_X as i32).contains(&x) || !(0..CHUNK_SIZE_Y as i32).contains(&y) || !(0..CHUNK_SIZE_Z as i32).contains(&z) {
+                    return false;
+                }
+                let next = block(x as usize, y as usize, z as usize);
+                if !crate::types::is_leafy(next) { return is_plain_water(next); }
+            }
+        });
     }
     [(0, 1, 0), (0, -1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)].into_iter().any(|(dx, dy, dz)| {
         let (nx, ny, nz) = (x as i32 + dx, y as i32 + dy, z as i32 + dz);

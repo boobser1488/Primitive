@@ -288,8 +288,18 @@ pub(crate) fn close_station(
     if !screen.is_open() {
         return;
     }
+    // **A hide still being worked is handed in, not dropped**: Escape is a
+    // player stopping, and the strokes they made are theirs to be judged on.
+    // A sitting nobody reports leaves the skin unscraped on the server
+    // (`handwork`, "a sitting that is never handed in"), which is a retry
+    // and not what the player who pressed Escape meant.
+    let unsent = screen.abandon_work();
     screen.close();
     if let Some(net) = net {
+        if let Some(strokes) = unsent {
+            net.send(ClientMessage::WorkDone { strokes });
+            debug_stats.network_messages_out_this_second += 1;
+        }
         net.send(ClientMessage::CloseStation);
         debug_stats.network_messages_out_this_second += 1;
     }
@@ -314,6 +324,10 @@ pub(crate) fn send_station_intent(
         }
         station_screen::Intent::Run(presses) => {
             net.send(ClientMessage::StationRun { presses });
+        }
+        // The hide's strokes, handed in. The screen stays up for the answer.
+        station_screen::Intent::Work(strokes) => {
+            net.send(ClientMessage::WorkDone { strokes });
         }
         // Handled by the callers, which have the connection to tell as well.
         station_screen::Intent::Close => {

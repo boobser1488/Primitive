@@ -58,3 +58,6 @@ naga = { version = "0.19", features = ["wgsl-in"] }
 # `cfg(test)`: a game names this feature in its `[dev-dependencies]`, so
 # its tests have the tools and its build has none of them.
 test-support = ["dep:naga"]
+
+[build-dependencies]
+bad_engine_build = { path = "../bad_engine_build" }

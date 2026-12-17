@@ -10,9 +10,16 @@
 use super::*;
 use primitive_shared::wrap::Row;
 
+/// Give both the distance check and the following steering decision the
+/// same nearby copy; wrapping only the distance aims a chase the long way.
+pub(super) fn beside(wrap: primitive_shared::wrap::Wrap, at: (f32, f32, f32), x: f32) -> (f32, f32, f32) {
+    (wrap.near(at.0.into(), Row::of(at.2), x.into()) as f32, at.1, at.2)
+}
+
 impl Animals {
     pub fn new() -> Self {
         Self {
+            wrap: primitive_shared::wrap::Wrap::PLANE,
             animals: Vec::new(),
             next_ordinal: 0,
             next_spawn: SPAWN_INTERVAL,
@@ -269,6 +276,7 @@ impl Animals {
         if animal.fights() {
             return false;
         }
+        let from = beside(self.wrap, from, animal.at().0);
         let (ax, az) = (animal.at().0 - from.0, animal.at().2 - from.2);
         if ax != 0.0 || az != 0.0 {
             animal.wants_yaw = az.atan2(ax);
@@ -306,6 +314,7 @@ impl Animals {
         let mut ran = Vec::new();
         for id in near {
             let Some(animal) = self.animals.iter().find(|a| a.id == id) else { continue };
+            let from = beside(self.wrap, from, animal.at().0);
             let (dx, dz) = (animal.at().0 - from.0, animal.at().2 - from.2);
             if dx.hypot(dz) > animal.species.hearing() * loudness {
                 continue;
@@ -330,6 +339,7 @@ impl Animals {
         self.animals
             .iter()
             .filter(|a| {
+                let of = beside(self.wrap, of, a.at().0);
                 let (dx, dy, dz) = (
                     a.at().0 - of.0,
                     a.at().1 - of.1,
@@ -387,6 +397,7 @@ impl Animals {
         let (at, position) = (self.animals[index].at(), self.animals[index].position);
         self.drop_carried(dropped, at, position);
         let mut body = self.animals.remove(index);
+        self.unlink(&body);
         self.killed += 1;
         let death = Death { species: body.species, at: body.at(), growth: body.growth, shorn: body.shorn(), yaw: body.yaw, body: Some(body.id) };
         // **A horse's saddle and load go down with it**, where it fell, for
@@ -454,10 +465,10 @@ impl Animals {
         if !self.animals.iter().any(|a| a.mother.is_some() || a.young.is_some()) {
             return None;
         }
-        let kin = |id: Option<EntityId>| {
+        let kin = |id: Option<EntityId>, x: f32| {
             let other = self.animals.iter().find(|a| Some(a.id) == id)?;
             Some(Kin {
-                at: other.at(),
+                at: beside(self.wrap, other.at(), x),
                 fleeing: other.mind == Mind::Flee,
                 fighting: matches!(other.mind, Mind::Charge | Mind::Chase | Mind::Watch | Mind::Recover)
                     && other.fights(),
@@ -468,7 +479,7 @@ impl Animals {
         Some(
             self.animals
                 .iter()
-                .map(|a| Family { mother: kin(a.mother), young: kin(a.young) })
+                .map(|a| Family { mother: kin(a.mother, a.at().0), young: kin(a.young, a.at().0) })
                 .collect(),
         )
     }
@@ -482,11 +493,12 @@ impl Animals {
         // **The milk is the lamb's.** A lamb whose mother was milked within
         // the day grows at `husbandry::MILKED_LAMB_GROWTH`: see
         // `husbandry::MILK_EVERY_DAYS` for the decision that is.
-        let short: Vec<EntityId> = self
+        let short: Vec<(EntityId, f32)> = self
             .animals
             .iter()
-            .filter(|a| a.keep.is_some_and(|k| k.lamb_goes_short()))
-            .filter_map(|a| a.young)
+            // The meter has already advanced to the end of this step. If
+            // sleep skipped past the last milk-poor hour, count that hour.
+            .filter_map(|a| Some((a.young?, (husbandry::MILK_EVERY_DAYS + days - a.keep?.since_milked).clamp(0.0, days))))
             .collect();
         let mut grown_up = Vec::new();
         for animal in &mut self.animals {
@@ -495,8 +507,9 @@ impl Animals {
                 continue;
             }
             let before = youth::strength(animal.growth);
-            let rate = if short.contains(&animal.id) { husbandry::MILKED_LAMB_GROWTH } else { 1.0 };
-            animal.growth = (animal.growth + days * rate / youth::GROWN_DAYS).min(youth::GROWN);
+            let missed = short.iter().find(|(id, _)| *id == animal.id).map_or(0.0, |&(_, time)| time);
+            let growth_days = days - missed * (1.0 - husbandry::MILKED_LAMB_GROWTH);
+            animal.growth = (animal.growth + growth_days / youth::GROWN_DAYS).min(youth::GROWN);
             // A bigger body has more to lose: the health grows with it, by
             // the difference, so a fawn that was hurt is still that much hurt.
             animal.health += animal.species.health() * (youth::strength(animal.growth) - before);
@@ -518,9 +531,10 @@ impl Animals {
         let mut mothers = Vec::new();
         for animal in self.animals.iter().filter(|_| !self.births_held) {
             if !youth::breeds(animal.species)
+                || animal.stallion
                 || youth::is_young(animal.growth)
                 || animal.birth_rest > 0.0
-                || self.animals.iter().any(|a| Some(a.id) == animal.young)
+                || self.has_young(animal)
             {
                 continue;
             }
@@ -535,7 +549,7 @@ impl Animals {
                             && other.species == animal.species
                             && !youth::is_young(other.growth)
                             && other.keep.is_some_and(|k| k.thriving())
-                            && (other.at().0 - animal.at().0).hypot(other.at().2 - animal.at().2)
+                            && (beside(self.wrap, other.at(), animal.at().0).0 - animal.at().0).hypot(other.at().2 - animal.at().2)
                                 <= youth::PARTNER_RANGE
                     });
                 if partner && self.rng.range(0.0, 1.0) < youth::births_per_day(self.season, true) * days {
@@ -556,7 +570,7 @@ impl Animals {
                 other.id != animal.id
                     && other.species == animal.species
                     && !youth::is_young(other.growth)
-                    && (other.at().0 - animal.at().0).hypot(other.at().2 - animal.at().2) <= youth::PARTNER_RANGE
+                    && (beside(self.wrap, other.at(), animal.at().0).0 - animal.at().0).hypot(other.at().2 - animal.at().2) <= youth::PARTNER_RANGE
             });
             let chance = youth::births_per_day(self.season, partner) * days;
             if self.rng.range(0.0, 1.0) < chance {
@@ -575,8 +589,9 @@ impl Animals {
     pub fn bear_young(&mut self, mother: EntityId) -> Option<EntityId> {
         let parent = self.find(mother)?;
         if !youth::breeds(parent.species)
+            || parent.stallion
             || youth::is_young(parent.growth)
-            || self.animals.iter().any(|a| Some(a.id) == parent.young)
+            || self.has_young(parent)
         {
             return None;
         }
@@ -623,10 +638,27 @@ impl Animals {
         let Some(index) = self.animals.iter().position(|a| a.id == id) else {
             return false;
         };
-        self.animals.remove(index);
+        let removed = self.animals.remove(index);
+        self.unlink(&removed);
         self.despawned += 1;
         self.deaths.push(id);
         true
+    }
+
+    fn has_young(&self, parent: &Animal) -> bool {
+        parent.young.is_some_and(|id| self.animals.iter().chain(self.parked.iter().map(|(a, _)| a))
+            .any(|a| a.id == id && youth::is_young(a.growth)))
+    }
+
+    /// Parking preserves family bonds; a permanent removal must release
+    /// both ends, even if one relative is waiting in an unloaded chunk.
+    fn unlink(&mut self, removed: &Animal) {
+        if removed.young.is_some() || removed.mother.is_some() {
+            for a in self.animals.iter_mut().chain(self.parked.iter_mut().map(|(a, _)| a)) {
+                if a.young == Some(removed.id) { a.young = None; }
+                if a.mother == Some(removed.id) { a.mother = None; }
+            }
+        }
     }
 
     /// Puts one in the world at a point, ignoring the spawn rules.
@@ -795,6 +827,7 @@ impl Animals {
             target: None,
             hurt_for: 0.0,
             gore_cooldown: 0.0,
+            biting_player: None,
             stole_from: None,
             charge_at: None,
             angry_for: 0.0,
@@ -948,6 +981,7 @@ impl Animals {
         time_of_day: f32,
     ) -> Vec<Blow> {
         let mut blows = Vec::new();
+        self.wrap = world.wrap();
         // **On a planet, every player near the date line twice**: once where
         // they are, once a lap over (`Wrap::with_copies_over_the_line`, which
         // says why). Everything below that measures an animal against a
@@ -984,7 +1018,14 @@ impl Animals {
         }
         // How every player looks and sounds this tick, worked out once for
         // everybody rather than once per animal that asks.
-        let figures = self.figures(world, players, dt, is_night(time_of_day));
+        // A line copy is another place to perceive the same gait, not
+        // another footstep: stepping its track twice reset it as a teleport.
+        let mut figures = self.figures(world, everybody, dt, is_night(time_of_day));
+        for &(who, at) in &players[everybody.len()..] {
+            if let Some(&original) = figures[..everybody.len()].iter().find(|f| f.who == who) {
+                figures.push(Figure { at, ..original });
+            }
+        }
         let wind = self.wind;
         let mut rays = RAYS_PER_TICK;
         let mut bites = Vec::new();
@@ -1012,6 +1053,14 @@ impl Animals {
             taken: &mut self.meat_taken,
         };
         for (index, animal) in self.animals.iter_mut().enumerate() {
+            // Wounds and poison belong to the body: swimmers and mounts
+            // skip the land animal's thought loop, but time still passes.
+            wounds::tick(animal, dt);
+            if animal.poison_for > 0.0 {
+                let spent = dt.min(animal.poison_for);
+                animal.poison_for -= spent;
+                animal.health -= POISON_PER_SECOND * spent;
+            }
             // **A swimmer thinks and moves down its own path** -- see the
             // module doc for why that is two functions rather than a
             // `swims` test in every rule of `think` and `walk`. What the
@@ -1022,7 +1071,7 @@ impl Animals {
             // a fire, a roof falling in -- and a wolf can still bite it.
             let hazard = if animal.ride.is_some() {
                 carry(animal, world, dt);
-                burn(animal, world, dt) + suffocate(animal, world, dt)
+                landing_damage(animal, world, false) + burn(animal, world, dt) + suffocate(animal, world, dt)
             } else if animal.species.swims() {
                 think_fish(animal, players, &seen[index], world, &mut self.rng, dt);
                 swim(animal, world, dt);
@@ -1043,22 +1092,20 @@ impl Animals {
                 keep_family(animal, family.as_ref().map(|f| f[index]).unwrap_or_default());
                 let fallen = walk(animal, world, dt);
                 let burned = burn(animal, world, dt);
-                let staked = stakes(animal, world);
-                if staked > 0.0 {
-                    // The flinch `stakes` waits out, started here. `hurt`,
-                    // which the damage goes through, does not start one --
-                    // so a deer pushed along a palisade was cut, and heard
-                    // being cut, twenty times a second.
-                    animal.hurt_for = HURT_SECONDS;
-                    // Heard at the flank, where the points went in.
-                    let (x, y, z) = animal.position;
-                    self.staked.push((x, y + f64::from(animal.species.half_extents().1), z));
-                }
                 let suffocated = suffocate(animal, world, dt);
-                fallen + burned + suffocated + staked
+                fallen + burned + suffocated
             };
+            let staked = if animal.species.swims() { 0.0 } else { stakes(animal, world) };
+            if staked > 0.0 {
+                // Without the flinch a body pushed along the fence would
+                // be cut, and heard being cut, twenty times a second.
+                animal.hurt_for = HURT_SECONDS;
+                let (x, y, z) = animal.position;
+                self.staked.push((x, y + f64::from(animal.frame().height * 0.5), z));
+            }
+            let hazard = hazard + staked;
             // ...and a body the poison has already taken below nothing, with
-            // no damage of its own to add: `think` wears the paste down and
+            // no damage of its own to add: the poison wears down above and
             // asks no question about death, and `hurt` is where that
             // question lives. Without this a beaten lion that the paste
             // finished walked on at minus three and was forgotten, carcass
@@ -1185,7 +1232,8 @@ impl Animals {
                 track.by_fire = false;
                 track.fire_look_in = 0.0;
             }
-            let moved = (at.0 - track.anchor.0).hypot(at.2 - track.anchor.2);
+            let east = world.wrap().kept_east_of(f64::from(track.anchor.0), Row::of(track.anchor.2), f64::from(at.0), Row::of(at.2));
+            let moved = (east as f32).hypot(at.2 - track.anchor.2);
             if moved > TELEPORT + RUNNING_ABOVE * track.age {
                 // Put somewhere, not moving: the window starts again from
                 // here -- and the fire is looked for again, since the
@@ -1296,6 +1344,7 @@ impl Animals {
         // Reach is measured to the animal's *box*, not to a point inside
         // it: a swing that lands on the far end of a deer is a swing
         // that landed. See `distance_to_box`.
+        let from = beside(self.wrap, from, animal.at().0);
         if animal.distance_to_box(from) > reach {
             return Struck::Missed;
         }
@@ -1367,7 +1416,9 @@ impl Animals {
         // the decision the young are for.
         let beaten = animal.health <= animal.species.health() * youth::strength(animal.growth) * BREAKS_OFF_BELOW
             && animal.young.is_none();
-        if animal.fights() && !beaten {
+        if animal.species == Species::Wolf && animal.biting_player.is_some() && damage <= 2.0 {
+            animal.next_thought = 0.0;
+        } else if animal.fights() && !beaten {
             // Rocked, not routed: it stands where it is for the length
             // of the flinch, facing the blow, and comes again on the
             // thought after. `Recover` is the state a charge already
@@ -1537,6 +1588,7 @@ impl Animals {
                 if id == animal.id || species != animal.species {
                     continue;
                 }
+                let px = beside(self.wrap, (px, 0.0, pz), animal.at().0).0;
                 let (dx, dz) = (px - animal.at().0, pz - animal.at().2);
                 let distance_sq = dx * dx + dz * dz;
                 if distance_sq <= alarm_reach * alarm_reach {
@@ -1574,10 +1626,8 @@ impl Animals {
                     if other.id == animal.id {
                         continue;
                     }
-                    let (dx, dz) = (
-                        other.at().0 - animal.at().0,
-                        other.at().2 - animal.at().2,
-                    );
+                    let at = beside(self.wrap, other.at(), animal.at().0);
+                    let (dx, dz) = (at.0 - animal.at().0, at.2 - animal.at().2);
                     let distance_sq = dx * dx + dz * dz;
 
                     // ---- something to eat, and something to run from ----
@@ -1587,7 +1637,7 @@ impl Animals {
                     {
                         match quarry {
                             Some((_, _, best)) if best <= distance_sq => {}
-                            _ => quarry = Some((other.id, other.at(), distance_sq)),
+                            _ => quarry = Some((other.id, at, distance_sq)),
                         }
                     }
                     // Prey notices a hunter at its *own* awareness rather
@@ -1622,7 +1672,7 @@ impl Animals {
                     {
                         match threat {
                             Some((_, best)) if best <= distance_sq => {}
-                            _ => threat = Some((other.at(), distance_sq)),
+                            _ => threat = Some((at, distance_sq)),
                         }
                     }
 
@@ -1640,22 +1690,22 @@ impl Animals {
                     {
                         match straggler {
                             Some((_, far)) if far >= distance_sq => {}
-                            _ => straggler = Some(((other.at().0, other.at().2), distance_sq)),
+                            _ => straggler = Some(((at.0, at.2), distance_sq)),
                         }
                     }
                     if distance_sq <= HERD_RADIUS * HERD_RADIUS {
-                        sum.0 += other.at().0;
-                        sum.1 += other.at().2;
+                        sum.0 += at.0;
+                        sum.1 += at.2;
                         count += 1;
                         match packmate {
                             Some((_, _, best)) if best <= distance_sq => {}
-                            _ => packmate = Some((other.id, other.at(), distance_sq)),
+                            _ => packmate = Some((other.id, at, distance_sq)),
                         }
                         if follows && other.id < animal.id && leader.is_none_or(|(best, _)| other.id < best) {
                             leader = Some((
                                 other.id,
                                 Leader {
-                                    at: other.at(),
+                                    at,
                                     heading: other.wants_yaw,
                                     moving: other.mind == Mind::Wander,
                                 },
@@ -1734,8 +1784,13 @@ impl Animals {
                 if a.species.swims() || b.species.swims() || airborne(a) || airborne(b) {
                     continue;
                 }
-                let want = (a.species.width() + b.species.width()) * 0.5;
-                let (dx, dz) = (b.position.0 - a.position.0, b.position.2 - a.position.2);
+                // Feet in the same column are not contact across floors;
+                // the footprint is the same growing box that fits() walks.
+                let (af, bf) = (a.frame(), b.frame());
+                if a.position.1 + f64::from(af.height) <= b.position.1 || b.position.1 + f64::from(bf.height) <= a.position.1 { continue; }
+                let want = (af.width + bf.width) * 0.5;
+                let dx = self.wrap.near(b.position.0, Row::of(b.position.2), a.position.0) - a.position.0;
+                let dz = b.position.2 - a.position.2;
                 let gap = (dx * dx + dz * dz).sqrt() as f32;
                 if gap >= want {
                     continue;
@@ -1761,6 +1816,12 @@ impl Animals {
                     );
                     if fits(world, moved, animal.frame()) {
                         self.animals[index].position = moved;
+                        // The reins otherwise put the ridden horse back
+                        // inside its neighbour on the next tick.
+                        if let Some(ride) = self.animals[index].ride.as_mut() {
+                            ride.body.x = moved.0;
+                            ride.body.z = moved.2;
+                        }
                     }
                 }
             }
@@ -1791,8 +1852,9 @@ impl Animals {
                 // Bolt, and *keep* bolting: prey that stood still after
                 // the first bite would be prey that dies to one wolf
                 // standing next to it.
+                let from = beside(self.wrap, bite.from, animal.at().0);
                 let (ax, az) = (
-                    animal.at().0 - bite.from.0,
+                    animal.at().0 - from.0,
                     animal.at().2 - bite.from.2,
                 );
                 if ax != 0.0 || az != 0.0 {
@@ -1808,7 +1870,14 @@ impl Animals {
                 animal.remember_danger((animal.at().0, animal.at().2));
                 continue;
             }
-            let prey = self.animals.remove(index).species;
+            // The predator eats the body, not its tack. Clients still need
+            // the removal event even though no carcass is laid.
+            let mut victim = self.animals.remove(index);
+            self.unlink(&victim);
+            let prey = victim.species;
+            shed_the_tack(&mut victim, &mut self.spilled);
+            self.deaths.push(victim.id);
+            let hunter = self.find(bite.by).map(|a| a.species);
             self.killed += 1;
             // **A fox carries its kill away** rather than eating it where it
             // fell (`Species::Fox`): the body goes off in its jaws, and comes
@@ -1826,8 +1895,9 @@ impl Animals {
                 if other.quarry == Some(bite.at) {
                     other.quarry = None;
                 }
-                let (dx, dz) = (other.at().0 - at.0, other.at().2 - at.2);
-                if other.species.is_predator() && dx * dx + dz * dz <= HERD_RADIUS * HERD_RADIUS {
+                let near = beside(self.wrap, at, other.at().0);
+                let (dx, dz) = (other.at().0 - near.0, other.at().2 - near.2);
+                if Some(other.species) == hunter && dx * dx + dz * dz <= HERD_RADIUS * HERD_RADIUS {
                     other.fed_for = other.species.fed_seconds();
                     other.mind = Mind::Idle;
                     other.next_thought = 1.0;

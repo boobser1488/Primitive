@@ -64,6 +64,7 @@
 //!   is, keeps its bank whole: a bite is a hole to the water (`logic::water`
 //!   washes cut earth away), and a shore of lips would be a shore that
 //!   dissolves the first time water moves.
+//! * **Not at a hole.** See the next part but one.
 //! * **Under what stands on the ground, as what stands there allows** --
 //!   see the next part.
 //!
@@ -173,6 +174,32 @@
 //! the dirt under a fallen giant -- is left alone whatever stands on it (see
 //! `lay_lips`).
 //!
+//! ## Not at a hole
+//!
+//! "Эти тонкие блинчики возле пещер и ям тоже убери." The ramp is read off
+//! the height field, and the cave carver takes cells out of the ground
+//! without telling the height field it has: so a lip was cut over a cave
+//! that had eaten the cell under it -- a quarter of turf over the dark, a
+//! plate with nothing holding it up -- and beside a column whose top the
+//! carver had taken, where the height field still said the ground went on
+//! level and the ramp ran on down to the brink of the hole in plates. A
+//! little flight of pancakes into every mouth. Measured over the downs, the
+//! origin and the globe's first country (`probe_the_pancakes_at_the_holes`):
+//! lips over air 20, 33 and 32, lips at the brink of a hole 29, 72 and 53,
+//! and none of either after (`no_lip_hangs_over_a_cave_or_steps_down_into_one`);
+//! one to two lips in a hundred are a whole block now.
+//!
+//! So a column is not a lip where the carver took its own top or the cell
+//! under it, nor where it took the top of any of its four neighbours: the
+//! column keeps its whole block, which at a hole is a ledge and not a plate.
+//! The carver is a function of position (`WorldGen::is_cave`) and the
+//! heights are the column cache's, so both chunks of a seam give a column
+//! the same answer. Rejected: *the lip cut and then propped* -- the cell
+//! under it filled back in -- which is a generator undoing its own cave to
+//! keep a quarter of turf; and *reading the blocks the carver left*, which
+//! the chunk has for its own columns and not for its neighbour's across a
+//! seam.
+//!
 //! ## "Учти голую землю"
 //!
 //! A lowered turf stays turf (`dig::is_turf_lip`): grass on top, the turf's
@@ -202,10 +229,11 @@ use crate::types::{
 
 /// How far along each way a column looks for the edge of its terrace.
 ///
-/// Three, because three lips are all a terrace has room for: the fourth
-/// column from an edge is the whole block whatever the slope. Looking
-/// further would only find terraces the ramp does not reach.
-const REACH: i32 = SLICES as i32 - 1;
+/// A wide terrace can spend two columns at one height. Stopping after
+/// three columns put every transition in a narrow strip at its very edge.
+// Leave the outermost cached column for the neighbour's own ramp: otherwise
+// a rise crossing a chunk boundary would flatten on just one side.
+pub(super) const REACH: i32 = SLICES as i32 + 1;
 
 // The lookups reach past the chunk into the column cache's margin -- the
 // ring one outside the chunk, and `REACH` past that -- and the cache clamps what falls outside it -- which would be a lip decided by the
@@ -227,6 +255,10 @@ thread_local! {
     /// Every ramp the even 1/4, 1/2, 3/4 it was before the profiles varied
     /// (`profile`): the before of `probe_the_rhythm_of_a_slope`.
     pub(super) static EVEN_LIPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Lips cut over a cave and at the brink of one, as before they minded
+    /// the carver (the module note, "Not at a hole"): the before of
+    /// `probe_the_pancakes_at_the_holes`.
+    pub(super) static LIPS_OVER_HOLES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// What the top cell of a column becomes where the slope wants `lip` in it,
@@ -368,7 +400,12 @@ impl WorldGen {
 
 /// How many quarters of its top block a column keeps, or `None` for the
 /// whole block. See the module note for the arithmetic.
-fn lip_quarters(columns: &ColumnCache, lx: i32, lz: i32, here: Column, (bend, jitter): (f64, f64)) -> Option<u8> {
+fn lip_quarters(columns: &ColumnCache, lx: i32, lz: i32, here: Column, (bend, jitter): (f64, f64), modern: bool) -> Option<u8> {
+    let reach = if modern { REACH } else { SLICES as i32 - 1 };
+    // EVEN_LIPS reproduces the old three-tread staircase for comparison.
+    // A wider even ramp repeats heights and no longer measures that baseline.
+    #[cfg(test)]
+    let reach = if EVEN_LIPS.with(std::cell::Cell::get) { SLICES as i32 - 1 } else { reach };
     let height = here.height;
     // Under the water or at it: a bank, not a slope.
     if height <= here.water {
@@ -382,7 +419,7 @@ fn lip_quarters(columns: &ColumnCache, lx: i32, lz: i32, here: Column, (bend, ji
             return None;
         }
         let mut down = None;
-        for k in 1..=REACH {
+        for k in 1..=reach {
             let there = columns.at(lx + dx * k, lz + dz * k).height;
             if there > height {
                 break;
@@ -406,8 +443,8 @@ fn lip_quarters(columns: &ColumnCache, lx: i32, lz: i32, here: Column, (bend, ji
         };
         // The other way, to the rise this terrace stands under. Not found
         // within reach is a terrace at least as wide as a whole ramp.
-        let mut up = REACH + 1;
-        for k in 1..=REACH {
+        let mut up = reach + 1;
+        for k in 1..=reach {
             let there = columns.at(lx - dx * k, lz - dz * k).height;
             if there > height {
                 up = k;
@@ -417,7 +454,7 @@ fn lip_quarters(columns: &ColumnCache, lx: i32, lz: i32, here: Column, (bend, ji
                 break;
             }
         }
-        let width = (down + up - 1).min(SLICES as i32);
+        let width = (down + up - 1).min(reach + 1);
         if down >= width {
             // The whole block the ramp climbs to.
             continue;
@@ -442,8 +479,37 @@ impl WorldGen {
         if LIPS_OFF.with(std::cell::Cell::get) || FEATURES_KEEP_THEIR_STEP.with(std::cell::Cell::get) {
             return false;
         }
-        let shape = self.lip_shape(origin_x + lx, origin_z + lz);
-        lip_quarters(columns, lx, lz, columns.at(lx, lz), shape).is_some()
+        self.own_lip(columns, (origin_x, origin_z), lx, lz).is_some()
+    }
+
+    /// A column's own lip, from the slope and from the holes round it: what
+    /// [`lip_quarters`] says, unless the cave carver has been at the column
+    /// or beside it. See the module note, "Not at a hole".
+    fn own_lip(&self, columns: &ColumnCache, (origin_x, origin_z): (i32, i32), lx: i32, lz: i32) -> Option<u8> {
+        let (gx, gz) = (origin_x + lx, origin_z + lz);
+        let here = columns.at(lx, lz);
+        let modern = self.edition >= super::Edition::Globe;
+        let quarters = lip_quarters(columns, lx, lz, here, self.lip_shape(gx, gz), modern)?;
+        if !modern { return Some(quarters); }
+        #[cfg(test)]
+        if LIPS_OVER_HOLES.with(std::cell::Cell::get) {
+            return Some(quarters);
+        }
+        // Asked only of a column the slope has already made a lip of -- one
+        // in a few -- so the samples of the carver are paid where they
+        // can change something.
+        let holed = self.is_cave(gx, here.height, gz)
+            || self.is_cave(gx, here.height - 1, gz)
+            || WAYS.iter().any(|&(dx, dz)| {
+                // The cell beside the lip's own: a lower neighbour's top, or
+                // a higher one's cell at this height. A hole in the bank
+                // *over* that cell leaves the lip a wall to stand against,
+                // and kept whole there it was a block-high step on a slope
+                // with no hole on it to speak of.
+                let beside = columns.at(lx + dx, lz + dz);
+                beside.height >= beside.water && self.is_cave(gx + dx, beside.height.min(here.height), gz + dz)
+            });
+        (!holed).then_some(quarters)
     }
 
     /// Lowers the top block at the edge of every gentle rise in the chunk.
@@ -462,8 +528,7 @@ impl WorldGen {
         let mut own = [SLICES; (SPAN * SPAN) as usize];
         for z in -1..=CHUNK_SIZE_Z as i32 {
             for x in -1..=CHUNK_SIZE_X as i32 {
-                let shape = self.lip_shape(origin_x + x, origin_z + z);
-                if let Some(quarters) = lip_quarters(columns, x, z, columns.at(x, z), shape) {
+                if let Some(quarters) = self.own_lip(columns, (origin_x, origin_z), x, z) {
                     own[((z + 1) * SPAN + x + 1) as usize] = quarters;
                 }
             }

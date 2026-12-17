@@ -5,6 +5,40 @@ use super::*;
 use crate::logic::player_pose::{joint_angle, Joint};
 use primitive_shared::geometry::PLAYER_HEIGHT;
 
+#[test]
+fn small_materials_remain_in_the_palm_of_a_bent_arm() {
+    use primitive_shared::types::*;
+    for held in [BLOCK_PEBBLE, BLOCK_FLINT, BLOCK_CLAY, BLOCK_HANDFUL_CLAY, BLOCK_IRON_BLOOM] {
+        let pose = Pose { outfit: Outfit { holding: held, ..Outfit::BARE }, ..walking() };
+        let mut bent = rig(&pose);
+        bent.elbow[0] = 1.2;
+        let figure = Figure::new(&pose, &bent, Vec3::ZERO);
+        let palm = fist_frame(&figure, Side::Right).transform_point3(palm_in_fist());
+        assert!(block_frame(&figure, held).transform_point3(Vec3::ZERO).distance(palm) < 1e-5);
+    }
+}
+
+#[test]
+fn clay_keeps_its_size_and_touches_the_hand_in_both_views() {
+    use primitive_shared::types::BLOCK_CLAY;
+    let pose = holding(BLOCK_CLAY);
+    let eye = eye_block_frame(BLOCK_CLAY, Vec3::ZERO, EYE_BLOCK_UP, EYE_BLOCK_ACROSS);
+    let bottom = eye.transform_point3(Vec3::NEG_Y * 0.5);
+    assert!(bottom.length() < 0.02, "clay floats above the fist: {bottom}");
+    for t in [0.0, 0.25, 0.5, 0.75, 1.0] {
+        let pose = Pose { arm: Some(Arm::Place(t)), ..pose };
+        let figure = Figure::new(&pose, &rig(&pose), Vec3::ZERO);
+        let frame = block_frame(&figure, BLOCK_CLAY);
+        for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+            let size = frame.transform_vector3(axis).length();
+            assert!((size - eye.transform_vector3(axis).length()).abs() < 1e-5);
+            assert!((0.20..0.25).contains(&size));
+        }
+        let fist = fist_of(&figure, Side::Right);
+        assert!(frame.transform_point3(Vec3::ZERO).distance(fist) < 0.16);
+    }
+}
+
 fn drawn(pose: &Pose) -> Vec<ActorVertex> {
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
@@ -1800,4 +1834,17 @@ fn a_dead_players_bones_lie_on_the_ribs_and_not_on_an_arm() {
     let ribs = limbs.iter().filter(|limb| limb.part.name == "rib").map(low_of).fold(f32::MAX, f32::min);
     assert!(ribs <= SIXTEENTH, "the bones hold their ribs {:.2} sixteenths over the ground", ribs / SIXTEENTH);
     assert!(limbs.iter().map(low_of).all(|low| low >= 0.0), "a bone goes under the ground");
+}
+#[test]
+fn neighbouring_faces_share_the_exact_posed_corner_even_across_zero() {
+    let count = std::cell::Cell::new(0);
+    let mut vertices = Vec::new();
+    let (lo, hi) = ([-2.8, -4.6, -1.7], [0.13, 0.07, 0.12]);
+    push_box(|v| { count.set(count.get() + 1); v }, lo, hi, |_| [0.0, 0.0, 4.0, 4.0],
+        |_| true, 0, [1.0; 3], &mut vertices, &mut Vec::new());
+    assert_eq!(count.get(), 8);
+    assert_eq!(vertices.len(), 24);
+    for x in [lo[0], hi[0]] { for y in [lo[1], hi[1]] { for z in [lo[2], hi[2]] {
+        assert_eq!(vertices.iter().filter(|v| v.position == [x, y, z]).count(), 3);
+    }}}
 }

@@ -32,3 +32,6 @@ blake2 = { workspace = true }
 # The table's file.
 serde = { workspace = true }
 toml = { workspace = true }
+
+[build-dependencies]
+bad_engine_build = { path = "../bad_engine_build" }

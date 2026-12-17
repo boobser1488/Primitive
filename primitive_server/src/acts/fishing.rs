@@ -207,6 +207,7 @@ pub(crate) fn swimmers_near(
         .filter(|species| species.swims())
         .flat_map(|&species| animals.positions_of(species).into_iter().map(move |p| (species, p)))
         .filter(|&(_, p)| {
+            let p = primitive_shared::geometry::narrow(ctx.world.wrap().beside(primitive_shared::geometry::wide(p), primitive_shared::geometry::wide(at)));
             let (dx, dy, dz) = (p.0 - at.0, p.1 - at.1, p.2 - at.2);
             dx * dx + dy * dy + dz * dz <= reach * reach
         })
@@ -758,6 +759,7 @@ pub(crate) fn step_rises(ctx: &Arc<Context>, dt: f32) {
         return;
     }
     let near = |a: (f32, f32, f32), b: (f32, f32, f32), reach: f32| {
+        let a = primitive_shared::geometry::narrow(ctx.world.wrap().beside(primitive_shared::geometry::wide(a), primitive_shared::geometry::wide(b)));
         let (dx, dz) = (a.0 - b.0, a.2 - b.2);
         dx * dx + dz * dz <= reach * reach
     };
@@ -843,7 +845,10 @@ pub(crate) fn spend_bait(
         // baited with bilberries costing nothing when the pack held none of
         // the red ones.
         let same = state.inventory.block_in(slot).is_some_and(|b| primitive_shared::fishing::Bait::of_block(b) == Some(bait));
-        let took = if same { state.inventory.take_from(slot, 1) > 0 } else { state.inventory.take_one(bait.block()) };
+        let from = if same { Some(slot) } else {
+            state.inventory.slots().iter().position(|s| s.is_some_and(|s| primitive_shared::fishing::Bait::of_block(s.block) == Some(bait)))
+        };
+        let took = from.is_some_and(|slot| state.inventory.take_from(slot, 1) == 1);
         state.inventory_dirty |= took;
         took
     };

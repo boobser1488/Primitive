@@ -1108,193 +1108,8 @@ pub fn pack_light(sky: u8, block: u8, ao: u8, face: u8) -> u32 {
         | ((face.min(5) as u32) << 10)
 }
 
-/// Which way each of the six faces of `faces()` looks: the axis and the
-/// sign of its outward normal, in the same order. A face is a back face
-/// from any eye on the other side of its plane along that axis, which is
-/// all the renderer needs to leave a whole group of them out -- see
-/// `renderer::solid_ranges_facing`. Kept as a table rather than read
-/// out of `faces()` because it is consulted for every chunk of every
-/// frame, and a test holds the two together.
-pub const FACE_OUTWARD: [(usize, i32); 6] = [(1, 1), (1, -1), (0, 1), (0, -1), (2, 1), (2, -1)];
-
-pub struct Face {
-    pub corners: [[f32; 3]; 4],
-    /// Offset to the cell this face looks into.
-    neighbor: [i32; 3],
-    /// Index of the axis the normal runs along (0 = x, 1 = y, 2 = z).
-    normal_axis: usize,
-}
-
-/// Texture coordinates for one corner of one face.
-///
-/// **This used to be a single shared `FACE_UVS` array applied to every
-/// face.** Because each face lists its corners in its own winding order,
-/// the same four UVs landed on different corners per face -- so side
-/// textures came out rotated 90 degrees and some were mirrored. With a
-/// uniform stone texture nobody notices; with a grass side texture the
-/// green strip ends up running vertically.
-///
-/// The rule: `v = 0` is the top of the image, so on any vertical face
-/// `v` must follow `1 - y`. `u` must increase to the right *as seen from
-/// outside the block*, which is a different world axis for each face:
-///
-/// | face | outside observer looks along | their right | u    | v     |
-/// |------|------------------------------|-------------|------|-------|
-/// | +Y   | -Y (down)                    | +X          | x    | z     |
-/// | -Y   | +Y (up)                      | +X          | x    | 1 - z |
-/// | +X   | -X                           | -Z          | 1 - z| 1 - y |
-/// | -X   | +X                           | +Z          | z    | 1 - y |
-/// | +Z   | -Z                           | +X          | x    | 1 - y |
-/// | -Z   | +Z                           | -X          | 1 - x| 1 - y |
-#[inline]
-pub fn face_uv(face_index: usize, corner: [f32; 3]) -> [f32; 2] {
-    let [x, y, z] = corner;
-    match face_index {
-        0 => [x, z],             // +Y top
-        1 => [x, 1.0 - z],       // -Y bottom
-        2 => [1.0 - z, 1.0 - y], // +X east
-        3 => [z, 1.0 - y],       // -X west
-        4 => [x, 1.0 - y],       // +Z south
-        _ => [1.0 - x, 1.0 - y], // -Z north
-    }
-}
-
-/// Which axis of the cube each half of `face_uv`'s answer reads, and
-/// whether it reads it backwards.
-///
-/// `face_uv` is written as six literal expressions because that is the
-/// clearest way to say what a block face's texture does. A *merged*
-/// rectangle needs the same six answers scaled -- tile `w` times along
-/// one axis and `h` along the other -- and scaling a literal is not
-/// something a literal supports. This is the same table said in a form
-/// arithmetic can use, and `face_uv_agrees_with_its_own_axis_table`
-/// holds the two to each other.
-const UV_SOURCE: [[(usize, bool); 2]; 6] = [
-    [(0, false), (2, false)], // 0 +Y: [x, z]
-    [(0, false), (2, true)],  // 1 -Y: [x, 1 - z]
-    [(2, true), (1, true)],   // 2 +X: [1 - z, 1 - y]
-    [(2, false), (1, true)],  // 3 -X: [z, 1 - y]
-    [(0, false), (1, true)],  // 4 +Z: [x, 1 - y]
-    [(0, true), (1, true)],   // 5 -Z: [1 - x, 1 - y]
-];
-
-/// `face_uv` for a quad that spans more than one cell.
-///
-/// `extent` is how many cells the quad covers along each axis; the one
-/// along the face normal is never read, because a face's texture never
-/// depends on the direction it faces. With every extent at one this
-/// returns exactly what `face_uv` returns, which is the property the
-/// tests pin.
-#[inline]
-fn spanning_uv(face_index: usize, corner: [f32; 3], extent: [f32; 3]) -> [f32; 2] {
-    UV_SOURCE[face_index].map(|(axis, flipped)| {
-        let along = if flipped { 1.0 - corner[axis] } else { corner[axis] };
-        along * extent[axis]
-    })
-}
-
-/// Turns a face's texture a quarter turn at a time.
-///
-/// **Why this is free.** A block face is mapped corner to corner, so the
-/// four texture coordinates on it are the four corners of the unit
-/// square -- and a quarter turn maps that set of four to itself. The
-/// rotated coordinate is therefore still nothing but zeroes and ones,
-/// which is exactly what the two bits in the vertex can hold. Nothing
-/// grows, no second texture is needed, and the mesher was already
-/// writing the corners out one at a time: *which* corner gets which
-/// coordinate is a choice rather than a computation.
-///
-/// **Why bother.** A 16x16 texture stamped across a hillside is a grid,
-/// and the eye picks a grid out from much further away than it picks out
-/// any single texture -- so a cliff face reads as wallpaper long before
-/// you can see what the wallpaper is of. Turning each face by a hash of
-/// where it is breaks the repeat without touching the art.
-///
-/// Only for faces whose texture has no up: see `types::texture_turns`,
-/// which is where that decision lives, because it is a property of the
-/// block rather than of the mesher.
-#[inline]
-pub fn turned_uv(uv: [f32; 2], turn: u32) -> [f32; 2] {
-    let [u, v] = uv;
-    match turn & 3 {
-        1 => [v, 1.0 - u],
-        2 => [1.0 - u, 1.0 - v],
-        3 => [1.0 - v, u],
-        _ => uv,
-    }
-}
-
-/// Face order must match `FACE_NORMALS` in shader.wgsl.
-pub fn faces() -> [Face; 6] {
-    [
-        // 0: +Y top
-        Face {
-            corners: [
-                [0.0, 1.0, 0.0],
-                [0.0, 1.0, 1.0],
-                [1.0, 1.0, 1.0],
-                [1.0, 1.0, 0.0],
-            ],
-            neighbor: [0, 1, 0],
-            normal_axis: 1,
-        },
-        // 1: -Y bottom
-        Face {
-            corners: [
-                [0.0, 0.0, 1.0],
-                [0.0, 0.0, 0.0],
-                [1.0, 0.0, 0.0],
-                [1.0, 0.0, 1.0],
-            ],
-            neighbor: [0, -1, 0],
-            normal_axis: 1,
-        },
-        // 2: +X east
-        Face {
-            corners: [
-                [1.0, 0.0, 0.0],
-                [1.0, 1.0, 0.0],
-                [1.0, 1.0, 1.0],
-                [1.0, 0.0, 1.0],
-            ],
-            neighbor: [1, 0, 0],
-            normal_axis: 0,
-        },
-        // 3: -X west
-        Face {
-            corners: [
-                [0.0, 0.0, 1.0],
-                [0.0, 1.0, 1.0],
-                [0.0, 1.0, 0.0],
-                [0.0, 0.0, 0.0],
-            ],
-            neighbor: [-1, 0, 0],
-            normal_axis: 0,
-        },
-        // 4: +Z south
-        Face {
-            corners: [
-                [1.0, 0.0, 1.0],
-                [1.0, 1.0, 1.0],
-                [0.0, 1.0, 1.0],
-                [0.0, 0.0, 1.0],
-            ],
-            neighbor: [0, 0, 1],
-            normal_axis: 2,
-        },
-        // 5: -Z north
-        Face {
-            corners: [
-                [0.0, 0.0, 0.0],
-                [0.0, 1.0, 0.0],
-                [1.0, 1.0, 0.0],
-                [1.0, 0.0, 0.0],
-            ],
-            neighbor: [0, 0, -1],
-            normal_axis: 2,
-        },
-    ]
-}
+pub use bad_engine_voxel::faces::{face_uv, faces, turned_uv, Face, FACE_OUTWARD};
+use bad_engine_voxel::faces::{spanning_uv, vertex_ao, UV_SOURCE};
 
 /// How much of the wall between two cells the neighbour covers, as a
 /// fraction of a full block face.
@@ -1648,18 +1463,6 @@ fn corner_brightness(ao: u8, (sky, block): (u8, u8)) -> u32 {
     (sky.max(block) as u32 + 1) * OCCLUDED[ao.min(3) as usize]
 }
 
-/// Classic voxel ambient occlusion: 0 = fully occluded corner (darkest),
-/// 3 = open (brightest).
-#[inline]
-fn vertex_ao(side1: bool, side2: bool, corner: bool) -> u8 {
-    if side1 && side2 {
-        // Both edges blocked: the corner cell can't be seen at all, so
-        // there's no point sampling it.
-        return 0;
-    }
-    3 - (side1 as u8 + side2 as u8 + corner as u8)
-}
-
 /// Builds a mesh for one chunk, in world-space coordinates already offset
 /// by the chunk's position (so the renderer can upload these vertices
 /// as-is, no per-draw transform needed).
@@ -1898,37 +1701,7 @@ impl MeshBuffers {
 /// the cell above), anything with a UV turn (a quarter turn swaps the
 /// axes a run would tile along), and the blended pass, which is a
 /// handful of faces and not worth the risk.
-#[derive(Clone, Copy)]
-struct Mergeable {
-    /// Which of the six face directions.
-    face: u8,
-    /// The cell coordinate along the face normal.
-    plane: u8,
-    /// ...and along the two axes the rectangle grows in. See
-    /// `other_axes`: `u` runs along the first, `v` along the second.
-    u: u8,
-    v: u8,
-    /// Everything the four corners have to agree on, in one word so the
-    /// grouping is a sort rather than a comparison of five fields.
-    ///
-    /// ```text
-    /// bits 0..13   the light word: sky, block, ambient occlusion, face
-    /// bits 14..24  texture layer -- eleven bits, as in the vertex
-    /// bits 25..32  tint
-    /// bit  33      goes in the cutout pass rather than the solid one
-    /// bit  34      one sheet, so no per-face shade (see `KEY_UNMOTTLED`)
-    /// ```
-    ///
-    /// **Sixty-four bits because the layer grew to nine and this word
-    /// was full to the bit.** Every field in it decides whether two
-    /// faces may become one rectangle, so dropping one to make room
-    /// would let two faces that differ merge -- and the cheapest one to
-    /// drop, the one-sheet flag, is exactly the case where the mistake
-    /// is invisible in a test and obvious in a wall. Widening the word
-    /// instead costs eight bytes on a few hundred faces per chunk, which
-    /// is the sort and nothing else.
-    key: u64,
-}
+use bad_engine_voxel::rectangles::Mergeable;
 
 /// Where the light word ends and the layer begins in `Mergeable::key`.
 const KEY_LAYER_SHIFT: u32 = 14;
@@ -3050,12 +2823,12 @@ impl Neighbourhood {
     /// water is behind its clay and is not drawn (`stands_in_its_cell`): the
     /// water beside one meets its walls as it always did.
     fn floor_water(&self, cell: usize, y: i32, id: BlockId) -> Option<u8> {
-        let fire = primitive_shared::held::stands_in(id) && !is_furnace(id);
-        if primitive_shared::held::floor(id) == 0 && !fire {
+        let open = (primitive_shared::held::stands_in(id) && !is_furnace(id)) || primitive_shared::types::is_leafy(id);
+        if primitive_shared::held::floor(id) == 0 && !open {
             return None;
         }
         if !self.held_told || y < 0 || y >= CHUNK_SIZE_Y as i32 {
-            return fire.then_some(0);
+            return open.then_some(0);
         }
         let plane = cell % (PADDED_X * PADDED_Z);
         let (x, z) = ((plane % PADDED_X) as i32 - PAD, (plane / PADDED_X) as i32 - PAD);
@@ -3064,7 +2837,7 @@ impl Neighbourhood {
             return Some(primitive_shared::held::water_in(id, self.held_at(x, y, z)));
         }
         if !self.held_ring_told {
-            return fire.then_some(0);
+            return open.then_some(0);
         }
         let at = padded_index((x + PAD) as usize, y as usize, (z + PAD) as usize);
         let held = self.held_ring.binary_search_by_key(&at, |&(i, _)| i).map_or(0, |i| self.held_ring[i].1);
@@ -4992,6 +4765,32 @@ pub fn build_mesh(
                             vertices,
                             indices,
                         );
+                        // A crown clump is written before its wood. Draw its
+                        // missing leaf cell round the branch, not instead of
+                        // it: the collision, target and drop are still wood.
+                        if !holds_water && primitive_shared::types::branch_width(id).is_some_and(|w| w <= 8) {
+                            let near = std::array::from_fn(|f| {
+                                let [dx,dy,dz] = face_defs[f].neighbor;
+                                cache.block_near(cell, y, dx, dy, dz)
+                            });
+                            if let Some(leaf) = crown_at_branch(id, near) {
+                                let light = cache.light_near(cell, y, 0, 0, 0);
+                                let tint = if is_foliage(leaf) {
+                                    let [t,h] = sampled_climate();
+                                    pack_tint(cooled_by_altitude(t, y, world.lapse_stretch()), h)
+                                } else { 0 };
+                                let pick = year_columns.pick(cache, world, origin, x, z);
+                                let layers = std::array::from_fn(|f| textures.in_year(textures.layer_for_face(leaf, f), pick, f == 0 && near[0] == BLOCK_AIR));
+                                // The adjacent leaf already draws its face
+                                // against wood. Leave that face to it; inset
+                                // the other faces a texel so two neighbouring
+                                // leafy twigs cannot emit coplanar quads.
+                                let hidden = near.iter().enumerate().fold(0, |mask,(f,&b)| mask |
+                                    (u8::from(cubed_crown(b) || cover_table[b as usize] == FULL_COVER) << f));
+                                push_box_moved([x as f32,y as f32,z as f32], [1.0;3], [15.0;3], 0, None,
+                                    layers, true, light & 15, light >> 4, tint, hidden, vertices, leaves);
+                            }
+                        }
                         continue;
                     }
 
@@ -5637,7 +5436,7 @@ pub fn build_mesh(
                     // (`texture::mossy`); the tint is what it used to be and
                     // is kept only for a pack whose atlas has no such picture.
                     let moss_here = mossy && (face_index == 5 || (face_index == 0 && moss_on_top));
-                    let moss_layer = moss_here.then(|| textures.mossy(id)).flatten();
+                    let moss_layer = if moss_here { textures.mossy(id, cell_hash(gx, y, gz)) } else { None };
                     let tint = if moss_here && moss_layer.is_none() { MOSS_TINT } else { tint };
                     let n = face.neighbor;
                     // Once, not twice. The id and its cover come from
@@ -6033,9 +5832,9 @@ pub fn build_mesh(
                         let (sky, block_light) = corner_lights[0];
                         mergeable.push(Mergeable {
                             face: face_index as u8,
-                            plane: here[face.normal_axis] as u8,
-                            u: here[axis_a] as u8,
-                            v: here[axis_b] as u8,
+                            plane: here[face.normal_axis] as u16,
+                            u: here[axis_a] as u16,
+                            v: here[axis_b] as u16,
                             key: pack_light(sky, block_light, ao_values[0], face_index as u8)
                                 as u64
                                 | ((layer as u64) << KEY_LAYER_SHIFT)
@@ -6537,72 +6336,7 @@ pub fn build_mesh(
     *top = vertices.iter().fold(f32::MIN, |high, vertex| high.max(vertex.position[1]));
 }
 
-/// One merged rectangle, before it is turned into four vertices.
-///
-/// Held rather than emitted straight away because a rectangle cannot be
-/// judged alone: which vertices its edges need depends on the
-/// rectangles beside it, and those may belong to another material. See
-/// `t_points`.
-#[derive(Clone, Copy)]
-struct PlaneRect {
-    u0: u32,
-    v0: u32,
-    w: u32,
-    h: u32,
-    key: u64,
-    /// Which of the six directions, and which slice along its normal.
-    /// Carried so that rectangles from every plane of the chunk can sit
-    /// in one list and be checked against each other -- see
-    /// `mark_corners` and `t_points`.
-    face: u8,
-    plane: u32,
-}
-
-/// The lattice points strictly inside a rectangle's four edges: where
-/// some other quad's corner lands on it. `u` values along the bottom
-/// and top edges, `v` values up the left and right, each ascending.
-#[derive(Default, Debug)]
-struct EdgePoints {
-    bottom: Vec<u32>,
-    top: Vec<u32>,
-    left: Vec<u32>,
-    right: Vec<u32>,
-}
-
-impl EdgePoints {
-    fn clear(&mut self) {
-        self.bottom.clear();
-        self.top.clear();
-        self.left.clear();
-        self.right.clear();
-    }
-
-    fn len(&self) -> usize {
-        self.bottom.len() + self.top.len() + self.left.len() + self.right.len()
-    }
-}
-
-/// One bit per cell corner of the chunk: seventeen by sixty-five by
-/// seventeen, three hundred words.
-const LATTICE_X: usize = CHUNK_SIZE_X + 1;
-const LATTICE_Y: usize = CHUNK_SIZE_Y + 1;
-const LATTICE_Z: usize = CHUNK_SIZE_Z + 1;
-
-fn lattice_index(x: usize, y: usize, z: usize) -> usize {
-    (x * LATTICE_Y + y) * LATTICE_Z + z
-}
-
-/// Where a rectangle's (u, v) sits in the chunk, given its face.
-fn rect_corner_cell(r: &PlaneRect, face_defs: &[Face; 6], u: usize, v: usize) -> (usize, usize, usize) {
-    let face = &face_defs[r.face as usize];
-    let n = face.normal_axis;
-    let (a, b) = other_axes(n);
-    let mut p = [0usize; 3];
-    p[n] = r.plane as usize + face.corners[0][n] as usize;
-    p[a] = u;
-    p[b] = v;
-    (p[0], p[1], p[2])
-}
+use bad_engine_voxel::rectangles::{lattice_index, mark_corners, other_axes, t_points, triangulate_edged_rect, EdgePoints, PlaneRect, LATTICE_X, LATTICE_Y, LATTICE_Z};
 
 /// **`PRIMITIVE_NO_TSPLIT=1` leaves the T-junctions in.** Not a setting
 /// -- nobody wants specks -- but the only way to measure what closing
@@ -6612,253 +6346,6 @@ fn t_junctions_left_open() -> bool {
     static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *OFF.get_or_init(|| std::env::var("PRIMITIVE_NO_TSPLIT").is_ok())
 }
-
-/// Every corner of every quad in the chunk, as one bitset.
-///
-/// **Found by lookup, not by comparison.** Setting every rectangle's
-/// four corners and then walking each rectangle's perimeter is a few
-/// thousand bit tests per chunk and no pairwise anything.
-///
-/// The `extra_corners` are **the corners the rectangle list does not
-/// contain.** A face lit unevenly at its corners -- every crease, every
-/// step, the foot of every wall -- never enters the list: it is drawn
-/// as itself. Its corners are corners all the same, and they are
-/// exactly the ones that land on the edges of the long rectangles
-/// beside them, because that is where creases are. Built by
-/// `build_mesh` as it emits those faces, and folded in here.
-///
-/// **Three wrong answers came before that one, and the numbers are
-/// kept.** The near-field count -- holes in a flat face, thirty frames,
-/// one seat -- was 52 with no cutting, 44 cutting within a plane, 45
-/// cutting across the whole chunk, and 4 with the merge switched off
-/// entirely. So forty holes were the merge's and none of the cutting
-/// reached them. The chunk seam was the obvious suspect: marking every
-/// boundary cell corner cured it and cost a flat roof forty-six quads;
-/// a grid of every fourth cell along the seam changed nothing (45);
-/// marking the seam wherever the neighbouring chunk's block or light
-/// changed -- read out of the cache -- changed nothing either (45), at
-/// the price of the every-cell version. None of them could have worked,
-/// because the corners were never on the seam: they were on the faces
-/// the list had skipped. With those in, the count fell to eighteen --
-/// and eighteen is what the terrain shows *with the merge switched off
-/// entirely*, at the same render distance, at the same pixels: ledges
-/// and trenches a pixel wide, seen edge-on, which no mesher can close.
-/// Against that control the cracks the merge itself makes are 34 with
-/// no cutting, 26 to 27 with any cutting that stops at the rectangle
-/// list, and 0 with these corners in.
-fn mark_corners(rects: &[PlaneRect], lattice: &mut Vec<u64>, face_defs: &[Face; 6], extra_corners: &[u64]) {
-    lattice.clear();
-    lattice.resize((LATTICE_X * LATTICE_Y * LATTICE_Z).div_ceil(64), 0);
-    for r in rects {
-        let (u0, v0, u1, v1) = (r.u0 as usize, r.v0 as usize, (r.u0 + r.w) as usize, (r.v0 + r.h) as usize);
-        for (u, v) in [(u0, v0), (u1, v0), (u0, v1), (u1, v1)] {
-            let (x, y, z) = rect_corner_cell(r, face_defs, u, v);
-            let i = lattice_index(x, y, z);
-            lattice[i / 64] |= 1 << (i % 64);
-        }
-    }
-    for (word, marks) in lattice.iter_mut().zip(extra_corners) {
-        *word |= *marks;
-    }
-}
-
-/// The corners of other quads that lie strictly inside this rectangle's
-/// edges -- its T-junctions -- whichever plane they came from.
-///
-/// **This is the whole of the white-speck fix**, and the fault it
-/// removes is worth stating exactly. A greedy merge makes rectangles of
-/// different lengths meet edge to edge: a long one may run from u=0 to
-/// u=8 while the two beside it stop and start at u=4. The long
-/// rectangle's edge and the short ones' edges lie on the same line, but
-/// the point u=4 is a *vertex of one and the interior of an edge of the
-/// other* -- a T-junction. The two triangles either side of it are then
-/// rasterised from different equations, floating point does not promise
-/// they agree to the last bit, and where they disagree a pixel belongs
-/// to neither. Behind it is whatever is behind it: the sky, or the
-/// block one cell back.
-///
-/// **Across planes, not within one -- and that was the second lesson.**
-/// The first version looked only at the rectangles in the same plane,
-/// and photographed looking *down* it was clean. Photographed looking
-/// *along* the ground it was not: a long side face of a bank meets the
-/// top faces of the blocks in front of it at a right angle, and every
-/// one of those top faces puts a corner on the side face's edge. The
-/// instrument that found it paints each face direction a flat colour,
-/// and the picture was a red pixel -- a top face -- in the middle of a
-/// blue wall. So the lattice holds the corners of every quad in the
-/// chunk, in world cells, and a rectangle collects every set bit
-/// strictly inside any of its edges.
-///
-/// A rectangle one cell wide has no interior on its short edges and
-/// the range is empty, which is why an unmerged face never collects
-/// anything.
-fn t_points(rect: &PlaneRect, lattice: &[u64], face_defs: &[Face; 6], out: &mut EdgePoints) {
-    out.clear();
-    if t_junctions_left_open() {
-        return;
-    }
-    let at = |u: usize, v: usize| {
-        let (x, y, z) = rect_corner_cell(rect, face_defs, u, v);
-        let i = lattice_index(x, y, z);
-        lattice[i / 64] & (1 << (i % 64)) != 0
-    };
-    let (u0, v0) = (rect.u0 as usize, rect.v0 as usize);
-    let (u1, v1) = (u0 + rect.w as usize, v0 + rect.h as usize);
-    for u in u0 + 1..u1 {
-        if at(u, v0) {
-            out.bottom.push(u as u32);
-        }
-        if at(u, v1) {
-            out.top.push(u as u32);
-        }
-    }
-    for v in v0 + 1..v1 {
-        if at(u0, v) {
-            out.left.push(v as u32);
-        }
-        if at(u1, v) {
-            out.right.push(v as u32);
-        }
-    }
-}
-
-/// Triangulates a rectangle whose edges carry extra vertices, into
-/// exactly `points + 2` triangles, none of them degenerate.
-///
-/// **Why not cut the rectangle into smaller rectangles, which is what
-/// this used to do.** A cut through a rectangle costs two triangles per
-/// piece, and it puts a *new* corner on the far edge -- which is a new
-/// T-junction for whatever lies beyond that edge, so the cutting had to
-/// be repeated until nothing moved: sixty-four passes, because eight
-/// left thirty-six holes where sixty-four left eighteen. Measured on
-/// the benchmark seat at a render distance of twenty-four, the cutting
-/// added 212 000 triangles to a 538 000-triangle frame and 0.22 ms to a
-/// 0.76 ms solid pass -- and a flat-colour run showed the whole
-/// fragment shader costs 0.08 ms, so the pass is paying for triangles,
-/// not pixels. Inserting the vertex into the edge instead creates no
-/// corner anywhere, needs one pass, and a rectangle with `k` points on
-/// its boundary is `k + 2` triangles, which is the least any
-/// triangulation of `k + 4` vertices can be.
-///
-/// **The construction, because a fan from a corner does not work.**
-/// A fan from corner A puts A, a point on edge AB and B in one
-/// triangle, which has no area: the point is still not a vertex of
-/// anything drawn and the T-junction is still there. So: the left
-/// column (A, its points, D) is fanned from the first point on the
-/// bottom edge -- or B when there is none -- which lies off the column's
-/// line; the right column (B, its points, C) from the last point on the
-/// top edge, or D; and what is left is a strip between the bottom chain
-/// and the top chain, two rows on two different lines, zipped together
-/// in order of `u`. Every triangle has two vertices on one line and its
-/// third on another, so none is flat.
-///
-/// `corners` are the vertex indices of A, B, C, D -- the (0,0), (w,0),
-/// (w,h), (0,h) corners in (u, v) -- and the points follow from
-/// `first_point` in the order `t_points` filled them; `ccw` says whether
-/// the face's own winding runs counter-clockwise in (u, v), and the
-/// output is flipped to match when it does not. Indices come out in
-/// (u, v) counter-clockwise order otherwise.
-///
-/// The first triangle written always names the polygon's lowest vertex
-/// index, like every other quad in the mesh: that is how the tests find
-/// where one polygon ends and the next begins. See `polygon_runs`.
-fn triangulate_edged_rect(points: &EdgePoints, corners: [u32; 4], first_point: u32, ccw: bool, out: &mut Vec<u32>) {
-    let start = out.len();
-    // Local numbering of the points: bottom, top, left, right, in the
-    // order `t_points` filled them.
-    let (a, b, c, d) = (corners[0], corners[1], corners[2], corners[3]);
-    let bottom = |i: usize| first_point + i as u32;
-    let top = |i: usize| first_point + (points.bottom.len() + i) as u32;
-    let left = |i: usize| first_point + (points.bottom.len() + points.top.len() + i) as u32;
-    let right =
-        |i: usize| first_point + (points.bottom.len() + points.top.len() + points.left.len() + i) as u32;
-
-    let mut emit = |p: u32, q: u32, r: u32| {
-        if ccw {
-            out.extend_from_slice(&[p, q, r]);
-        } else {
-            out.extend_from_slice(&[p, r, q]);
-        }
-    };
-
-    // The apex for the left column: off the line u = u0.
-    let p_apex = if points.bottom.is_empty() { b } else { bottom(0) };
-    // ...and for the right column: off the line u = u1.
-    let q_apex = if points.top.is_empty() { d } else { top(points.top.len() - 1) };
-
-    // Left column, bottom to top: A, its points, D.
-    let mut prev = a;
-    for i in 0..points.left.len() {
-        emit(prev, p_apex, left(i));
-        prev = left(i);
-    }
-    emit(prev, p_apex, d);
-
-    // Right column, bottom to top: B, its points, C.
-    let mut prev = b;
-    for i in 0..points.right.len() {
-        emit(prev, right(i), q_apex);
-        prev = right(i);
-    }
-    emit(prev, c, q_apex);
-
-    // The strip between: the bottom chain from the left apex to B and
-    // the top chain from D to the right apex, zipped by u.
-    let lower_u = |i: usize| -> u32 {
-        if i < points.bottom.len() { points.bottom[i] } else { u32::MAX }
-    };
-    let lower_id = |i: usize| -> u32 { if i < points.bottom.len() { bottom(i) } else { b } };
-    let lower_len = points.bottom.len() + 1;
-    let upper_u = |j: usize| -> u32 { if j == 0 { 0 } else { points.top[j - 1] } };
-    let upper_id = |j: usize| -> u32 { if j == 0 { d } else { top(j - 1) } };
-    let upper_len = points.top.len() + 1;
-    let (mut i, mut j) = (0usize, 0usize);
-    while i + 1 < lower_len || j + 1 < upper_len {
-        let take_lower = j + 1 >= upper_len || (i + 1 < lower_len && lower_u(i + 1) <= upper_u(j + 1));
-        if take_lower {
-            emit(lower_id(i), lower_id(i + 1), upper_id(j));
-            i += 1;
-        } else {
-            emit(lower_id(i), upper_id(j + 1), upper_id(j));
-            j += 1;
-        }
-    }
-
-    // The triangle that names the lowest index goes first. Triangle
-    // order is nothing to the rasteriser; see the note above.
-    let base = *corners.iter().min().expect("four corners");
-    let found = out[start..]
-        .chunks_exact(3)
-        .position(|tri| tri.contains(&base))
-        .expect("a corner is a vertex of some triangle");
-    if found != 0 {
-        let (head, rest) = out[start..].split_at_mut(3);
-        head.swap_with_slice(&mut rest[(found - 1) * 3..found * 3]);
-    }
-}
-
-/// How many cells a face direction's plane is, along the two axes a
-/// rectangle grows in.
-///
-/// A chunk is sixteen by sixty-four by sixteen, so the plane a face
-/// tiles is square for the two vertical directions and a tall strip for
-/// the four sideways ones.
-#[inline]
-fn plane_extent(face_index: usize) -> (usize, usize) {
-    let axis_size = |axis: usize| match axis {
-        0 => CHUNK_SIZE_X,
-        1 => CHUNK_SIZE_Y,
-        _ => CHUNK_SIZE_Z,
-    };
-    let normal_axis = match face_index {
-        0 | 1 => 1,
-        2 | 3 => 0,
-        _ => 2,
-    };
-    let (axis_a, axis_b) = other_axes(normal_axis);
-    (axis_size(axis_a), axis_size(axis_b))
-}
-
 
 /// **Where the mesher's milliseconds go**, for
 /// `what_the_mesher_spends_its_time_on`.
@@ -6995,83 +6482,7 @@ fn emit_merged(
     // `split_t_junctions`.
     #[cfg(test)]
     let greedy_started = phase_clock::started();
-    let mut plane_start = 0usize;
-    while plane_start < faces_left.len() {
-        let plane_head = faces_left[plane_start];
-        let mut plane_end = plane_start + 1;
-        while plane_end < faces_left.len()
-            && faces_left[plane_end].face == plane_head.face
-            && faces_left[plane_end].plane == plane_head.plane
-        {
-            plane_end += 1;
-        }
-        let plane = &faces_left[plane_start..plane_end];
-        plane_start = plane_end;
-
-        let face_index = plane_head.face as usize;
-        let (u_count, v_count) = plane_extent(face_index);
-
-        let mut start = 0usize;
-        while start < plane.len() {
-        let head = plane[start];
-        let mut end = start + 1;
-        while end < plane.len() && plane[end].key == head.key {
-            end += 1;
-        }
-        let group = &plane[start..end];
-        start = end;
-
-        let words = (u_count * v_count).div_ceil(64);
-        covered.clear();
-        covered.resize(words, 0);
-        for cell in group {
-            let bit = cell.v as usize * u_count + cell.u as usize;
-            covered[bit / 64] |= 1 << (bit % 64);
-        }
-        let occupied = |covered: &[u64], u: usize, v: usize| {
-            let bit = v * u_count + u;
-            covered[bit / 64] & (1 << (bit % 64)) != 0
-        };
-
-        for cell in group {
-            let (u0, v0) = (cell.u as usize, cell.v as usize);
-            if !occupied(covered, u0, v0) {
-                continue; // already inside a rectangle emitted earlier
-            }
-            // Both runs stop at `MAX_RUN` as well as at the plane's
-            // edge, because a rectangle longer than that cannot say how
-            // long it is. Splitting it in two costs one extra quad and
-            // keeps the texture in step with the blocks; see `MAX_RUN`.
-            let mut width = 1;
-            while u0 + width < u_count && width < MAX_RUN && occupied(covered, u0 + width, v0) {
-                width += 1;
-            }
-            let mut height = 1;
-            while v0 + height < v_count
-                && height < MAX_RUN
-                && (0..width).all(|step| occupied(covered, u0 + step, v0 + height))
-            {
-                height += 1;
-            }
-            for row in 0..height {
-                for step in 0..width {
-                    let bit = (v0 + row) * u_count + u0 + step;
-                    covered[bit / 64] &= !(1 << (bit % 64));
-                }
-            }
-
-            rects.push(PlaneRect {
-                u0: u0 as u32,
-                v0: v0 as u32,
-                w: width as u32,
-                h: height as u32,
-                key: head.key,
-                face: plane_head.face,
-                plane: u32::from(plane_head.plane),
-            });
-        }
-        }
-    }
+    bad_engine_voxel::rectangles::scan_sorted(faces_left, covered, MAX_RUN, &mut rects);
 
     #[cfg(test)]
     phase_clock::add(0, greedy_started);
@@ -7177,8 +6588,8 @@ fn emit_merged(
             named[which] = base + i as u32;
         }
 
-        t_points(rect, &lattice, &face_defs, &mut points);
-        if points.len() == 0 {
+        t_points(rect, &lattice, &face_defs, &mut points, !t_junctions_left_open());
+        if points.is_empty() {
             // The winding the unmerged path uses when the four ambient
             // occlusion values are equal -- which, for anything that got
             // this far, they are. Matching it rather than picking one
@@ -7449,6 +6860,44 @@ fn trap_in_water(cache: &Neighbourhood, cell: usize, y: i32, id: BlockId) -> boo
 fn cubed_crown(id: BlockId) -> bool {
     use primitive_shared::types::{block_kind, is_leafy, BLOCK_PALM_COCONUTS, BLOCK_PALM_FRONDS};
     is_leafy(id) && !matches!(block_kind(id), BLOCK_PALM_FRONDS | BLOCK_PALM_COCONUTS)
+}
+
+/// Only borrow a *living crown of the same wood*. A bush below a snag
+/// must not turn dead wood green, nor should an apple pictured here be a
+/// fruit a player sees but can never pick.
+fn crown_at_branch(wood: BlockId, near: [BlockId; 6]) -> Option<BlockId> {
+    use primitive_shared::types::*;
+    let bark = piece_log(wood)?;
+    let mut best = None;
+    let mut count = 0;
+    let kinds = near.map(|b| match block_kind(b) {
+        BLOCK_APPLE_LEAVES_FRUIT => BLOCK_APPLE_LEAVES,
+        k => k,
+    });
+    for leaf in kinds {
+        let log = match leaf {
+            BLOCK_LEAVES | BLOCK_APPLE_LEAVES | BLOCK_MAPLE_LEAVES | BLOCK_ACACIA_LEAVES => BLOCK_LOG,
+            BLOCK_BIRCH_LEAVES => BLOCK_BIRCH_LOG,
+            BLOCK_WILLOW_LEAVES | BLOCK_POPLAR_LEAVES => BLOCK_WILLOW_LOG,
+            _ => continue,
+        };
+        if bark == log {
+            let n = kinds.iter().filter(|&&k| k == leaf).count();
+            if n > count { best = Some(leaf); count = n; }
+        }
+    }
+    best
+}
+
+#[test]
+fn branch_foliage_comes_from_its_crown_and_does_not_invent_apples() {
+    use primitive_shared::types::*;
+    let twig = branch(4);
+    assert_eq!(crown_at_branch(twig, [BLOCK_AIR;6]), None);
+    assert_eq!(crown_at_branch(twig, [BLOCK_BUSH_LEAVES;6]), None);
+    assert_eq!(crown_at_branch(twig, [BLOCK_BIRCH_LEAVES;6]), None);
+    assert_eq!(crown_at_branch(twig, [BLOCK_APPLE_LEAVES_FRUIT;6]), Some(BLOCK_APPLE_LEAVES));
+    assert_eq!(crown_at_branch(birch_branch(6), [BLOCK_BIRCH_LEAVES;6]), Some(BLOCK_BIRCH_LEAVES));
 }
 
 /// **Is this crown standing in water**, and so drawn holding it?
@@ -7758,7 +7207,7 @@ fn stands_in_its_cell(id: BlockId) -> bool {
     if is_liquid(id) || id == BLOCK_AIR {
         return false;
     }
-    if primitive_shared::held::stands_in(id) {
+    if primitive_shared::held::stands_in(id) || t::is_leafy(id) {
         return !is_furnace(id);
     }
     if primitive_shared::dig::snow_eighths(id).is_some() || t::is_snow(id) {
@@ -7879,6 +7328,29 @@ pub(crate) fn cross_planes(cell: [i32; 3], at: [f32; 3], block: BlockId) -> [[[f
     primitive_shared::plant_spot::spot(cell, block)
         .planes()
         .map(|plane| plane.map(|[x, y, z]| [at[0] + x, at[1] + y, at[2] + z]))
+}
+
+/// Spread the two axes into parallel pairs on some clumps. The two
+/// offsets sum to one, keeping every corner inside the original hitbox.
+pub(crate) fn tuft_planes(cell: [i32; 3], at: [f32; 3], block: BlockId) -> impl Iterator<Item = [[f32; 3]; 4]> {
+    use primitive_shared::types::*;
+    let planes = cross_planes(cell, at, block);
+    let paired = matches!(block_kind(block), BLOCK_ROOTS | BLOCK_WILD_CARROT | BLOCK_WILD_ONION | BLOCK_WILD_TURNIP
+        | BLOCK_TALL_GRASS | BLOCK_DRY_GRASS | BLOCK_FEATHER_GRASS | BLOCK_COTTON_GRASS)
+        && (cell[0].wrapping_mul(73856093) ^ cell[2].wrapping_mul(19349663)) as u32 % 5 == 0;
+    (0..if paired { 4 } else { 2 }).map(move |i| {
+        let mut plane = planes[i % 2];
+        if paired {
+            let a = plane[0];
+            let b = plane[1];
+            let side = if i < 2 { 0.125 } else { -0.125 };
+            for point in &mut plane {
+                point[0] += (a[0] + b[0] - 2.0 * point[0]) * 0.125 - (b[2] - a[2]) * side;
+                point[2] += (a[2] + b[2] - 2.0 * point[2]) * 0.125 + (b[0] - a[0]) * side;
+            }
+        }
+        plane
+    })
 }
 
 /// **The shape of a stone lying on the ground**, as four corners.
@@ -13720,7 +13192,7 @@ fn cross_block(
     // The corners come from `cross_planes`, which the mining overlay
     // reads too -- see there for why they are not worked out here.
     let rooted = rooted_at(block);
-    for plane in cross_planes(cell, at, block) {
+    for plane in tuft_planes(cell, at, block) {
         let base = vertices.len() as u32;
         for (corner, uv) in plane.into_iter().zip([[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]])
         {
@@ -13913,14 +13385,7 @@ pub(crate) fn cell_hash(x: i32, y: i32, z: i32) -> u32 {
     h ^ (h >> 13)
 }
 
-#[inline]
-fn other_axes(normal_axis: usize) -> (usize, usize) {
-    match normal_axis {
-        0 => (1, 2),
-        1 => (0, 2),
-        _ => (0, 1),
-    }
-}
+
 
 #[cfg(test)]
 #[path = "mesh_tests.rs"]

@@ -175,6 +175,7 @@ impl State {
 /// The developer console.
 #[derive(Default)]
 pub struct Console {
+    pub(crate) selecting: bool,
     pub machine: script::Machine,
     pub state: State,
 }
@@ -208,6 +209,7 @@ impl Console {
     }
 
     pub fn close(&mut self) {
+        self.selecting = false;
         self.state.open = false;
         self.state.completion = None;
         self.state.touched();
@@ -259,7 +261,7 @@ impl Console {
         if !pressed {
             return Keyed::Taken;
         }
-        if !ime_owns_text {
+        if !ime_owns_text && !(ctrl && matches!(key, Some(Key::KeyA | Key::KeyC | Key::KeyX | Key::KeyV | Key::KeyL))) {
             for c in text.chars() {
                 self.type_char(c);
             }
@@ -284,6 +286,14 @@ impl Console {
             Key::Home => self.edit(|f| f.move_caret(Motion::Home, shift)),
             Key::End => self.edit(|f| f.move_caret(Motion::End, shift)),
             Key::KeyA if ctrl => self.edit(TextField::select_all),
+            Key::KeyC | Key::KeyX if ctrl && !ime_owns_text => {
+                if let Some(text) = self.state.input.selected_text() {
+                    crate::platform::clipboard::set_text(text);
+                    if code == Key::KeyX {
+                        self.edit(TextField::delete);
+                    }
+                }
+            }
             Key::KeyV if ctrl && !ime_owns_text => {
                 if let Some(pasted) = crate::platform::clipboard::text() {
                     for c in pasted.chars().filter(|c| *c != '\n' && *c != '\r') {
@@ -328,6 +338,10 @@ impl Console {
         change(&mut self.state.input);
         self.state.completion = None;
         self.state.touched();
+    }
+
+    pub fn point(&mut self, at: usize, extend: bool) {
+        self.edit(|f| if extend { f.extend_to(at) } else { f.place_caret(at) });
     }
 
     /// What is typed, for a platform's editor and for tests.

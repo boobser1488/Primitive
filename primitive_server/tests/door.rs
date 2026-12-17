@@ -212,13 +212,13 @@ async fn a_client_from_before_the_seal_is_told_in_plain_words_that_it_is_out_of_
     let mut socket = tokio::net::TcpStream::connect(server.address()).await.unwrap();
     write_message(
         &mut socket,
-        &ClientMessage::Hello { protocol_version: 59, username: "old".into() },
+        &ClientMessage::Hello { protocol_version: "1.5.2".into(), username: "old".into() },
     )
     .await
     .unwrap();
     let reply: ServerMessage = read_message(&mut socket).await.expect("a plain frame");
     assert!(
-        matches!(reply, ServerMessage::Rejected(DisconnectReason::ProtocolMismatch { server_version }) if server_version == PROTOCOL_VERSION),
+        matches!(&reply, ServerMessage::Rejected(DisconnectReason::ProtocolMismatch { server_version }) if server_version == PROTOCOL_VERSION),
         "{reply:?}"
     );
     server.stop().await;

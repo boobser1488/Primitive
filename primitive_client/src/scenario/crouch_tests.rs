@@ -304,3 +304,67 @@ fn a_players_own_crouch_button_crouches_and_stands_exactly_as_the_c_key_does() {
     let event = crate::frame::events::glass_button_event(Emits::Bound(Action::Rein), true, &touch, &mut s.input, &moved);
     assert_eq!(event, Some(Event::Keyboard { key: Some(Key::KeyX), text: Text::default(), pressed: true, repeat: false }), "the button kept pressing C after the crouch moved to X");
 }
+
+
+/// PROBE (temporary): the first-person arms frame by frame, walking upright
+/// and crouched, empty-handed and with a tool.
+#[test]
+#[ignore = "probe"]
+fn probe_the_arms_while_crouch_walking() {
+    use crate::logic::own_body::FirstPersonHands;
+    let layers = crate::engine::texture::FaceLayers::empty_for_test();
+    let light = primitive_shared::lighting::LightMap::new();
+    for held in [None, Some(t::BLOCK_STONE_PICKAXE)] {
+        for crouched in [false, true] {
+            let mut s = Scenario::new();
+            s.server().hold_wild_spawning();
+            let (x0, z) = FIELD;
+            s.stand_at(feet_on(x0, z));
+            s.face(0.0);
+            s.seconds(0.5);
+            if let Some(tool) = held {
+                s.give(tool, 1);
+                s.select(tool);
+            }
+            if crouched {
+                press_crouch(&mut s);
+            }
+            s.seconds(1.0);
+            s.hold(Action::Forward);
+            let mut last: Option<Vec3> = None;
+            let (mut worst, mut worst_at, mut steps) = (0.0f32, 0u32, Vec::new());
+            for frame in 0..240u32 {
+                s.frame();
+                let held_now = s.inventory.block_in(s.input.hotbar_slot);
+                let origin = s.camera.position.as_vec3().floor();
+                let eye = (s.camera.position - origin.as_dvec3()).as_vec3();
+                let to_view = glam::Mat4::look_to_rh(eye, s.camera.forward(), Vec3::Y);
+                let mut hands = FirstPersonHands::default();
+                s.own_body.build_hands_into(origin, &light, to_view.inverse(), s.camera.fov_y_radians, s.hand.body_motion(held_now), held_now, &layers, None, &mut hands);
+                if hands.arms.0.is_empty() {
+                    continue;
+                }
+                let middle = hands.arms.0.iter().map(|v| to_view.transform_point3(Vec3::from(v.position))).sum::<Vec3>() / hands.arms.0.len() as f32;
+                if let Some(last) = last {
+                    let step = (middle - last).length();
+                    steps.push(step);
+                    if step > worst {
+                        (worst, worst_at) = (step, frame);
+                    }
+                }
+                last = Some(middle);
+            }
+            s.release(Action::Forward);
+            steps.sort_by(f32::total_cmp);
+            let median = steps.get(steps.len() / 2).copied().unwrap_or(0.0);
+            let p95 = steps.get(steps.len() * 95 / 100).copied().unwrap_or(0.0);
+            println!(
+                "[arms] held {:?} crouched {crouched}: {} frames, a frame's step of the arms' middle: median {median:.4}, p95 {p95:.4}, worst {worst:.4} on frame {worst_at}; posture told {:?}, feet went {:.2}",
+                held.map(t::block_name),
+                steps.len(),
+                s.remote.own_state().map(|own| own.posture),
+                s.feet().x - f64::from(x0)
+            );
+        }
+    }
+}

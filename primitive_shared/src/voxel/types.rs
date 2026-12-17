@@ -872,6 +872,13 @@ pub const BLOCK_STRIPPED_LOG: BlockId = 104;
 /// grass does and takes no tending; it is not farming, which the field
 /// already is.
 pub const BLOCK_ROOTS: BlockId = 105;
+// Wild rosettes and their edible drops. 1008 onwards belongs to mods.
+pub const BLOCK_WILD_CARROT: BlockId = 996;
+pub const BLOCK_CARROT: BlockId = 997;
+pub const BLOCK_WILD_TURNIP: BlockId = 998;
+pub const BLOCK_TURNIP: BlockId = 999;
+pub const BLOCK_WILD_ONION: BlockId = 1006;
+pub const BLOCK_ONION: BlockId = 1007;
 /// The root itself: pale, filling, and much better for a fire.
 ///
 /// Raw it is worth about what a berry is. Roasted it is worth most of a
@@ -5578,6 +5585,12 @@ pub const ALL_BLOCK_IDS: &[(BlockId, &str)] = &[
     (BLOCK_STRIPPED_LOG, "stripped_log"),
     // What there is to forage.
     (BLOCK_ROOTS, "roots"),
+    (BLOCK_WILD_CARROT, "wild_carrot"),
+    (BLOCK_CARROT, "carrot"),
+    (BLOCK_WILD_TURNIP, "wild_turnip"),
+    (BLOCK_TURNIP, "turnip"),
+    (BLOCK_WILD_ONION, "wild_onion"),
+    (BLOCK_ONION, "onion"),
     (BLOCK_ROOT, "root"),
     (BLOCK_ROASTED_ROOT, "roasted_root"),
     (BLOCK_TOADSTOOL, "toadstool"),
@@ -10333,7 +10346,7 @@ pub fn can_grow_on(plant: BlockId, ground: BlockId) -> bool {
         // Roots want living ground: the turf of a meadow or the bare
         // earth of a forest floor. Not stone and not sand -- a root
         // needs something to have grown in.
-        BLOCK_ROOTS => matches!(ground, BLOCK_GRASS | BLOCK_DIRT) && full_floor,
+        BLOCK_ROOTS | BLOCK_WILD_CARROT | BLOCK_WILD_TURNIP | BLOCK_WILD_ONION => matches!(ground, BLOCK_GRASS | BLOCK_DIRT) && full_floor,
         // Reeds stand in the mud a river leaves. Clay and sand are the
         // riverbank materials, and dirt is the bank behind them.
         // ...and mud, which is the ground a swamp's reed beds stand in.

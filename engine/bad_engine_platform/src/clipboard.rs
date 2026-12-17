@@ -29,8 +29,8 @@
 /// What is on the clipboard as text, if there is any.
 pub fn text() -> Option<String> {
     #[cfg(windows)]
-    if let Some(text) = windows::text() {
-        return Some(text);
+    if let Some(result) = windows::text() {
+        return result;
     }
     local().lock().ok().and_then(|held| held.clone())
 }
@@ -81,7 +81,9 @@ mod windows {
         fn GlobalFree(memory: Handle) -> Handle;
     }
 
-    pub fn text() -> Option<String> {
+    // An opened clipboard with no text is a successful empty result,
+    // not a reason to paste the game's last copy.
+    pub fn text() -> Option<Option<String>> {
         // SAFETY: the clipboard is opened and closed on every path, the
         // handle it gives back is only read between `GlobalLock` and
         // `GlobalUnlock`, and the read stops at the terminating zero the
@@ -104,7 +106,7 @@ mod windows {
                 }
             }
             CloseClipboard();
-            text
+            Some(text)
         }
     }
 

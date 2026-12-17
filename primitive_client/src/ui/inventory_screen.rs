@@ -2387,9 +2387,9 @@ const HIGHLIGHT_BARRED: [f32; 4] = [0.30, 0.26, 0.24, 0.55];
 /// picked up from in the accent, and one holding an ingredient of the
 /// recipe under the cursor in the grey-beige of a quiet line -- one warm
 /// colour on the screen, and it means "this one".
-pub(crate) const HIGHLIGHT_HOVER_GLOW: [f32; 4] = [0.8469, 0.7913, 0.6724, 1.0];
+pub(crate) const HIGHLIGHT_HOVER_GLOW: [f32; 4] = [0.8714, 0.8714, 0.8714, 1.0];
 pub(crate) const HIGHLIGHT_SOURCE_RING: [f32; 4] = crate::ui::widgets::ACCENT;
-const HIGHLIGHT_INGREDIENT_RING: [f32; 4] = [0.5520, 0.5029, 0.4233, 1.0];
+const HIGHLIGHT_INGREDIENT_RING: [f32; 4] = [0.5149, 0.5149, 0.5149, 1.0];
 
 /// Where the number in the corner of a slot is written from: the pen's
 /// starting point for the *bright* copy, with the dark one offset from

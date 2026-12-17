@@ -76,6 +76,7 @@ members = [
     # carries. Every block by name, and the stamp a mod loader reads,
     # stayed in the game.
     "engine/bad_engine_core",
+    "engine/bad_engine_build",
     # Step 5: what a renderer stands on -- the camera, the frustum and the
     # section walk, the vertex arena, GPU timing, frame capture, the
     # atlas's split across arrays for GLES phones, a mod's pass over the
@@ -98,10 +99,11 @@ members = [
     # the keyring a client remembers servers by. Which messages are the
     # handshake, the prologue's word and `Login` stayed.
     "engine/bad_engine_net",
+    "engine/examples/cubes",
 ]
 
 [workspace.package]
-version = "1.5.2"
+version = "1.5.3"
 edition = "2021"
 license = "Apache-2.0 AND LicenseRef-Primitive-Assets"
 authors = ["Primitive"]

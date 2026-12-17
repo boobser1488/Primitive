@@ -91,10 +91,16 @@ fn lead_on_the_wing(s: &mut Scenario, id: primitive_shared::protocol::EntityId, 
         let mut flight = Flight::loose((eye.x, eye.y, eye.z), (dir.x as f32, dir.y as f32, dir.z as f32), speed)?;
         let reach = (target - eye).with_y(0.0).length();
         for step in 1..240 {
+            let previous = DVec3::new(flight.at.0, flight.at.1, flight.at.2);
             flight.fly(STEP, wind, |_, _, _| None, |_, _| None::<((), f32)>);
             let at = DVec3::new(flight.at.0, flight.at.1, flight.at.2);
             if (at - eye).with_y(0.0).length() >= reach {
-                return Some((at, f64::from(step) * f64::from(STEP)));
+                // Compare at the target's range, not at the end of the
+                // simulation step: its overshoot can exceed the whole bird.
+                let start = (previous - eye).with_y(0.0).length();
+                let end = (at - eye).with_y(0.0).length();
+                let fraction = ((reach - start) / (end - start).max(1e-9)).clamp(0.0, 1.0);
+                return Some((previous.lerp(at, fraction), (f64::from(step - 1) + fraction) * f64::from(STEP)));
             }
         }
         None
@@ -276,6 +282,8 @@ fn keep_frightened(s: &Scenario, id: primitive_shared::protocol::EntityId) {
 /// A gull put up off the grass by a player walking at it. Answers it once it
 /// is well up.
 fn gull_in_the_air(s: &mut Scenario) -> primitive_shared::protocol::EntityId {
+    // Like the monkey fixture: replay the same flight on every machine.
+    s.server().seed_dice(0x000A_10F7);
     s.server().hold_wild_spawning();
     s.server().console_command("/time noon");
     let (x0, z) = FIELD;

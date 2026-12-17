@@ -1346,20 +1346,19 @@ fn letting_go_slows_you_down_instead_of_stopping_you_dead() {
 }
 
 #[test]
-fn walking_still_reaches_full_speed_quickly() {
-    // Acceleration must not read as sluggishness: a fifth of a
-    // second to full speed is about the limit before it feels like
-    // wading.
+fn a_walker_builds_speed_over_the_first_step_at_every_frame_rate() {
     let chunks = floor_world();
-    let mut player = Player::new((Vec3::new(8.0, 10.0, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-    for _ in 0..12 {
-        player.update(&chunks, &[], Vec3::X, Vec3::X, false, false, false, 1.0 / 60.0);
+    for hz in [30, 60, 120] {
+        let mut player = Player::new(Vec3::new(8.0, 10.0, 8.0).as_dvec3(), DEFAULT_MOVE_SPEED);
+        player.grounded = true;
+        for frame in 1..=hz / 2 {
+            player.update(&chunks, &[], Vec3::X, Vec3::X, false, false, false, 1.0 / hz as f32);
+            if frame == hz / 5 {
+                assert!((0.44..0.56).contains(&(player.horizontal_speed() / DEFAULT_MOVE_SPEED)));
+            }
+        }
+        assert!((player.horizontal_speed() - DEFAULT_MOVE_SPEED).abs() < 0.01);
     }
-    assert!(
-        player.horizontal_speed() > DEFAULT_MOVE_SPEED * 0.9,
-        "only reached {} of {DEFAULT_MOVE_SPEED} after a fifth of a second",
-        player.horizontal_speed()
-    );
 }
 
 #[test]

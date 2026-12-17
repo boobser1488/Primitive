@@ -97,6 +97,14 @@ pub fn spear_scale(model: &ItemModel) -> f32 {
 /// cutoff the shader uses, so what is modelled and what is drawn agree.
 const ALPHA_CUTOFF: u8 = 128;
 
+/// Keep a boxed face's UVs within its painted patch. The centroid can be
+/// inside the face while the filter still reaches the adjacent patch.
+/// Keep narrow and reversed strips (bindings and blade edges) in order.
+pub(crate) fn face_uv_span(a: f32, b: f32) -> [f32; 2] {
+    let inset = (b - a).clamp(-1.0, 1.0) * 0.25;
+    [a + inset, b - inset]
+}
+
 // **The item model's vertex is Bad Engine's** (`bad_engine_render::vertex`,
 // plan step 8b-2d-ii): the renderer's item pipelines read it, the way the
 // figure's and the hand's are the engine's. The models that fill it -- a

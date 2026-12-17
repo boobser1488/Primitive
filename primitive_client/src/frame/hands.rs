@@ -383,13 +383,16 @@ pub fn step(
         }
     }
     // ...and the cut under way, sent when the knife is through.
+    hand.cut_phase = None;
     if let Some(cutting) = *cut {
-        let aimed_now = aimed_block(chunks, camera);
-        match cutting.due(aimed_now, input.hotbar_slot, Instant::now()) {
+        // Opening the pack, going down or pausing must also release the
+        // knife: a stationary crosshair alone would finish the cut behind a menu.
+        let aimed_now = can_mine.then(|| aimed_block(chunks, camera)).flatten();
+        match cutting.due(aimed_now, input.hotbar_slot, held_now, Instant::now()) {
             CutStep::Cutting => {
-                // The knife keeps working: a stroke whenever
-                // the last one has finished.
-                hand.strike(inventory.block_in(input.hotbar_slot));
+                // Use the interaction's clock, not a repeating combat swing:
+                // looking away must stop the knife on the same frame.
+                hand.cut_phase = Some((cutting.started.elapsed().as_secs_f32() / super::gestures::CUT_SECONDS).min(1.0));
             }
             CutStep::Abandoned => *cut = None,
             CutStep::Through => {

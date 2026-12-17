@@ -209,7 +209,7 @@ use primitive_shared::notice::{
 /// through with the boards along its side; shut, the cell is a wall, the
 /// sixteenths in front of the boards included. Nothing here opens one.
 fn stand_height(id: primitive_shared::types::BlockId) -> f32 {
-    if primitive_shared::types::is_leafy(id) {
+    if primitive_shared::types::is_canopy(id) {
         return 1.0;
     }
     if primitive_shared::types::door_is_open(id) {
@@ -1477,6 +1477,15 @@ struct Figure {
     mounted: bool,
 }
 
+/// At the date line one player has two longitudes. Looking up an existing
+/// target by id alone picked the first (canonical) copy even if the animal
+/// had noticed the other copy a stride away. The two differ only in x.
+fn target_copy<T>(list: &[T], who: PlayerId, x: f64, key: impl Fn(&T) -> (PlayerId, f32)) -> Option<&T> {
+    list.iter().filter(|v| key(v).0 == who).min_by(|a, b| {
+        (f64::from(key(a).1) - x).abs().total_cmp(&(f64::from(key(b).1) - x).abs())
+    })
+}
+
 /// One player's movement over the running `GAIT_WINDOW`.
 #[derive(Debug, Clone, Copy)]
 struct Track {
@@ -1843,6 +1852,9 @@ pub struct Animal {
     hurt_for: f32,
     /// Seconds until it can gore somebody again.
     gore_cooldown: f32,
+    // After making contact a wolf stays on its victim instead of running
+    // boar charge arcs past a person who has not moved.
+    biting_player: Option<PlayerId>,
     /// Where a charge is aimed, on the ground.
     ///
     /// Fixed at the moment the charge starts and not touched again,
@@ -2562,7 +2574,7 @@ impl Animal {
         // model's frame (see `animal_model::append_part`). The two have
         // to be the same box or a swing lands on one side and not the
         // other.
-        let centre = (self.at().0, self.at().1, self.at().2);
+        let centre = (self.at().0, self.at().1 + self.frame().height * 0.5, self.at().2);
         let (dx, dy, dz) = (from.0 - centre.0, from.1 - centre.1, from.2 - centre.2);
         // Into the animal's frame: turn the offset by minus its yaw, so
         // "along" is always the same axis whichever way it is facing.
@@ -2717,6 +2729,8 @@ pub struct Walking {
 
 /// Everything alive in the world.
 pub struct Animals {
+    /// Actions between ticks need the same date line as the simulation.
+    pub(crate) wrap: primitive_shared::wrap::Wrap,
     animals: Vec<Animal>,
     /// How many animals have ever been born here. **Not the id they are
     /// replicated under** -- see `protocol::EntitySource` -- and

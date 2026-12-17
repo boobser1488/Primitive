@@ -101,7 +101,7 @@ fn a_number_box_answers_only_with_a_number() {
     for good in ["", "12", "-3", "4.5"] {
         assert_eq!(check_answer(&form, None, &[FormValue::Text(good.into())]), Ok(()), "{good}");
     }
-    for bad in ["twelve", "1.2.3", "--1", "-"] {
+    for bad in ["twelve", "1.2.3", "--1", "-", ".", "-."] {
         assert!(check_answer(&form, None, &[FormValue::Text(bad.into())]).is_err(), "{bad}");
     }
 }

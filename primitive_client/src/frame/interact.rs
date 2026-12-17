@@ -547,6 +547,21 @@ pub fn right_click_on_the_world(
         debug_stats.network_messages_out_this_second += 1;
         return;
     }
+    // ...and a knife at a hide frame: the same question, answered with the
+    // hide (`WorkOpen`) or a word on why not. The server decides which skin
+    // and how much the knife slips.
+    if let (UseGesture::Scrape, Some((cell, _)), Some(net)) =
+        (claim, aimed, net)
+    {
+        net.send(ClientMessage::OpenWork {
+            global_x: cell.0,
+            global_y: cell.1,
+            global_z: cell.2,
+        });
+        station_screen.asked_to_work();
+        debug_stats.network_messages_out_this_second += 1;
+        return;
+    }
     if let (UseGesture::Open, Some((cell, _)), Some(net)) =
         (claim, aimed, net)
     {
@@ -613,12 +628,12 @@ pub fn right_click_on_the_world(
                 *notice = Some((settings.language.text(why).to_string(), Instant::now()));
                 return;
             }
+            hand.till();
         }
     }
     if let (UseGesture::Butcher, Some((cell, block))) = (claim, aimed) {
         if cut.is_none() {
-            *cut = Some(Cut { cell, block, slot: input.hotbar_slot, started: Instant::now() });
-            hand.strike(held);
+            *cut = Some(Cut { cell, block, slot: input.hotbar_slot, held, started: Instant::now() });
         }
         return;
     }

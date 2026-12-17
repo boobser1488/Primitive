@@ -712,7 +712,10 @@ fn fingerprint_of(out: &[crate::ui::hotbar::HotbarVertex]) -> (u64, u64) {
 }
 
 fn fingerprint(screen: Screen) -> (usize, u64, u64) {
-    let fixture = Fixture::new();
+    let mut fixture = Fixture::new();
+    // The charcoal reference below shows OFF on the body row. Restoring the
+    // body as the gameplay default shortened that label by one glyph.
+    fixture.settings.first_person_body = false;
     let mut menu = Menu::new(ServerList::default());
     menu.screen = screen;
     let mut out = Vec::new();
@@ -770,7 +773,6 @@ fn golden_screens() -> Vec<(&'static str, Screen)> {
         vec![("main", Screen::Main), ("credits", Screen::Credits)]
     };
     named.into_iter().chain([
-        ("paused", Screen::Paused),
         ("paused", Screen::Paused),
         ("worlds", Screen::Worlds),
         ("world_form", Screen::CreatingWorld),
@@ -1496,6 +1498,24 @@ fn a_click_in_a_field_puts_the_caret_where_it_was_aimed() {
     }
 }
 
+#[test]
+fn dragging_across_a_russian_name_selects_it_until_the_mouse_is_released() {
+    let fixture = Fixture::new();
+    let mut menu = Menu::new(ServerList::default());
+    menu.screen = Screen::Editing(None);
+    menu.name_input.set_text("Берег");
+    menu.build(&fixture.ctx());
+    let rect = menu.field_boxes.iter().find(|(_, f)| *f == Field::Name).unwrap().0;
+    menu.set_cursor(Some((rect.x1 - 0.001, rect.centre_y())));
+    menu.click();
+    menu.set_cursor(Some((rect.x0 - 0.1, rect.y0 - 0.1)));
+    menu.release_control();
+    menu.set_cursor(Some((rect.x1, rect.y1)));
+    assert_eq!(menu.selected_text(), Some("Берег"));
+    menu.type_char('Я');
+    assert_eq!(menu.focused_text(), "Я");
+}
+
 /// Focusing a field for any reason other than a click leaves the
 /// caret alone.
 ///
@@ -1820,6 +1840,8 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     // was six old ones by nine -- the same advance to the thousandth
     // (`widgets::PIXEL`), so every button, row and panel is exactly
     // where it was and only the letters' own corners moved.
+    // The charcoal palette changes colours across these screens; only Settings
+    // changes geometry: the default body toggle now spells OFF rather than ON.
     const GOLDEN: &[(&str, usize, u64, u64)] = &[
     // **Shape alone, on purpose**: the column moved to the left of the
     // glass (`MenuColumn`) -- the title, the subtitle, the five buttons
@@ -1847,7 +1869,7 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     // on one bar in the bottom-right corner, the help line beside them,
     // the body between. The main menu moved only where its name is kept
     // on the glass.
-    ("main", 438, 7576938868210280649, 14429073712726128395),
+    ("main", 438, 7576938868210280649, 1600510264339236659),
     // Five rows since the extensions screen got a way in, and a
     // key to the gauges under the title since a player asked what
     // the bar under the temperature was. See `Menu::gauge_legend`.
@@ -1873,7 +1895,7 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     // under it and the key at its foot as a column of its own -- a mark
     // and a word a line instead of one line across the glass. Twelve
     // vertices fewer is the framed box the entries stood on.
-    ("paused", 924, 1921451969055150141, 18446535440691693683),
+    ("paused", 924, 1921451969055150141, 7016346865089458515),
     // Shape only: the three buttons and BACK stand on columns cut from
     // the panel (see `columns`) instead of widths of their own.
     // 744 since the list grew up: RENAME and COPY fill the two
@@ -1884,7 +1906,7 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     // unchosen world's name is written in the bright ink.
     // ...and RENAME is SETTINGS (`Msg::Settings`), which is what the
     // screen behind it had become: two letters more, all three numbers.
-    ("worlds", 780, 17511415223838381800, 7927511483369923235),
+    ("worlds", 780, 17511415223838381800, 4733693985088229715),
     // Two placeholders where there were none, and the seed row no
     // longer writing its fallback into the field as if it were a
     // value: the vertex count is the writing that is now there and
@@ -1927,7 +1949,7 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     // ...and what the row being worked on does on a card of its own
     // under the form, as tall as its words (`Menu::explain_under`), wrapped
     // at the body size where it was one line of small print.
-    ("world_form", 2202, 12382951391939478312, 2276351259028040123),
+    ("world_form", 2202, 12382951391939478312, 15010546232092999699),
     // The rename form: the new-world form with four rows taken out,
     // laid out by the same `FormRows` so its box dodges a phone's
     // keyboard the same way. New, so there is nothing for it to
@@ -1939,9 +1961,9 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     // ...and it is the world's SETTINGS now: two rows more, the recipe
     // book and the give page (`journal::Pages`), a SAVE where RENAME was
     // and WORLD SETTINGS over it.
-    ("rename_world", 1140, 16129735246539507467, 1508663603138887183),
+    ("rename_world", 1140, 16129735246539507467, 7091366512888245427),
     // Shape only, as the world list.
-    ("servers", 738, 5453785828851715765, 9974297361123288511),
+    ("servers", 738, 5453785828851715765, 1301029029758249651),
     // Shape only: SAVE and CANCEL on the panel's two halves.
     // A third row, on purpose: the server's own password, drawn as
     // stars (see `Menu::build_form`). The panel grew downwards by one
@@ -1950,7 +1972,7 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     // ...and what the row being worked on does on a card of its own
     // under the form, as tall as its words (`Menu::explain_under`), wrapped
     // at the body size where it was one line of small print.
-    ("server_form", 1278, 3998343388732687730, 6611379856736749571),
+    ("server_form", 1278, 3998343388732687730, 5793987058287343651),
     // Twenty rows since the detail-distance row was added (see
     // `Setting::LodDistance`), and once again the only thing that
     // moved is the scrollbar thumb: the same vertex count, because
@@ -2059,7 +2081,7 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     // vertices, and the shape and the colour move with it.
     // ...and that row's value is OLD MAP now, the default the owner chose,
     // not PIXELS: as many letters, laid wider, which is the shape alone.
-    ("settings", 2580, 997431670886928799, 719862309045305667),
+    ("settings", 2592, 4401905750751050479, 762493646368240835),
     // More actions to bind than when this was taken, so more rows.
     // The last of them is GIVE (`keybinds::Action::Give`), which is
     // ninety more vertices -- a row's well, its word and its key --
@@ -2101,20 +2123,20 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     // ...and WHISTLE (`keybinds::Action::Whistle`, H) and CROUCH on C, two
     // more rows below the fold: sixty more vertices of letters and keys,
     // and all three numbers move.
-    ("controls", 1812, 10075585631965386406, 4170070924431092623),
+    ("controls", 1812, 10075585631965386406, 1967540541452822147),
     // Shape only: BACK is the middle third of the panel (`columns`).
-    ("credits", 660, 9276851471066569224, 8839627669466572295),
+    ("credits", 660, 9276851471066569224, 8943220231438173475),
     // Shape only, as the credits.
-    ("extensions", 390, 13075831863301517450, 14918069143344326627),
+    ("extensions", 390, 13075831863301517450, 3261267202877782515),
     // Colour only, here and on `failed`: `widgets::ink::danger()` is a
     // coral now, because the old red measured 1.7:1 on a menu panel.
-    ("confirm", 450, 17975948003418693321, 17677132869537127563),
+    ("confirm", 450, 17975948003418693321, 11099584578796980291),
     // ...and a tip under CANCEL (`ui::tips`), the load's one line of
     // advice.
     // ...and a longer tip there since the whistle, the crouch and the
     // torch under water each brought one (`ui::tips`).
-    ("connecting", 2166, 15444815600054572093, 3389837976646754051),
-    ("failed", 324, 11905877325476136111, 11497816310893826663),
+    ("connecting", 2166, 15444815600054572093, 14502881866968061043),
+    ("failed", 324, 11905877325476136111, 2369665945184731635),
     ];
 
     for (name, screen) in golden_screens() {

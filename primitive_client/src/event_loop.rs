@@ -26,6 +26,8 @@ pub(crate) fn run(
     // rewriting, so leaving the settings screen without touching
     // anything doesn't rewrite it.
     let mut settings = settings;
+    #[cfg(windows)]
+    { settings.fullscreen = true; }
     let mut worlds = worlds;
     let mut settings_dirty = false;
 
@@ -61,7 +63,6 @@ pub(crate) fn run(
     // Before anything can mesh an animal or a bed: the first to ask would
     // otherwise fix the built-in models for the whole run, and a player's
     // edited file beside the game would be read and then never drawn.
-    logic::models::load(&assets_dir);
 
     // Built before the window so the icon is there from the first frame
     // rather than appearing a moment later.
@@ -90,10 +91,22 @@ pub(crate) fn run(
             || std::env::var("PRIMITIVE_IME_EDITOR").is_ok_and(|v| v != "0"),
     })?;
 
+    app.pump_idle();
+    #[cfg(windows)]
+    let startup_label = if settings.language == ui::lang::Language::Russian {
+        "Primitive: Stone to Iron   ·   Загрузка…"
+    } else {
+        "Primitive: Stone to Iron   ·   Loading…"
+    };
+    #[cfg(windows)]
+    window.startup_card(startup_label, 5);
+    logic::models::load(&assets_dir);
     println!("assets dir: {}", assets_dir.display());
     // **The Rust mods, before the renderer**: a mod's blocks have pictures,
     // and the atlas is built once, in `GraphicsState::new`. See `rustmod`.
     rustmod::load_for_process(&settings::resolve_mods_dir());
+    #[cfg(windows)]
+    window.startup_card(startup_label, 20);
     // The likeliest failure a player will ever hit, and the one worth
     // naming: no usable GPU, or drivers too old for the backend.
     let mut graphics = pollster::block_on(GraphicsState::new(
@@ -155,6 +168,8 @@ pub(crate) fn run(
     // is waiting.
     app.pump_idle();
     println!("loaded {} block texture(s)", graphics.textures.layer_count);
+    #[cfg(windows)]
+    window.startup_card(startup_label, 65);
     // What every fill-rate figure in the F3 panel is *per*.
     //
     // On a desktop it is the window and the player chose it. On a phone
@@ -193,6 +208,8 @@ pub(crate) fn run(
     let audio = Audio::start(&assets_dir);
     audio.set_volumes(settings.master_volume, settings.music_volume);
     app.pump_idle();
+    #[cfg(windows)]
+    window.startup_card(startup_label, 85);
     // The timers behind footsteps, weather and the choice of music.
     let mut soundscape = Soundscape::new();
 
@@ -217,6 +234,8 @@ pub(crate) fn run(
     // The last phase long enough to matter: spawning workers is where
     // the remaining hundreds of milliseconds go.
     app.pump_idle();
+    #[cfg(windows)]
+    window.startup_card(startup_label, 100);
     // Positions whose mesh needs (re)building, deduplicated: several edits
     // in one chunk in the same frame should cost one re-mesh, not one per
     // edit.
@@ -569,7 +588,6 @@ pub(crate) fn run(
     // frames so a flare dims behind a trunk rather than blinking off. See
     // `engine::sun_fx::Sight`.
     let mut sun_sight = engine::sun_fx::Sight::default();
-    let mut moon_sight = engine::sun_fx::Sight::default();
     // How full the player is, 0..1, as the server last reported it.
     // Server-owned exactly the way health is: the client draws the bar
     // and never decides what it says.
@@ -1640,6 +1658,12 @@ pub(crate) fn run(
                         1.0,
                     );
                     last_cursor = Some(at);
+                    if console.is_open() && console.selecting {
+                        let layout = widgets::Layout::for_screen(graphics.aspect(), graphics.ui_scale());
+                        if let Some(pos) = console::draw::caret_at(&console, layout, at, true) { console.point(pos, true); }
+                    } else if chat.is_typing() {
+                        chat.drag_selection(at, graphics.aspect(), graphics.ui_scale(), touch_controls);
+                    }
                     place_cursor(
                         Some(at),
                         net.is_none() || paused,
@@ -1705,9 +1729,13 @@ pub(crate) fn run(
                 console.scroll_by((lines.signum() * 3.0) as i32);
             }
             platform::Event::MouseButton { button, pressed } if console.is_open() => {
+                if button == platform::MouseButton::Left { console.selecting = false; }
                 if let (platform::MouseButton::Left, true, Some(at)) = (button, pressed, last_cursor) {
                     let layout = widgets::Layout::for_screen(graphics.aspect(), graphics.ui_scale());
-                    if let Some(console::draw::Clicked::Candidate(index)) = console::draw::clicked(&console, layout, at) {
+                    if let Some(pos) = console::draw::caret_at(&console, layout, at, false).filter(|_| !window.ime_owns_text()) {
+                        console.point(pos, held_shift);
+                        console.selecting = true;
+                    } else if let Some(console::draw::Clicked::Candidate(index)) = console::draw::clicked(&console, layout, at) {
                         console.pick(index);
                     }
                 }
@@ -3490,41 +3518,33 @@ pub(crate) fn run(
                     // the body, before it follows the look, and the deck's
                     // travel is not a stride (`OwnBody::carried`).
                     own_body.carried(riding.turned_this_frame(), riding.shifted_this_frame());
-                    // `PRIMITIVE_HOLD` puts the thing in the figure's fist as
-                    // well as the screen's: the arms hand it from one to the
-                    // other as the look goes down, and a figure holding what
-                    // the slot really holds handed over a different thing.
-                    let own_line = remote_players.own_state().map(|own| {
-                        let mut own = *own;
-                        if let Some(held) = shown_in_hand(None) {
-                            own.outfit.holding = held;
-                        }
-                        own
-                    });
-                    own_body.step(
+                    let selected_item = shown_in_hand(inventory.block_in(input.hotbar_slot));
+                    own_body.set_local_view(camera.aspect, player.crouched, crouch);
+                    own_body.step_local(
                         dt,
                         &logic::own_body::Moment {
                             feet: player.position - trail,
                             look_yaw: camera.yaw,
                             pitch: camera.pitch,
                             on_ground: player.grounded,
-                            own: own_line.as_ref(),
+                            own: remote_players.own_state(),
                             horse_yaw: entities.horseback.as_ref().map(|horseback| horseback.body.yaw),
                             oars_yaw: entities.steering().map(|steering| steering.body.yaw),
                             free_look: free_look.looking_about(camera.yaw, camera.pitch),
                             fov_y: camera.fov_y_radians,
                         },
+                        selected_item,
+                        Some(&graphics.textures),
                     );
-                    // ...and with whatever of its torso and legs is in a
-                    // wall left out: "игрок может задом войти в блок". Asked
-                    // from the feet it was stepped with, over the ground the
-                    // collider stands on. Nothing of it moves for a wall,
-                    // and its arms are drawn over the world with the
-                    // screen's (`OwnBody::leave_out_the_buried`).
-                    let (drawn_at, floor) = (player.position - trail, player.position.y);
-                    own_body.leave_out_the_buried(dt, |corners| {
-                        logic::physics::box_in_solid(&chunks, drawn_at, floor, corners)
-                    });
+                    // On foot no body part changes render passes at a wall.
+                    if own_body.body_on_foot() {
+                        own_body.fit_to_walls(&chunks, player.position.y);
+                    } else {
+                        let (drawn_at, floor) = (player.position - trail, player.position.y);
+                        own_body.leave_out_the_buried(dt, |corners| {
+                            logic::physics::box_in_solid(&chunks, drawn_at, floor, corners)
+                        });
+                    }
 
                     // The view is settled here, which is the only place
                     // it can be compared with the last one. See
@@ -3702,20 +3722,12 @@ pub(crate) fn run(
                         &mut meal_sent,
                         &mut debug_stats,
                     );
-                    // An axe that bit into a trunk nudges the view
-                    // (`Shake::on_chop`), and the arms' weight follows the
-                    // hand's clocks this frame (`OwnBody::step_hands`).
+                    // An axe that bit into a trunk nudges the view.
                     if let Some(chop) = hand.take_chop() {
                         shake.on_chop(chop);
                     }
-                    {
-                        let held = shown_in_hand(inventory.block_in(input.hotbar_slot));
-                        own_body.step_hands(dt, held, Some(&graphics.textures));
-                        // ...and the hand's blow, which the figure under the
-                        // eye swings on from its next step: a frame behind
-                        // the hand, never a round trip (`follow_hand`).
-                        own_body.follow_hand(hand.body_motion(held).stroke);
-                    }
+                    // The figure follows the visible hand on its next step.
+                    own_body.follow_hand(hand.body_motion(own_body.visual_slot(selected_item)).stroke);
                     // The swing the tool in the hand cannot finish, said.
                     if let Some(why) = worked.refused {
                         notice = Some((settings.language.text(why).to_string(), now));
@@ -3935,7 +3947,9 @@ pub(crate) fn run(
                         let moon_toward = -sky.moon_direction();
                         let sun_up = sky.sun_elevation() > -0.03;
                         let sun_seen = sun_sight.follow(if sun_up { seen(sun_toward) } else { 0.0 }, dt);
-                        let moon_seen = moon_sight.follow(if !sun_up && sky.moonlight() > 0.0 { seen(moon_toward) } else { 0.0 }, dt);
+                        // The moon uses the sky's depth mask. A ray through the
+                        // cell cannot tell a solid leaf texel from a gap in it.
+                        let moon_seen = 1.0;
                         let conditions = engine::sun_fx::Conditions {
                             sun_toward,
                             sun_elevation: sky.sun_elevation(),
@@ -4224,7 +4238,6 @@ pub(crate) fn run(
                         render_origin,
                         world_ready,
                         loading,
-                        paused,
                         &face_layers,
                         &light,
                         &camera,
@@ -4320,6 +4333,13 @@ pub(crate) fn run(
             // find themselves running into a wall, and the only way out
             // was to press and release the key again.
             platform::Event::Focused(false) => {
+                chat.selecting = false;
+                console.selecting = false;
+                // Releasing Ctrl or the mouse in another window sends no
+                // key-up here. The next letter must not run a shortcut.
+                held_ctrl = false;
+                held_shift = false;
+                menu.release_control();
                 input.release_all();
                 touch.release_all();
                 pointer.release();
@@ -4407,6 +4427,9 @@ pub(crate) fn run(
                 if let Some(server) = local_server.as_ref() {
                     server.set_paused(true);
                 }
+                // No hands frame runs in a suspended activity. Don't let
+                // time spent in the pocket finish a cut on the first frame back.
+                cut = None;
                 input.release_all();
                 touch.release_all();
                 pointer.release();

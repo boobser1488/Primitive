@@ -162,7 +162,7 @@ pub fn backing(look: [f32; 2], step: [f32; 2]) -> bool {
 }
 
 /// How many pegs the back is kept by.
-pub const PEGS: usize = 5;
+pub const PEGS: usize = 7;
 
 /// **The most a body is ever stepped out of its heels' way**: the
 /// reach crouched, less the collider's half, and a hair. Anything deeper is
@@ -207,7 +207,11 @@ impl Heels {
             (PLAYER_HALF_WIDTH, -HEELS_HALF_SPAN),
             (PLAYER_HALF_WIDTH, HEELS_HALF_SPAN),
             (self.reach(), -HEELS_HALF_SPAN),
+            // A slim furniture upright can slip between the spine and
+            // either shoulder even though a full block stops all three.
+            (self.reach(), -HEELS_HALF_SPAN * 0.5),
             (self.reach(), 0.0),
+            (self.reach(), HEELS_HALF_SPAN * 0.5),
             (self.reach(), HEELS_HALF_SPAN),
         ];
         spots.map(|(back, across)| {

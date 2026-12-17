@@ -5120,6 +5120,7 @@ fn a_night_by_a_lit_firepit_keeps_the_wolves_at_the_edge_of_its_light_and_the_sl
     assert!(s.health >= health, "somebody sitting by a lit firepit was bitten: {health} -> {}", s.health);
 
     // Down on the straw by the fire, and the worst roll there is.
+    let before_sleep = s.server().world_days();
     let bed = (x0, GROUND + 1, z + 1);
     s.server().place_block(bed.0, bed.1, bed.2, t::BLOCK_STRAW_BED);
     assert!(s.until(2.0, |s| s.block(bed) == Some(t::BLOCK_STRAW_BED)), "the straw never arrived");
@@ -5129,6 +5130,7 @@ fn a_night_by_a_lit_firepit_keeps_the_wolves_at_the_edge_of_its_light_and_the_sl
         s.heard_any(|m| matches!(m, ServerMessage::TimeSync { time_of_day, .. } if (*time_of_day - 0.25).abs() < 1e-3))
     });
     assert!(dawn, "a night asleep by a lit firepit never reached the morning");
+    assert!(s.server().world_days() > before_sleep, "the sun rose but the calendar went back to yesterday");
     assert!(
         !s.heard_any(|m| matches!(m, ServerMessage::Notice { what: Notice::WokenByWolves })),
         "woken by wolves beside a lit firepit"
@@ -8294,4 +8296,20 @@ fn a_player_backing_away_with_the_sprint_key_held_is_seen_walking_by_another() {
     assert!(pace > walk * 0.7, "the watcher saw the runner back away at {pace:.2}, which is not a walk either");
     no_corrections(&runner);
     no_corrections(&watcher);
+}
+#[test]
+fn moss_can_be_transplanted_to_a_stone_and_scraped_back_off() {
+    let mut s = Scenario::new();
+    let (x, z) = FIELD;
+    let stone = (x + 2, GROUND + 1, z);
+    s.stand_at(feet_on(x, z));
+    s.build(&[(stone, t::BLOCK_STONE)]);
+    s.give(t::BLOCK_MOSS, 1);
+    s.select(t::BLOCK_MOSS);
+    s.look_at_face(stone, (0, 1, 0));
+    s.use_aimed();
+    assert!(s.until(2.0, |s| s.block(stone) == Some(primitive_shared::ground::with_moss(t::BLOCK_STONE))));
+    s.seconds(0.6);
+    s.use_aimed();
+    assert!(s.until(2.0, |s| s.block(stone) == Some(t::BLOCK_STONE)));
 }

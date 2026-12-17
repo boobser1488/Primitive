@@ -8,6 +8,21 @@ fn sky_at(time: f32) -> Sky {
     Sky::new(time, 600.0)
 }
 
+#[test]
+fn a_storm_hides_the_outer_chunks_in_a_darker_horizon() {
+    let settings = ClientSettings::default();
+    let mut sky = sky_at(0.5);
+    sky.set_weather(primitive_shared::weather::Weather::Storm);
+    for _ in 0..600 {
+        sky.tick(0.05);
+    }
+    let fog = Fog::for_frame(&settings, &sky, 12, true, None);
+    let (start, end) = settings.fog_range(12);
+    assert!(fog.end < end - 16.0 && fog.start < start * 0.6);
+    let fair_haze = Fog::color(&sky, None, settings.lighting);
+    assert!(fog.color.max_element() < fair_haze.max_element() * 0.6);
+}
+
 /// A 3x3 patch of loaded chunks around the origin, all air, with a
 /// floor -- everything under an open sky until a test roofs part of
 /// it over.

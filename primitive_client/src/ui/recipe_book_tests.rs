@@ -177,7 +177,14 @@ fn scrolling_stops_at_both_ends_of_the_list() {
     let mut book = RecipeBook::default();
     book.scroll_by(-5, &everything, body);
     assert_eq!(book.scroll, 0);
-    book.scroll_by(10_000, &everything, body);
     let live = RECIPES.iter().filter(|r| !primitive_shared::crafting::is_retired(r)).count();
-    assert_eq!(book.scroll, live - visible_rows(body));
+    let pages = live.div_ceil(visible_rows(body));
+    let next = turn_rect(body, true);
+    for _ in 0..pages {
+        book.click((next.centre_x(), next.centre_y()), &everything, body);
+    }
+    assert_eq!(book.scroll, pages - 1);
+    let first = row_rect(0, body);
+    book.click((first.centre_x(), first.centre_y()), &everything, body);
+    assert_eq!(book.selected, Some(entries(&everything, Filter::All, "")[(pages - 1) * visible_rows(body)].index));
 }

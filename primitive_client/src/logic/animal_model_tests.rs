@@ -1711,6 +1711,27 @@ fn a_fox_with_a_kill_is_drawn_with_something_in_its_jaws() {
 }
 
 #[test]
+fn a_planted_hoof_stays_over_the_same_patch_of_ground() {
+    // Advance the body in world space while sampling the front left leg
+    // through mid-stance. Measure the sole, not the pendulum angle.
+    for species in [Species::Horse, Species::Zebra, Species::Deer, Species::Antelope] {
+        let model = parts(species);
+        let (i, _) = model.iter().enumerate()
+            .filter(|(_, p)| matches!(p.gait, Gait::LegFront | Gait::LegBack) && joint_along(p) < 0.0 && p.at[0] < 0.0)
+            .min_by(|(_, a), (_, b)| (a.at[1] - a.size[1] * 0.5).total_cmp(&(b.at[1] - b.size[1] * 0.5)))
+            .unwrap();
+        let sole = |distance: f32| {
+            let walked = distance * stride_advance(species, 0.0);
+            let mesh = mesh_in_gait(species, species.walk_speed(), walked, 0.0);
+            let foot = &mesh[i * 24 + 4..i * 24 + 8];
+            foot.iter().map(|v| Vec3::from(v.position)).sum::<Vec3>() * 0.25 + Vec3::X * distance
+        };
+        let slip = sole(0.36).distance(sole(0.20));
+        assert!(slip < 0.04, "{species:?}: hoof slipped {slip} over 16 cm");
+    }
+}
+
+#[test]
 fn the_legs_go_round_once_per_stride_of_ground_and_never_once_per_second() {
     // **The promise the whole gait rests on**, and the one a player reads
     // as skating when it is broken: the pose is a function of `walked`

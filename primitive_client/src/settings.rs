@@ -94,12 +94,7 @@ pub struct ClientSettings {
     pub button_opacity: f32,
     /// **The player's own body under the eye** -- the torso and the legs
     /// another player would see, drawn for a look down (`logic::own_body`).
-    /// On by default: it is what the owner asked for, and thirty-odd quads
-    /// in a draw the frame already makes. A switch because a body at the
-    /// bottom of the view is a matter of taste, and somebody who builds
-    /// with their eyes on their feet may want the ground back.
-    /// `serde(default)` to on, so a settings file from before it opens
-    /// with the body.
+    /// Older profiles have no switch: keep the visible body they opened with.
     #[serde(default = "default_first_person_body")]
     pub first_person_body: bool,
     /// **The world's clock in front of every open chat line.** Off by
@@ -2122,17 +2117,6 @@ fn default_lod_distance() -> i32 {
     10
 }
 
-/// Blocks wear their own shade everywhere but on a phone.
-///
-/// **The one platform test in this file, and it is a measurement rather
-/// than a guess.** See `ClientSettings::block_shade`: 1.87 ms of an Adreno
-/// 710's 14.10 ms solid pass, against 0.07 ms on a desktop card. A player
-/// on a phone who wants it back writes `block_shade = true` in the file;
-/// the row does not exist yet.
-fn default_first_person_body() -> bool {
-    true
-}
-
 /// On, as in Rust: a game nobody has opened the settings of draws its
 /// naked bodies in a loincloth.
 /// The buttons as they were before they could be turned down: solid.
@@ -2150,6 +2134,13 @@ fn default_censor_nudity() -> bool {
     true
 }
 
+/// Blocks wear their own shade everywhere but on a phone.
+///
+/// **The one platform test in this file, and it is a measurement rather
+/// than a guess.** See `ClientSettings::block_shade`: 1.87 ms of an Adreno
+/// 710's 14.10 ms solid pass, against 0.07 ms on a desktop card. A player
+/// on a phone who wants it back writes `block_shade = true` in the file;
+/// the row does not exist yet.
 fn default_block_shade() -> bool {
     !cfg!(target_os = "android")
 }
@@ -2161,6 +2152,10 @@ fn default_block_shade() -> bool {
 /// on LOW, and LOW is the step that holds sixty frames there.
 fn default_ground_variation() -> bool {
     !cfg!(target_os = "android")
+}
+
+fn default_first_person_body() -> bool {
+    true
 }
 
 /// The screen on a desktop, the sky on a phone: see
@@ -2207,7 +2202,7 @@ impl Default for ClientSettings {
             username_chosen: false,
             window_width: 1280,
             window_height: 720,
-            fullscreen: false,
+            fullscreen: true,
             detailed_numbers: false,
             censor_nudity: default_censor_nudity(),
             centre_dot: false,
@@ -2219,7 +2214,7 @@ impl Default for ClientSettings {
             console: false,
             dev_console: false,
             vsync: true,
-            fov_degrees: 70.0,
+            fov_degrees: 110.0,
             render_distance_chunks: 6,
             mouse_sensitivity: 0.0025,
             // Modest rather than full. The bob used to be the sprint's
@@ -2245,7 +2240,7 @@ impl Default for ClientSettings {
             fog_start_share: 0.75,
             underwater_fog_distance: 18.0,
 
-            master_volume: 0.8,
+            master_volume: 0.4,
             music_volume: 0.7,
 
             ambient_light: 0.02,
@@ -2827,7 +2822,7 @@ impl Preset {
                 // phone, where the screen it marches is not copied.
                 block_shine: !cfg!(target_os = "android"),
                 sun_effects: crate::engine::sun_fx::SunEffects::Rays,
-                sky_scale: 1,
+                sky_scale: 0,
                 ambient_occlusion: 0.6,
                 detail_distance: 1.0,
                 lod_distance_chunks: 0,
@@ -3287,7 +3282,7 @@ impl ClientSettings {
             4..=7 => 4,
             _ => 8,
         };
-        self.sky_scale = self.sky_scale.clamp(1, 4);
+        self.sky_scale = self.sky_scale.min(4);
         // Half size is the smallest anybody could still read; four
         // times is one letter filling a phone. Outside that the player
         // cannot get back to the settings screen to undo it, which is
@@ -3305,8 +3300,8 @@ impl ClientSettings {
         } else {
             default_button_opacity()
         };
-        self.mesh_budget_ms = self.mesh_budget_ms.clamp(0.5, 33.0);
-        self.chunk_budget_ms = self.chunk_budget_ms.clamp(0.5, 33.0);
+        self.mesh_budget_ms = if self.mesh_budget_ms.is_finite() { self.mesh_budget_ms.clamp(0.5, 33.0) } else { 4.0 };
+        self.chunk_budget_ms = if self.chunk_budget_ms.is_finite() { self.chunk_budget_ms.clamp(0.5, 33.0) } else { 3.0 };
         self.worker_threads = self.worker_threads.min(64);
         self.window_width = self.window_width.clamp(320, 7680);
         self.window_height = self.window_height.clamp(240, 4320);

@@ -689,6 +689,7 @@ impl<'a> Rig<'a> {
                     (MAX_CHUNK_DRAWS * Ranges::MAX * std::mem::size_of::<IndirectDraw>()) as u64,
                     quality,
                     AtlasSplit::ONE,
+                    false,
                 );
                 let receivers = ModelReceivers::new(device, &globals_layout, &texture_layout, &map, FORMAT, multisample, quality, AtlasSplit::ONE);
                 Step { quality, look, map, receivers }

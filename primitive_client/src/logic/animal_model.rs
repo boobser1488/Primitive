@@ -1212,6 +1212,46 @@ pub fn stride_factor(gait: f32) -> f32 {
     1.0 - (1.0 - GALLOP_STRIDE) * (gait.clamp(0.0, 2.0) * 0.5)
 }
 
+// Metres covered in one walking cycle. Integrate the change in cadence in
+// Entities, never multiply accumulated distance by a changing gait.
+fn walking_stride(species: Species) -> Option<f32> {
+    Some(match species {
+        Species::Horse => 1.63,
+        Species::Zebra => 1.32,
+        Species::Antelope => 1.24,
+        Species::Deer => 1.08,
+        // Game animals move faster than the staged walk, especially
+        // the hare and fowl. Leave room for their short airborne phase.
+        Species::Hare => 0.76,
+        Species::Fowl => 0.50,
+        Species::Sheep | Species::Boar => 0.68,
+        Species::Bear => 0.85,
+        Species::Wolf | Species::Lion => 0.86,
+        _ => return None,
+    })
+}
+
+pub fn stride_advance(species: Species, gait: f32) -> f32 {
+    let factor = stride_factor(gait);
+    let Some(length) = walking_stride(species) else { return factor };
+    // A running animal covers extra ground in the airborne phase.
+    let bound = gait.clamp(0.0, 1.0) * (species.run_speed() * 0.38 - length).max(0.0);
+    std::f32::consts::PI * factor / (length + bound)
+}
+
+// During stance the foot travels backwards at ground speed. A smooth
+// return matches that velocity at both ends. Only rotate and translate
+// the complete limb, including its hoof, never scale the textured faces.
+fn ground_step(cycle: f32, length: f32, gait: f32, hip: f32) -> (f32, f32) {
+    let stance = 0.56 - 0.12 * gait;
+    let u = (cycle - 0.25).rem_euclid(1.0);
+    let step = ((u - stance) / (1.0 - stance)).clamp(0.0, 1.0);
+    let travel = length * (stance * 0.5 - u + step * step * (3.0 - 2.0 * step));
+    let angle = (travel / hip.max(0.05)).atan().clamp(-0.52, 0.52);
+    let lift = (length * 0.068).min(0.102) * (step * std::f32::consts::PI).sin().powi(2);
+    (angle, lift - hip * (1.0 - angle.cos()))
+}
+
 /// How far along the animal a part's joint is, in sixteenths: where it
 /// swings from (`Part::pivot`), or its own middle when it swings from its
 /// own top. Which pair a leg is in is asked of this, so every box hung
@@ -1318,7 +1358,9 @@ fn heave(species: Species, phase: f32, gait: f32) -> f32 {
     let gait = gait.clamp(0.0, 2.0);
     let gallop = (gait - 1.0).clamp(0.0, 1.0);
     let trot = 1.0 - (gait - 1.0).abs().min(1.0);
-    phase.sin().abs() * (TROT_BOB * trot + GALLOP_BOB * gallop) * species.height()
+    // Ease through hoof contact instead of reversing vertical velocity
+    // instantly. The rider samples this same curve.
+    phase.sin().powi(2) * (TROT_BOB * trot + GALLOP_BOB * gallop) * species.height()
 }
 
 /// **What a rider sits on, as the horse is drawn this frame**: how far its
@@ -1602,7 +1644,14 @@ pub(crate) fn walk_posed(model: &[Part], species: Species, motion: Motion, mut v
         (0.0, 0.0)
     };
     // **A frog hops**: half the stride in the air, hind legs thrown back.
-    let hop = if species == Species::Frog { (phase * 0.5).sin().max(0.0) * moving } else { 0.0 };
+    let hop = match species {
+        Species::Frog => (phase * 0.5).sin().max(0.0) * moving,
+        Species::Hare if !steady => {
+            let dry = (1.0 - swim) * (1.0 - lie) * moving;
+            (phase * 0.5).sin().powi(4) * dry * 0.26
+        }
+        _ => 0.0,
+    };
     let drop = if lies { lie * LIE_DROP * belly_clearance(model, species) } else { 0.0 };
     // **Into the shell, under the sand**: what sinks when a turtle hides is
     // the shell onto the ground (`SHELL_SETTLE`), and what sinks when a sand
@@ -1697,6 +1746,15 @@ pub(crate) fn walk_posed(model: &[Part], species: Species, motion: Motion, mut v
     // snake lying in the S it was drawn in -- and on the grid.
     let wave = |n: i8| SLITHER * pace * (walked * SLITHER_RATE - f32::from(n) * SLITHER_STEP).sin();
 
+    let tracked = walking_stride(species).is_some();
+    // The shorter cycles already give these animals a quicker recovery;
+    // keep the running arc under 40 degrees so the hooves don't whip up.
+    let leg_swing = if tracked { swing * 0.74 } else { swing };
+    let ground = if tracked && pace > 0.0 && gait < 1.0 && !aloft && swim < 1.0 && lie < 1.0 {
+        Some(std::f32::consts::PI / stride_advance(species, gait))
+    } else {
+        None
+    };
     for (index, part) in model.iter().enumerate() {
         let base = part;
         if !part.gait.shown_posed(wings_out, posed) {
@@ -1734,6 +1792,21 @@ pub(crate) fn walk_posed(model: &[Part], species: Species, motion: Motion, mut v
         // second stage does (`Dressing::Hide`): one look for "the wool is off"
         // alive and dead.
         let dressing = if shorn && part.name == FLEECE_PART { Dressing::Hide } else { Dressing::Coat };
+        let mut pose = pose;
+        let mut stride_at = |offset: f32, amplitude: f32| {
+            let Some(length) = ground else { return (phase + offset).sin() * amplitude };
+            let cycle = (phase + offset) / std::f32::consts::TAU;
+            let joint = part.pivot.map_or(part.at[1] + part.size[1] * 0.5, |p| p[0]);
+            let hip = joint * SCALE + species.height() * 0.5;
+            let (turn, lift) = ground_step(cycle, length, gait, hip);
+            // A trot and gallop have a suspension phase; ease back into
+            // the running arc rather than pinning the hoof in mid-air.
+            let run = gait.min(1.0);
+            let run = run * run * (3.0 - 2.0 * run);
+            let weight = (pace / 0.35).min(1.0) * (1.0 - run);
+            pose.shift.y -= (lift - bob) * weight * (1.0 - swim) * (1.0 - lie);
+            turn * weight + (phase + offset).sin() * amplitude * run
+        };
         let angle = match part.gait {
             Gait::Folded | Gait::Coil(_) | Gait::CoilUnposed(_) | Gait::Posed | Gait::Unposed => 0.0,
             // **An ostrich's two legs**: the fowl's walk, folded under it on
@@ -1773,7 +1846,7 @@ pub(crate) fn walk_posed(model: &[Part], species: Species, motion: Motion, mut v
                 // and through it, every stride.
                 let (fore, left) = (joint_along(part) < 0.0, part.at[0] < 0.0);
                 let offset = std::f32::consts::TAU * leg_offset(fore, left, gait);
-                let stride = (phase + offset).sin() * swing * (1.0 + 0.15 * gallop) * (1.0 - falling);
+                let stride = stride_at(offset, leg_swing * (1.0 + 0.15 * gallop)) * (1.0 - falling);
                 let paddle = (age * PADDLE_RATE + offset).sin() * PADDLE;
                 let fold = if fore { -LIE_FOLD } else { LIE_FOLD };
                 let kick = STIFF_LEGS * (std::f32::consts::PI * falling).sin();
@@ -1797,8 +1870,8 @@ pub(crate) fn walk_posed(model: &[Part], species: Species, motion: Motion, mut v
                 let paddle = (age * PADDLE_RATE).sin() * PADDLE * swim;
                 if part.gait == Gait::LegFront { paddle } else { -paddle }
             }
-            Gait::LegFront => phase.sin() * swing * (1.0 - falling) + STIFF_LEGS * (std::f32::consts::PI * falling).sin(),
-            Gait::LegBack => -phase.sin() * swing * (1.0 - falling) - STIFF_LEGS * (std::f32::consts::PI * falling).sin(),
+            Gait::LegFront => stride_at(0.0, leg_swing) * (1.0 - falling) + STIFF_LEGS * (std::f32::consts::PI * falling).sin(),
+            Gait::LegBack => stride_at(std::f32::consts::PI, leg_swing) * (1.0 - falling) - STIFF_LEGS * (std::f32::consts::PI * falling).sin(),
             // See `nod`.
             Gait::Head => nod,
             // A fanned tail is dropped as well as spread: it is a brake, and

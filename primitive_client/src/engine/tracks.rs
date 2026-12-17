@@ -83,6 +83,7 @@ pub fn build_into(
     use primitive_shared::types::{is_covering_flat, is_liquid, is_opaque};
     vertices.clear();
     indices.clear();
+    let mut occupied = std::collections::HashMap::<_, Vec<[f32; 4]>>::new();
     for &(print, age) in drawn {
         let Some(shape) = print.shape() else {
             continue;
@@ -131,6 +132,22 @@ pub fn build_into(
             (cz - f64::from(origin.z)) as f32,
         ];
         let base = vertices.len() as u32;
+        // Test the final, edge-clamped position: two distinct footfalls can
+        // both slide onto the same patch at the lip of a snowbank. Bucket
+        // by touched cell and surface height so a busy trail stays local.
+        let radius = side * 0.5 * (axis_u.0.abs() + axis_v.0.abs());
+        let bounds = [centre[0] - radius, centre[2] - radius, centre[0] + radius, centre[2] + radius];
+        let cells = || (bounds[0].floor() as i32..=bounds[2].floor() as i32).flat_map(|x| {
+            (bounds[1].floor() as i32..=bounds[3].floor() as i32).map(move |z| (x, top.to_bits(), z))
+        });
+        if cells().any(|cell| occupied.get(&cell).is_some_and(|others| others.iter().any(|b| {
+            bounds[0] < b[2] && bounds[2] > b[0] && bounds[1] < b[3] && bounds[3] > b[1]
+        }))) {
+            continue;
+        }
+        for cell in cells() {
+            occupied.entry(cell).or_default().push(bounds);
+        }
         for (u, v) in [(0.0f32, 0.0f32), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
             let (a, b) = ((u - 0.5) * side, (v - 0.5) * side);
             vertices.push(TrackVertex {

@@ -1339,6 +1339,7 @@ fn nothing_about_an_animal_jumps_between_two_frames_whatever_it_is_doing() {
     let mut before: Option<Vec<Vec3>> = None;
     let mut before_that: Option<Vec<Vec3>> = None;
     let (mut worst, mut worst_at) = (0.0f32, 0.0f32);
+    let mut worst_vertex = 0;
     let mut frame = start;
     let mut next = 0usize;
     let mut last_frame = start;
@@ -1355,10 +1356,11 @@ fn nothing_about_an_animal_jumps_between_two_frames_whatever_it_is_doing() {
             let here: Vec<Vec3> = vertices.iter().map(|v| Vec3::from_array(v.position) - centre).collect();
             if let (Some(previous), Some(earlier)) = (&before, &before_that) {
                 if previous.len() == here.len() && earlier.len() == here.len() && next > 2 {
-                    for ((a, b), c) in earlier.iter().zip(previous).zip(&here) {
+                    for (vertex, ((a, b), c)) in earlier.iter().zip(previous).zip(&here).enumerate() {
                         let jerk = (*c - *b - (*b - *a)).length();
                         if jerk > worst {
                             worst = jerk;
+                            worst_vertex = vertex;
                             worst_at = (frame - start).as_secs_f32();
                         }
                     }
@@ -1371,7 +1373,7 @@ fn nothing_about_an_animal_jumps_between_two_frames_whatever_it_is_doing() {
     }
     assert!(
         worst < 0.05,
-        "a point of the deer changed its movement by {worst:.3} blocks between two frames at {worst_at:.2} s"
+        "vertex {worst_vertex} of the deer changed its movement by {worst:.6} blocks between two frames at {worst_at:.2} s"
     );
 }
 
