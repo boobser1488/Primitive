@@ -11148,7 +11148,7 @@ pub(crate) fn draw_scene_in_water(
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let chunk_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("menu backdrop chunk shader"),
-        source: wgpu::ShaderSource::Wgsl(chunk_source.into()),
+        source: wgpu::ShaderSource::Wgsl(crate::engine::opt::terrain_interpolation(chunk_source.into())),
     });
     let sky_text: String = OFFSCREEN_SKY_SOURCE
         .with(|source| source.borrow().clone())

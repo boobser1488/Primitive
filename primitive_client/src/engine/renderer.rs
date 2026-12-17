@@ -984,10 +984,7 @@ impl CutoutPrepass {
                     depth_write_enabled: write,
                     depth_compare: compare,
                     stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState {
-                        constant: i32::from(cfg!(target_os = "macos") && write_mask.is_empty()),
-                        ..Default::default()
-                    },
+                    bias: wgpu::DepthBiasState::default(),
                 }),
                 multisample,
                 multiview: None,
@@ -995,7 +992,7 @@ impl CutoutPrepass {
         };
         Self {
             depth: make("cutout depth prepass", "fs_cutout_depth", wgpu::ColorWrites::empty(), true, wgpu::CompareFunction::Less),
-            shade: make("cutout over its depth", "fs_cutout", wgpu::ColorWrites::ALL, cfg!(target_os = "macos"), wgpu::CompareFunction::LessEqual),
+            shade: make("cutout over its depth", "fs_cutout", wgpu::ColorWrites::ALL, false, wgpu::CompareFunction::LessEqual),
         }
     }
 }

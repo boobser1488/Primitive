@@ -471,6 +471,7 @@ const MIP_BIAS_SWITCH: &str = SWITCH_LINES[0];
 /// like them it hands the source straight back when there is nothing to
 /// change -- so a run without the switch compiles the file's own text.
 pub fn specialise(source: std::borrow::Cow<'_, str>) -> std::borrow::Cow<'_, str> {
+    let source = terrain_interpolation(source);
     let mut out = specialise_at(mip_bias(), source);
     // **The decal nudge goes with the depth format**, not with a switch of
     // its own: they are one decision, and a nudge scaled without the buffer
@@ -525,6 +526,17 @@ pub fn water_step(source: std::borrow::Cow<'_, str>, step: crate::engine::water:
         return source;
     }
     rewrite(source, SWITCH_LINES[9], &format!("const WATER_REFLECT: u32 = {}u;", step.level()))
+}
+
+/// Metal may pick a different centroid after early depth testing changes
+/// the MSAA coverage mask. Use a fixed UV evaluation point so a leaf's
+/// alpha test sees the same texel in its depth and colour passes.
+pub(crate) fn terrain_interpolation(source: std::borrow::Cow<'_, str>) -> std::borrow::Cow<'_, str> {
+    if cfg!(target_os = "macos") {
+        source.replace("@interpolate(perspective, centroid) uv:", "@interpolate(perspective, center) uv:").into()
+    } else {
+        source
+    }
 }
 
 /// The first and the last line of the water lid in `shader.wgsl`, and the

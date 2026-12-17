@@ -505,7 +505,7 @@ impl ShadowMap {
         };
         #[cfg(not(test))]
         let text: std::borrow::Cow<'static, str> = include_str!("shader.wgsl").into();
-        let text = receiver_source(text, fixed_hard);
+        let text = crate::engine::opt::terrain_interpolation(receiver_source(text, fixed_hard));
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("chunk shader, for the shadow pipelines"),
             // Graded like the ordinary receivers, or a sunny day with shadows on
@@ -733,7 +733,7 @@ impl ShadowMap {
             "shadowed cutout over its depth",
             "fs_cutout_shadowed",
             None,
-            cfg!(target_os = "macos"),
+            false,
             wgpu::CompareFunction::LessEqual,
         );
         // The prints in the ground, reading the map for how much of the sun's
