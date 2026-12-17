@@ -111,7 +111,7 @@ fn what_a_raft_looks_like_with_people_aboard() {
                 continue;
             }
             let (vertex_block, index_block) =
-                arena.upload(device, queue, &buffers.vertices, &buffers.indices).expect("the scene fits the arena");
+                arena.upload_terrain(device, queue, &buffers.vertices, &buffers.indices).expect("the scene fits the arena");
             let count = buffers.indices.len() as u32;
             let min = [(cx * CHUNK_SIZE_X as i32) as f32, 0.0, (cz * CHUNK_SIZE_Z as i32) as f32];
             meshes.push((
@@ -514,7 +514,7 @@ fn what_a_horse_looks_like_wild_saddled_and_ridden() {
                 continue;
             }
             let (vertex_block, index_block) =
-                arena.upload(device, queue, &buffers.vertices, &buffers.indices).expect("the scene fits the arena");
+                arena.upload_terrain(device, queue, &buffers.vertices, &buffers.indices).expect("the scene fits the arena");
             let count = buffers.indices.len() as u32;
             let min = [(cx * CHUNK_SIZE_X as i32) as f32, 0.0, (cz * CHUNK_SIZE_Z as i32) as f32];
             meshes.push((

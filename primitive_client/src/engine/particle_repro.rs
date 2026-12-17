@@ -326,7 +326,7 @@ fn what_particles_look_like_where_they_are() {
                 continue;
             }
             let (vertex_block, index_block) =
-                arena.upload(device, queue, &buffers.vertices, &buffers.indices).expect("the scene fits the arena");
+                arena.upload_terrain(device, queue, &buffers.vertices, &buffers.indices).expect("the scene fits the arena");
             let count = buffers.indices.len() as u32;
             let min = [(cx * CHUNK_SIZE_X as i32) as f32, 0.0, (cz * CHUNK_SIZE_Z as i32) as f32];
             meshes.push((

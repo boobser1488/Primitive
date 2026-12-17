@@ -475,6 +475,11 @@ fn a_canopy_shaded_over_its_own_depth_is_the_canopy_drawn_in_one_go() {
         std::fs::create_dir_all(&dir).unwrap();
         one_go.save(format!("{dir}/one.png")).unwrap();
         two_goes.save(format!("{dir}/two.png")).unwrap();
+        let again = draw(false);
+        let jitter = again.pixels().zip(one_go.pixels())
+            .filter(|(a,b)| a.0.iter().zip(b.0.iter()).any(|(x,y)| x.abs_diff(*y) > 2)).count();
+        println!("repeat single-pass moved {jitter} pixels");
+        again.save(format!("{dir}/again.png")).unwrap();
     }
     let differ = one_go
         .pixels()

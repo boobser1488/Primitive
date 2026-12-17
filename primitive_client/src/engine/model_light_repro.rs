@@ -202,7 +202,7 @@ fn meshed_world(
         }
         // `GraphicsState::set_chunk_mesh`, field for field.
         let (vertex_block, index_block) = arena
-            .upload(device, queue, &buffers.vertices, &buffers.indices)
+            .upload_terrain(device, queue, &buffers.vertices, &buffers.indices)
             .expect("the scene fits the arena");
         let count = buffers.indices.len() as u32;
         meshes.insert(

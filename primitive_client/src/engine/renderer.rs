@@ -141,7 +141,7 @@ impl GpuMesh {
     /// What `draw_indexed` should add to every index it reads.
     #[inline]
     fn base_vertex(&self) -> i32 {
-        self.vertex_block.start as i32
+        if cfg!(target_os = "macos") { 0 } else { self.vertex_block.start as i32 }
     }
 }
 
@@ -984,16 +984,17 @@ impl CutoutPrepass {
                     depth_write_enabled: write,
                     depth_compare: compare,
                     stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState::default(),
+                    bias: wgpu::DepthBiasState {
+                        constant: i32::from(cfg!(target_os = "macos") && write_mask.is_empty()),
+                        ..Default::default()
+                    },
                 }),
                 multisample,
                 multiview: None,
             })
         };
         Self {
-            // Metal needs identical interpolants and alpha decisions in both
-            // passes, including at partially covered MSAA samples.
-            depth: make("cutout depth prepass", if cfg!(target_os = "macos") { "fs_cutout" } else { "fs_cutout_depth" }, wgpu::ColorWrites::empty(), true, wgpu::CompareFunction::Less),
+            depth: make("cutout depth prepass", "fs_cutout_depth", wgpu::ColorWrites::empty(), true, wgpu::CompareFunction::Less),
             shade: make("cutout over its depth", "fs_cutout", wgpu::ColorWrites::ALL, cfg!(target_os = "macos"), wgpu::CompareFunction::LessEqual),
         }
     }
@@ -3909,8 +3910,7 @@ impl ShadowPass<'_> {
                 z + CHUNK_SIZE_Z as f32,
             );
             if let Some(footprint) = light.footprint(low, high) {
-                // Keep instance slots stable across Metal scissored passes.
-                if cfg!(target_os = "macos") || whole || patches.iter().any(|patch| crate::engine::shadow::patches_meet(*patch, footprint)) {
+                if whole || patches.iter().any(|patch| crate::engine::shadow::patches_meet(*patch, footprint)) {
                     casters.push(([x, -origin.y, z, 0.0], mesh, footprint));
                 }
             }
@@ -4575,7 +4575,7 @@ impl GraphicsState {
     /// is at worst out of date by one block and the alternative is a
     /// hole in the ground the player is standing on.
     pub fn set_chunk_mesh(&mut self, pos: ChunkPos, buffers: &crate::engine::mesh::MeshBuffers) {
-        let Some((vertex_block, index_block)) = self.arena.upload(
+        let Some((vertex_block, index_block)) = self.arena.upload_terrain(
             &self.device,
             &self.queue,
             &buffers.vertices,

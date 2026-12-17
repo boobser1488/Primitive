@@ -733,7 +733,7 @@ impl ShadowMap {
             "shadowed cutout over its depth",
             "fs_cutout_shadowed",
             None,
-            false,
+            cfg!(target_os = "macos"),
             wgpu::CompareFunction::LessEqual,
         );
         // The prints in the ground, reading the map for how much of the sun's
