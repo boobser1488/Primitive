@@ -27,7 +27,8 @@ jobs:
           ! grep -q 'no GPU adapter' mac-test.log || exit 1
           grep -q 'test result: ok. 7 passed' mac-test.log
       - name: Workspace tests
-        run: cargo test --locked --workspace --no-fail-fast -- --skip scenario::
+        run: |
+          cargo test --locked --workspace --no-fail-fast -- --skip scenario::
       - run: bash package.sh --mac
       - uses: actions/upload-artifact@v4
         with:
