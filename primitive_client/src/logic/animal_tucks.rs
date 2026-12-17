@@ -156,6 +156,8 @@ const TUCKS: &[(Species, &[&str], Tuck)] = &[
     (Deer, &["hind leg right", "hock right", "hind cannon right", "hind hoof right"], inward(RIGHT, 2.0 * T)),
     (Deer, &["hind leg left", "hock left", "hind cannon left", "hind hoof left"], inward(LEFT, 2.0 * T)),
     (Deer, &["foreleg left", "foreleg right"], front(-T)),
+    // The raised thigh overlaps the rear face of the body in stance.
+    (Deer, &["hind leg left", "hind leg right"], back(T)),
     (Deer, &["neck"], narrow(T)),
     (Deer, &["neck"], top(T)),
     (Deer, &["throat"], top(1.5 * T)),
@@ -177,6 +179,9 @@ const TUCKS: &[(Species, &[&str], Tuck)] = &[
     (Boar, &["foreleg left", "fore cannon left", "fore hoof left"], inward(LEFT, -T)),
     (Boar, &["hind leg right", "hind cannon right", "hind hoof right"], inward(RIGHT, T)),
     (Boar, &["hind leg left", "hind cannon left", "hind hoof left"], inward(LEFT, T)),
+    // Keep the thigh over the cannon and below the belly as the foot lifts.
+    (Boar, &["hind leg left", "hind leg right"], bottom(-T)),
+    (Boar, &["hind cannon left", "hind cannon right"], top(T)),
     // **Wolf.** Every leg flush with the flank, and the belly against their
     // inner sides: the forelegs' outer side in, the hind legs a fifth out
     // (so the two pairs are not one column either). The neck's top is the

@@ -594,9 +594,9 @@ fn nothing_of_the_outline_lies_inside_the_silhouette_and_all_of_it_runs_along_it
         let (single, nothing) = (draw(&alone_world, false), draw(&empty_world, false));
         let (w, h) = size;
         let inside_frame = |x: i32, y: i32| x >= 0 && y >= 0 && x < w as i32 && y < h as i32;
-        let target = |x: i32, y: i32| inside_frame(x, y) && differ(&plain, &bare, x as u32, y as u32, 24);
+        let target = |x: i32, y: i32| inside_frame(x, y) && differ(&plain, &bare, x as u32, y as u32, 8);
         // The whole silhouette, with nothing in front of the target.
-        let whole = |x: i32, y: i32| inside_frame(x, y) && differ(&single, &nothing, x as u32, y as u32, 24);
+        let whole = |x: i32, y: i32| inside_frame(x, y) && differ(&single, &nothing, x as u32, y as u32, 8);
         let line = |x: i32, y: i32| inside_frame(x, y) && differ(&lined, &plain, x as u32, y as u32, 8);
         // What is open round the target: the pixels neither the target, nor
         // its whole silhouette, nor another block covers, reached from the

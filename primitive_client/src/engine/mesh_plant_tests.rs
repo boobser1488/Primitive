@@ -168,22 +168,29 @@ fn a_tuft_bends_from_its_tip_and_never_from_its_root() {
 }
 
 #[test]
-fn a_tuft_of_grass_is_two_quads_rather_than_four() {
+fn a_tuft_has_one_winding_per_distinct_plane() {
     // The bug this guards: the cutout pass runs with culling off, so
     // emitting both windings put two coplanar depth-writing quads in
     // the same place. They z-fought -- the shimmer on a field seen
     // from a few blocks away -- and doubled the geometry of the
     // densest thing in the world.
-    let out = mesh_of(&one_tuft());
-    let plant_indices = out.sprite_end - out.solid_index_count;
-    assert_eq!(
-        plant_indices, 12,
-        "a tuft should be two quads (12 indices), not {}",
-        plant_indices / 6
-    );
-    // ...and exactly the four corners of each, shared between its
-    // two triangles.
-    assert_eq!(out.vertices.len(), 8 + 5 * 4, "8 plant + 5 dirt faces");
+    // The origin has a pair of crossed tufts; its neighbour has one.
+    for (x, count) in [(0, 4), (1, 2)] {
+        let out = mesh_of(&cache_of(|i, y, z| match (i - x, y, z) {
+            (0, 0, 0) => BLOCK_DIRT,
+            (0, 1, 0) => BLOCK_TALL_GRASS,
+            _ => BLOCK_AIR,
+        }));
+        let sprites = &out.indices[out.solid_index_count as usize..out.sprite_end as usize];
+        assert_eq!(sprites.len(), count * 6);
+        let mut planes = std::collections::BTreeSet::new();
+        for quad in sprites.chunks_exact(6) {
+            let corners: std::collections::BTreeSet<_> = quad.iter()
+                .map(|&i| out.vertices[i as usize].position.map(f32::to_bits)).collect();
+            assert_eq!(corners.len(), 4);
+            assert!(planes.insert(corners), "duplicate winding in tuft at {x}");
+        }
+    }
 }
 
 #[test]
@@ -200,7 +207,7 @@ fn a_tuft_stays_inside_its_own_cell() {
         .iter()
         .copied()
         .collect();
-    assert_eq!(plant.len(), 8, "the tuft is two quads");
+    assert_eq!(plant.len(), 16, "the paired tuft is four distinct quads");
     for vertex in plant.iter().map(|&i| &out.vertices[i as usize]) {
         let [x, y, z] = vertex.position;
         assert!((0.0..=1.0).contains(&x), "x = {x} left the cell");

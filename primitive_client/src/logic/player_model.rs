@@ -1005,8 +1005,6 @@ fn push_box(
     let mut points = [None; 8];
     for (face_index, face) in faces().iter().enumerate().filter(|&(face_index, _)| keep(face_index)) {
         let [rx, ry, rw, rh] = sheet(face_index);
-        let [u0, u1] = crate::engine::item_model::face_uv_span(rx, rx + rw);
-        let [v0, v1] = crate::engine::item_model::face_uv_span(ry, ry + rh);
         let base = vertices.len() as u32;
         let corners: [[f32; 3]; 4] = std::array::from_fn(|slot| {
             let c = face.corners[slot];
@@ -1024,7 +1022,7 @@ fn push_box(
                 position: corners[slot],
                 color: tint,
                 normal,
-                uv: [(if u == 0.0 { u0 } else { u1 }) / SHEET_WIDTH, (if v == 0.0 { v0 } else { v1 }) / SHEET_HEIGHT],
+                uv: [(rx + u * rw) / SHEET_WIDTH, (ry + v * rh) / SHEET_HEIGHT],
                 // The light is the caller's to write (`build_actor_mesh_into`,
                 // which knows the light map); the layer rides above it.
                 light: crate::net::remote_players::OPEN_AIR | (layer << SKIN_LAYER_SHIFT),

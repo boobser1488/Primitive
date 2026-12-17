@@ -8717,7 +8717,8 @@ impl WorldGen {
 
                 // Small wild vegetable patches. The patch chooses the
                 // species; individual cells leave gaps between rosettes.
-                if matches!(biome, Biome::Plains | Biome::Hills | Biome::Forest | Biome::BirchForest | Biome::Steppe)
+                if self.edition >= Edition::Globe
+                    && matches!(biome, Biome::Plains | Biome::Hills | Biome::Forest | Biome::BirchForest | Biome::Steppe)
                     && crate::types::can_grow_on(BLOCK_ROOTS, ground)
                 {
                     let x = self.wrap_x(gx);

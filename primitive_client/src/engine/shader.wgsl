@@ -4250,6 +4250,8 @@ fn shade_lit_sky(in: VertexOutput, drawn: vec4<f32>, lambert: f32, sky_for_sun: 
     // Before the fog, so the far end of a lake still fades into the horizon
     // rather than shining out of it, and after the shoulder, because a
     // highlight is allowed to be the brightest thing in the frame.
+    // The legacy water branch does not subtract reflections from fog.
+    var reflected_share = 0.0;
     // ---- the water lid: `engine::opt::water_as_before` swaps this for water_before.wgsl ----
     // **A water lid seen from the air, as a surface over a volume**: of what
     // the eye gets back from it, a share is the sky it mirrors (`mirror`), a
@@ -4336,7 +4338,6 @@ fn shade_lit_sky(in: VertexOutput, drawn: vec4<f32>, lambert: f32, sky_for_sun: 
     // (the old alpha below, the step that was called Off) was a window at
     // every angle, and from a marsh bank a window shows the mud.
     var lid_alpha = -1.0;
-    var reflected_share = 0.0;
     if (in.translucent != 0u && (in.mottled & UPWARD_BIT) != 0u && globals.extra.z < 0.5) {
         // `shade_cell` sits half a block under the face, as the alpha below
         // has to put back for the same reason.

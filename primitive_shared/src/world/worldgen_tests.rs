@@ -60,7 +60,7 @@ use crate::types::BlockId;
 #[test]
 fn wild_vegetable_patches_yield_three_perishable_foods() {
     use crate::types::*;
-    let gen = WorldGen::new(4242);
+    let gen = WorldGen::new(4242).in_edition(Edition::Globe);
     let mut missing = vec![BLOCK_CARROT, BLOCK_TURNIP, BLOCK_ONION];
     for cx in -12..12 {
         for cz in -12..12 {
