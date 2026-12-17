@@ -18,6 +18,8 @@ jobs:
         with:
           cache-on-failure: true
       - name: Metal and motion regressions
+        env:
+          GPU_REPRO_DIR: ${{ runner.temp }}/metal
         run: |
           system_profiler SPDisplaysDataType
           cargo test --locked -p primitive_client --lib -- --test-threads=1 --nocapture \
@@ -27,6 +29,11 @@ jobs:
             seated_or_astride_looking_down 2>&1 | tee mac-test.log
           ! grep -q 'no GPU adapter' mac-test.log || exit 1
           grep -q 'test result: ok. 8 passed' mac-test.log
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: metal-diagnostics
+          path: ${{ runner.temp }}/metal
       - name: Workspace tests
         run: |
           cargo test --locked --workspace --no-fail-fast -- --skip scenario::

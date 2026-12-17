@@ -1326,7 +1326,7 @@ fn a_hard_shadow_has_an_edge_and_not_a_step() {
     // An hour where the sun is high enough to cast across open ground
     // and low enough that the shadow is not under its own caster.
     let (hard, soft, scale) =
-        rig.shadow_across(&world, 0.64, None).expect("the pillar throws a shadow at this hour");
+        rig.shadow_across(&world, 0.64, std::env::var("GPU_REPRO_DIR").ok().as_deref()).expect("the pillar throws a shadow at this hour");
     println!("the pillar's shadow crosses in {hard:.1} px hard, {soft:.1} px soft ({scale:.0} px a block)");
     assert!(
         hard > 1.0,

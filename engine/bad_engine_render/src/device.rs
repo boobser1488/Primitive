@@ -102,6 +102,7 @@ pub fn test_gpu() -> Option<&'static (wgpu::Device, wgpu::Queue)> {
             // with a bare exit code and no test named -- while passing on
             // any machine with a real card. `None` is what this function
             // promises a machine without one.
+            eprintln!("GPU test adapter: {:?}", adapter.get_info());
             if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
                 return None;
             }

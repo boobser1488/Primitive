@@ -991,8 +991,10 @@ impl CutoutPrepass {
             })
         };
         Self {
-            depth: make("cutout depth prepass", "fs_cutout_depth", wgpu::ColorWrites::empty(), true, wgpu::CompareFunction::Less),
-            shade: make("cutout over its depth", "fs_cutout", wgpu::ColorWrites::ALL, false, wgpu::CompareFunction::LessEqual),
+            // Metal needs identical interpolants and alpha decisions in both
+            // passes, including at partially covered MSAA samples.
+            depth: make("cutout depth prepass", if cfg!(target_os = "macos") { "fs_cutout" } else { "fs_cutout_depth" }, wgpu::ColorWrites::empty(), true, wgpu::CompareFunction::Less),
+            shade: make("cutout over its depth", "fs_cutout", wgpu::ColorWrites::ALL, cfg!(target_os = "macos"), wgpu::CompareFunction::LessEqual),
         }
     }
 }
@@ -3907,7 +3909,8 @@ impl ShadowPass<'_> {
                 z + CHUNK_SIZE_Z as f32,
             );
             if let Some(footprint) = light.footprint(low, high) {
-                if whole || patches.iter().any(|patch| crate::engine::shadow::patches_meet(*patch, footprint)) {
+                // Keep instance slots stable across Metal scissored passes.
+                if cfg!(target_os = "macos") || whole || patches.iter().any(|patch| crate::engine::shadow::patches_meet(*patch, footprint)) {
                     casters.push(([x, -origin.y, z, 0.0], mesh, footprint));
                 }
             }

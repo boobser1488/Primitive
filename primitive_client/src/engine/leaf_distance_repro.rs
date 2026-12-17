@@ -471,6 +471,11 @@ fn a_canopy_shaded_over_its_own_depth_is_the_canopy_drawn_in_one_go() {
         picture
     };
     let (one_go, two_goes) = (draw(false), draw(true));
+    if let Ok(dir) = std::env::var("GPU_REPRO_DIR") {
+        std::fs::create_dir_all(&dir).unwrap();
+        one_go.save(format!("{dir}/one.png")).unwrap();
+        two_goes.save(format!("{dir}/two.png")).unwrap();
+    }
     let differ = one_go
         .pixels()
         .zip(two_goes.pixels())
