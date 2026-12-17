@@ -626,6 +626,11 @@ pub(crate) fn bite(t: f32) -> f32 {
 /// lowered on straight legs puts its feet through the floor, and bent any
 /// other way puts them in front of it or behind.
 pub fn leg_reaching(forward: f32, down: f32) -> (f32, f32) {
+    // At full extension +/-0 may give opposite sides of atan2's branch
+    // cut. A planted, vertical leg has no rotation on either side.
+    if forward == 0.0 && down >= LEG {
+        return (0.0, 0.0);
+    }
     // The sole relative to the hip, as built, with the knee bent `k`: the
     // hip at 12, the knee's pivot at the front of the leg (z -2) at 6, the
     // sole's middle at 0. (y, z), -z forward.

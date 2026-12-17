@@ -23,6 +23,7 @@ target="$root/dist/$name"
 # cross-compiled from here: Apple's linker and SDK are on a Mac and nowhere
 # else.
 if [ "${1:-}" = "--mac" ]; then
+    export MACOSX_DEPLOYMENT_TARGET=11.0
     echo "building $name (release, x86_64 and aarch64)"
     for arch in x86_64-apple-darwin aarch64-apple-darwin; do
         (cd "$root" && cargo build --release --target "$arch" -p primitive_client)
@@ -34,19 +35,7 @@ if [ "${1:-}" = "--mac" ]; then
     mkdir -p "$app/MacOS" "$app/Resources" "$out/server"
     lipo -create -output "$app/MacOS/primitive_client"         "$root/target/x86_64-apple-darwin/release/primitive_client"         "$root/target/aarch64-apple-darwin/release/primitive_client"
     lipo -create -output "$out/server/primitive_server"         "$root/target/x86_64-apple-darwin/release/primitive_server"         "$root/target/aarch64-apple-darwin/release/primitive_server"
-    # **Started from Finder, a program's working directory is `/`**, which
-    # nobody may write to -- and the game keeps its settings and its saves in
-    # the working directory, as the zip and the tarball do beside the
-    # binary. So the bundle's executable is this launcher: it goes to the
-    # Mac's own place for an application's data and starts the game there.
-    # Rejected: the saves beside the binary inside the bundle, which a
-    # signed or moved app may not write into and an update replaces whole.
-    cat > "$app/MacOS/Primitive" <<'LAUNCH'
-#!/bin/sh
-data="$HOME/Library/Application Support/Primitive"
-mkdir -p "$data" && cd "$data" && exec "$(dirname "$0")/primitive_client" "$@"
-LAUNCH
-    chmod +x "$app/MacOS/Primitive"
+    # The native client handles Application Support before desktop_main.
     cat > "$app/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -57,7 +46,7 @@ LAUNCH
     <key>CFBundleIdentifier</key><string>com.primitive.game</string>
     <key>CFBundleVersion</key><string>$version</string>
     <key>CFBundleShortVersionString</key><string>$version</string>
-    <key>CFBundleExecutable</key><string>Primitive</string>
+    <key>CFBundleExecutable</key><string>primitive_client</string>
     <key>CFBundleIconFile</key><string>Primitive</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>LSMinimumSystemVersion</key><string>11.0</string>
@@ -85,13 +74,23 @@ PLIST
     # and nothing about who built it. The first launch still needs a right
     # click and Open (Gatekeeper's "unidentified developer"), which the
     # release notes say; a real signature is an Apple developer account.
-    codesign --force --deep -s - "$out/Primitive.app"
+    plutil -lint "$app/Info.plist"
+    codesign --force -s - "$out/Primitive.app"
     codesign --force -s - "$out/server/primitive_server"
     archive="$root/dist/primitive_macos.zip"
     rm -f "$archive"
     # `ditto`, not `zip`: it keeps the bundle's permissions and the
     # signature's extended attributes, which a plain zip drops.
     (cd "$out" && ditto -c -k --sequesterRsrc . "$archive")
+    check="$(mktemp -d)"
+    trap 'rm -rf "$check"' EXIT
+    ditto -x -k "$archive" "$check"
+    for binary in "$check/Primitive.app/Contents/MacOS/primitive_client" "$check/server/primitive_server"; do
+        test -x "$binary"
+        lipo "$binary" -verify_arch arm64 x86_64
+        codesign --verify --strict --all-architectures "$binary"
+    done
+    codesign --verify --strict --deep --all-architectures "$check/Primitive.app"
     echo "wrote $archive ($(du -h "$archive" | cut -f1))"
     exit 0
 fi

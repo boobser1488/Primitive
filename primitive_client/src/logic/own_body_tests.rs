@@ -3197,13 +3197,20 @@ fn feet_frame_faults(body: &OwnBody, eye: Vec3, pitch: f32, fov: f32, held: prim
         let shown = (held != primitive_shared::types::BLOCK_AIR).then_some(held);
         body.build_hands_holding(Vec3::ZERO, &LightMap::new(), to_world, fov, crate::logic::hand::BodyMotion::default(), shown, hold, &layers, None, &mut hands);
         let corners: Vec<Vec3> = hands.arms.0.iter().map(|v| Vec3::from(v.position)).collect();
+        // A box has four equally long diagonals. Their slopes differ;
+        // averaging the forward diagonals measures the arm's actual axis
+        // instead of selecting one by platform-specific rounding.
         let mut far = (0.0f32, Vec3::ZERO);
         for a in &corners {
             for b in &corners {
-                if a.distance(*b) > far.0 {
+                let length = a.distance(*b);
+                if length > far.0 + 1e-5 {
+                    far = (length, Vec3::ZERO);
+                }
+                if (length - far.0).abs() <= 1e-5 {
                     // From the shoulder, behind the eye, to the fist ahead of it.
                     let (near, away) = if (*a - eye).dot(look) < (*b - eye).dot(look) { (*a, *b) } else { (*b, *a) };
-                    far = (a.distance(*b), (away - near).normalize());
+                    far.1 += away - near;
                 }
             }
         }
@@ -3213,7 +3220,8 @@ fn feet_frame_faults(body: &OwnBody, eye: Vec3, pitch: f32, fov: f32, held: prim
         // ninety-five steepens every slope across the look by half again.
         let wide = widen(fov) + (1.0 - widen(fov)) * body.handed_over();
         let view = to_world.inverse();
-        let seen = view.transform_vector3(far.1);
+        assert!(far.1.length_squared() > 0.0, "missing screen arm");
+        let seen = view.transform_vector3(far.1.normalize());
         let held_as = to_world.transform_vector3(Vec3::new(seen.x / wide, seen.y / wide, seen.z)).normalize();
         let steep = (-held_as.y).asin().to_degrees();
         // Thirty degrees is a line drawn by hand, and the walking look at 44.5

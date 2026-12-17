@@ -1678,6 +1678,7 @@ fn the_next_step_taken_in_strips_is_the_picture_taken_whole() {
         let cast = whole.iter().filter(|depth| **depth < 1.0).count();
         let apart = whole.iter().zip(&strips).filter(|(a, b)| a.to_bits() != b.to_bits()).count();
         println!("at {time_of_day}: {cast} texels of {} hold a caster, {apart} differ", whole.len());
+        depth_diagnostics(&whole, &strips);
         assert!(cast > whole.len() / 20, "at {time_of_day} the picture holds almost nothing ({cast} texels): the test proves nothing");
         assert_eq!(apart, 0, "at {time_of_day} the spare taken in strips differs from the whole picture in {apart} texels");
     }
@@ -1752,7 +1753,18 @@ fn the_next_step_s_near_picture_taken_in_strips_is_the_one_taken_whole() {
         let cast = whole.iter().filter(|depth| **depth < 1.0).count();
         let apart = whole.iter().zip(&strips).filter(|(a, b)| a.to_bits() != b.to_bits()).count();
         println!("at {time_of_day}: {cast} near texels of {} hold a caster, {apart} differ", whole.len());
+        depth_diagnostics(&whole, &strips);
         assert!(cast > whole.len() / 20, "at {time_of_day} the near picture holds almost nothing ({cast} texels): the test proves nothing");
         assert_eq!(apart, 0, "at {time_of_day} the near spare taken in strips differs from the whole near picture in {apart} texels");
     }
+}
+
+fn depth_diagnostics(whole: &[f32], strips: &[f32]) {
+    let mut max_error = 0.0f32;
+    let mut coverage = 0;
+    for (&a, &b) in whole.iter().zip(strips) {
+        max_error = max_error.max((a - b).abs());
+        coverage += usize::from((a < 1.0) != (b < 1.0));
+    }
+    println!("shadow depth: {coverage} coverage mismatches, max delta {max_error}");
 }
