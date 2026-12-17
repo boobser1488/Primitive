@@ -3208,9 +3208,10 @@ fn feet_frame_faults(body: &OwnBody, eye: Vec3, pitch: f32, fov: f32, held: prim
                     far = (length, Vec3::ZERO);
                 }
                 if (length - far.0).abs() <= 1e-5 {
-                    // From the shoulder, behind the eye, to the fist ahead of it.
-                    let (near, away) = if (*a - eye).dot(look) < (*b - eye).dot(look) { (*a, *b) } else { (*b, *a) };
-                    far.1 += away - near;
+                    // Looking straight down, the look can split a single
+                    // end cap. Align the diagonals before orienting the axis.
+                    let diagonal = *b - *a;
+                    far.1 += if diagonal.dot(far.1) < 0.0 { -diagonal } else { diagonal };
                 }
             }
         }
@@ -3221,6 +3222,9 @@ fn feet_frame_faults(body: &OwnBody, eye: Vec3, pitch: f32, fov: f32, held: prim
         let wide = widen(fov) + (1.0 - widen(fov)) * body.handed_over();
         let view = to_world.inverse();
         assert!(far.1.length_squared() > 0.0, "missing screen arm");
+        if far.1.dot(look) < 0.0 {
+            far.1 = -far.1;
+        }
         let seen = view.transform_vector3(far.1.normalize());
         let held_as = to_world.transform_vector3(Vec3::new(seen.x / wide, seen.y / wide, seen.z)).normalize();
         let steep = (-held_as.y).asin().to_degrees();

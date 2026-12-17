@@ -69,7 +69,7 @@ PLIST
     cp -r "$root/plugins" "$out/server/plugins"
     cp "$root/docs/player/GUIDE.md" "$root/LICENSE" "$root/LICENSE-APACHE" "$root/LICENSE-ASSETS" "$root/NOTICE" "$out/"
     # **Signed ad hoc, by nobody.** An Apple Silicon Mac runs nothing
-    # unsigned, and the lipo and the launcher are edits after the linker's
+    # unsigned, and lipo joins the binaries after the linker's
     # own signature; an ad hoc one says "this is the file that was built"
     # and nothing about who built it. The first launch still needs a right
     # click and Open (Gatekeeper's "unidentified developer"), which the

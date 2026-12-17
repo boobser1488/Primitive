@@ -23,9 +23,10 @@ jobs:
           cargo test --locked -p primitive_client --lib -- --test-threads=1 --nocapture \
             a_canopy_shaded_over_its_own_depth a_hard_shadow_has_an_edge \
             the_next_step_taken_in_strips the_next_step_s_near_picture_taken_in_strips \
-            looking_at_the_feet_and_back a_player_who_is_not_moving 2>&1 | tee mac-test.log
+            looking_at_the_feet_and_back a_player_who_is_not_moving \
+            seated_or_astride_looking_down 2>&1 | tee mac-test.log
           ! grep -q 'no GPU adapter' mac-test.log || exit 1
-          grep -q 'test result: ok. 7 passed' mac-test.log
+          grep -q 'test result: ok. 8 passed' mac-test.log
       - name: Workspace tests
         run: |
           cargo test --locked --workspace --no-fail-fast -- --skip scenario::
