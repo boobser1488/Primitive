@@ -471,7 +471,6 @@ const MIP_BIAS_SWITCH: &str = SWITCH_LINES[0];
 /// like them it hands the source straight back when there is nothing to
 /// change -- so a run without the switch compiles the file's own text.
 pub fn specialise(source: std::borrow::Cow<'_, str>) -> std::borrow::Cow<'_, str> {
-    let source = terrain_interpolation(source);
     let mut out = specialise_at(mip_bias(), source);
     // **The decal nudge goes with the depth format**, not with a switch of
     // its own: they are one decision, and a nudge scaled without the buffer

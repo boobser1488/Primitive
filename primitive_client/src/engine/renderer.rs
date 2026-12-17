@@ -484,13 +484,13 @@ impl LookPipelines {
             // point appended (`shine::specialise`), whose one fetch from the
             // atlas the split then rewrites with every other. Off, it borrows
             // too.
-            source: wgpu::ShaderSource::Wgsl(crate::engine::opt::specialise(atlas.specialise(
+            source: wgpu::ShaderSource::Wgsl(crate::engine::opt::terrain_interpolation(crate::engine::opt::specialise(atlas.specialise(
                 crate::engine::shine::specialise(
                     lighting.specialise(include_str!("shader.wgsl")),
                     shine,
                     &crate::engine::shine::published(),
                 ),
-            ))),
+            )))),
         });
 
         // Terrain, with a fragment shader that cannot discard, so the
@@ -1412,7 +1412,7 @@ impl ModelReceivers {
         };
         #[cfg(not(test))]
         let text: std::borrow::Cow<'static, str> = include_str!("shader.wgsl").into();
-        let text = crate::engine::shadow::receiver_source(text, map.fixed_hard);
+        let text = crate::engine::opt::terrain_interpolation(crate::engine::shadow::receiver_source(text, map.fixed_hard));
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("chunk shader, for the shadowed models"),
             // Three rewrites of one file, each handing the source straight
