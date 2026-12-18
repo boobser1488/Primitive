@@ -903,6 +903,9 @@ impl Journal {
                 for filter in recipe_book::FILTERS {
                     targets.push((format!("{filter:?}"), grow(recipe_book::filter_rect(filter, body))));
                 }
+                for next in [false, true] {
+                    targets.push((format!("next={next}"), grow(recipe_book::turn_rect(body, next))));
+                }
                 for place in 0..recipe_book::visible_rows(body) {
                     targets.push((format!("row {place}"), grow(recipe_book::row_rect(place, body))));
                 }
@@ -1028,6 +1031,7 @@ impl Journal {
             Some(Tab::Recipes) => {
                 // Negative is towards the end of the list -- see the
                 // handler in `lib.rs`.
+                if lines == 0.0 { return; }
                 let rows = if lines < 0.0 { 1 } else { -1 };
                 self.book.scroll_by(rows, &self.discovered, body);
             }
@@ -1096,18 +1100,8 @@ impl Journal {
                 drag.last = at;
                 match self.open {
                     Some(Tab::Map) => self.map.drag_by(dx, dy, player),
-                    Some(Tab::Recipes) => {
-                        // The list follows the finger: dragging up shows
-                        // what is below.
-                        drag.carry += dy;
-                        let row = recipe_book::row_height();
-                        let rows = (drag.carry / row).trunc();
-                        if rows != 0.0 {
-                            drag.carry -= rows * row;
-                            let body = body_rect(aspect);
-                            self.book.scroll_by(rows as i32, &self.discovered, body);
-                        }
-                    }
+                    // The book turns once on release, unlike a scrolling grid.
+                    Some(Tab::Recipes) => {}
                     // The same gesture, against the grid's own row
                     // height: a page dragged by a finger has to move by
                     // what is under the finger, not by what the page
@@ -1134,6 +1128,19 @@ impl Journal {
                 };
                 self.drag = None;
                 self.cursor = None;
+                if self.open == Some(Tab::Recipes) {
+                    let (dx, dy) = (at.0 - drag.from.0, at.1 - drag.from.1);
+                    let body = body_rect(aspect);
+                    if recipe_book::list_rect(body).contains(drag.from.0, drag.from.1)
+                        && dy.abs() >= recipe_book::row_height() && dy.abs() > dx.abs()
+                    {
+                        self.book.scroll_by(if dy > 0.0 { 1 } else { -1 }, &self.discovered, body);
+                        return Outcome::Changed;
+                    }
+                    if dx.hypot(dy) > TAP_SLOP {
+                        return Outcome::Changed;
+                    }
+                }
                 if drag.travelled {
                     Outcome::Changed
                 } else {
@@ -1294,6 +1301,8 @@ impl Journal {
             }
             Tab::Recipes => {
                 self.book.key().hash(&mut h);
+                self.cursor.and_then(|(x, y)| [false, true].into_iter()
+                    .find(|&next| recipe_book::turn_rect(body, next).contains(x, y))).hash(&mut h);
                 self.discovered.kinds().hash(&mut h);
             }
             Tab::Give => self.give.key().hash(&mut h),
@@ -1410,8 +1419,9 @@ impl Journal {
                 // "tab map" only where there is a map page to turn to: the
                 // line was the other place the cut map was still named.
                 let keys = if self.reachable(Tab::Map) { Msg::RecipesHelp } else { Msg::RecipesHelpAlone };
-                let help = language.text(by_input(keys, Msg::RecipesHelpTouch));
-                p.text(help, body.x0 + 0.02, footer_middle + cap / 2.0, help_scale, widgets::ink::faded());
+                let help = language.text(if widgets::touch_layout() { Msg::RecipesHelpTouch } else { keys });
+                let (help, scale) = widgets::fit_line(help, help_scale, body.width() - 0.04);
+                p.text(&help, body.x0 + 0.02, footer_middle + cap / 2.0, scale, widgets::ink::faded());
             }
             Tab::Give => {
                 self.give.paint(&mut p, layers, body, self.cursor, language);

@@ -155,6 +155,10 @@ impl Mesher {
                 .unwrap_or(1)
         };
 
+        // Outstanding jobs and retained mesh buffers both scale with this
+        // count. Mobile GPU allocations compete for the same physical RAM.
+        #[cfg(target_os = "android")]
+        let workers = workers.min(2);
         let (job_tx, job_rx) = channel::<Job>();
         let (done_tx, done_rx) = channel::<Finished>();
         let job_rx = Arc::new(Mutex::new(job_rx));

@@ -67,6 +67,81 @@ public class PrimitiveActivity extends GameActivity {
         }
         askForTheFastestRefreshRate();
         hideTheSystemBars();
+        getWindow().getDecorView().post(new Runnable() {
+            @Override public void run() {
+                if (isFinishing() || isDestroyed()) return;
+                try {
+                    showPreviousFailure();
+                } catch (RuntimeException unavailable) {
+                    android.util.Log.w("Primitive", "Exit history unavailable", unavailable);
+                }
+            }
+        });
+    }
+
+    // Keep the report on the device. A native crash or a low-memory kill
+    // may have left no Rust panic log at all.
+    private void showPreviousFailure() {
+        android.content.SharedPreferences prefs = getSharedPreferences("failures", MODE_PRIVATE);
+        java.io.File log = new java.io.File(getFilesDir(), "crash.log");
+        long written = log.lastModified();
+        String report = "";
+        long exit = prefs.getLong("exit", 0);
+        if (Build.VERSION.SDK_INT >= 30) {
+            java.util.List<android.app.ApplicationExitInfo> history = java.util.Collections.emptyList();
+            try {
+                android.app.ActivityManager manager = getSystemService(android.app.ActivityManager.class);
+                history = manager.getHistoricalProcessExitReasons(getPackageName(), 0, 1);
+            } catch (RuntimeException unavailable) {
+                // Some devices deny the system history. Still read our own log.
+                android.util.Log.w("Primitive", "Exit history unavailable", unavailable);
+            }
+            if (!history.isEmpty()) {
+                android.app.ApplicationExitInfo info = history.get(0);
+                exit = info.getTimestamp();
+                if (exit > prefs.getLong("exit", 0)) {
+                    String reason = null;
+                    switch (info.getReason()) {
+                        case android.app.ApplicationExitInfo.REASON_LOW_MEMORY: reason = "LOW_MEMORY"; break;
+                        case android.app.ApplicationExitInfo.REASON_CRASH: reason = "CRASH"; break;
+                        case android.app.ApplicationExitInfo.REASON_CRASH_NATIVE: reason = "NATIVE_CRASH"; break;
+                        case android.app.ApplicationExitInfo.REASON_ANR: reason = "ANR"; break;
+                        case android.app.ApplicationExitInfo.REASON_SIGNALED: reason = "SIGNAL"; break;
+                    }
+                    if (reason != null) {
+                        report = reason + " (" + info.getStatus() + "), PSS " + info.getPss()
+                            + " KiB, RSS " + info.getRss() + " KiB\n";
+                    }
+                }
+            }
+        }
+        if (written > prefs.getLong("log", 0)) {
+            try (java.io.RandomAccessFile file = new java.io.RandomAccessFile(log, "r")) {
+                long length = file.length();
+                byte[] tail = new byte[(int)Math.min(length, 1800)];
+                file.seek(length - tail.length);
+                file.readFully(tail);
+                String text = new String(tail, java.nio.charset.StandardCharsets.UTF_8);
+                int last = text.lastIndexOf("\n---- ");
+                report += text.substring(last < 0 ? 0 : last + 1);
+            } catch (java.io.IOException ignored) {
+                // The native handler may have rotated the file.
+            }
+        }
+        if (report.isEmpty()) return;
+        boolean ru = "ru".equals(java.util.Locale.getDefault().getLanguage());
+        final String message = Build.MODEL + ", Android " + Build.VERSION.RELEASE + "\n" + report;
+        new android.app.AlertDialog.Builder(this)
+            .setTitle(ru ? "Предыдущий запуск прерван" : "Previous session interrupted")
+            .setMessage(message)
+            .setNegativeButton(android.R.string.ok, null)
+            .setPositiveButton(ru ? "Копировать" : "Copy", new android.content.DialogInterface.OnClickListener() {
+                @Override public void onClick(android.content.DialogInterface dialog, int which) {
+                    getSystemService(android.content.ClipboardManager.class)
+                        .setPrimaryClip(android.content.ClipData.newPlainText("Primitive", message));
+                }
+            }).show();
+        prefs.edit().putLong("exit", exit).putLong("log", written).apply();
     }
 
     /**

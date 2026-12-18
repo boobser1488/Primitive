@@ -60,7 +60,9 @@
 //! be judged without a graphics card. Both are ways of *looking at*
 //! what the player is shown. Neither is what the player is shown.
 
-use std::sync::mpsc::{channel, Receiver, TryRecvError};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError};
+#[cfg(test)]
+use std::sync::mpsc::channel;
 
 use glam::Vec3;
 
@@ -120,7 +122,13 @@ pub struct Reach {
 impl Reach {
     pub fn of(settings: &crate::settings::ClientSettings) -> Self {
         Self {
-            radius: settings.render_distance_chunks.max(1),
+            // The menu keeps the entire lit patch until construction ends.
+            // A large world distance must not exhaust a phone before PLAY.
+            radius: if cfg!(target_os = "android") {
+                settings.render_distance_chunks.clamp(1, 4)
+            } else {
+                settings.render_distance_chunks.max(1)
+            },
             lod_chunks: settings.lod_distance_chunks,
             quality: settings.lod_quality,
             relief_chunks: settings.relief_chunks,
@@ -271,7 +279,8 @@ impl MenuScene {
     /// reproduced from the number alone.
     pub fn spawn(wanted: Option<Place>, roll: u32, layers: FaceLayers, reach: Reach) -> Self {
         let spot = look_for(wanted, roll);
-        let (tx, rx) = channel();
+        // Only the producer waits if the GPU is busy or the surface pauses.
+        let (tx, rx) = sync_channel(if cfg!(target_os = "android") { 2 } else { 32 });
         let centre = spot.centre_chunk();
         let seed = spot.seed;
 
@@ -422,7 +431,7 @@ fn padded_patch(order: &[ChunkPos], centre: ChunkPos) -> Vec<ChunkPos> {
 /// distance from the eye (`engine::lod`), so a backdrop at twenty-four
 /// chunks costs the card what the world at twenty-four does and not the
 /// full-detail ring the coarse bands exist to spare it.
-fn build_patch(seed: u32, centre: ChunkPos, reach: Reach, layers: &FaceLayers, out: &std::sync::mpsc::Sender<Built>) {
+fn build_patch(seed: u32, centre: ChunkPos, reach: Reach, layers: &FaceLayers, out: &SyncSender<Built>) {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     let started = std::time::Instant::now();
@@ -436,8 +445,10 @@ fn build_patch(seed: u32, centre: ChunkPos, reach: Reach, layers: &FaceLayers, o
     // left, and a backdrop that stalled the menu over it would be a
     // backdrop nobody asked for.
     let workers = std::thread::available_parallelism().map_or(2, |n| n.get().saturating_sub(1)).max(1);
+    #[cfg(target_os = "android")]
+    let workers = workers.min(2);
     let next = Arc::new(AtomicUsize::new(0));
-    let (made_tx, made) = channel();
+    let (made_tx, made) = sync_channel(workers * 2);
     for n in 0..workers {
         let (world, padded, next, made_tx) = (Arc::clone(&world), Arc::clone(&padded), Arc::clone(&next), made_tx.clone());
         let spawned = std::thread::Builder::new().name(format!("primitive-menu-scene-{n}")).spawn(move || loop {

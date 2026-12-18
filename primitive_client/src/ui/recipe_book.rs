@@ -38,7 +38,7 @@
 //! both, and the search field is drawn only where there are keys to type
 //! into it with.
 
-use primitive_shared::crafting::{has_ingredients, Heat, Recipe, Shortfall, Station, RECIPES};
+use primitive_shared::crafting::{count_for, feasibility, Feasibility, Heat, Recipe, Shortfall, Station, RECIPES};
 use primitive_shared::discovery::{Discovered, Knowledge};
 use primitive_shared::inventory::Inventory;
 use primitive_shared::types::{block_kind, block_name, BlockId, BLOCK_BLOOMERY, BLOCK_CAMPFIRE, BLOCK_KILN};
@@ -154,7 +154,6 @@ pub fn entries(discovered: &Discovered, filter: Filter, query: &str) -> Vec<Entr
 // hit-testing.
 
 const GAP: f32 = 0.014;
-const FILTER_WIDTH: f32 = 0.30;
 
 fn chip_height() -> f32 {
     widgets::tappable(0.075)
@@ -168,8 +167,11 @@ pub fn row_height() -> f32 {
 /// Where a filter button is.
 pub fn filter_rect(filter: Filter, body: Rect) -> Rect {
     let index = FILTERS.iter().position(|f| *f == filter).unwrap_or(0) as f32;
-    let x0 = body.x0 + index * (FILTER_WIDTH + GAP);
-    Rect::new(x0, body.y1 - chip_height(), x0 + FILTER_WIDTH, body.y1)
+    let n = FILTERS.len() as f32;
+    let search = if widgets::touch_layout() { 0.0 } else { (body.width() * 0.26).max(0.34) };
+    let width = (body.width() - search - GAP * (n - 1.0)) / n;
+    let x0 = body.x0 + index * (width + GAP);
+    Rect::new(x0, body.y1 - chip_height(), x0 + width, body.y1)
 }
 
 /// Where the search field is: the rest of the filter row.
@@ -192,13 +194,14 @@ pub fn detail_rect(body: Rect) -> Rect {
 }
 
 fn columns(body: Rect) -> usize {
-    ((list_rect(body).width() - 0.06) / 0.36).floor().max(1.0) as usize
+    ((list_rect(body).width() - 0.10) / 0.38).floor().max(1.0) as usize
 }
 
-fn turn_rect(body: Rect, next: bool) -> Rect {
+pub(super) fn turn_rect(body: Rect, next: bool) -> Rect {
     let page = list_rect(body);
-    let x = if next { page.x1 - 0.22 } else { page.x0 + 0.03 };
-    Rect::new(x, page.y0 + 0.02, x + 0.19, page.y0 + 0.02 + chip_height())
+    let width = (page.width() * 0.24).clamp(0.16, 0.32);
+    let x = if next { page.x1 - width - 0.04 } else { page.x0 + 0.04 };
+    Rect::new(x, page.y0 + 0.035, x + width, page.y0 + 0.035 + chip_height())
 }
 
 /// Number of illustrated recipes per page.
@@ -211,9 +214,9 @@ pub fn visible_rows(body: Rect) -> usize {
 pub fn row_rect(place: usize, body: Rect) -> Rect {
     let list = list_rect(body);
     let cols = columns(body);
-    let width = (list.width() - 0.06) / cols as f32;
-    let x = list.x0 + 0.03 + (place % cols) as f32 * width;
-    let y1 = list.y1 - 0.03 - (place / cols) as f32 * row_height();
+    let width = (list.width() - 0.10) / cols as f32;
+    let x = list.x0 + 0.045 + (place % cols) as f32 * width;
+    let y1 = list.y1 - 0.04 - (place / cols) as f32 * row_height();
     Rect::new(x, y1 - row_height() + GAP, x + width - GAP, y1)
 }
 
@@ -268,7 +271,7 @@ impl RecipeBook {
     pub fn scroll_by(&mut self, rows: i32, discovered: &Discovered, body: Rect) {
         let total = entries(discovered, self.filter, self.query.text()).len();
         let last = total.saturating_sub(1) / visible_rows(body);
-        self.scroll = (self.scroll as i64 + rows.signum() as i64).clamp(0, last as i64) as usize;
+        self.scroll = (self.scroll.min(last) as i64 + i64::from(rows)).clamp(0, last as i64) as usize;
     }
 
     /// A press at `at`. Answers whether it changed anything.
@@ -320,10 +323,13 @@ impl RecipeBook {
 
         for filter in FILTERS {
             let rect = filter_rect(filter, body);
-            p.button(rect, language.text(filter.label()), hovered(rect) || self.filter == filter, true);
-            if self.filter == filter {
-                p.border(rect, 0.004, accent());
-            }
+            let active = self.filter == filter;
+            p.quad(rect, if active { [0.34, 0.085, 0.034, 1.0] } else if hovered(rect) {
+                [0.24, 0.124, 0.055, 1.0]
+            } else { [0.115, 0.057, 0.026, 1.0] });
+            p.border(rect, 0.004, if active { [0.92, 0.55, 0.17, 1.0] } else { [0.42, 0.24, 0.10, 1.0] });
+            let (name, size) = widgets::fit_line(language.text(filter.label()), widgets::size::caption(), rect.width() - 0.018);
+            p.label_in(rect, &name, size, [1.0, 0.86, 0.58, 1.0]);
         }
         // **Inside the wells the writing is on a dark material**, whatever
         // the page is. The book lies on paper (`style::Surface::Reading`),
@@ -334,6 +340,13 @@ impl RecipeBook {
         // back for whatever the page draws after the book.
         let on_paper = crate::ui::style::writing_on_light();
         crate::ui::style::writing_on(false);
+        if !widgets::touch_layout() {
+            let field = search_rect(body);
+            if field.width() > 0.2 {
+                p.text_field(field, &self.query, language.text(Msg::RecipesSearch), true, true);
+            }
+        }
+        crate::ui::style::writing_on(true);
         self.paint_wells(p, layers, inventory, discovered, body, cursor, language);
         crate::ui::style::writing_on(on_paper);
     }
@@ -350,13 +363,6 @@ impl RecipeBook {
         language: Language,
     ) {
         let hovered = |rect: Rect| cursor.is_some_and(|(x, y)| rect.contains(x, y));
-        if !widgets::touch_layout() {
-            let field = search_rect(body);
-            if field.width() > 0.2 {
-                p.text_field(field, &self.query, language.text(Msg::RecipesSearch), true, true);
-            }
-        }
-
         let rows = entries(discovered, self.filter, self.query.text());
         let list = list_rect(body);
         let pane = detail_rect(body);
@@ -365,17 +371,30 @@ impl RecipeBook {
         let page = self.scroll.min(pages - 1);
         let rows = &rows[page * size..rows.len().min((page + 1) * size)];
         crate::ui::style::writing_on(true);
-        for leaf in [list, pane] {
-            p.quad(leaf, [0.82, 0.70, 0.49, 1.0]);
-            p.border(leaf, 0.008, [0.30, 0.17, 0.075, 1.0]);
+        for (leaf, texture) in [(list, widgets::Piece::BookLeft), (pane, widgets::Piece::BookRight)] {
+            if !p.mark(leaf, texture) {
+                p.quad(leaf, [0.82, 0.70, 0.49, 1.0]);
+            }
+            p.border(leaf, 0.008, [0.23, 0.095, 0.032, 1.0]);
         }
         p.quad(Rect::new(list.x1, list.y0, pane.x0, list.y1), [0.13, 0.064, 0.028, 1.0]);
+        for fraction in [0.14, 0.36, 0.64, 0.86] {
+            let y = list.y0 + list.height() * fraction;
+            p.quad(Rect::new(list.x1 - 0.016, y - 0.006, pane.x0 + 0.016, y + 0.006), [0.62, 0.37, 0.13, 1.0]);
+        }
         let prev = turn_rect(body, false);
         let next = turn_rect(body, true);
-        p.button(prev, "<", hovered(prev), page > 0);
-        p.button(next, ">", hovered(next), page + 1 < pages);
-        p.label_in(Rect::new(prev.x1, prev.y0, next.x0, prev.y1), &format!("{} / {pages}", page + 1), widgets::size::note(), widgets::ink::text());
+        for (rect, label, enabled) in [(prev, "<", page > 0), (next, ">", page + 1 < pages)] {
+            if enabled {
+                p.quad(rect, if hovered(rect) { HOVER } else { CHOSEN });
+            }
+            p.border(rect, 0.004, if enabled { HEADING } else { [0.41, 0.29, 0.15, 0.45] });
+            p.label_in(rect, label, widgets::size::body(), if enabled { HEADING } else { widgets::ink::faded() });
+        }
+        p.label_in(Rect::new(prev.x1, prev.y0, next.x0, prev.y1), &format!("{} / {pages}", page + 1), widgets::size::body(), HEADING);
         if rows.is_empty() {
+            let (x, y) = (pane.centre_x(), pane.centre_y());
+            let _ = p.mark(Rect::new(x - 0.15, y - 0.15, x + 0.15, y + 0.15), widgets::Piece::BookOpen);
             let message = if discovered.is_empty() { Msg::RecipesEmpty } else { Msg::RecipesNoMatch };
             let lines = widgets::wrap(language.text(message), ((list.width() - 0.08) / widgets::measure("m", widgets::size::body())).max(8.0) as usize);
             for (n, line) in lines.iter().enumerate() {
@@ -393,21 +412,25 @@ impl RecipeBook {
             let lead = matches!(entry.knowledge, Knowledge::Lead { .. });
             if Some(entry.index) == chosen.map(|c| c.index) {
                 p.quad(rect, CHOSEN);
-                p.border(rect, 0.003, accent());
+                p.border(rect, 0.005, HEADING);
+                p.quad(Rect::new(rect.x0, rect.y0, rect.x0 + 0.012, rect.y1), BAD);
             } else if hovered(rect) {
                 p.quad(rect, HOVER);
+            } else {
+                p.quad(rect, [1.0, 0.86, 0.55, 0.24]);
+                p.border(rect, 0.002, [0.32, 0.16, 0.06, 0.36]);
             }
             let half = rect.height().min(rect.width()) * 0.32;
             let icon = Rect::new(rect.centre_x() - half, rect.y1 - 0.01 - half * 2.0, rect.centre_x() + half, rect.y1 - 0.01);
             item_picture(p, icon, layers, recipe.output.0, tint(recipe.output.0, lead));
-            let makeable = !lead && has_ingredients(inventory, recipe);
+            let makeable = !lead && feasibility(inventory, recipe, EVERYWHERE) == Feasibility::Ready;
             let count = if lead { "?".to_string() } else { format!("x{}", recipe.output.1) };
             let count_rect = Rect::new(icon.x1, icon.y0, rect.x1, icon.y1);
             p.label_in(count_rect, &count, widgets::size::note(), if makeable { GOOD } else { widgets::ink::faded() });
             let caption = Rect::new(rect.x0, rect.y0, rect.x1, icon.y0);
             let name = crate::ui::names::recipe(recipe.name, language);
-            let label = widgets::fit(&name, widgets::size::note(), caption.width() - 0.012);
-            p.label_in(caption, &label, widgets::size::note(), if makeable { GOOD } else { widgets::ink::text() });
+            let (label, scale) = widgets::fit_line(&name, widgets::size::note(), caption.width() - 0.018);
+            p.label_in(caption, &label, scale, if makeable { GOOD } else { widgets::ink::text() });
         }
 
         if pane.width() < 0.4 {
@@ -458,11 +481,8 @@ fn station_msg(station: Station) -> Msg {
     }
 }
 
-fn accent() -> [f32; 4] {
-    crate::ui::widgets::ink::accent()
-}
 // Dark inks on the two parchment leaves.
-const CHOSEN: [f32; 4] = [0.61, 0.44, 0.22, 1.0];
+const CHOSEN: [f32; 4] = [0.80, 0.52, 0.20, 1.0];
 const HOVER: [f32; 4] = [0.95, 0.85, 0.62, 1.0];
 const GOOD: [f32; 4] = [0.028, 0.14, 0.025, 1.0];
 const BAD: [f32; 4] = [0.32, 0.025, 0.012, 1.0];
@@ -497,15 +517,16 @@ fn read_out(
         Knowledge::Lead { missing } => Some(missing),
         _ => None,
     };
-    let left = pane.x0 + 0.04;
-    let room = pane.width() - 0.08;
-    let mut top = pane.y1 - 0.03;
+    let left = pane.x0 + 0.09;
+    let room = pane.width() - 0.13;
+    let mut top = pane.y1 - 0.06;
 
     // What it makes.
     let big = 0.12;
     item_picture(p, Rect::new(left, top - big, left + big, top), layers, recipe.output.0, tint(recipe.output.0, false));
     let title = format!("{} x{}", crate::ui::names::recipe(recipe.name, language), recipe.output.1);
-    p.text(&widgets::fit(&title, widgets::size::title(), room - big - 0.03), left + big + 0.03, top - 0.03, widgets::size::title(), widgets::ink::text());
+    let (title, scale) = widgets::fit_line(&title, widgets::size::title(), room - big - 0.03);
+    p.text(&title, left + big + 0.03, top - 0.03, scale, HEADING);
     if missing.is_some() {
         p.text(
             &widgets::fit(language.text(Msg::RecipeLead), widgets::size::note(), room - big - 0.03),
@@ -516,10 +537,12 @@ fn read_out(
         );
     }
     top -= big + 0.04;
+    p.quad(Rect::new(left, top + 0.015, pane.x1 - 0.04, top + 0.020), HEADING);
 
     let line = 0.072;
     let heading = |p: &mut Painter, text: Msg, top: &mut f32| {
-        p.text(language.text(text), left, *top, widgets::size::caption(), HEADING);
+        let (label, size) = widgets::fit_line(language.text(text), widgets::size::caption(), room);
+        p.text(&label, left, *top, size, HEADING);
         *top -= 0.055;
     };
 
@@ -546,7 +569,8 @@ fn read_out(
         if Some(block_kind(block)) == missing {
             p.border(icon, 0.003, BAD);
             p.label_in(icon, "?", widgets::size::body(), BAD);
-            p.text(language.text(Msg::RecipeNotFound), icon.x1 + 0.025, top - 0.018, widgets::size::body(), widgets::ink::faded());
+            let (text, size) = widgets::fit_line(language.text(Msg::RecipeNotFound), widgets::size::body(), room - line - 0.025);
+            p.text(&text, icon.x1 + 0.025, top - 0.018, size, widgets::ink::faded());
         } else {
             item_picture(p, icon, layers, block, tint(block, false));
             // **A tool counts at any rung of its ladder.** Counted by the
@@ -554,21 +578,13 @@ fn read_out(
             // with a bronze one read "flint chisel 0/1" in red and was
             // being told to go back to the stone age. `shortfall` asks the
             // question the craft path asks (`tool_slot`), so the two agree.
-            let is_the_tool = primitive_shared::crafting::used_tool(recipe) == Some(block);
-            let have = if is_the_tool {
-                if short.contains(&Shortfall::Tool(block)) { 0 } else { need }
-            } else {
-                inventory.count(block)
-            };
+            // Count accepted variants and substitutes even for a lead, where
+            // the shortfall list is deliberately hidden.
+            let have = count_for(inventory, recipe, block);
             let tally = format!("{have}/{need}");
             let tally_width = widgets::measure(&tally, widgets::size::body());
-            p.text(
-                &widgets::fit(&crate::ui::names::block(block, language), widgets::size::body(), room - line - tally_width - 0.06),
-                icon.x1 + 0.025,
-                top - 0.018,
-                widgets::size::body(),
-                widgets::ink::text(),
-            );
+            let (name, scale) = widgets::fit_line(&crate::ui::names::block(block, language), widgets::size::body(), room - line - tally_width - 0.06);
+            p.text(&name, icon.x1 + 0.025, top - 0.018, scale, widgets::ink::text());
             p.text(&tally, pane.x1 - 0.04 - tally_width, top - 0.018, widgets::size::body(), if have >= need { GOOD } else { BAD });
         }
         top -= line;
@@ -624,7 +640,7 @@ fn read_out(
     // A row refused for want of a tool has no missing *ingredient* at all,
     // and used to reach the player as the single word "no".
     let rest: Vec<&Shortfall> = short.iter().filter(|s| !matches!(s, Shortfall::Ingredient { .. })).collect();
-    if !rest.is_empty() && top - line > pane.y0 {
+    if !rest.is_empty() && top - 0.105 > pane.y0 {
         heading(p, Msg::RecipeMissing, &mut top);
         for item in rest {
             if top - 0.05 < pane.y0 {
@@ -641,13 +657,14 @@ fn read_out(
     // heading and then the row under the pane's own floor.
     if !recipe.returns.is_empty() && top - 0.055 - line > pane.y0 {
         heading(p, Msg::RecipeKept, &mut top);
-        let mut x = left;
-        for &(block, _) in recipe.returns {
+        let cell = room / recipe.returns.len() as f32;
+        for (index, &(block, _)) in recipe.returns.iter().enumerate() {
+            let x = left + index as f32 * cell;
             let icon = Rect::new(x, top - line + 0.012, x + line - 0.012, top);
             item_picture(p, icon, layers, block, tint(block, false));
             let name = crate::ui::names::block(block, language);
-            p.text(&name, icon.x1 + 0.02, top - 0.018, widgets::size::body(), widgets::ink::text());
-            x = icon.x1 + 0.06 + widgets::measure(&name, widgets::size::body());
+            let (name, scale) = widgets::fit_line(&name, widgets::size::body(), cell - line - 0.025);
+            p.text(&name, icon.x1 + 0.02, top - 0.018, scale, widgets::ink::text());
         }
         top -= line + 0.02;
     }
@@ -674,7 +691,7 @@ fn read_out(
     // skipped), for the reason the whole book exists: knowing what a thing
     // is for is knowledge, and printing the iron age on the first evening
     // turns the ladder into a shopping list.
-    if top - 0.05 <= pane.y0 {
+    if top - 0.11 <= pane.y0 {
         return;
     }
     heading(p, Msg::RecipeUsedFor, &mut top);

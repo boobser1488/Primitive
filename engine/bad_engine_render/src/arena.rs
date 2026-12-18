@@ -270,6 +270,11 @@ pub fn ceiling(device: &wgpu::Device) -> u64 {
 
 impl Arena {
     pub fn new(device: &wgpu::Device, vertex_stride: u64) -> Self {
+        // Start at 14 MiB instead of 56 MiB for phone terrain. Grow on
+        // demand using the same allocator as large desktop worlds.
+        #[cfg(target_os = "android")]
+        return Self::with_capacity(device, vertex_stride, INITIAL_VERTICES / 4, INITIAL_INDICES / 4);
+        #[cfg(not(target_os = "android"))]
         Self::with_capacity(device, vertex_stride, INITIAL_VERTICES, INITIAL_INDICES)
     }
 

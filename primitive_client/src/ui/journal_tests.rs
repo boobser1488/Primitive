@@ -452,6 +452,36 @@ fn lifting_one_finger_of_a_pinch_leaves_the_other_dragging_the_map() {
 /// The recipe page has nothing to scale, so a second finger there is
 /// still ignored -- and in particular does not scroll the list twice.
 #[test]
+fn a_book_swipe_turns_one_page_only_from_the_list() {
+    widgets::as_a_phone(|| {
+        let aspect = 2.2;
+        let player = PlayerMark::default();
+        let mut journal = Journal::new();
+        journal.toggle(Tab::Recipes);
+        journal.set_discovered(primitive_shared::discovery::Discovered::from_kinds(
+            primitive_shared::crafting::RECIPES.iter().flat_map(|r| r.inputs.iter().map(|&(b, _)| b)),
+        ));
+        let body = body_rect(aspect);
+        let list = recipe_book::list_rect(body);
+        let detail = recipe_book::detail_rect(body);
+        let mut expected = journal.book.clone();
+        expected.scroll_by(1, journal.discovered(), body);
+        assert_ne!(journal.book, expected);
+        for (x, phase) in [(detail.centre_x(), TouchPhase::Ended), (list.centre_x(), TouchPhase::Cancelled),
+                           (list.centre_x(), TouchPhase::Ended)] {
+            assert_eq!(journal.book, recipe_book::RecipeBook::default());
+            journal.touch(1, TouchPhase::Started, (x, -0.4), aspect, player);
+            journal.touch(1, TouchPhase::Moved, (x, 0.1), aspect, player);
+            journal.touch(1, phase, (x, 0.4), aspect, player);
+        }
+        assert_eq!(journal.book, expected);
+        journal.touch(1, TouchPhase::Started, (list.centre_x(), 0.4), aspect, player);
+        journal.touch(1, TouchPhase::Ended, (list.centre_x(), -0.4), aspect, player);
+        assert_eq!(journal.book, recipe_book::RecipeBook::default());
+    });
+}
+
+#[test]
 fn a_second_finger_on_the_recipe_page_is_still_nothing_at_all() {
     let aspect = 2712.0 / 1220.0;
     let player = PlayerMark::default();

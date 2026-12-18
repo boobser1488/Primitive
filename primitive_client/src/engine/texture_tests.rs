@@ -1,5 +1,66 @@
 use super::*;
 
+/// A CPU-only book proof with the actual carried textures, including the
+/// wood variants. The generic layout sheets use placeholders for items.
+#[test]
+#[ignore = "writes the recipe book to UI_SNAPSHOT_DIR"]
+fn textured_recipe_book_snapshot() {
+    use crate::ui::{journal::{Journal, Tab}, lang::Language, map_screen::PlayerMark, preview, widgets};
+    use bad_engine_ui::snapshot::{Canvas, Pictures, Sampling, to_srgb};
+    use primitive_shared::{inventory::{Inventory, Stack}, types::*};
+    struct BookPictures(preview::Game, HashMap<u32, image::RgbaImage>);
+    impl Pictures for BookPictures {
+        fn glyph(&self, c: char) -> crate::engine::font::Rows { self.0.glyph(c) }
+        fn picture(&self, layer: u32, draw: &mut dyn FnMut(&image::RgbaImage, Sampling)) -> bool {
+            if let Some(icon) = self.1.get(&layer) {
+                draw(icon, Sampling::Nearest);
+                true
+            } else {
+                self.0.picture(layer, draw)
+            }
+        }
+    }
+    let out = std::path::PathBuf::from(std::env::var_os("UI_SNAPSHOT_DIR").unwrap());
+    std::fs::create_dir_all(&out).unwrap();
+    let layers = FaceLayers::by_kind_for_test();
+    let config: BlocksToml = toml::from_str(crate::embedded::BLOCKS_TOML).unwrap();
+    let font = FontAtlas::for_size(32, 4096);
+    widgets::use_skin(layers.extra(EXTRA_UI_SKIN));
+    let mut pack = Inventory::new();
+    for (slot, block) in [BLOCK_LOG, BLOCK_STONE_AXE, BLOCK_FLINT, BLOCK_STICK, BLOCK_COBBLESTONE,
+        BLOCK_CLAY, BLOCK_COAL, BLOCK_COPPER_ORE, BLOCK_PLANKS, BLOCK_RAW_MEAT].into_iter().enumerate() {
+        pack.put_in_slot(slot, Stack::new(block, if block == BLOCK_STONE_AXE { 1 } else { 6 }));
+    }
+    let mut book = Journal::new();
+    book.set_discovered(primitive_shared::discovery::Discovered::from_kinds(pack.slots().iter().flatten().map(|s| s.block)));
+    book.toggle(Tab::Recipes);
+    let player = PlayerMark { x: 0.0, z: 0.0, yaw: 0.0, known: true };
+    for (w, h, touch, name) in [(1600, 900, false, "desktop"), (1600, 720, true, "phone")] {
+        widgets::pretend_touch(Some(touch));
+        let aspect = w as f32 / h as f32;
+        let mut vertices = Vec::new();
+        book.build_into(font, &layers, &pack, player, aspect, Language::Russian, &mut vertices);
+        let mut pictures = BookPictures(preview::Game::pictures(), HashMap::new());
+        for &(id, key) in ALL_BLOCK_IDS {
+            let layer = crate::ui::inventory_screen::icon_layer(&layers, id);
+            if layer == 0 || !vertices.iter().any(|v| v.tex_layer == layer) { continue; }
+            let file = EXTRA_TEXTURES.iter().enumerate().find(|(i, _)| layers.extra(*i) == layer)
+                .map(|(_, file)| *file).or_else(|| config.textures.get(key).and_then(|s|
+                    s.for_item().or_else(|| s.for_face(FACE_SOUTH)).or_else(|| s.for_face(FACE_TOP))));
+            if let Some(bytes) = file.and_then(crate::embedded::texture) {
+                pictures.1.insert(layer, image::load_from_memory(bytes).unwrap().to_rgba8());
+            }
+        }
+        let mut canvas = Canvas::flat(w, h, [70, 78, 92]);
+        canvas.paint(&vertices, font, &pictures);
+        image::RgbImage::from_fn(w, h, |x, y| {
+            let p = canvas.pixels[(y * w + x) as usize];
+            image::Rgb([to_srgb(p[0]), to_srgb(p[1]), to_srgb(p[2])])
+        }).save(out.join(format!("book-{name}.png"))).unwrap();
+    }
+    widgets::pretend_touch(None);
+}
+
 /// The body of each top-level `fn` in the terrain shader, by name.
 fn shader_functions() -> Vec<(String, String)> {
     include_str!("shader.wgsl")

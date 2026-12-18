@@ -55,6 +55,9 @@ pub enum Piece {
     Air,
     Rest,
     Warmth,
+    BookLeft,
+    BookRight,
+    BookOpen,
 }
 
 impl Piece {
@@ -63,7 +66,7 @@ impl Piece {
     /// the check against `texture::EXTRA_TEXTURES` and the harness that
     /// turns a vertex list back into pixels without a card.
     #[cfg(test)]
-    pub const ALL: [Piece; 11] = [
+    pub const ALL: [Piece; 14] = [
         Piece::Stomach,
         Piece::Drop,
         Piece::Heart,
@@ -75,6 +78,9 @@ impl Piece {
         Piece::Air,
         Piece::Rest,
         Piece::Warmth,
+        Piece::BookLeft,
+        Piece::BookRight,
+        Piece::BookOpen,
     ];
 
     /// The file it is drawn in, under `assets/textures/`.

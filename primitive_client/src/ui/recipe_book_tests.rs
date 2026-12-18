@@ -171,6 +171,40 @@ fn a_recipe_a_player_cannot_make_is_still_read_out_in_full() {
 }
 
 #[test]
+fn the_salt_page_counts_only_seawater() {
+    use primitive_shared::{body::Water, inventory::Stack, types::jug_of};
+    let recipe = RECIPES.iter().find(|r| r.name == "boil salt").unwrap();
+    let mut pack = Inventory::new();
+    pack.put_in_slot(0, Stack::new(jug_of(Water::Fresh), 1));
+    for (slot, expected) in [(0, "0/1"), (1, "1/1")] {
+        if slot == 1 {
+            pack.put_in_slot(1, Stack::new(jug_of(Water::Salt), 1));
+        }
+        let mut p = Painter::onto_themed(crate::engine::texture::FontAtlas::for_test(), Vec::new(), widgets::Theme::CHARCOAL);
+        let (_, lines) = widgets::while_recording_text(|| {
+            read_out(&mut p, &FaceLayers::empty_for_test(), &pack, &Discovered::new(), recipe,
+                Knowledge::Known, detail_rect(body(1.8)), Language::Russian, false);
+        });
+        assert!(lines.iter().any(|line| line.text == expected), "expected {expected}");
+    }
+}
+
+#[test]
+fn page_steps_and_buttons_stay_clear_of_the_last_row() {
+    let known = Discovered::from_kinds(RECIPES.iter().flat_map(|r| r.inputs.iter().map(|&(b, _)| b)));
+    let body = body(1.1);
+    let mut book = RecipeBook::default();
+    book.scroll_by(3, &known, body);
+    assert_eq!(book.scroll, 3);
+    book.scroll_by(-2, &known, body);
+    assert_eq!(book.scroll, 1);
+    for next in [true, false] {
+        let button = turn_rect(body, next);
+        assert!(button.y1 <= row_rect(visible_rows(body) - 1, body).y0);
+    }
+}
+
+#[test]
 fn scrolling_stops_at_both_ends_of_the_list() {
     let everything = Discovered::from_kinds(RECIPES.iter().flat_map(|r| r.inputs.iter().map(|&(b, _)| b)));
     let body = body(16.0 / 9.0);

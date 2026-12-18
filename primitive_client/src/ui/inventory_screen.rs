@@ -2341,8 +2341,16 @@ fn tab_row_draw(p: &mut Painter, layers: &FaceLayers, screen: &InventoryScreen, 
             // a phone MAP and RECIPES stood in letters twice the height of
             // the four tabs beside them.
             p.tab(rect, "", false, hovered(rect), true);
-            let (word, scale) = widgets::fit_line(language.text(journal_button_label(page)), widgets::size::note(), rect.width() - TAB_PAD * 2.0);
-            p.label_in(Rect::new(rect.x0, rect.y0 - phone_nudge(), rect.x1, rect.y1 - phone_nudge()), &word, scale, widgets::ink::text());
+            let mut left = rect.x0;
+            let side = rect.height().min(0.105) * 0.82;
+            if page == crate::ui::journal::Tab::Recipes && rect.width() > 0.28 {
+                let y = rect.centre_y() - side * 0.5;
+                if p.mark(Rect::new(left + 0.012, y, left + 0.012 + side, y + side), widgets::Piece::BookOpen) {
+                    left += side + 0.012;
+                }
+            }
+            let (word, scale) = widgets::fit_line(language.text(journal_button_label(page)), widgets::size::note(), rect.x1 - left - TAB_PAD * 2.0);
+            p.label_in(Rect::new(left, rect.y0 - phone_nudge(), rect.x1, rect.y1 - phone_nudge()), &word, scale, widgets::ink::text());
         }
     }
 }
