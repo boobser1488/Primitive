@@ -27,6 +27,15 @@ pub struct DebugStats {
     pub chunks_integrated_this_second: u32,
     pub chunk_time_ms_this_second: f32,
     pub upload_time_ms_this_second: f32,
+    /// **Meshes thrown away this second** because the chunk changed while
+    /// they were being built, every one of them queued again at once.
+    ///
+    /// It was a count since the game started, under the word "stale", and
+    /// after an hour in a snowfall -- every flake that lands a change to a
+    /// chunk somebody is meshing -- it read `stale 363` beside `mesh 0` and
+    /// was taken for three hundred chunks waiting to be drawn, which is the
+    /// one thing it never was. A second's worth says what it means: how
+    /// much of the mesher's work the world is outrunning now.
     pub stale_meshes_discarded: u32,
     pub mesh_time_ms_this_second: f32,
     /// Where a frame's *own* time went, in milliseconds this second.
@@ -84,6 +93,59 @@ pub struct DebugStats {
     /// The last aim recorded, kept across the per-second reset: clearing
     /// it would count the first frame of every second as a repeat.
     last_aim: Option<(f32, f32)>,
+    /// `sim` cut into the frame's own phases, in milliseconds this second:
+    /// the `[cpu]` line, printed beside `[F3]` when `PRIMITIVE_CPU_SPLIT=1`.
+    ///
+    /// **Since the frame waits for the card before it starts**
+    /// (`GraphicsState::acquire`), the CPU's part of a frame is no longer
+    /// hidden behind the GPU's: a frame is `sim + encode + gpu + present`
+    /// laid end to end, and a tenth of a millisecond taken out of `sim` is a
+    /// tenth taken off every frame. `sim` alone says how much there is and
+    /// not where; this says where, with the machine's own clock rather than
+    /// a profiler, which a phone does not have and this repository does not
+    /// ship. Off, it is one branch a phase.
+    pub cpu_phase_ms: [f32; CPU_PHASES.len()],
+    cpu_phase_mark: Option<Instant>,
+    /// What the mesh dispatch spent copying neighbourhoods
+    /// (`Neighbourhood::fill`), this second -- the part of `mesh_time/s`
+    /// that is a copy rather than a decision.
+    pub fill_ms_this_second: f32,
+    /// `FrameInfo::shadow_pictures` at the last console line, so the line
+    /// can say how many were taken in the second since.
+    shadow_pictures_before: (u32, u32),
+}
+
+/// The phases `[cpu]` splits a frame's `sim` into, in the order the frame
+/// runs them. Each is the time from the mark before it to its own.
+pub const CPU_PHASES: [&str; 22] = [
+    "net", "screens", "integrate", "sky", "restripe", "dispatch", "collect", "look", "entities", "body", "effects",
+    "own", "request", "hands", "sound", "eye", "haze", "sun", "readout", "origin", "ui", "scene",
+];
+
+/// Whether `[cpu]` is on: `PRIMITIVE_CPU_SPLIT=1`. Read once.
+pub fn cpu_split_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("PRIMITIVE_CPU_SPLIT").is_ok_and(|v| v.trim() == "1"))
+}
+
+impl DebugStats {
+    /// Starts a frame's split at the moment `sim` starts.
+    pub fn split_start(&mut self, at: Instant) {
+        if cpu_split_on() {
+            self.cpu_phase_mark = Some(at);
+        }
+    }
+
+    /// Ends phase `index` of `CPU_PHASES` now.
+    pub fn split(&mut self, index: usize) {
+        if !cpu_split_on() {
+            return;
+        }
+        let now = Instant::now();
+        if let Some(mark) = self.cpu_phase_mark.replace(now) {
+            self.cpu_phase_ms[index] += (now - mark).as_secs_f32() * 1000.0;
+        }
+    }
 }
 
 /// The latitude as the F3 panel prints it, separator included: whole
@@ -108,6 +170,17 @@ fn latitude_label(latitude: Option<f32>) -> String {
 
 /// Everything the title bar and F3 dump want to show, gathered in one
 /// place so the call sites don't turn into ten-argument functions.
+/// Whether the F3 panel may say where the player is.
+///
+/// Only an operator's, or a debug build's: the panel's coordinates and
+/// latitude were a map with a dot on it for every player who pressed a
+/// key, in a game whose ways are found by landmarks and whose coasts are
+/// meant to be lost. The frame rate, the GPU and the streaming lines are
+/// not knowledge of the world and stay for everyone.
+pub fn may_know_position(operator: bool) -> bool {
+    operator || cfg!(debug_assertions)
+}
+
 pub struct FrameInfo {
     pub position: Vec3,
     pub chunk: ChunkPos,
@@ -165,6 +238,11 @@ pub struct FrameInfo {
     pub lighting_jobs: usize,
     pub remote_players: usize,
     pub entities: usize,
+    /// How many prints in the ground this client holds (`logic::tracks`):
+    /// beside the entities, for the same question, and because a bench run
+    /// with `PRIMITIVE_TRACKS_LAID` has to say on its face that the prints
+    /// it was measuring were there.
+    pub prints: usize,
     /// How many particles are alive. Beside the entity count because it
     /// answers the same question -- "what is this frame drawing" -- and
     /// because a storm is the one thing that can put a thousand extra
@@ -199,6 +277,11 @@ pub struct FrameInfo {
     /// it and was, when it was first counted, the larger of the two.
     pub cutout_indices: u32,
     pub chunks_culled: usize,
+    /// How many section walks have run, and their milliseconds, since
+    /// the renderer was made (`Renderer::section_walks`).
+    pub section_walks: (u32, f32),
+    /// `GraphicsState::shadow_pictures`, counted from the start.
+    pub shadow_pictures: (u32, u32),
     /// How many loaded chunks were meshed at each detail level: full
     /// detail, then the two coarse bands (`engine::lod`).
     ///
@@ -295,6 +378,12 @@ impl DebugStats {
         self.console_enabled = !self.console_enabled;
     }
 
+    /// The frame rate over the frames kept, or `None` before there are any:
+    /// what the developer console reads as `$fps`.
+    pub fn fps_now(&self) -> Option<f32> {
+        (!self.frame_times.is_empty()).then(|| self.fps())
+    }
+
     fn fps(&self) -> f32 {
         if self.frame_times.is_empty() {
             return 0.0;
@@ -318,24 +407,15 @@ impl DebugStats {
         sorted[idx]
     }
 
-    pub fn title(&self, info: &FrameInfo) -> String {
-        format!(
-            "Primitive | {:.0} FPS | {:.1},{:.1},{:.1} | chunk {},{} | {} | {} chunks | \
-             {} players | {} | sun {:.0}% | [{}]{} (F3 stats)",
-            self.fps(),
-            info.position.x,
-            info.position.y,
-            info.position.z,
-            info.chunk.x,
-            info.chunk.z,
-            if info.grounded { "grounded" } else { "airborne" },
-            info.loaded_chunks,
-            info.remote_players,
-            info.clock,
-            info.sun_intensity * 100.0,
-            info.selected_block,
-            if info.underwater { " underwater" } else { "" },
-        )
+    /// The window's title: the game's name and nothing else.
+    ///
+    /// It used to carry the frame rate, the player's coordinates, chunk,
+    /// clock and sun always, F3 or not -- a map with a dot on it and a
+    /// watch, in a game whose ways are found by landmarks and whose time
+    /// is read off the sky. Whoever measures has the F3 panel and its
+    /// console line.
+    pub fn title(&self) -> &'static str {
+        crate::brand::NAME
     }
 
     /// The lines of the on-screen F3 panel.
@@ -344,10 +424,14 @@ impl DebugStats {
     /// where am I, is it running smoothly, is the world still streaming
     /// -- because those are readable even when the panel is glanced at
     /// rather than read.
-    pub fn overlay_lines(&self, info: &FrameInfo) -> Vec<String> {
+    ///
+    /// `position` is whether the player may be told where they are (see
+    /// [`may_know_position`]): without it the lines that carry coordinates
+    /// or a latitude are left out and the performance lines stay.
+    pub fn overlay_lines(&self, info: &FrameInfo, position: bool) -> Vec<String> {
         let frames = self.frame_times.len().max(1) as f32;
         let average = self.frame_times.iter().sum::<Duration>().as_secs_f32() * 1000.0 / frames;
-        vec![
+        let lines = vec![
             format!(
                 "{:.0} fps   {:.1} ms avg   p95 {:.1}   p99 {:.1}   still {:.0}%",
                 self.fps(),
@@ -403,7 +487,7 @@ impl DebugStats {
                 info.queued_meshes, info.queued_arrivals, info.lighting_jobs,
             ),
             format!(
-                "meshed/s {}   integrated/s {}   stale {}",
+                "meshed/s {}   integrated/s {}   stale/s {}",
                 self.chunks_meshed_this_second,
                 self.chunks_integrated_this_second,
                 self.stale_meshes_discarded,
@@ -470,7 +554,33 @@ impl DebugStats {
                     _ => "",
                 }
             ),
-        ]
+        ];
+        if position {
+            return lines;
+        }
+        // Index-free, so a line added above cannot shift which ones go:
+        // the three that say where -- the coordinates, the mined cell's
+        // coordinates, the latitude -- are rebuilt without it.
+        lines
+            .into_iter()
+            .filter(|line| !line.starts_with("xyz "))
+            .map(|line| {
+                if line.starts_with("health ") {
+                    format!("health {:.0}/{:.0}   carrying {}", info.health, info.max_health, info.carried)
+                } else if line.starts_with("seed ") {
+                    format!("seed {}   biome {}", info.seed, info.biome)
+                } else {
+                    line
+                }
+            })
+            .collect()
+    }
+
+    /// Whether `maybe_dump_console` would print now: the stats are on and a
+    /// second has passed since the last line.
+    pub fn console_due(&self, now: Instant) -> bool {
+        self.console_enabled
+            && self.last_console_dump.is_none_or(|last| now.duration_since(last) >= Duration::from_secs(1))
     }
 
     /// Call once per frame; only actually prints once a second when
@@ -493,8 +603,8 @@ impl DebugStats {
             "[F3] fps={:.0} frame(avg/p95/p99)={:.1}/{:.1}/{:.1}ms still={:.0}% | chunks loaded={} pending={} \
              mesh_queue={} arrivals={} lighting={} | meshed/s={} mesh_time/s={:.1}ms | \
              integrated/s={} chunk_time/s={:.1}ms upload/s={:.1}ms | \
-             players={} entities={} draws={} tris={}k/{}k cut={}k culled={} detail={}/{}/{} | \
-             net in/out per s={}/{} | corrections={} stale_meshes={} |              frame sim/encode/wait/present={:.3}/{:.3}/{:.3}/{:.3}ms gpu={} aniso={}x msaa={}x sky/{} present={} |              gpu stages: {} | {}x{} ({:.1} Mpx) | time={} {} sun={:.0}% |              mem blocks={:.1}MB light={:.1}MB arena={:.1}/{:.1}MB",
+             players={} entities={} prints={} draws={} tris={}k/{}k cut={}k culled={} walks={}/{:.1}ms detail={}/{}/{} | \
+             net in/out per s={}/{} | corrections={} stale_meshes={} |              frame sim/encode/wait/present={:.3}/{:.3}/{:.3}/{:.3}ms gpu={} aniso={}x msaa={}x sky/{} present={} |              gpu stages: {} | {}x{} ({:.1} Mpx) | time={} {} sun={:.0}% |              mem blocks={:.1}MB light={:.1}MB arena={:.1}/{:.1}MB |              shadow pictures/s main/near={}/{}",
             self.fps(),
             self.frame_times.iter().sum::<Duration>().as_secs_f32() * 1000.0
                 / self.frame_times.len().max(1) as f32,
@@ -513,11 +623,14 @@ impl DebugStats {
             self.upload_time_ms_this_second,
             info.remote_players,
             info.entities,
+            info.prints,
             info.draw_calls,
             info.solid_indices / 3000,
             info.solid_indices_in_view / 3000,
             info.cutout_indices / 3000,
             info.chunks_culled,
+            info.section_walks.0,
+            info.section_walks.1,
             info.chunk_levels[0],
             info.chunk_levels[1],
             info.chunk_levels[2],
@@ -546,9 +659,28 @@ impl DebugStats {
             info.light_bytes as f64 / MEGABYTE,
             info.arena_bytes.0 as f64 / MEGABYTE,
             info.arena_bytes.1 as f64 / MEGABYTE,
+            info.shadow_pictures.0.wrapping_sub(self.shadow_pictures_before.0),
+            info.shadow_pictures.1.wrapping_sub(self.shadow_pictures_before.1),
         );
+        self.shadow_pictures_before = info.shadow_pictures;
+        if cpu_split_on() {
+            let frames = self.phase_frames.max(1) as f32;
+            let phases = CPU_PHASES
+                .iter()
+                .zip(self.cpu_phase_ms)
+                .map(|(name, ms)| format!("{name} {:.3}", ms / frames))
+                .collect::<Vec<_>>()
+                .join(" ");
+            println!(
+                "[cpu] per frame: {phases} | fill {:.1}ms/s over {} meshed",
+                self.fill_ms_this_second, self.chunks_meshed_this_second
+            );
+            self.cpu_phase_ms = [0.0; CPU_PHASES.len()];
+            self.fill_ms_this_second = 0.0;
+        }
 
         self.chunks_meshed_this_second = 0;
+        self.stale_meshes_discarded = 0;
         self.mesh_time_ms_this_second = 0.0;
         self.chunks_integrated_this_second = 0;
         self.chunk_time_ms_this_second = 0.0;
@@ -684,194 +816,16 @@ pub fn panel_into(
     painter.quad(panel, [0.03, 0.04, 0.06, 0.72]);
     // The F3 panel is drawn over the world in the dark skin, like the
     // chat: it is a readout, not a screen.
-    painter.border(panel, 0.003, widgets::Theme::DARK.light);
+    painter.border(panel, 0.003, widgets::Theme::CHARCOAL.light);
 
     let mut y = top;
     for line in lines {
-        painter.text(line, left, y, scale, widgets::TEXT);
+        painter.text(line, left, y, scale, widgets::ink::text());
         y -= widgets::line_height(scale);
     }
     *out = painter.into_vertices();
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A frame drawn from the same aim as the last one is counted.
-    ///
-    /// **The measurement that answers "160 fps but it looks like 50".**
-    /// The frame counter counts frames produced; this counts the ones a
-    /// player could tell apart. A high rate with a high `still` share is
-    /// a game drawing the same picture repeatedly -- the look input is
-    /// sampled more slowly than the frames are drawn -- and a high rate
-    /// with a low one is a pacing problem instead. The two have opposite
-    /// fixes, which is the whole reason to measure rather than argue.
-    #[test]
-    fn frames_that_repeat_the_last_aim_are_counted_as_repeats() {
-        let mut stats = DebugStats::default();
-        // Nothing recorded reads as "every frame was new", not as a
-        // division by zero.
-        assert_eq!(stats.repeated_aim_share(), 0.0);
-
-        // Turning steadily: every frame is a different picture.
-        for i in 0..10 {
-            stats.record_aim(i as f32 * 0.01, 0.0);
-        }
-        assert_eq!(stats.repeated_aim_share(), 0.0, "a steady turn repeats nothing");
-
-        // ...and a look sampled half as often as the frames are drawn
-        // shows up as half of them repeating.
-        let mut sampled = DebugStats::default();
-        for i in 0..10 {
-            sampled.record_aim((i / 2) as f32 * 0.01, 0.0);
-        }
-        assert!(
-            (sampled.repeated_aim_share() - 0.5).abs() < 1e-6,
-            "got {}",
-            sampled.repeated_aim_share(),
-        );
-    }
-
-    #[test]
-    fn fps_is_derived_from_recorded_frames() {
-        let mut stats = DebugStats::default();
-        for _ in 0..10 {
-            stats.record_frame(Duration::from_millis(20));
-        }
-        assert!((stats.fps() - 50.0).abs() < 1.0, "got {}", stats.fps());
-    }
-
-    #[test]
-    fn frame_history_is_bounded() {
-        let mut stats = DebugStats::default();
-        for _ in 0..(FRAME_HISTORY * 3) {
-            stats.record_frame(Duration::from_millis(16));
-        }
-        assert_eq!(stats.frame_times.len(), FRAME_HISTORY);
-    }
-
-    #[test]
-    fn percentiles_do_not_panic_on_an_empty_history() {
-        let stats = DebugStats::default();
-        assert_eq!(stats.frame_time_percentile(0.99), Duration::ZERO);
-        assert_eq!(stats.fps(), 0.0);
-    }
-
-    fn sample_info() -> FrameInfo {
-        FrameInfo {
-            position: Vec3::new(1.25, 40.0, -3.5),
-            chunk: ChunkPos::new(0, -1),
-            grounded: true,
-            loaded_chunks: 120,
-            surface: (1280, 720),
-            anisotropy: 16,
-            msaa: 4,
-            sky_scale: 1,
-            present_mode: "Fifo",
-            render_distance: 8,
-            pending_chunks: 3,
-            queued_meshes: 4,
-            queued_arrivals: 1,
-            lighting_jobs: 2,
-            remote_players: 0,
-            entities: 0,
-            particles: 0,
-            clock: "12:00".to_string(),
-            season: "spring",
-            sun_intensity: 1.0,
-            seed: 1337,
-            biome: "plains".into(),
-            latitude: Some(45.0),
-            nourishment: 1.0,
-            weather: "clear",
-            falling: primitive_shared::weather::Precipitation::None,
-            audio: String::new(),
-            heat: primitive_shared::crafting::Heat::NONE,
-            selected_block: "stone",
-            draw_calls: 90,
-            solid_indices: 0,
-            solid_indices_in_view: 0,
-            cutout_indices: 0,
-            chunks_culled: 30,
-            chunk_levels: [40, 20, 10],
-            chunk_bytes: 0,
-            light_bytes: 0,
-            arena_bytes: (0, 0),
-            underwater: false,
-            health: 20.0,
-            max_health: 20.0,
-            held: 12,
-            carried: 40,
-            mining: None,
-        }
-    }
-
-    #[test]
-    fn the_overlay_says_how_many_samples_the_frame_is_drawn_at() {
-        // Next to the anisotropy, on the same line as the GPU time it
-        // has to be read against. A frame-time report that leaves it
-        // out cannot be compared with one from another machine.
-        let mut stats = DebugStats::default();
-        stats.record_frame(Duration::from_millis(16));
-        let lines = stats.overlay_lines(&sample_info());
-        let gpu_line = lines
-            .iter()
-            .find(|line| line.contains("gpu ") && line.contains("aniso"))
-            .expect("a line with the gpu time and the anisotropy");
-        assert!(gpu_line.contains("aniso 16x   msaa 4x"), "got {gpu_line:?}");
-        let surface_line = lines
-            .iter()
-            .find(|line| line.starts_with("surface"))
-            .expect("the surface line");
-        assert!(surface_line.contains("msaa 4x"), "got {surface_line:?}");
-    }
-
-    #[test]
-    fn the_panel_says_which_side_of_the_equator_the_player_is_on() {
-        // On the biome's line: the biome says what is here, the latitude
-        // says which way the desert and the snow are.
-        let lines = DebugStats::default().overlay_lines(&sample_info());
-        assert!(
-            lines.iter().any(|line| line.ends_with("biome plains   lat 45N")),
-            "got {lines:?}"
-        );
-        assert_eq!(latitude_label(Some(-12.4)), "   lat 12S");
-        assert_eq!(latitude_label(Some(89.7)), "   lat 90N");
-        // A hair either side of the equator is the equator, not "0S".
-        assert_eq!(latitude_label(Some(-0.3)), "   lat 0");
-        assert_eq!(latitude_label(Some(0.3)), "   lat 0");
-        // The test world has no latitude, and says nothing rather than
-        // print a number that changes while nothing else does.
-        assert_eq!(latitude_label(None), "");
-    }
-
-    #[test]
-    fn the_overlay_reports_position_and_frame_rate_on_the_first_lines() {
-        let mut stats = DebugStats::default();
-        stats.record_frame(Duration::from_millis(16));
-        let lines = stats.overlay_lines(&sample_info());
-        assert!(lines[0].contains("fps"), "got {:?}", lines[0]);
-        assert!(lines[1].contains("1.2") && lines[1].contains("40.0"), "got {:?}", lines[1]);
-    }
-
-    #[test]
-    fn the_overlay_never_produces_characters_the_font_cannot_draw() {
-        // It is rendered with the 5x7 bitmap font, which is ASCII only;
-        // anything else comes out as a box.
-        let mut stats = DebugStats::default();
-        stats.record_frame(Duration::from_millis(16));
-        for line in stats.overlay_lines(&sample_info()) {
-            assert!(
-                line.chars().all(|c| c.is_ascii_graphic() || c == ' '),
-                "unrenderable line: {line:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn the_overlay_survives_a_frame_with_no_history() {
-        let stats = DebugStats::default();
-        assert!(!stats.overlay_lines(&sample_info()).is_empty());
-    }
-}
+#[path = "debug_tests.rs"]
+mod tests;

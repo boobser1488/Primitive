@@ -31,7 +31,7 @@ use crate::net::remote_players::RemotePlayers;
 use crate::settings::ClientSettings;
 use crate::ui::debug::DebugStats;
 use crate::ui::{self, chat, chest_screen, death, input, inventory_screen, keybinds, station_screen};
-use crate::{tiredness_speed, wish_direction, PHYSICS_STEP};
+use crate::{steering_axes, tiredness_speed, wish_direction, PHYSICS_STEP};
 use primitive_shared::protocol::ClientMessage;
 
 /// One frame of the body, and whether the player is *actually* running.
@@ -43,6 +43,11 @@ use primitive_shared::protocol::ClientMessage;
 #[allow(clippy::too_many_arguments)]
 pub fn step(
     dt: f32,
+    // **The frame's own length, unclamped**: what the horse is carried by
+    // (`Horseback::predict`). `dt` is clamped to a tenth for the walker's
+    // sake, and a ridden horse stepped by it fell behind the server's,
+    // which never stopped for the clamp, until the rider was thrown onto it.
+    took: f32,
     now: Instant,
     world_ready: bool,
     paused: bool,
@@ -62,6 +67,10 @@ pub fn step(
     journal: &ui::journal::Journal,
     chat: &chat::Chat,
     input: &input::InputState,
+    // Which way the body faces: the camera's yaw, or the body's while the
+    // head looks about on its own (`logic::free_look`). The walk, the oars
+    // and the reins all go by it.
+    steer: f32,
     other_positions: &[glam::DVec3],
     net: &network::NetworkHandle,
     player: &mut Player,
@@ -72,6 +81,7 @@ pub fn step(
     stamina: &mut stamina::Stamina,
     rising: &mut logic::posture::Rising,
     resting: &mut logic::posture::Resting,
+    arms: &mut logic::arms::Arms,
     debug_stats: &mut DebugStats,
 ) -> bool {
     // Whether the player is *actually* running, decided
@@ -96,10 +106,8 @@ pub fn step(
         // not stop for a menu on an authoritative server
         // -- but the player stops steering.
         // A dead player steers no more than a paused one
-        // does. Gravity still applies to both -- the
-        // server is authoritative about where bodies
-        // are, and a corpse hovering where it died would
-        // rubber-band the moment it respawned.
+        // does -- and is not stepped at all, below: the
+        // body stays on the corpse it left.
         // ...and a sleeping player steers least of
         // all. The server has stopped reading their
         // transforms entirely (see
@@ -118,8 +126,9 @@ pub fn step(
         let wish_dir = if frozen {
             Vec3::ZERO
         } else {
-            wish_direction(input, camera, &settings.keybinds)
+            wish_direction(input, steer, &settings.keybinds)
         };
+        let (ahead, right) = steering_axes(steer);
         // --- a raft: the oars, and the deck underfoot ---
         //
         // **At the oars, the keys that walk row instead**, and so
@@ -131,8 +140,8 @@ pub fn step(
         let rowing = entities.steering().map(|steering| steering.id);
         let oars = match rowing {
             Some(_) if !frozen => logic::riding::oars_from_axes(
-                wish_dir.dot(camera.forward_horizontal()) * input.stick_speed(),
-                wish_dir.dot(camera.right_horizontal()) * input.stick_speed(),
+                wish_dir.dot(ahead) * input.stick_speed(),
+                wish_dir.dot(right) * input.stick_speed(),
                 !stamina.can_sprint(),
             ),
             _ => primitive_shared::raft::Oars::REST,
@@ -189,39 +198,59 @@ pub fn step(
             let (forward, turn) = if frozen {
                 (0.0, 0.0)
             } else {
-                (
-                    wish_dir.dot(camera.forward_horizontal()) * input.stick_speed(),
-                    wish_dir.dot(camera.right_horizontal()) * input.stick_speed(),
+                logic::horseback::Horseback::axes(
+                    wish_dir.dot(ahead),
+                    wish_dir.dot(right),
+                    input.stick_speed(),
                 )
             };
             let reins = logic::horseback::Horseback::reins_from_keys(
                 forward,
                 turn,
-                !frozen && input.action_down(&settings.keybinds, keybinds::Action::Sprint),
+                // **The stick at its rim is the spur**, as it is the sprint
+                // on foot (`stick_sprinting`). Read off the sprint key alone,
+                // a phone -- which has no such key under the thumb that
+                // steers -- could trot a horse and never gallop it.
+                !frozen
+                    && (input.action_down(&settings.keybinds, keybinds::Action::Sprint)
+                        || input.stick_sprinting()),
                 !frozen && input.action_down(&settings.keybinds, keybinds::Action::Rein),
                 !frozen && input.action_pressed(&settings.keybinds, keybinds::Action::Jump),
             );
-            horseback.predict(reins, &|x, y, z| chunks.block_at(x, y, z), dt);
+            // **Getting down**: the rein key pressed with nothing asked of
+            // the horse, at any pace. It is a latch (`Horseback::down`): the
+            // reins go slack, the horse stands, and the rider is put down
+            // beside it -- pushing on calls it off. Held *with* forward the
+            // same key is a walk, which is why only a press without one asks.
+            if !frozen && forward.abs() > 0.05 {
+                horseback.call_off_down();
+            } else if !frozen && input.action_pressed(&settings.keybinds, keybinds::Action::Rein) {
+                horseback.ask_down(now);
+            }
+            let yaw_before = horseback.body.yaw;
+            horseback.predict(reins, &|x, y, z| chunks.block_at(x, y, z), took);
+            // **The view turns with the horse**, as it turns with a raft's
+            // deck (`Riding::carry_player`). It did not, and the horse came
+            // round under a rider whose view stayed put -- the head swinging
+            // out of sight, and the next press of forward going where the
+            // horse now faced rather than where the rider looked. The look is
+            // still the rider's own on top of it -- **as far round as a
+            // body in a saddle turns, and no further** (`carry_look`).
+            horseback.carry_look(yaw_before, &mut camera.yaw);
             if let Some(message) = horseback.rein_message(now) {
                 net.send(message);
                 debug_stats.network_messages_out_this_second += 1;
             }
-            // **Getting down**: the rein key with the horse
-            // standing and nothing asked of it. At a trot the
-            // same key is a walk, which is how a rider comes
-            // to a stop and then off.
-            if !frozen
-                && forward.abs() < 0.05
-                && horseback.may_get_down()
-                && input.action_pressed(&settings.keybinds, keybinds::Action::Rein)
-            {
-                net.send(ClientMessage::Dismount);
+            if let Some(message) = horseback.down_message(now) {
+                net.send(message);
                 debug_stats.network_messages_out_this_second += 1;
             }
             player.position = horseback.rider_feet();
             player.velocity = Vec3::ZERO;
             player.grounded = horseback.body.on_ground;
-            entities.set_ridden(Some((horseback.horse, horseback.feet(), horseback.body.yaw)));
+            // Drawn where the eye is, a climb eased in for both
+            // (`Horseback::view_lag`).
+            entities.set_ridden(Some((horseback.horse, horseback.drawn_feet(), horseback.body.yaw)));
             entities.horseback = Some(horseback);
         }
         // **Getting up.** The screen said "asleep -- press
@@ -256,7 +285,7 @@ pub fn step(
         let asked = controls_free
             && !on_horse
             && ((rowing.is_none()
-                && wish_direction(input, camera, &settings.keybinds) != Vec3::ZERO)
+                && wish_direction(input, steer, &settings.keybinds) != Vec3::ZERO)
                 || input.action_pressed(&settings.keybinds, keybinds::Action::Jump));
         if rising.ask(*resting, asked) {
             net.send(ClientMessage::StandUp);
@@ -265,6 +294,28 @@ pub fn step(
                 *resting = logic::posture::Resting::Standing;
             }
         }
+        // **A whistle**, on its key or the chat button held on glass
+        // (`ui::whistle`): allowed down in the grass too, where it is the
+        // call for help (`acts::calls::whistle`), and kept to the server's
+        // cooldown here so a held key is not a message a frame.
+        let whistle_asked = controls_free
+            && (input.action_pressed(&settings.keybinds, keybinds::Action::Whistle) || input.whistle_thumb);
+        if whistle_asked && remote_players.whistles.try_whistle() {
+            net.send(ClientMessage::Whistle);
+            debug_stats.network_messages_out_this_second += 1;
+        }
+        // **The crouch, on the rein key on foot** (`Player::crouch_key`):
+        // C is a crouch in every game that has one, and in the saddle it
+        // stays the reins -- the two never mean something at once, because
+        // a rider's feet are in the stirrups.
+        player.crouch_key(
+            controls_free && input.action_pressed(&settings.keybinds, keybinds::Action::Rein),
+            !on_horse
+                && matches!(resting, logic::posture::Resting::Standing)
+                && body.downed.is_none()
+                && !death.is_open()
+                && rowing.is_none(),
+        );
         // Weight slows you down and stamina decides
         // whether the sprint is available at all. Both
         // are folded in here so physics only ever sees
@@ -281,7 +332,12 @@ pub fn step(
         // thirty kilos and slower still because they
         // cannot bend -- see `equipment::Worn::mobility`.
         let carried = inventory.total_weight() + equipment.weight();
+        // **Out of breath under a staggering load, the body stands**
+        // (`load::must_rest`): a dozen paces, the load set down while half
+        // the tank comes back, a dozen more. See `Stamina::haul`.
+        let resting_under_load = primitive_shared::load::must_rest(carried, stamina.is_winded());
         player.speed_scale = primitive_shared::load::speed_scale(carried)
+            * if resting_under_load { 0.0 } else { 1.0 }
             * equipment.worn().mobility()
             // ...and how tired they are, which is the
             // fourth thing that decides a pace. Read
@@ -300,6 +356,9 @@ pub fn step(
             // a leg, and the crawl in `downed` is already the
             // whole of how fast it goes.
             * body.downed.map_or(body.injuries.speed_factor(), |down| down.crawl())
+            // ...and the arms: a shield held up, a bow drawn, a head still
+            // ringing from a blow. See `Arms::pace`.
+            * arms.pace(now, logic::arms::shield_in_belt(inventory))
             // How hard a thumb is pushing, and 1.0 on
             // anything with a keyboard. It belongs in
             // the same multiplier that weight and
@@ -313,6 +372,13 @@ pub fn step(
         // ...and snowshoes, which are not a speed but a
         // surface: see `types::surface_drag_shod`.
         player.snowshoes = equipment.snowshoes();
+        // **A boar's charge taken on a shield throws the one behind it
+        // back**, once, as the server said (`ServerMessage::Struck::shove`):
+        // added to the body's own velocity, the way a knock is felt, and not
+        // a correction the body is put through.
+        if let Some(shove) = arms.take_shove() {
+            player.velocity += shove;
+        }
         // ...and how much of the water's lift is left,
         // off the same weight. **Not multiplied by the
         // armour or the thumb**: those are about how
@@ -348,9 +414,21 @@ pub fn step(
         // `Injuries::may_sprint` for why the one goes and
         // not the other.
         let sprinting = wants_sprint
+            // ...only forwards, and on the diagonals ahead
+            // (`physics::sprints_toward`): backing off or
+            // stepping aside is a walk, whatever is held. Here
+            // rather than in the physics so the run that is
+            // billed below is the run that happened.
+            && logic::physics::sprints_toward(wish_dir, ahead)
             && stamina.can_sprint()
+            // ...and a load light enough to run under (`load::can_sprint`).
+            && primitive_shared::load::can_sprint(carried)
             && body.injuries.may_sprint()
-            && body.downed.is_none();
+            && body.downed.is_none()
+            // ...and not bent double: a crouch has no sprint under it
+            // (`Player::crouched`), and a run billed that never happened is
+            // breath gone for nothing.
+            && !player.crouched;
         // **Up on jump, down on sprint** -- the two keys
         // a hand is already on, and neither of them does
         // anything else while flying: there is no ground
@@ -426,7 +504,26 @@ pub fn step(
         // ...and a rider's is carried by the horse: it was put
         // on the saddle above, and a collider stepped under it
         // would drop it through the horse's back.
-        while left > 0.0 && !on_horse && !matches!(resting, logic::posture::Resting::Lying { .. }) {
+        //
+        // ...and **a dead player's is not simulated either**. It was:
+        // "gravity still applies", so a body nobody steered was still
+        // a body the river carried, the water floated, a blow's last
+        // push slid along the grass -- while the corpse the death left
+        // (`corpse_cell` on the server) lay where it fell. The figure
+        // everybody watched drifted off its own box, out of its column,
+        // and was a second body beside the one that could be opened
+        // ("он имеет физику и коллизии сломаны"). The server holds the
+        // dead where they died (`UpdateTransform` is dropped for them)
+        // and the respawn puts them wherever it puts them, so nothing
+        // waits on this body moving.
+        if death.is_open() {
+            player.velocity = Vec3::ZERO;
+        }
+        while left > 0.0
+            && !on_horse
+            && !death.is_open()
+            && !matches!(resting, logic::posture::Resting::Lying { .. })
+        {
             let step = left.min(PHYSICS_STEP);
             player.update(
                 chunks,
@@ -469,6 +566,18 @@ pub fn step(
             left -= step;
             first = false;
         }
+        // **A pull against a python's coils, said** (`Player::take_struggle`):
+        // the body is kept inside them, so the server can no longer see it
+        // pull. On a phone this is the stick pushed out of the hold, as it is
+        // the keys on a desk -- the way out needs no button of its own.
+        if player.take_struggle() {
+            net.send(ClientMessage::Struggle);
+        }
+        // ...and the crouch, said when the body changes (`take_crouch_change`).
+        if let Some(down) = player.take_crouch_change() {
+            net.send(ClientMessage::Crouch { down });
+            debug_stats.network_messages_out_this_second += 1;
+        }
 
         // Billed for the sprint the player actually got,
         // not the one they asked for: physics refuses it
@@ -493,6 +602,16 @@ pub fn step(
             // leathers. Not a bob, though: `footed` below is read
             // off the body's own speed, which a rower has none of.
             || oars.pulling();
+        // **Every step under a staggering load is paid for**, and
+        // standing is not: billed as a hold (`Stamina::strain`), so the
+        // breath does not come back while the body is walking under it.
+        // Read off the body's own speed, as `really_running` is, so a
+        // player pressed against a wall is not charged for a walk.
+        stamina.haul(
+            carried,
+            player.grounded && !player.swimming && player.horizontal_speed() > 0.3,
+            dt,
+        );
         stamina.update(
             dt,
             primitive_shared::load::load_fraction(carried),

@@ -101,6 +101,9 @@ struct World {
     arena: crate::engine::arena::Arena,
     meshes: HashMap<ChunkPos, GpuMesh>,
     light: LightMap,
+    /// The blocks, for what asks the world rather than draws it: the ground
+    /// under the feet of the body under the eye.
+    chunks: ChunkManager,
 }
 
 fn world(device: &wgpu::Device, queue: &wgpu::Queue, textures: &TextureManager) -> World {
@@ -127,6 +130,21 @@ fn world_leaving_out(
     extra: &[(usize, usize, usize, BlockId)],
     lids: &[(i32, i32, i32)],
 ) -> World {
+    let placed: Vec<((i32, i32, i32), BlockId)> =
+        features().into_iter().chain(extra.iter().copied()).map(|(x, y, z, block)| ((x as i32, y as i32, z as i32), block)).collect();
+    world_of(device, queue, textures, &placed, lids)
+}
+
+/// The nine chunks of grass with these blocks set anywhere in them, in world
+/// cells, and none of `features` -- for a tool that builds its own scene
+/// (`outline_repro`).
+fn world_of(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    textures: &TextureManager,
+    placed: &[((i32, i32, i32), BlockId)],
+    lids: &[(i32, i32, i32)],
+) -> World {
     let mut chunks = ChunkManager::new(16);
     for cz in -1..=1 {
         for cx in -1..=1 {
@@ -140,59 +158,73 @@ fn world_leaving_out(
                     blocks[Chunk::index(x, 3, z)] = BLOCK_GRASS;
                 }
             }
-            if (cx, cz) == (0, 0) {
-                for (x, y, z, block) in features().into_iter().chain(extra.iter().copied()) {
-                    blocks[Chunk::index(x, y, z)] = block;
+            for &((gx, gy, gz), block) in placed {
+                let (x, z) = (gx - cx * CHUNK_SIZE_X as i32, gz - cz * CHUNK_SIZE_Z as i32);
+                if (0..CHUNK_SIZE_X as i32).contains(&x) && (0..CHUNK_SIZE_Z as i32).contains(&z) && gy >= 0 {
+                    blocks[Chunk::index(x as usize, gy as usize, z as usize)] = block;
                 }
             }
             chunks.insert(Chunk { pos, blocks });
         }
     }
+    let columns: Vec<ChunkPos> = (-1..=1).flat_map(|cz| (-1..=1).map(move |cx| ChunkPos::new(cx, cz))).collect();
+    meshed_world(device, queue, textures, chunks, &columns, &columns, &WorldGen::new(0), lids)
+}
+
+/// `chunks` lit over `lit` and meshed over `meshed`, uploaded the way the
+/// game uploads them: a `World` for the rig.
+#[allow(clippy::too_many_arguments)]
+fn meshed_world(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    textures: &TextureManager,
+    chunks: ChunkManager,
+    lit: &[ChunkPos],
+    meshed: &[ChunkPos],
+    generator: &WorldGen,
+    lids: &[(i32, i32, i32)],
+) -> World {
     let mut light = LightMap::new();
-    for cz in -1..=1 {
-        for cx in -1..=1 {
-            light.load_chunk(&chunks, ChunkPos::new(cx, cz));
-        }
+    for &pos in lit {
+        light.load_chunk(&chunks, pos);
     }
-    let generator = WorldGen::new(0);
     let layers = textures.face_layers();
     let mut arena = crate::engine::arena::Arena::new(device, std::mem::size_of::<Vertex>() as u64);
     let mut meshes = HashMap::new();
-    for cz in -1..=1 {
-        for cx in -1..=1 {
-            let pos = ChunkPos::new(cx, cz);
-            let mut cache = Neighbourhood::default();
-            cache.fill(pos, &chunks, &light);
-            cache.set_swung_lids(lids.to_vec());
-            let mut buffers = MeshBuffers::default();
-            build_mesh(pos, &cache, &layers, &generator, &mut buffers);
-            if buffers.indices.is_empty() {
-                continue;
-            }
-            // `GraphicsState::set_chunk_mesh`, field for field.
-            let (vertex_block, index_block) = arena
-                .upload(device, queue, &buffers.vertices, &buffers.indices)
-                .expect("the scene fits the arena");
-            let count = buffers.indices.len() as u32;
-            meshes.insert(
-                pos,
-                GpuMesh {
-                    vertex_block,
-                    index_block,
-                    num_indices: count,
-                    solid_indices: buffers.solid_index_count.min(count),
-                    leaf_end: buffers.leaf_end.min(count),
-                    sprite_end: buffers.sprite_end.min(count),
-                    leaves_solid: buffers.leaves_solid,
-                    solid_groups: buffers.solid_groups.map(|end| end.min(count)),
-                    up_faces_from: buffers.up_faces_from,
-                    down_faces_to: buffers.down_faces_to,
-                    top: buffers.top,
-                },
-            );
+    for &pos in meshed {
+        let mut cache = Neighbourhood::default();
+        cache.fill(pos, &chunks, &light);
+        cache.set_swung_lids(lids.to_vec());
+        let mut buffers = MeshBuffers::default();
+        build_mesh(pos, &cache, &layers, generator, &mut buffers);
+        if buffers.indices.is_empty() {
+            continue;
         }
+        // `GraphicsState::set_chunk_mesh`, field for field.
+        let (vertex_block, index_block) = arena
+            .upload_terrain(device, queue, &buffers.vertices, &buffers.indices)
+            .expect("the scene fits the arena");
+        let count = buffers.indices.len() as u32;
+        meshes.insert(
+            pos,
+            GpuMesh {
+                vertex_block,
+                index_block,
+                num_indices: count,
+                solid_indices: buffers.solid_index_count.min(count),
+                leaf_end: buffers.leaf_end.min(count),
+                twig_from: buffers.twig_from.min(count),
+                sprite_end: buffers.sprite_end.min(count),
+                leaves_solid: buffers.leaves_solid,
+                shines: buffers.shines,
+                solid_groups: buffers.solid_groups.map(|end| end.min(count)),
+                up_faces_from: buffers.up_faces_from,
+                down_faces_to: buffers.down_faces_to,
+                top: buffers.top,
+            },
+        );
     }
-    World { arena, meshes, light }
+    World { arena, meshes, light, chunks }
 }
 
 /// The entity list as the network would leave it: an animal in the sun, one
@@ -271,6 +303,19 @@ struct Geometry {
     item: (Vec<crate::engine::item_model::ItemVertex>, Vec<u32>),
     actor: (Vec<crate::net::remote_players::ActorVertex>, Vec<u32>),
     hand: (Vec<crate::logic::hand::HandVertex>, Vec<u32>),
+    /// What casts the players' shadows (`renderer::Scene::figure_shadow_mesh`).
+    figures: (Vec<crate::net::remote_players::ActorVertex>, Vec<u32>),
+    /// The player's own arms, drawn with the hand (`renderer::Scene::arms_mesh`),
+    /// and what their right fist holds (`own_held_mesh`, `own_item_mesh`).
+    arms: (Vec<crate::net::remote_players::ActorVertex>, Vec<u32>),
+    held: (Vec<Vertex>, Vec<u32>),
+    held_items: (Vec<crate::engine::item_model::ItemVertex>, Vec<u32>),
+    /// The eye's own torso and legs as depth alone in the hand's slice
+    /// (`renderer::Scene::own_trunk_mesh`).
+    trunk: (Vec<crate::net::remote_players::ActorVertex>, Vec<u32>),
+    /// Whether the player's own figure is among `figures`
+    /// (`renderer::Scene::own_figure_casts`).
+    own_figure: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -319,6 +364,7 @@ fn geometry(
         &mut g.hand.0,
         &mut g.hand.1,
     );
+    g.figures = g.actor.clone();
     g
 }
 
@@ -327,6 +373,17 @@ struct Models {
     item: DynamicMesh,
     actor: DynamicMesh,
     hand: DynamicMesh,
+    figures: DynamicMesh,
+    arms: DynamicMesh,
+    held: DynamicMesh,
+    held_items: DynamicMesh,
+    trunk: DynamicMesh,
+    /// The breaking cracks, through the crack pipeline, for `outline_repro`.
+    cracks: Option<DynamicMesh>,
+    /// The faces the selection outline is drawn round (`engine::outline`),
+    /// for `outline_repro`.
+    outline: Option<DynamicMesh>,
+    own_figure: bool,
 }
 
 fn models(device: &wgpu::Device, g: &Geometry) -> Models {
@@ -335,6 +392,14 @@ fn models(device: &wgpu::Device, g: &Geometry) -> Models {
         item: upload(device, &g.item.0, &g.item.1),
         actor: upload(device, &g.actor.0, &g.actor.1),
         hand: upload(device, &g.hand.0, &g.hand.1),
+        figures: upload(device, &g.figures.0, &g.figures.1),
+        arms: upload(device, &g.arms.0, &g.arms.1),
+        held: upload(device, &g.held.0, &g.held.1),
+        held_items: upload(device, &g.held_items.0, &g.held_items.1),
+        trunk: upload(device, &g.trunk.0, &g.trunk.1),
+        cracks: None,
+        outline: None,
+        own_figure: g.own_figure,
     }
 }
 
@@ -420,6 +485,13 @@ struct Rig<'a> {
     flame_layer: f32,
     globals_buffer: wgpu::Buffer,
     globals_bind: wgpu::BindGroup,
+    /// The globals the near picture's casters are drawn through, as the
+    /// game's `near_globals_buffer`.
+    near_globals_buffer: wgpu::Buffer,
+    near_globals_bind: wgpu::BindGroup,
+    /// Whether the near picture (`shadow::NearCache`) is drawn and read:
+    /// on, as in the game, unless `SHADOW_NEAR=0`.
+    near: std::cell::Cell<bool>,
     texture_bind: wgpu::BindGroup,
     ui_texture_bind: wgpu::BindGroup,
     skin_bind: wgpu::BindGroup,
@@ -432,6 +504,62 @@ struct Rig<'a> {
     target_view: wgpu::TextureView,
     sample_view: Option<wgpu::TextureView>,
     depth_view: wgpu::TextureView,
+    /// Where the render origin stands. `ORIGIN` unless a picture is about
+    /// the origin itself -- `what_the_hand_holds_wherever_the_origin_stands`.
+    origin: std::cell::Cell<Vec3>,
+    /// The torch in the photographer's own hand, in light levels
+    /// (`FrameParams::carried_light`): nought unless a picture asks for it.
+    carried_light: std::cell::Cell<f32>,
+    /// **Timing the shadow pass alone**: when set, each frame also encodes
+    /// the pass this many times on its own, waits for it, and leaves the
+    /// milliseconds one took in `shadow_ms` -- with the players' figures
+    /// (`cast_figures`) or without, so a before and an after are one binary
+    /// on one scene.
+    shadow_repeats: std::cell::Cell<u32>,
+    cast_figures: std::cell::Cell<bool>,
+    shadow_ms: std::cell::Cell<f64>,
+    /// ...and the near picture's pass the same number of times, after it,
+    /// into `near_ms` (`mine_seam::what_the_near_picture_costs_over_real_ground`).
+    near_ms: std::cell::Cell<f64>,
+    /// Seconds on the clock the fire is animated by (`sky_params.z`): a
+    /// fixed forty unless a picture wants another frame of the flicker.
+    clock: std::cell::Cell<f32>,
+    /// The vertical field of view, in degrees: `FOV_DEGREES` unless a
+    /// picture is of what a player sees at the game's own default.
+    fov: std::cell::Cell<f32>,
+    /// The Hard step (`shadow::Mode::Hard`): the terrain walks the voxel
+    /// volume toward the sun and the map answers only where the walk cannot
+    /// -- past the volume, or through a cell a model stands in. Soft when
+    /// unset, which is what every picture in this file was taken at.
+    hard: std::cell::Cell<bool>,
+    /// What the plants cast (`ClientSettings::plant_shadows`).
+    plants: std::cell::Cell<crate::engine::shadow::PlantShadows>,
+    /// The world's day, which places the moon (`Sky::on_time_sync`):
+    /// `None` is the frame with no moon at all, which every picture here but
+    /// `outline_repro`'s night was taken with.
+    moon_days: std::cell::Cell<Option<f32>>,
+    /// The fires' walk as the game hands it over (`scene.rs`, then
+    /// `render`'s `lamps_lit`): the volume gathered round the eye at either
+    /// step and with the sun up or down, its nearest so many fires read, and
+    /// the terrain drawn through the shadowed pipelines whenever there are
+    /// any -- by night too. `None`, which every picture here but
+    /// `light_rect_repro`'s was taken with, keeps the volume to the Hard
+    /// step by day with every fire in it.
+    fires: std::cell::Cell<Option<crate::engine::lamp_shadow::FireShadows>>,
+}
+
+/// The map's side in texels: `SHADOW_RES` or the platform's default --
+/// the player's own settings file says 8192
+/// (`ClientSettings::shadow_resolution`), and a staircase on a shadow's edge
+/// is a matter of texels, so a picture of it has to be taken at his.
+fn map_resolution() -> u32 {
+    std::env::var("SHADOW_RES").ok().and_then(|v| v.parse().ok()).unwrap_or(crate::engine::shadow::RESOLUTION)
+}
+
+/// How far the shadows reach, in blocks: `SHADOW_RADIUS` or the default
+/// (`ClientSettings::shadow_distance`, which the player has at 192).
+fn map_radius() -> f32 {
+    std::env::var("SHADOW_RADIUS").ok().and_then(|v| v.parse().ok()).unwrap_or(crate::engine::shadow::RADIUS)
 }
 
 impl<'a> Rig<'a> {
@@ -467,6 +595,17 @@ impl<'a> Rig<'a> {
             label: Some("model light globals bind"),
             layout: &globals_layout,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: globals_buffer.as_entire_binding() }],
+        });
+        let near_globals_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("model light near globals"),
+            size: std::mem::size_of::<Globals>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let near_globals_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("model light near globals bind"),
+            layout: &globals_layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: near_globals_buffer.as_entire_binding() }],
         });
         let texture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("model light texture layout"),
@@ -531,10 +670,13 @@ impl<'a> Rig<'a> {
         // The game's own constructors for everything that is this build:
         // a copy of their descriptors here would be a copy free to differ.
         use crate::engine::texture::AtlasSplit;
+        // The water's layout, which `LookPipelines` builds the water over;
+        // this tool draws none.
+        let (water_layout, _) = crate::engine::reflection::for_a_tool(device, &globals_layout, &texture_layout, FORMAT);
         let steps = Quality::ALL
             .iter()
             .map(|&quality| {
-                let look = LookPipelines::new(device, &config, &terrain_layout, &sky_layout, multisample, quality, AtlasSplit::ONE);
+                let look = LookPipelines::new(device, &config, &terrain_layout, &sky_layout, &water_layout, multisample, quality, AtlasSplit::ONE, None);
                 let map = ShadowMap::new(
                     device,
                     &globals_layout,
@@ -542,11 +684,12 @@ impl<'a> Rig<'a> {
                     FORMAT,
                     depth_format(),
                     samples,
-                    crate::engine::shadow::RESOLUTION,
+                    map_resolution(),
                     (MAX_CHUNK_DRAWS * std::mem::size_of::<[f32; 4]>()) as u64,
                     (MAX_CHUNK_DRAWS * Ranges::MAX * std::mem::size_of::<IndirectDraw>()) as u64,
                     quality,
                     AtlasSplit::ONE,
+                    false,
                 );
                 let receivers = ModelReceivers::new(device, &globals_layout, &texture_layout, &map, FORMAT, multisample, quality, AtlasSplit::ONE);
                 Step { quality, look, map, receivers }
@@ -590,8 +733,20 @@ impl<'a> Rig<'a> {
             height,
             resolution: textures.resolution as f32,
             flame_layer: textures.flame_layer() as f32,
+            carried_light: std::cell::Cell::new(0.0),
+            shadow_repeats: std::cell::Cell::new(0),
+            cast_figures: std::cell::Cell::new(true),
+            shadow_ms: std::cell::Cell::new(0.0),
+            near_ms: std::cell::Cell::new(0.0),
+            clock: std::cell::Cell::new(40.0),
+            fov: std::cell::Cell::new(FOV_DEGREES),
+            hard: std::cell::Cell::new(false),
+            plants: std::cell::Cell::new(crate::engine::shadow::PlantShadows::default()),
             globals_buffer,
             globals_bind,
+            near_globals_buffer,
+            near_globals_bind,
+            near: std::cell::Cell::new(std::env::var("SHADOW_NEAR").map_or(true, |v| v.trim() != "0")),
             texture_bind,
             ui_texture_bind,
             skin_bind,
@@ -604,12 +759,15 @@ impl<'a> Rig<'a> {
             target_view,
             sample_view,
             depth_view,
+            origin: std::cell::Cell::new(ORIGIN),
+            moon_days: std::cell::Cell::new(None),
+            fires: std::cell::Cell::new(None),
         }
     }
 
     fn view_proj(&self, (eye, at): (Vec3, Vec3)) -> glam::Mat4 {
-        glam::Mat4::perspective_rh(FOV_DEGREES.to_radians(), self.width as f32 / self.height as f32, 0.05, 1000.0)
-            * glam::Mat4::look_at_rh(eye - ORIGIN, at - ORIGIN, Vec3::Y)
+        glam::Mat4::perspective_rh(self.fov.get().to_radians(), self.width as f32 / self.height as f32, 0.05, 1000.0)
+            * glam::Mat4::look_at_rh(eye - self.origin.get(), at - self.origin.get(), Vec3::Y)
     }
 
     /// One frame, in the order `render` draws one: the shadow map, solid
@@ -620,11 +778,14 @@ impl<'a> Rig<'a> {
         let step = self.steps.iter().find(|s| s.quality == quality).expect("every step is built");
         let (eye, _) = camera;
         let settings = crate::settings::ClientSettings { lighting: quality, ..Default::default() };
-        let sky = crate::engine::sky::Sky::new(time_of_day, 900.0);
+        let mut sky = crate::engine::sky::Sky::new(time_of_day, 900.0);
+        if let Some(days) = self.moon_days.get() {
+            sky.on_time_sync(time_of_day, days);
+        }
         let sun = sky.sun_direction();
         let fog = crate::engine::fog::Fog::for_frame(&settings, &sky, RENDER_DISTANCE, true, None);
         let aspect = self.width as f32 / self.height as f32;
-        let eye_rel = eye - ORIGIN;
+        let eye_rel = eye - self.origin.get();
         let view_proj = self.view_proj(camera);
 
         let mut globals: Globals = bytemuck::Zeroable::zeroed();
@@ -634,16 +795,17 @@ impl<'a> Rig<'a> {
         globals.fog_color = [fog.color.x, fog.color.y, fog.color.z, 1.0];
         globals.fog_params = [fog.start, fog.end, settings.ambient_light, aspect];
         globals.extra = [settings.block_light_boost, settings.ambient_occlusion, 0.0, 1.0];
-        globals.texture_params = [self.resolution, 1.0, 0.0, 0.0];
+        globals.texture_params = [self.resolution, 1.0, self.carried_light.get(), 0.0];
         globals.inv_view_proj = view_proj.inverse().to_cols_array_2d();
-        globals.sky_params = [time_of_day, settings.cloudiness, 40.0, 0.0];
-        globals.render_origin = [ORIGIN.x, ORIGIN.y, ORIGIN.z, 0.0];
+        globals.sky_params = [time_of_day, settings.cloudiness, self.clock.get(), 0.0];
+        let origin = self.origin.get();
+        globals.render_origin = [origin.x, origin.y, origin.z, 0.0];
         globals.hand_view_proj = glam::Mat4::perspective_rh(HAND_FOV_Y, aspect, 0.01, 4.0).to_cols_array_2d();
         globals.anim = [
             self.flame_layer,
             crate::engine::texture::FLAME_FRAMES as f32,
             crate::engine::texture::FLAME_FPS,
-            (crate::engine::texture::FLAME_FRAMES * crate::engine::texture::FLAME_SHEETS) as f32,
+            crate::engine::texture::ANIMATED_LAYERS as f32,
         ];
         let (sun_colour, fill) = (sky.sun_color_for(quality), sky.fill_color_for(quality));
         globals.sun_color = [sun_colour.x, sun_colour.y, sun_colour.z, 0.0];
@@ -651,14 +813,54 @@ impl<'a> Rig<'a> {
         globals.horizon_glow = fog.glow.to_array();
         globals.sun_haze = fog.haze.to_array();
         globals.glow_dir = glow_dir(sun);
+        if self.moon_days.get().is_some() {
+            globals.moon = sky.moon_uniform();
+        }
         let light = shadows
             .then(|| crate::engine::shadow::strength(sun, 0.0))
             .filter(|strength| *strength > 0.0)
-            .map(|strength| LightView::new(sun, eye, ORIGIN, crate::engine::shadow::RADIUS, step.map.resolution, strength));
+            .map(|strength| LightView::new(sun, eye, self.origin.get(), map_radius(), step.map.resolution, strength));
         if let Some(light) = &light {
             (globals.shadow_view_proj, globals.shadow_params, globals.shadow_bias) = light.globals(step.map.resolution);
         }
+        // Written whether or not the sun casts, as `render` writes it: the
+        // fires read it at night.
+        globals.shadow_bias[3] = if self.hard.get() { 1.0 } else { 0.0 };
         self.queue.write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));
+        // The Hard step's voxel walk, as `GraphicsState::set_lamp_volume`
+        // hands it over: the volume round this eye from the scene's own
+        // blocks. A zeroed uniform tells the shader there is no grid, which is
+        // what every Soft picture here was drawn with.
+        let near = light
+            .as_ref()
+            .filter(|_| self.near.get())
+            .and_then(|light| crate::engine::shadow::NearCache::default().plan(light, true, eye - self.origin.get(), step.map.resolution));
+        if let Some(near) = &near {
+            let near_globals = Globals { shadow_view_proj: near.view.view_proj.to_cols_array_2d(), ..globals };
+            self.queue.write_buffer(&self.near_globals_buffer, 0, bytemuck::bytes_of(&near_globals));
+        }
+        let fires = self.fires.get();
+        let mut lamps: crate::engine::lamp_shadow::LampUniform = if (light.is_some() && self.hard.get()) || (shadows && fires.is_some()) {
+            use crate::engine::lamp_shadow::{corner_for, FireShadows};
+            let volume = crate::engine::lamp_shadow::gather_for(corner_for(eye.as_dvec3()), self.plants.get(), |gx, gz, y0, column| {
+                match world.chunks.column(gx, gz) {
+                    Some(cells) => {
+                        for (dy, slot) in column.iter_mut().enumerate() {
+                            *slot = cells.block(y0 + dy as i32);
+                        }
+                    }
+                    None => column.fill(BLOCK_AIR),
+                }
+            });
+            step.map.write_lamp_cells(self.queue, &volume.cells, &volume.heights, &volume.lows);
+            volume.uniform(eye, self.origin.get(), fires.unwrap_or(FireShadows::All))
+        } else {
+            bytemuck::Zeroable::zeroed()
+        };
+        if let Some(near) = &near {
+            lamps.near = near.uniform;
+        }
+        self.queue.write_buffer(&step.map.lamp_buffer, 0, bytemuck::bytes_of(&lamps));
 
         let mut order: Vec<(f32, [f32; 3], &GpuMesh)> = world
             .meshes
@@ -670,12 +872,69 @@ impl<'a> Rig<'a> {
             })
             .collect();
         order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-        let offsets: Vec<[f32; 4]> = order.iter().map(|(_, min, _)| [min[0] - ORIGIN.x, -ORIGIN.y, min[2] - ORIGIN.z, 0.0]).collect();
+        let offsets: Vec<[f32; 4]> = order.iter().map(|(_, min, _)| [min[0] - origin.x, -origin.y, min[2] - origin.z, 0.0]).collect();
         self.queue.write_buffer(&self.chunk_offsets, 0, bytemuck::cast_slice(&offsets));
 
+        let figures = self.cast_figures.get().then_some(&models.figures);
+        if let (Some(light), repeats @ 1..) = (&light, self.shadow_repeats.get()) {
+            self.device.poll(wgpu::Maintain::Wait);
+            let started = std::time::Instant::now();
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            for _ in 0..repeats {
+                ShadowPass {
+                    queue: self.queue,
+                    map: &step.map,
+                    globals: &self.globals_bind,
+                    textures: &self.texture_bind,
+                    arena: &world.arena,
+                    zero_offset: &self.zero_offset,
+                    multi_draw: self
+                        .device
+                        .features()
+                        .contains(wgpu::Features::MULTI_DRAW_INDIRECT | wgpu::Features::INDIRECT_FIRST_INSTANCE),
+                    chunks: &world.meshes,
+                    mode: if self.hard.get() { crate::engine::shadow::Mode::Hard } else { crate::engine::shadow::Mode::Soft },
+                    cast_leaves: true,
+                    plants: self.plants.get(),
+                }
+                .draw(&mut encoder, light, eye, self.origin.get(), Some(&models.entity), figures, None);
+            }
+            self.queue.submit([encoder.finish()]);
+            self.device.poll(wgpu::Maintain::Wait);
+            self.shadow_ms.set(started.elapsed().as_secs_f64() * 1000.0 / f64::from(repeats));
+            if let Some(near) = &near {
+                let pass = ShadowPass {
+                    queue: self.queue,
+                    map: &step.map,
+                    globals: &self.globals_bind,
+                    textures: &self.texture_bind,
+                    arena: &world.arena,
+                    zero_offset: &self.zero_offset,
+                    multi_draw: self
+                        .device
+                        .features()
+                        .contains(wgpu::Features::MULTI_DRAW_INDIRECT | wgpu::Features::INDIRECT_FIRST_INSTANCE),
+                    chunks: &world.meshes,
+                    mode: if self.hard.get() { crate::engine::shadow::Mode::Hard } else { crate::engine::shadow::Mode::Soft },
+                    cast_leaves: true,
+                    plants: self.plants.get(),
+                };
+                // One submit a pass: the near pass writes its sub-draws into
+                // one buffer, and many passes in one encoder would all read
+                // the last writing.
+                let started = std::time::Instant::now();
+                for _ in 0..repeats {
+                    let mut encoder = self.device.create_command_encoder(&Default::default());
+                    pass.draw_near(&mut encoder, &near.view, &self.near_globals_bind, eye, self.origin.get(), Some(&models.entity), figures, None);
+                    self.queue.submit([encoder.finish()]);
+                }
+                self.device.poll(wgpu::Maintain::Wait);
+                self.near_ms.set(started.elapsed().as_secs_f64() * 1000.0 / f64::from(repeats));
+            }
+        }
         let mut encoder = self.device.create_command_encoder(&Default::default());
         if let Some(light) = &light {
-            ShadowPass {
+            let pass = ShadowPass {
                 queue: self.queue,
                 map: &step.map,
                 globals: &self.globals_bind,
@@ -687,11 +946,14 @@ impl<'a> Rig<'a> {
                     .features()
                     .contains(wgpu::Features::MULTI_DRAW_INDIRECT | wgpu::Features::INDIRECT_FIRST_INSTANCE),
                 chunks: &world.meshes,
-                mode: crate::engine::shadow::Mode::Soft,
+                mode: if self.hard.get() { crate::engine::shadow::Mode::Hard } else { crate::engine::shadow::Mode::Soft },
                 cast_leaves: true,
-                plants: Default::default(),
+                plants: self.plants.get(),
+            };
+            pass.draw(&mut encoder, light, eye, self.origin.get(), Some(&models.entity), figures, None);
+            if let Some(near) = &near {
+                pass.draw_near(&mut encoder, &near.view, &self.near_globals_bind, eye, self.origin.get(), Some(&models.entity), figures, None);
             }
-            .draw(&mut encoder, light, eye, ORIGIN, Some(&models.entity), None);
         }
         {
             let clear = wgpu::LoadOp::Clear(wgpu::Color {
@@ -718,12 +980,15 @@ impl<'a> Rig<'a> {
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &self.depth_view,
                     depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
-                    stencil_ops: None,
+                    // The outline's mark, as `render` clears it.
+                    stencil_ops: crate::engine::outline::has_stencil()
+                        .then_some(wgpu::Operations { load: wgpu::LoadOp::Clear(0), store: wgpu::StoreOp::Discard }),
                 }),
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            let group = light.as_ref().map(|_| &step.map.bind_group);
+            // `render`'s `light.is_some() || lamps_lit`.
+            let group = (light.is_some() || lamps.volume[3] > 0.0).then_some(&step.map.bind_group);
             let (solid, cutout) = match group {
                 Some(_) => (&step.map.solid, &step.map.cutout),
                 None => (&step.look.chunk_pipeline, &step.look.cutout_pipeline),
@@ -755,6 +1020,11 @@ impl<'a> Rig<'a> {
             pass.set_bind_group(0, &self.globals_bind, &[]);
             pass.set_bind_group(1, &self.cloud_bind, &[]);
             pass.draw(0..3, 0..1);
+            // The cracks where `render` draws them: over the terrain, tested
+            // against its depth and multiplied into it (`crack_pipeline`).
+            if let Some(cracks) = &models.cracks {
+                draw_mesh(&mut pass, cracks, &step.look.crack_pipeline, &self.globals_bind, &self.texture_bind, None, Some(&self.zero_offset));
+            }
 
             // What draws each kind of model, and whether it reads the shadow:
             // `render`'s choice for this build, and the old pipelines for
@@ -768,8 +1038,11 @@ impl<'a> Rig<'a> {
             };
             let hand = match look {
                 Look::Before => &legacy().hand,
-                Look::After => shadowed.map_or(&step.look.hand_pipeline, |_| &step.receivers.hand),
+                Look::After => shadowed
+                    .filter(|_| crate::engine::renderer::hand_reads_the_sun(models.own_figure))
+                    .map_or(&step.look.hand_pipeline, |_| &step.receivers.hand),
             };
+            let hand_group = shadowed.filter(|_| crate::engine::renderer::hand_reads_the_sun(models.own_figure));
             // Each draw names its pipeline, its groups and its buffers in
             // full, so none of them depends on what the one before it left
             // bound -- which is a question about wgpu, not about the light.
@@ -777,8 +1050,27 @@ impl<'a> Rig<'a> {
             draw_mesh(&mut pass, &models.entity, cutout, globals, &self.texture_bind, group, Some(&self.zero_offset));
             draw_mesh(&mut pass, &models.item, item, globals, &self.texture_bind, shadowed, None);
             draw_mesh(&mut pass, &models.actor, actor, globals, &self.skin_bind, shadowed, None);
+            // The outline where `render` draws it: after the figures, before
+            // the hand's slice.
+            if let Some(outline) = &models.outline {
+                crate::engine::outline::draw(&mut pass, &step.look.outline, outline, globals, &self.texture_bind);
+            }
             pass.set_viewport(0.0, 0.0, self.width as f32, self.height as f32, 0.0, HAND_DEPTH_SLICE);
-            draw_mesh(&mut pass, &models.hand, hand, globals, &self.ui_texture_bind, shadowed, None);
+            // The arms and what they hold, out of the sun's map: see
+            // `renderer`'s own arms pass.
+            let (plain_actor, plain_item) = match look {
+                Look::Before => (actor, item),
+                Look::After => (&step.look.actor_pipeline, &step.look.item_pipeline),
+            };
+            let unshadowed = if look == Look::After { None } else { shadowed };
+            // The torso's depth before the arms, as `render` lays it.
+            if look == Look::After && !models.arms.is_empty() {
+                draw_mesh(&mut pass, &models.trunk, &step.look.own_trunk_depth, globals, &self.skin_bind, None, None);
+            }
+            draw_mesh(&mut pass, &models.arms, plain_actor, globals, &self.skin_bind, unshadowed, None);
+            draw_mesh(&mut pass, &models.held, cutout, globals, &self.texture_bind, group, Some(&self.zero_offset));
+            draw_mesh(&mut pass, &models.held_items, plain_item, globals, &self.texture_bind, unshadowed, None);
+            draw_mesh(&mut pass, &models.hand, hand, globals, &self.ui_texture_bind, hand_group, None);
         }
         self.queue.submit(std::iter::once(encoder.finish()));
     }
@@ -873,7 +1165,7 @@ fn hand_corner(shot: &image::RgbaImage) -> image::RgbaImage {
 /// pictures, not a replacement for looking at them: the square can catch
 /// the background at a silhouette's edge.
 fn probe(rig: &Rig, shot: &image::RgbaImage, camera: (Vec3, Vec3), point: Vec3) -> Option<[f64; 4]> {
-    let clip = rig.view_proj(camera) * (point - ORIGIN).extend(1.0);
+    let clip = rig.view_proj(camera) * (point - rig.origin.get()).extend(1.0);
     if clip.w <= 0.0 {
         return None;
     }
@@ -1125,7 +1417,7 @@ fn what_a_player_holds_and_how_a_body_lies() {
         let mut blocks = vec![BLOCK_AIR; CHUNK_VOLUME];
         blocks[Chunk::index(8, 4, 1)] = BLOCK_CORPSE;
         bodies.insert(Chunk { pos: ChunkPos::new(0, 0), blocks });
-        let mut worn = [BLOCK_AIR; primitive_shared::equipment::SLOTS];
+        let mut worn = [BLOCK_AIR; primitive_shared::equipment::POSITIONS];
         worn[primitive_shared::equipment::Slot::Chest.index()] = BLOCK_LEATHER_TUNIC;
         worn[primitive_shared::equipment::Slot::Feet.index()] = primitive_shared::types::BLOCK_LEATHER_BOOTS;
         bodies.note_body_worn((8, 4, 1), worn);
@@ -1153,6 +1445,7 @@ fn what_a_player_holds_and_how_a_body_lies() {
             gesture: Gesture::default(),
             limp: 0,
             limp_left: false,
+            arms: 0, moved_at: 0, skin: 0, free_look: false,
         };
         let mut players = RemotePlayers::default();
         players.set_tick_rate(20.0);
@@ -1195,6 +1488,8 @@ fn what_a_player_holds_and_how_a_body_lies() {
         ("spear", BLOCK_FLINT_SPEAR, Action::Strike, 0.42),
         ("stick", BLOCK_STICK, Action::Strike, 0.09),
         ("food", BLOCK_COOKED_MEAT, Action::Eat, 0.6),
+        // ...and the butcher's cleaver (`butchery`), held as an axe is.
+        ("cleaver", primitive_shared::types::BLOCK_BRONZE_CLEAVER, Action::Strike, 0.09),
     ];
     for (i, (name, block, action, into)) in things.into_iter().enumerate() {
         let feet = Vec3::new(5.5 + i as f32 * 4.0, GROUND, 11.5);
@@ -1282,6 +1577,11 @@ fn what_the_furniture_and_the_workshops_look_like() {
         // фото": two crossed A-frames and a pole laid across them.
         (14, 10, south(primitive_shared::types::BLOCK_DRYING_RACK)),
         (15, 10, primitive_shared::types::rack_with_hide(south(primitive_shared::types::BLOCK_DRYING_RACK), true)),
+        // The butcher's table (`butchery`): clean and bare, with the cleaver
+        // standing in it and a hare's blood, and soaked through.
+        (4, 13, south(primitive_shared::types::BLOCK_BUTCHER_TABLE)),
+        (6, 13, primitive_shared::butchery::with_cleaver(primitive_shared::butchery::with_blood(south(primitive_shared::types::BLOCK_BUTCHER_TABLE), 1), true)),
+        (8, 13, primitive_shared::butchery::with_cleaver(primitive_shared::butchery::with_blood(south(primitive_shared::types::BLOCK_BUTCHER_TABLE), 3), true)),
     ];
     let extra: Vec<(usize, usize, usize, BlockId)> = row.iter().map(|&(x, z, block)| (x, 4, z, block)).collect();
     let world = world_with(device, queue, &textures, &extra);
@@ -1301,6 +1601,9 @@ fn what_the_furniture_and_the_workshops_look_like() {
         // From above and east of the workshops, where a low western sun lays
         // their shadows: "верстак и прочие не отбрасывают тень".
         ("shadows_above", Vec3::new(13.0, 9.5, 13.5), Vec3::new(11.5, 4.0, 10.0)),
+        // The butcher's tables from where a butcher stands, and close.
+        ("butcher", Vec3::new(6.5, 6.4, 16.2), Vec3::new(6.5, 4.8, 13.5)),
+        ("butcher_cleaver", Vec3::new(7.4, 6.0, 15.4), Vec3::new(6.5, 5.1, 13.5)),
     ];
     let mut shots = Vec::new();
     for (view, eye, at) in views {
@@ -1658,6 +1961,7 @@ fn what_the_chest_the_stake_and_the_rod_look_like() {
         gesture: Gesture::default(),
         limp: 0,
         limp_left: false,
+        arms: 0, moved_at: 0, skin: 0, free_look: false,
     };
     let mut players = RemotePlayers::default();
     players.set_tick_rate(20.0);
@@ -1704,5 +2008,1185 @@ fn what_the_chest_the_stake_and_the_rod_look_like() {
     }
     let refs: Vec<&image::RgbaImage> = shots.iter().collect();
     sheet(&refs).save(format!("{out}/sheet_{tag}.png")).expect("write png");
+    println!("pictures in {out}");
+}
+
+/// **The shield, the bow and the arrow, photographed through the real
+/// pipeline**: another player with a bound shield up and a spear in the other
+/// hand, from the front and the side; one at full draw; arrows stuck in the
+/// ground and in flight beside a deer; and the player's own view with the
+/// shield raised and with the bow at the eye.
+///
+/// ```text
+/// GPU_REPRO_DIR=<absolute dir> cargo test -p primitive_client --lib \
+///     what_the_shield_the_bow_and_the_arrows_look_like -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "a tool: needs a GPU; photographs a shield up, a bow drawn and arrows in the world to GPU_REPRO_DIR"]
+fn what_the_shield_the_bow_and_the_arrows_look_like() {
+    use primitive_shared::arms::{BLOCK_BONE_ARROW, BLOCK_BOUND_SHIELD, BLOCK_BOW, BLOCK_FLINT_ARROW, BLOCK_IRON_ARROW};
+    use primitive_shared::protocol::{Arms, Gesture, Outfit, PlayerState, Posture};
+    use primitive_shared::types::{BLOCK_FLINT_SPEAR, BLOCK_LEATHER_TUNIC};
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    let world = world(device, queue, &textures);
+    let rig = Rig::new(device, queue, &textures, assets(), (960, 720), 4);
+    let layers = textures.face_layers();
+    let noon = 0.45f32;
+
+    let figure = |at: Vec3, holding: BlockId, arms: Arms| {
+        let mut outfit = Outfit::BARE;
+        outfit.holding = holding;
+        outfit.worn[primitive_shared::equipment::Slot::Chest.index()] = BLOCK_LEATHER_TUNIC;
+        let state = PlayerState {
+            id: 7,
+            x: f64::from(at.x),
+            y: f64::from(at.y),
+            z: f64::from(at.z),
+            yaw: 0.0,
+            pitch: 0.0,
+            on_ground: true,
+            outfit,
+            posture: Posture::Standing,
+            gesture: Gesture::default(),
+            limp: 0,
+            limp_left: false,
+            arms: arms.to_wire(), moved_at: 0, skin: 0, free_look: false,
+        };
+        let mut players = RemotePlayers::default();
+        players.set_tick_rate(20.0);
+        players.apply_snapshot(1, &[state], None);
+        players.apply_snapshot(2, &[state], None);
+        for _ in 0..60 {
+            players.tick(1.0 / 120.0);
+        }
+        players
+    };
+    let empty = Entities::default();
+    let shoot = |players: &RemotePlayers, entities: &Entities, hand: Option<(&crate::logic::hand::Hand, BlockId)>, name: &str, eye: Vec3, at: Vec3| {
+        let mut g = Geometry::default();
+        entities.build_meshes_as(ORIGIN, &layers, &world.light, Some(&textures), true, &mut g.entity.0, &mut g.entity.1, &mut g.item.0, &mut g.item.1);
+        crate::net::remote_players::build_held_items_into(players, ORIGIN, &layers, &world.light, Some(&textures), &mut g.entity.0, &mut g.entity.1, &mut g.item.0, &mut g.item.1);
+        crate::net::remote_players::build_actor_mesh_into(players, None, ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
+        if let Some((hand, held)) = hand {
+            hand.build_into_as(true, Some(held), &layers, Some(&textures), (15, 0), None, true, &mut g.hand.0, &mut g.hand.1);
+        }
+        let models = models(device, &g);
+        rig.frame(Look::After, Quality::Balanced, true, &world, &models, (eye, at), noon);
+        let shot = rig.read();
+        shot.save(format!("{out}/{name}.png")).expect("write png");
+        shot
+    };
+
+    let mut shots = Vec::new();
+    let feet = Vec3::new(9.5, GROUND, 11.5);
+    let chest = feet + Vec3::new(0.0, 1.05, 0.0);
+    let guard = figure(feet, BLOCK_FLINT_SPEAR, Arms { guard: true, shield_index: 2, draw: 0.0 });
+    shots.push(shoot(&guard, &empty, None, "arms_shield_up_front", chest + Vec3::new(2.6, 0.3, 0.3), chest));
+    shots.push(shoot(&guard, &empty, None, "arms_shield_up_side", chest + Vec3::new(0.3, 0.3, 2.6), chest));
+    let archer = figure(feet, BLOCK_BOW, Arms { guard: false, shield_index: 0, draw: 1.0 });
+    shots.push(shoot(&archer, &empty, None, "arms_bow_drawn_side", chest + Vec3::new(0.3, 0.3, 2.6), chest));
+
+    // Arrows: two in the grass, one in the air beside a deer.
+    let arrow = |id: u64, at: Vec3, velocity: [f32; 3], stuck: bool, block: BlockId| EntityState {
+        id,
+        x: f64::from(at.x),
+        y: f64::from(at.y),
+        z: f64::from(at.z),
+        kind: EntityKind::Arrow { block, velocity, stuck, shooter: 1, lodged: None },
+    };
+    let deer_at = Vec3::new(12.5, GROUND + Species::Deer.height() * 0.5, 9.5);
+    let states = vec![
+        EntityState {
+            id: 50,
+            x: f64::from(deer_at.x),
+            y: f64::from(deer_at.y),
+            z: f64::from(deer_at.z),
+            kind: EntityKind::Animal { species: Species::Deer, yaw: 0.0, hurt: 0.0, attitude: primitive_shared::protocol::Attitude::Easy, growth: u8::MAX, tack: 0, glance: 0 },
+        },
+        arrow(51, Vec3::new(10.5, GROUND - 0.1, 8.5), [0.8, -0.6, 0.0], true, BLOCK_FLINT_ARROW),
+        arrow(52, Vec3::new(11.0, GROUND - 0.1, 7.6), [0.5, -0.8, 0.3], true, BLOCK_IRON_ARROW),
+        arrow(53, Vec3::new(11.0, GROUND + 1.3, 10.8), [30.0, -2.0, 0.0], false, BLOCK_BONE_ARROW),
+    ];
+    let mut entities = Entities::default();
+    entities.set_tick_rate(20.0);
+    entities.apply_snapshot(1, &states);
+    entities.apply_snapshot(2, &states);
+    let middle = Vec3::new(11.0, GROUND + 0.6, 9.0);
+    shots.push(shoot(&RemotePlayers::default(), &entities, None, "arms_arrows_in_the_field", middle + Vec3::new(-1.2, 1.4, 3.2), middle));
+
+    // The player's own view: the shield raised, and the bow at full draw.
+    let eye = Vec3::new(6.5, GROUND + 1.62, 11.5);
+    let ahead = eye + Vec3::new(4.0, -0.3, 0.0);
+    let mut hand = crate::logic::hand::Hand::new();
+    for _ in 0..30 {
+        hand.set_arms(None, Some(BLOCK_BOUND_SHIELD), 1.0 / 60.0);
+    }
+    shots.push(shoot(&RemotePlayers::default(), &empty, Some((&hand, BLOCK_FLINT_SPEAR)), "arms_first_person_shield", eye, ahead));
+    let mut hand = crate::logic::hand::Hand::new();
+    for _ in 0..30 {
+        hand.set_arms(Some(1.0), None, 1.0 / 60.0);
+    }
+    shots.push(shoot(&RemotePlayers::default(), &empty, Some((&hand, BLOCK_BOW)), "arms_first_person_bow", eye, ahead));
+
+    let refs: Vec<&image::RgbaImage> = shots.iter().collect();
+    sheet(&refs).save(format!("{out}/arms_sheet.png")).expect("write png");
+    println!("pictures in {out}");
+}
+
+/// **A bow drawn and an arrow loosed, step by step, through the real
+/// pipeline**: the player's own bow at a quarter, half and a full draw with
+/// the arrow on the string, the moment after the shot with the arrow leaving
+/// the bow, somebody else drawing from the side, the front and behind,
+/// arrows in the air going up, down and across, the rod in the hand, and a
+/// worm in the hand and on the ground.
+///
+/// ```text
+/// GPU_REPRO_DIR=<absolute dir> cargo test -p primitive_client --lib \
+///     what_a_drawn_bow_and_a_loosed_arrow_look_like -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "a tool: needs a GPU; photographs a bow drawn, an arrow loosed, the rod and the worm to GPU_REPRO_DIR"]
+fn what_a_drawn_bow_and_a_loosed_arrow_look_like() {
+    use primitive_shared::arms::{BLOCK_BOW, BLOCK_COMPOSITE_BOW, BLOCK_FLINT_ARROW, BLOCK_IRON_ARROW};
+    use primitive_shared::protocol::{Arms, Gesture, Outfit, PlayerState, Posture};
+    use primitive_shared::types::{BLOCK_FISHING_ROD, BLOCK_LEATHER_TUNIC, BLOCK_WORM};
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    let world = world(device, queue, &textures);
+    let rig = Rig::new(device, queue, &textures, assets(), (960, 720), 4);
+    let layers = textures.face_layers();
+    let noon = 0.45f32;
+
+    let figure = |at: Vec3, holding: BlockId, draw: f32| {
+        let mut outfit = Outfit::BARE;
+        outfit.holding = holding;
+        outfit.worn[primitive_shared::equipment::Slot::Chest.index()] = BLOCK_LEATHER_TUNIC;
+        let state = PlayerState {
+            id: 7,
+            x: f64::from(at.x),
+            y: f64::from(at.y),
+            z: f64::from(at.z),
+            yaw: 0.0,
+            pitch: 0.0,
+            on_ground: true,
+            outfit,
+            posture: Posture::Standing,
+            gesture: Gesture::default(),
+            limp: 0,
+            limp_left: false,
+            arms: Arms { guard: false, shield_index: 0, draw }.to_wire(),
+            moved_at: 0,
+            skin: 0,
+            free_look: false,
+        };
+        let mut players = RemotePlayers::default();
+        players.set_tick_rate(20.0);
+        players.apply_snapshot(1, &[state], None);
+        players.apply_snapshot(2, &[state], None);
+        for _ in 0..90 {
+            players.tick(1.0 / 120.0);
+        }
+        players
+    };
+    let nobody = RemotePlayers::default();
+    let empty = Entities::default();
+    let shoot = |players: &RemotePlayers, entities: &Entities, hand: Option<(&crate::logic::hand::Hand, BlockId)>, name: &str, eye: Vec3, at: Vec3| {
+        let mut g = Geometry::default();
+        entities.build_meshes_as(ORIGIN, &layers, &world.light, Some(&textures), true, &mut g.entity.0, &mut g.entity.1, &mut g.item.0, &mut g.item.1);
+        crate::net::remote_players::build_held_items_into(players, ORIGIN, &layers, &world.light, Some(&textures), &mut g.entity.0, &mut g.entity.1, &mut g.item.0, &mut g.item.1);
+        crate::net::remote_players::build_actor_mesh_into(players, None, ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
+        if let Some((hand, held)) = hand {
+            hand.build_into_as(true, Some(held), &layers, Some(&textures), (15, 0), None, true, &mut g.hand.0, &mut g.hand.1);
+        }
+        let models = models(device, &g);
+        rig.frame(Look::After, Quality::Balanced, true, &world, &models, (eye, at), noon);
+        let shot = rig.read();
+        shot.save(format!("{out}/{name}.png")).expect("write png");
+        shot
+    };
+    let mut shots = Vec::new();
+
+    // The player's own bow, at rest at the eye, drawn a quarter, a half and
+    // all the way, at the world's narrowest usual field and a wide one (the
+    // hand has its own projection, so only the world moves between them).
+    let eye = Vec3::new(6.5, GROUND + 1.62, 11.5);
+    let ahead = eye + Vec3::new(4.0, 0.0, 0.0);
+    for fov in [70.0f32, 90.0] {
+        rig.fov.set(fov);
+        for (stage, bow, draw) in [
+            ("rest", BLOCK_BOW, 0.0),
+            ("quarter", BLOCK_BOW, 0.25),
+            ("half", BLOCK_BOW, 0.5),
+            ("full", BLOCK_BOW, 1.0),
+            ("composite_full", BLOCK_COMPOSITE_BOW, 1.0),
+        ] {
+            let mut hand = crate::logic::hand::Hand::new();
+            hand.nock(Some(BLOCK_FLINT_ARROW));
+            for _ in 0..30 {
+                hand.set_arms(Some(draw), None, 1.0 / 60.0);
+            }
+            let name = format!("bow_fp{fov}_{stage}");
+            shots.push(shoot(&nobody, &empty, Some((&hand, bow)), &name, eye, ahead));
+        }
+    }
+    rig.fov.set(FOV_DEGREES);
+
+    // ...and let go: the bow kicks, the string is straight, and the arrow
+    // is in the air leaving the bow, a few frames on.
+    let look = (ahead - eye).normalize();
+    for (name, frames) in [("loose_frame_1", 1), ("loose_frame_3", 3), ("loose_frame_8", 8)] {
+        let mut hand = crate::logic::hand::Hand::new();
+        hand.nock(Some(BLOCK_FLINT_ARROW));
+        for _ in 0..30 {
+            hand.set_arms(Some(1.0), None, 1.0 / 60.0);
+        }
+        hand.loose();
+        let mut arms = crate::logic::arms::Arms::default();
+        arms.loosed(eye.as_dvec3(), look, BLOCK_BOW, 1.0, BLOCK_FLINT_ARROW, crate::logic::hand::loosed_from());
+        for _ in 0..frames {
+            hand.set_arms(None, None, 1.0 / 60.0);
+            arms.fly(1.0 / 60.0, (0.0, 0.0), |_, _, _| Some(primitive_shared::types::BLOCK_AIR));
+        }
+        let mut entities = Entities::default();
+        entities.set_own_arrows(&arms, 1);
+        shots.push(shoot(&nobody, &entities, Some((&hand, BLOCK_BOW)), name, eye, ahead));
+    }
+
+    // Somebody else drawing, from the side, the front and behind.
+    let feet = Vec3::new(9.5, GROUND, 11.5);
+    let chest = feet + Vec3::new(0.0, 1.1, 0.0);
+    for (name, draw, eye) in [
+        ("bow_other_quarter_left", 0.25, chest + Vec3::new(0.4, 0.2, -2.0)),
+        ("bow_other_full_left", 1.0, chest + Vec3::new(0.4, 0.2, -2.0)),
+        ("bow_other_full_right", 1.0, chest + Vec3::new(0.4, 0.2, 2.0)),
+        ("bow_other_full_front", 1.0, chest + Vec3::new(2.2, 0.3, -0.8)),
+        ("bow_other_full_behind", 1.0, chest + Vec3::new(-1.8, 0.6, 0.9)),
+        ("bow_other_full_top", 1.0, chest + Vec3::new(0.7, 2.4, 0.0)),
+    ] {
+        shots.push(shoot(&figure(feet, BLOCK_BOW, draw), &empty, None, name, eye, chest));
+    }
+
+    // Arrows in the air: going up, coming down, across -- each should point
+    // along its flight -- and one stuck point-down where it fell.
+    let arrow = |id: u64, at: Vec3, velocity: [f32; 3], stuck: bool, block: BlockId| EntityState {
+        id,
+        x: f64::from(at.x),
+        y: f64::from(at.y),
+        z: f64::from(at.z),
+        kind: EntityKind::Arrow { block, velocity, stuck, shooter: 1, lodged: None },
+    };
+    let states = vec![
+        arrow(61, Vec3::new(10.0, GROUND + 2.6, 9.5), [3.0, 30.0, 0.0], false, BLOCK_FLINT_ARROW),
+        arrow(62, Vec3::new(11.5, GROUND + 1.8, 9.5), [4.0, -28.0, 0.0], false, BLOCK_IRON_ARROW),
+        arrow(63, Vec3::new(12.8, GROUND + 1.4, 9.5), [30.0, 4.0, 0.0], false, BLOCK_FLINT_ARROW),
+        arrow(64, Vec3::new(13.8, GROUND - 0.1, 9.5), [0.1, -1.0, 0.0], true, BLOCK_FLINT_ARROW),
+    ];
+    let mut entities = Entities::default();
+    entities.set_tick_rate(20.0);
+    entities.apply_snapshot(1, &states);
+    entities.apply_snapshot(2, &states);
+    let middle = Vec3::new(12.0, GROUND + 1.4, 9.5);
+    shots.push(shoot(&nobody, &entities, None, "arrows_up_down_across", middle + Vec3::new(0.0, 0.2, 4.0), middle));
+
+    // The rod in the hand, and the worm in the hand and on the ground.
+    let hand = crate::logic::hand::Hand::new();
+    shots.push(shoot(&nobody, &empty, Some((&hand, BLOCK_FISHING_ROD)), "rod_fp", eye, ahead));
+    let worm = vec![EntityState {
+        id: 70,
+        x: 8.0,
+        y: f64::from(GROUND + 0.15),
+        z: 11.5,
+        kind: EntityKind::Item { block: BLOCK_WORM, count: 1 },
+    }];
+    let mut entities = Entities::default();
+    entities.set_tick_rate(20.0);
+    entities.apply_snapshot(1, &worm);
+    entities.apply_snapshot(2, &worm);
+    shots.push(shoot(&nobody, &entities, Some((&hand, BLOCK_WORM)), "worm_fp_and_ground", eye, Vec3::new(8.0, GROUND + 0.2, 11.5)));
+
+    let refs: Vec<&image::RgbaImage> = shots.iter().collect();
+    sheet(&refs).save(format!("{out}/bow_sheet.png")).expect("write png");
+    println!("pictures in {out}");
+}
+
+/// **A plant dug up whole, in the hand, on the ground and on the belt**,
+/// before and after: "у добытых цельных растений нет корня и земли".
+///
+/// ```text
+/// GPU_REPRO_DIR=<absolute dir> cargo test -p primitive_client --lib \
+///     what_a_plant_dug_up_whole_looks_like -- --ignored --nocapture
+/// ```
+///
+/// The hand and the ground go through this rig's real pipelines; "before" is
+/// `carried_models: false`, the sprite cut from the plant's icon that a
+/// rooted plant was carried as. The belt is the belt's own vertices
+/// (`hotbar::build_into`) laid onto the same pictures the atlas was built
+/// from, on the CPU -- the interface's pipeline is the one thing this rig
+/// does not build -- once as it was (each plant's icon alone) and once as it
+/// is now.
+#[test]
+#[ignore = "a tool: needs a GPU; photographs a plant dug up whole in the hand, on the ground and on the belt"]
+fn what_a_plant_dug_up_whole_looks_like() {
+    use primitive_shared::garden::{rooted, LAST_STAGE};
+    use primitive_shared::types::{block_kind, BLOCK_BERRY_BUSH, BLOCK_FERN, BLOCK_FLOWER, BLOCK_TALL_GRASS, VARIANT_SHIFT};
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    let world = world(device, queue, &textures);
+    let rig = Rig::new(device, queue, &textures, assets(), (960, 720), 4);
+    let dying = |plant: BlockId| block_kind(plant) | (BlockId::from(LAST_STAGE - 1) << VARIANT_SHIFT);
+    let flower = rooted(BLOCK_FLOWER).unwrap();
+    let row: [(BlockId, f32); 5] = [
+        (BLOCK_FLOWER, 10.6),
+        (flower, 11.4),
+        (rooted(BLOCK_TALL_GRASS).unwrap(), 12.2),
+        (rooted(BLOCK_FERN).unwrap(), 13.0),
+        (dying(BLOCK_BERRY_BUSH), 13.8),
+    ];
+    let states: Vec<EntityState> = row
+        .iter()
+        .enumerate()
+        .map(|(i, &(block, x))| EntityState {
+            id: 100 + i as u64,
+            x: f64::from(x),
+            y: f64::from(GROUND + 0.15),
+            z: 8.5,
+            kind: EntityKind::Item { block, count: 1 },
+        })
+        .collect();
+    let mut entities = Entities::default();
+    entities.set_tick_rate(20.0);
+    entities.apply_snapshot(1, &states);
+    entities.apply_snapshot(2, &states);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let eye = Vec3::new(12.2, GROUND + 1.25, 10.4);
+    let at = Vec3::new(12.2, GROUND + 0.2, 8.5);
+    let noon = 0.5;
+    let players = RemotePlayers::default();
+    for (held, name) in [(flower, "flower"), (dying(BLOCK_BERRY_BUSH), "bush_wilting")] {
+        for (carried, look) in [(false, "before"), (true, "after")] {
+            let g = geometry(&textures, &world, &entities, &players, eye, held, carried);
+            rig.frame(Look::After, Quality::Balanced, false, &world, &models(device, &g), (eye, at), noon);
+            let shot = rig.read();
+            shot.save(format!("{out}/dug_up_{name}_{look}.png")).expect("write png");
+            hand_corner(&shot).save(format!("{out}/dug_up_{name}_in_hand_{look}.png")).expect("write png");
+        }
+    }
+
+    // The belt: the picked flower, the same flower dug up, a tuft, a fern,
+    // and a bush nearly dead.
+    let mut inventory = crate::logic::inventory::Inventory::new();
+    for (slot, &(block, _)) in row.iter().enumerate() {
+        inventory.put_in_slot(slot, primitive_shared::inventory::Stack::new(block, 1));
+    }
+    let layers = textures.face_layers();
+    // Every picture the belt can wear, by layer: the extras by their place
+    // in the list, and the plants by the file `blocks.toml` gives them.
+    let mut files: HashMap<u32, String> = HashMap::new();
+    for (index, path) in crate::engine::texture::EXTRA_TEXTURES.iter().enumerate() {
+        files.insert(layers.extra(index), (*path).to_string());
+    }
+    for (kind, path) in [
+        (BLOCK_FLOWER, "plants/flower.png"),
+        (BLOCK_TALL_GRASS, "plants/grass_mesh.png"),
+        (BLOCK_FERN, "plants/fern.png"),
+        (BLOCK_BERRY_BUSH, "plants/berry_bush.png"),
+    ] {
+        files.insert(crate::ui::inventory_screen::icon_layer(&layers, kind), path.to_string());
+    }
+    let pictures: HashMap<u32, image::RgbaImage> = files
+        .into_iter()
+        .filter_map(|(layer, path)| Some((layer, image::open(assets().join("textures").join(&path)).ok()?.to_rgba8())))
+        .collect();
+    for (look, with_clods) in [("before", false), ("after", true)] {
+        let mut vertices = Vec::new();
+        crate::ui::hotbar::build_into(&textures, &inventory, 0, &mut vertices);
+        if !with_clods {
+            // As it was: the plant's own icon over the whole slot, and no clod.
+            vertices = before_the_clods(&vertices, layers.root_clod());
+        }
+        belt_picture(&vertices, &pictures, 5).save(format!("{out}/dug_up_on_the_belt_{look}.png")).expect("write png");
+    }
+    println!("pictures in {out}");
+}
+
+/// The belt as it was drawn before a rooted plant sat on a clod: every clod
+/// quad gone, and the plant quad before it grown back to the slot's icon.
+fn before_the_clods(vertices: &[crate::ui::hotbar::HotbarVertex], clod: u32) -> Vec<crate::ui::hotbar::HotbarVertex> {
+    let quads: Vec<&[crate::ui::hotbar::HotbarVertex]> = vertices.chunks(6).collect();
+    let mut out = Vec::new();
+    for (i, quad) in quads.iter().enumerate() {
+        if quad[0].tex_layer == clod {
+            continue;
+        }
+        if let Some(whole) = quads.get(i + 1).filter(|q| q[0].tex_layer == clod) {
+            for (k, v) in quad.iter().enumerate() {
+                out.push(crate::ui::hotbar::HotbarVertex { position: whole[k].position, ..*v });
+            }
+        } else {
+            out.extend_from_slice(quad);
+        }
+    }
+    out
+}
+
+/// The belt's quads for the first `slots` squares, rasterised from the
+/// pictures they wear: nearest texel, alpha over, tint multiplied -- what
+/// `hotbar.wgsl` does with them.
+fn belt_picture(vertices: &[crate::ui::hotbar::HotbarVertex], pictures: &HashMap<u32, image::RgbaImage>, slots: usize) -> image::RgbaImage {
+    let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+    for v in vertices {
+        for a in 0..2 {
+            lo[a] = lo[a].min(v.position[a]);
+            hi[a] = hi[a].max(v.position[a]);
+        }
+    }
+    // Only the first `slots` squares: the belt is ten, and five say it.
+    let width_all = hi[0] - lo[0];
+    hi[0] = lo[0] + width_all * slots as f32 / crate::ui::hotbar::MAX_SLOTS as f32;
+    let scale = 1600.0 / (hi[0] - lo[0]);
+    let (w, h) = ((hi[0] - lo[0]) * scale, (hi[1] - lo[1]) * scale);
+    let mut img = image::RgbaImage::from_pixel(w as u32, h as u32 + 1, image::Rgba([70, 74, 66, 255]));
+    for quad in vertices.chunks(6) {
+        let left = quad.iter().map(|v| v.position[0]).fold(f32::MAX, f32::min);
+        let right = quad.iter().map(|v| v.position[0]).fold(f32::MIN, f32::max);
+        let bottom = quad.iter().map(|v| v.position[1]).fold(f32::MAX, f32::min);
+        let top = quad.iter().map(|v| v.position[1]).fold(f32::MIN, f32::max);
+        let picture = pictures.get(&quad[0].tex_layer);
+        if picture.is_none() && quad[0].tex_layer != crate::ui::hotbar::UNTEXTURED {
+            continue;
+        }
+        let (px0, px1) = (((left - lo[0]) * scale) as i32, ((right - lo[0]) * scale) as i32);
+        let (py0, py1) = (((hi[1] - top) * scale) as i32, ((hi[1] - bottom) * scale) as i32);
+        if px1 <= px0 || py1 <= py0 {
+            continue;
+        }
+        for py in py0.max(0)..py1.min(img.height() as i32) {
+            for px in px0.max(0)..px1.min(img.width() as i32) {
+                let (u, t) = ((px - px0) as f32 / (px1 - px0) as f32, (py - py0) as f32 / (py1 - py0) as f32);
+                let texel = match picture {
+                    Some(p) => {
+                        let tx = ((u * p.width() as f32) as u32).min(p.width() - 1);
+                        let ty = ((t * p.height() as f32) as u32).min(p.height() - 1);
+                        p.get_pixel(tx, ty).0.map(|c| f32::from(c) / 255.0)
+                    }
+                    None => [1.0; 4],
+                };
+                let tint = quad[0].tint;
+                let a = texel[3] * tint[3];
+                if a <= 0.01 {
+                    continue;
+                }
+                let dst = img.get_pixel_mut(px as u32, py as u32);
+                for c in 0..3 {
+                    let src = texel[c] * tint[c] * 255.0;
+                    dst.0[c] = (f32::from(dst.0[c]) * (1.0 - a) + src * a).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+    }
+    img
+}
+
+/// Another player and the hand at work, photographed frame by frame. A child
+/// of this file for its rig, its world and its grass.
+#[path = "player_anim_repro.rs"]
+mod player_anim_repro;
+
+/// A blow from the side and a crawl that dies, frame by frame. A child of
+/// this file for its rig, its world and its grass.
+#[path = "combat_repro.rs"]
+mod combat_repro;
+
+/// The player's own body seen from inside it. A child of this file for its
+/// rig, its world and its grass.
+#[path = "first_person_body_repro.rs"]
+mod first_person_body_repro;
+
+/// Riding, from the saddle: the horse under the eye frame after frame. A
+/// child of this file for its rig and its world.
+#[path = "riding_repro.rs"]
+mod riding_repro;
+
+/// Every garment in every posture. A child of this file for its rig, its
+/// world and its grass.
+#[path = "armour_repro.rs"]
+mod armour_repro;
+
+/// Every item built of parts, held, dropped and close. A child of this file
+/// for its rig, its world and its grass.
+#[path = "item_parts_repro.rs"]
+mod item_parts_repro;
+
+/// Every skin's face, close, front and three quarters. A child of this
+/// file for its rig and its grass.
+#[path = "face_repro.rs"]
+mod face_repro;
+
+/// **What is in the hand, wherever the render origin happens to stand.**
+/// Written for "освещение или что-то другое странно влияет на предметы в
+/// руках", the night after the grade and the air's light went in.
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/Users/Admin/Downloads/primitive-shots/hud-fix \
+///     cargo test -p primitive_client --lib what_the_hand_holds_wherever_the_origin_stands -- --ignored --nocapture
+/// HELD_TAG=before PRIMITIVE_OPT_GRADE=0 <the same>      # the grade off
+/// ```
+///
+/// The render origin moves in whole blocks and only once the camera is
+/// `ORIGIN_STEP` (64) from it, so a walking player is anywhere from nought
+/// to sixty-four blocks from it on any frame. Nothing about the picture may
+/// depend on that number, and the hand -- built in view space, with no
+/// world position at all -- is the thing most likely to let it in. So each
+/// held thing is photographed from one eye, once with the origin under it
+/// (the frame after a move) and once sixty blocks off (the frame before
+/// one), at noon, dusk, night and in a cave; the two must be the same
+/// picture. A sheet per light: near origin above, far below.
+#[test]
+#[ignore = "a tool: needs a GPU; photographs held things with the render origin near and far, to GPU_REPRO_DIR"]
+fn what_the_hand_holds_wherever_the_origin_stands() {
+    use primitive_shared::types::{BLOCK_COOKED_MEAT, BLOCK_STONE_AXE, BLOCK_TORCH_LIT};
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    let tag = std::env::var("HELD_TAG").unwrap_or_else(|_| "now".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    let world = world(device, queue, &textures);
+    let rig = Rig::new(device, queue, &textures, assets(), (960, 540), 4);
+    let layers = textures.face_layers();
+    let (eye, at) = (Vec3::new(12.4, 5.62, 11.8), Vec3::new(12.4, 4.6, 6.0));
+    let near = eye.floor();
+    // Sixty blocks, inside the sixty-four the origin waits for.
+    let far = near - Vec3::new(44.0, 0.0, 40.0);
+    let held = [("axe", BLOCK_STONE_AXE), ("stone", BLOCK_COBBLESTONE), ("torch", BLOCK_TORCH_LIT), ("meat", BLOCK_COOKED_MEAT)];
+    // (name, time of day, the light at the eye: sky, block)
+    let lights = [("noon", 0.5f32, (15u8, 0u8)), ("dusk", 0.755, (15, 0)), ("night", 0.95, (15, 0)), ("cave", 0.5, (0, 2))];
+    let mut worst = 0u8;
+    for (when, t, light) in lights {
+        let mut rows: Vec<image::RgbaImage> = Vec::new();
+        for (where_, origin) in [("near", near), ("far", far)] {
+            rig.origin.set(origin);
+            for (name, block) in held {
+                let mut g = Geometry::default();
+                let flame = primitive_shared::types::is_lit_torch(block).then(|| textures.torch_flame_layer());
+                crate::logic::hand::Hand::new().build_into_as(
+                    true,
+                    Some(block),
+                    &layers,
+                    Some(&textures),
+                    light,
+                    flame,
+                    true,
+                    &mut g.hand.0,
+                    &mut g.hand.1,
+                );
+                let models = models(device, &g);
+                rig.frame(Look::After, Quality::Balanced, true, &world, &models, (eye, at), t);
+                let corner = hand_corner(&rig.read());
+                corner.save(format!("{out}/held_{name}_{when}_{where_}_{tag}.png")).expect("write png");
+                rows.push(corner);
+            }
+        }
+        // How far apart the same held thing came out, near against far.
+        let half = rows.len() / 2;
+        for k in 0..half {
+            let (a, b) = (&rows[k], &rows[k + half]);
+            let differ = a.pixels().zip(b.pixels()).map(|(p, q)| (0..3).map(|c| p.0[c].abs_diff(q.0[c])).max().unwrap_or(0)).max().unwrap_or(0);
+            println!("{when} {}: near and far differ by up to {differ} levels", held[k].0);
+            worst = worst.max(differ);
+        }
+        let refs: Vec<&image::RgbaImage> = rows.iter().collect();
+        sheet(&refs).save(format!("{out}/held_sheet_{when}_{tag}.png")).expect("write png");
+    }
+    println!("worst near/far difference {worst}; pictures in {out}");
+}
+
+/// **The hand does not know where the render origin is.** The hand is built
+/// in view space and sits at the eye, and the render origin is anywhere from
+/// nought to sixty-four blocks from the eye depending on how far the player
+/// has walked since it last moved -- so nothing about the hand may change
+/// with it.
+///
+/// Written for "освещение странно влияет на предметы в руках": `vs_held` left
+/// `shade_cell` at nought, which is the origin, and the air in `shade_lit_sky`
+/// measures its depth from `shade_cell`. A held axe was hazed by the walk
+/// since the origin moved -- greyed and, with the grade, paled toward the
+/// horizon -- up to 64 levels of 255 at sixty blocks, worst in a dark cave,
+/// where the hand glowed milky. Photographed by
+/// `what_the_hand_holds_wherever_the_origin_stands`.
+///
+/// The test compares the hand's corner of the frame from one eye, with the
+/// origin under the eye and sixty blocks off, in daylight and in a cave. The
+/// ground behind the hand is drawn too and moves with the origin by float
+/// rounding alone, so a few stray pixels are allowed and a hazed hand --
+/// thousands of pixels -- is not.
+#[test]
+fn the_hand_looks_the_same_wherever_the_render_origin_stands() {
+    use primitive_shared::types::BLOCK_STONE_AXE;
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    let world = world(device, queue, &textures);
+    let rig = Rig::new(device, queue, &textures, assets(), (480, 270), 1);
+    let layers = textures.face_layers();
+    let (eye, at) = (Vec3::new(12.4, 5.62, 11.8), Vec3::new(12.4, 4.6, 6.0));
+    let mut g = Geometry::default();
+    for light in [(15u8, 0u8), (0, 2)] {
+        g.hand.0.clear();
+        g.hand.1.clear();
+        crate::logic::hand::Hand::new().build_into_as(true, Some(BLOCK_STONE_AXE), &layers, Some(&textures), light, None, true, &mut g.hand.0, &mut g.hand.1);
+        let models = models(device, &g);
+        let shots: Vec<image::RgbaImage> = [eye.floor(), eye.floor() - Vec3::new(44.0, 0.0, 40.0)]
+            .into_iter()
+            .map(|origin| {
+                rig.origin.set(origin);
+                rig.frame(Look::After, Quality::Balanced, false, &world, &models, (eye, at), 0.5);
+                hand_corner(&rig.read())
+            })
+            .collect();
+        let apart = shots[0]
+            .pixels()
+            .zip(shots[1].pixels())
+            .filter(|(p, q)| (0..3).any(|c| p.0[c].abs_diff(q.0[c]) > 4))
+            .count();
+        let total = (shots[0].width() * shots[0].height()) as usize;
+        assert!(
+            apart * 200 < total,
+            "light {light:?}: {apart} of {total} pixels of the hand's corner changed when the render origin \
+             moved sixty blocks from the eye -- something the hand is lit or hazed by is measured from the origin"
+        );
+    }
+    rig.origin.set(ORIGIN);
+}
+
+/// **Every torch in the game, photographed**: a standing torch alight and
+/// one burnt out against a stone wall, the hand torch dropped in each of its
+/// three states beside the standing torch's own item, somebody holding one
+/// alight, and one in the photographer's own hand -- at noon and at night,
+/// from two paces and from eight.
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/Users/Admin/Downloads/primitive-shots/torch \
+///     cargo test -p primitive_client --lib what_torches_look_like -- --ignored --nocapture
+/// ```
+///
+/// `TORCH_TAG` names the run (`before`, `after`), and `TORCH_HELD=sprite`
+/// holds and drops the hand torch the way it was before it had a model
+/// (`carried_models: false`), so the hand's before-and-after is one binary.
+/// There is no wall torch to photograph: a torch is never placed on a wall
+/// (`blocks.rs`, the torch rows), and the standing torch is the placed one.
+#[test]
+#[ignore = "a tool: needs a GPU; photographs every torch to GPU_REPRO_DIR"]
+fn what_torches_look_like() {
+    use primitive_shared::protocol::{Gesture, Outfit, PlayerState, Posture};
+    use primitive_shared::types::{
+        BLOCK_STANDING_TORCH, BLOCK_STANDING_TORCH_LIT, BLOCK_STANDING_TORCH_OUT, BLOCK_TORCH, BLOCK_TORCH_LIT,
+        BLOCK_TORCH_SPENT,
+    };
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    let tag = std::env::var("TORCH_TAG").unwrap_or_else(|_| "now".to_string());
+    let carried_models = std::env::var("TORCH_HELD").map_or(true, |held| held != "sprite");
+    std::fs::create_dir_all(&out).expect("output directory");
+    // The player's own anisotropy.
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    let mut extra = vec![
+        (6, 4, 8, BLOCK_STANDING_TORCH),
+        (6, 5, 8, BLOCK_STANDING_TORCH_LIT),
+        (8, 4, 8, BLOCK_STANDING_TORCH),
+        (8, 5, 8, BLOCK_STANDING_TORCH_OUT),
+    ];
+    // A stone wall behind them, so a flame is seen against something...
+    for x in 4..=10 {
+        for y in 4..=6 {
+            extra.push((x, y, 6, BLOCK_COBBLESTONE));
+        }
+    }
+    // ...and on it a torch alight and one burnt out, facing out of it
+    // (south: the wall is behind them, at -z).
+    use primitive_shared::types::{faced, Facing, BLOCK_WALL_TORCH, BLOCK_WALL_TORCH_OUT};
+    extra.push((9, 5, 7, faced(BLOCK_WALL_TORCH, Facing::North)));
+    extra.push((10, 5, 7, faced(BLOCK_WALL_TORCH_OUT, Facing::North)));
+    let world = world_with(device, queue, &textures, &extra);
+    let layers = textures.face_layers();
+
+    let item = |id: u64, x: f32, z: f32, block: BlockId| EntityState {
+        id,
+        x: f64::from(x),
+        y: f64::from(GROUND + 0.15),
+        z: f64::from(z),
+        kind: EntityKind::Item { block, count: 1 },
+    };
+    let drops = vec![
+        item(1, 5.5, 10.5, BLOCK_TORCH),
+        item(2, 6.5, 10.5, BLOCK_TORCH_LIT),
+        item(3, 7.5, 10.5, BLOCK_TORCH_SPENT),
+        item(4, 8.7, 10.5, BLOCK_STANDING_TORCH),
+    ];
+    let mut entities = Entities::default();
+    entities.set_tick_rate(20.0);
+    entities.apply_snapshot(1, &drops);
+    entities.apply_snapshot(2, &drops);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+
+    // Somebody facing +X with a lit torch in the right hand (+Z side).
+    let holder_feet = Vec3::new(12.5, GROUND, 9.5);
+    let mut players = RemotePlayers::default();
+    {
+        let mut outfit = Outfit::BARE;
+        outfit.holding = BLOCK_TORCH_LIT;
+        let state = PlayerState {
+            id: 7,
+            x: f64::from(holder_feet.x),
+            y: f64::from(holder_feet.y),
+            z: f64::from(holder_feet.z),
+            yaw: 0.0,
+            pitch: 0.0,
+            on_ground: true,
+            outfit,
+            posture: Posture::Standing,
+            gesture: Gesture::default(),
+            limp: 0,
+            limp_left: false,
+            arms: 0,
+            moved_at: 0,
+            skin: 0,
+            free_look: false,
+        };
+        players.set_tick_rate(20.0);
+        players.apply_snapshot(1, &[state], None);
+        players.apply_snapshot(2, &[state], None);
+        for _ in 0..60 {
+            players.tick(1.0 / 120.0);
+        }
+    }
+
+    let rig = Rig::new(device, queue, &textures, assets(), (1280, 720), 4);
+    let chest = holder_feet + Vec3::new(0.0, 1.05, 0.0);
+    let views: [(&str, Vec3, Vec3); 9] = [
+        ("wall", Vec3::new(10.6, 5.9, 9.6), Vec3::new(9.6, 5.5, 7.4)),
+        ("wall_side", Vec3::new(12.3, 5.6, 7.6), Vec3::new(9.5, 5.6, 7.3)),
+        ("above", Vec3::new(6.9, 7.4, 9.0), Vec3::new(6.5, 5.3, 8.5)),
+        ("close", Vec3::new(7.0, 5.9, 10.9), Vec3::new(7.0, 5.0, 8.0)),
+        ("far", Vec3::new(7.5, 6.0, 17.0), Vec3::new(7.5, 5.0, 8.5)),
+        ("head", Vec3::new(7.4, 5.7, 9.4), Vec3::new(6.5, 5.35, 8.5)),
+        ("drops", Vec3::new(7.1, 5.2, 12.0), Vec3::new(7.1, 4.1, 10.5)),
+        ("holder_front", chest + Vec3::new(2.2, 0.35, 0.3), chest + Vec3::new(0.0, 0.2, 0.2)),
+        ("holder_side", chest + Vec3::new(0.2, 0.3, 2.3), chest + Vec3::new(0.0, 0.2, 0.0)),
+    ];
+    let mut sheet_shots = Vec::new();
+    for (when, time, carried) in [("noon", 0.5f32, 0.0f32), ("night", 0.0, 12.0)] {
+        rig.carried_light.set(carried);
+        for (view, eye, at) in views {
+            let mut g = Geometry::default();
+            entities.build_meshes_as(
+                ORIGIN,
+                &layers,
+                &world.light,
+                Some(&textures),
+                carried_models,
+                &mut g.entity.0,
+                &mut g.entity.1,
+                &mut g.item.0,
+                &mut g.item.1,
+            );
+            crate::net::remote_players::build_held_items_into(
+                &players,
+                ORIGIN,
+                &layers,
+                &world.light,
+                Some(&textures),
+                &mut g.entity.0,
+                &mut g.entity.1,
+                &mut g.item.0,
+                &mut g.item.1,
+            );
+            crate::net::remote_players::build_actor_mesh_into(&players, None, ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
+            crate::logic::hand::Hand::new().build_into_as(
+                true,
+                Some(BLOCK_TORCH_LIT),
+                &layers,
+                Some(&textures),
+                crate::logic::entities::sampled_light(eye.as_dvec3(), &world.light),
+                Some(textures.torch_flame_layer() + 2),
+                carried_models,
+                &mut g.hand.0,
+                &mut g.hand.1,
+            );
+            let models = models(device, &g);
+            rig.frame(Look::After, Quality::Balanced, time > 0.2, &world, &models, (eye, at), time);
+            let shot = rig.read();
+            shot.save(format!("{out}/{view}_{when}_{tag}.png")).expect("write png");
+            if view == "close" {
+                hand_corner(&shot).save(format!("{out}/hand_{when}_{tag}.png")).expect("write png");
+            }
+            sheet_shots.push(shot);
+        }
+    }
+    let refs: Vec<&image::RgbaImage> = sheet_shots.iter().collect();
+    sheet(&refs).save(format!("{out}/sheet_{tag}.png")).expect("write png");
+    println!("pictures in {out}");
+}
+
+/// **Arrows in the shade, beside things that are not arrows.**
+///
+/// ```text
+/// GPU_REPRO_DIR=<absolute dir> cargo test -p primitive_client --lib \
+///     what_an_arrow_looks_like_in_the_shade -- --ignored --nocapture
+/// ```
+///
+/// Written for "стрелы в любой тени чернеют очень сильно". Each arrow stands
+/// beside a dropped stick in the same light: in the grass in the sun, in the
+/// grass under a crown, in the trunk, in the side of the wall, in the air
+/// under the crown, and at night by a torch. Every arrow and stick is drawn
+/// alone over the empty scene, and the line printed for it is the mean
+/// brightness of the pixels it changed -- an arrow is a few pixels wide, and
+/// a probe square would mostly measure the grass behind it.
+#[test]
+#[ignore = "a tool: needs a GPU; photographs arrows stuck in the sun, in the shade and by a fire to GPU_REPRO_DIR"]
+fn what_an_arrow_looks_like_in_the_shade() {
+    use primitive_shared::arms::BLOCK_FLINT_ARROW;
+    use primitive_shared::types::{BLOCK_LEAVES, BLOCK_LOG, BLOCK_STANDING_TORCH_LIT, BLOCK_STICK};
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    // A crown of leaves on a trunk, east of the wall, and a torch at the
+    // wall's foot for the night.
+    let mut extra = Vec::new();
+    for x in 5..=10 {
+        for z in 8..=13 {
+            for y in 7..=8 {
+                extra.push((x, y, z, BLOCK_LEAVES));
+            }
+        }
+    }
+    for y in 4..=6 {
+        extra.push((8, y, 11, BLOCK_LOG));
+    }
+    extra.push((3, 4, 13, BLOCK_STANDING_TORCH_LIT));
+    let world = world_with(device, queue, &textures, &extra);
+    let rig = Rig::new(device, queue, &textures, assets(), (1280, 720), 4);
+    let layers = textures.face_layers();
+
+    let arrow = |at: Vec3, velocity: [f32; 3], stuck: bool| EntityState {
+        id: 60,
+        x: f64::from(at.x),
+        y: f64::from(at.y),
+        z: f64::from(at.z),
+        kind: EntityKind::Arrow { block: BLOCK_FLINT_ARROW, velocity, stuck, shooter: 1, lodged: None },
+    };
+    let stick = |at: Vec3| EntityState {
+        id: 61,
+        x: f64::from(at.x),
+        y: f64::from(GROUND + 0.15),
+        z: f64::from(at.z),
+        kind: EntityKind::Item { block: BLOCK_STICK, count: 1 },
+    };
+    // (where, the arrow, the stick beside it)
+    let cases: Vec<(&str, EntityState, EntityState)> = vec![
+        ("grass in the sun", arrow(Vec3::new(11.0, GROUND - 0.1, 12.6), [0.6, -0.8, 0.0], true), stick(Vec3::new(11.1, 0.0, 13.5))),
+        ("grass under the crown", arrow(Vec3::new(6.5, GROUND - 0.1, 10.5), [0.6, -0.8, 0.0], true), stick(Vec3::new(6.6, 0.0, 11.4))),
+        // The server leaves a stuck arrow's point `archery::BITES_IN` into
+        // the cell it hit, so these two points are inside the log and the
+        // wall, as a real one's is.
+        ("the trunk", arrow(Vec3::new(8.6, 5.2, 11.9), [0.0, -0.1, -1.0], true), stick(Vec3::new(8.6, 0.0, 12.6))),
+        ("the wall", arrow(Vec3::new(1.95, 5.0, 12.5), [-1.0, -0.1, 0.0], true), stick(Vec3::new(2.6, 0.0, 12.5))),
+        ("the air under the crown", arrow(Vec3::new(7.0, 5.0, 9.5), [30.0, -2.0, 0.0], false), stick(Vec3::new(6.6, 0.0, 9.5))),
+    ];
+    let shoot = |states: &[EntityState], time: f32, camera: (Vec3, Vec3)| {
+        let mut entities = Entities::default();
+        entities.set_tick_rate(20.0);
+        entities.apply_snapshot(1, states);
+        entities.apply_snapshot(2, states);
+        let mut g = Geometry::default();
+        entities.build_meshes_as(ORIGIN, &layers, &world.light, Some(&textures), true, &mut g.entity.0, &mut g.entity.1, &mut g.item.0, &mut g.item.1);
+        let models = models(device, &g);
+        rig.frame(Look::After, Quality::Balanced, time > 0.2 && time < 0.8, &world, &models, camera, time);
+        rig.read()
+    };
+    // The mean brightness of what `with` changed over `without`.
+    let changed = |with: &image::RgbaImage, without: &image::RgbaImage| {
+        let (mut sum, mut n) = (0.0f64, 0.0f64);
+        for (a, b) in with.pixels().zip(without.pixels()) {
+            if a.0.iter().zip(b.0.iter()).any(|(x, y)| x.abs_diff(*y) > 6) {
+                sum += a.0[..3].iter().map(|&c| f64::from(c)).sum::<f64>() / 3.0;
+                n += 1.0;
+            }
+        }
+        sum / n.max(1.0)
+    };
+    let tag = std::env::var("ARROW_SHADE_TAG").unwrap_or_else(|_| "now".to_string());
+    let mut shots = Vec::new();
+    // Close enough that an arrow is more than a line of pixels.
+    let camera = (Vec3::new(9.8, 5.5, 15.2), Vec3::new(5.8, 4.6, 11.0));
+    for (when, time) in [("noon", 0.45f32), ("golden", 0.70)] {
+        let empty = shoot(&[], time, camera);
+        for (name, a, s) in &cases {
+            let lone_arrow = shoot(std::slice::from_ref(a), time, camera);
+            let lone_stick = shoot(std::slice::from_ref(s), time, camera);
+            println!("{when} {name}: arrow {:.0}, stick {:.0}", changed(&lone_arrow, &empty), changed(&lone_stick, &empty));
+        }
+        let all: Vec<EntityState> = cases
+            .iter()
+            .enumerate()
+            .flat_map(|(i, (_, a, s))| {
+                let (mut a, mut s) = (*a, *s);
+                a.id = 100 + i as u64 * 2;
+                s.id = 101 + i as u64 * 2;
+                [a, s]
+            })
+            .collect();
+        let shot = shoot(&all, time, camera);
+        shot.save(format!("{out}/arrows_{when}_{tag}.png")).expect("write png");
+        shots.push(shot);
+    }
+    // Night, by the torch: an arrow in the wall beside it, one in the grass,
+    // and a stick.
+    let camera = (Vec3::new(6.2, 5.4, 15.0), Vec3::new(2.4, 4.5, 12.4));
+    let mut by_the_fire = [
+        arrow(Vec3::new(1.95, 5.0, 12.2), [-1.0, -0.1, 0.0], true),
+        arrow(Vec3::new(3.6, GROUND - 0.1, 11.8), [0.6, -0.8, 0.0], true),
+        stick(Vec3::new(3.9, 0.0, 12.9)),
+    ];
+    let night = 0.02f32;
+    let empty = shoot(&[], night, camera);
+    println!(
+        "night by the torch: arrow in the wall {:.0}, in the grass {:.0}, stick {:.0}",
+        changed(&shoot(&by_the_fire[..1], night, camera), &empty),
+        changed(&shoot(&by_the_fire[1..2], night, camera), &empty),
+        changed(&shoot(&by_the_fire[2..], night, camera), &empty)
+    );
+    by_the_fire[1].id = 62;
+    by_the_fire[2].id = 63;
+    let shot = shoot(&by_the_fire, night, camera);
+    shot.save(format!("{out}/arrows_night_{tag}.png")).expect("write png");
+    shots.push(shot);
+    let refs: Vec<&image::RgbaImage> = shots.iter().collect();
+    sheet(&refs).save(format!("{out}/arrows_sheet_{tag}.png")).expect("write png");
+    println!("pictures in {out}");
+}
+
+/// **A heap of ten things in one cell, in the sun and in the wall's shade,
+/// shadows off and on** -- the report "предметы складываются в кучу, и у
+/// кучи сломанный свет".
+///
+/// Two arrangements of the same ten: **as the server used to leave them**,
+/// every middle at one point, each thing inside the other nine; and **as it
+/// lays them now** (`items::Items::step`'s heap), side by side with a few on
+/// top -- the arrangement the server test
+/// `ten_things_tipped_out_at_one_point_lie_out_of_each_other_and_two_deep_at_most`
+/// settles into, written in here so this tool needs no server. Each is drawn
+/// beside one stone alone on the same grass, and the line printed for it is
+/// the mean brightness of what the heap and the stone changed over the empty
+/// ground: a heap lit like the ground beside it reads near the lone stone.
+#[test]
+#[ignore = "a tool: needs a GPU; photographs a heap of dropped things, at one point and laid out, to GPU_REPRO_DIR"]
+fn what_a_heap_looks_like_in_the_light() {
+    use primitive_shared::types::{BLOCK_APPLE, BLOCK_BERRIES, BLOCK_BONE, BLOCK_CLAY, BLOCK_FLINT, BLOCK_HIDE, BLOCK_LOG, BLOCK_STICK};
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    let world = world(device, queue, &textures);
+    let rig = Rig::new(device, queue, &textures, assets(), (1280, 720), 4);
+    let layers = textures.face_layers();
+    const TEN: [BlockId; 10] =
+        [BLOCK_STONE, BLOCK_FLINT, BLOCK_STICK, BLOCK_LOG, BLOCK_DIRT, BLOCK_APPLE, BLOCK_BERRIES, BLOCK_BONE, BLOCK_CLAY, BLOCK_HIDE];
+    // Offsets from the cell's middle, in blocks, and the layer: eight on the
+    // grass and two blocks on blocks, as the server's heap laid ten things
+    // tipped out at one point in `items_tests` (the same kinds, the cubes
+    // where its cubes were).
+    const LAID: [(f32, f32, u8); 10] = [
+        (0.0, 0.0, 0),
+        (0.438, -0.105, 0),
+        (-0.117, 0.435, 0),
+        (0.0, 0.0, 1),
+        (0.021, -0.299, 0),
+        (-0.448, -0.045, 0),
+        (0.403, 0.444, 0),
+        (-0.530, -0.531, 0),
+        (0.016, -0.300, 1),
+        (0.32, -0.679, 0),
+    ];
+    let heap = |middle: Vec3, laid: bool, first: u64| -> Vec<EntityState> {
+        TEN.iter()
+            .enumerate()
+            .map(|(i, &block)| {
+                let (dx, dz, layer) = if laid { LAID[i] } else { (0.0, 0.0, 0) };
+                EntityState {
+                    id: first + i as u64,
+                    x: f64::from(middle.x + dx),
+                    y: f64::from(GROUND + 0.15 + 0.3 * f32::from(layer)),
+                    z: f64::from(middle.z + dz),
+                    kind: EntityKind::Item { block, count: 1 },
+                }
+            })
+            .collect()
+    };
+    let lone = |at: Vec3, id: u64| EntityState {
+        id,
+        x: f64::from(at.x),
+        y: f64::from(GROUND + 0.15),
+        z: f64::from(at.z),
+        kind: EntityKind::Item { block: BLOCK_STONE, count: 1 },
+    };
+    let shoot = |states: &[EntityState], time: f32, shadows: bool, camera: (Vec3, Vec3)| {
+        let mut entities = Entities::default();
+        entities.set_tick_rate(20.0);
+        entities.apply_snapshot(1, states);
+        entities.apply_snapshot(2, states);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let mut g = Geometry::default();
+        entities.build_meshes_as(ORIGIN, &layers, &world.light, Some(&textures), true, &mut g.entity.0, &mut g.entity.1, &mut g.item.0, &mut g.item.1);
+        let models = models(device, &g);
+        rig.frame(Look::After, Quality::High, shadows, &world, &models, camera, time);
+        rig.read()
+    };
+    let changed = |with: &image::RgbaImage, without: &image::RgbaImage| {
+        let (mut sum, mut n) = (0.0f64, 0.0f64);
+        for (a, b) in with.pixels().zip(without.pixels()) {
+            if a.0.iter().zip(b.0.iter()).any(|(x, y)| x.abs_diff(*y) > 6) {
+                sum += a.0[..3].iter().map(|&c| f64::from(c)).sum::<f64>() / 3.0;
+                n += 1.0;
+            }
+        }
+        (sum / n.max(1.0), n)
+    };
+    // In the open by the reference row, and in the wall's shadow.
+    let places = [
+        ("open", Vec3::new(12.5, 0.0, 9.5), Vec3::new(14.5, 0.0, 9.5), (Vec3::new(13.0, 5.6, 11.6), Vec3::new(13.0, 4.2, 9.4))),
+        ("wall", Vec3::new(2.5, 0.0, 9.5), Vec3::new(2.5, 0.0, 11.5), (Vec3::new(4.4, 5.6, 11.0), Vec3::new(2.4, 4.2, 10.0))),
+    ];
+    let mut shots = Vec::new();
+    for (when, time) in [("noon", 0.45f32), ("golden", 0.70)] {
+        for shadows in [false, true] {
+            for (place, middle, alone, camera) in places {
+                let empty = shoot(&[], time, shadows, camera);
+                let stone = changed(&shoot(&[lone(alone, 90)], time, shadows, camera), &empty);
+                for laid in [false, true] {
+                    let mut states = heap(middle, laid, 10);
+                    let ten = changed(&shoot(&states, time, shadows, camera), &empty);
+                    states.push(lone(alone, 90));
+                    let shot = shoot(&states, time, shadows, camera);
+                    let how = if laid { "laid" } else { "at-one-point" };
+                    let mode = if shadows { "shadows" } else { "flat" };
+                    println!("{when} {mode} {place} {how}: heap {:.0} over {:.0} px, a stone alone {:.0}", ten.0, ten.1, stone.0);
+                    shot.save(format!("{out}/heap_{place}_{when}_{mode}_{how}.png")).expect("write png");
+                    shots.push(shot);
+                }
+            }
+        }
+    }
+    let refs: Vec<&image::RgbaImage> = shots.iter().collect();
+    sheet(&refs).save(format!("{out}/heap_sheet.png")).expect("write png");
+    println!("pictures in {out}");
+}
+
+#[path = "shadow_edges_repro.rs"]
+mod shadow_edges;
+
+/// The block outline, the cracks and the lean-to, through this rig. See
+/// `outline_repro`.
+#[path = "outline_repro.rs"]
+mod outline_repro;
+
+/// A mine under the sun, soft, hard and unshadowed. See `mine_seam_repro`.
+#[path = "mine_seam_repro.rs"]
+mod mine_seam;
+
+/// The owner's snowfield at dawn, edits and all. See `light_rect_repro`.
+#[path = "light_rect_repro.rs"]
+mod light_rect;
+
+/// Shadow edges across the block models and the animals, up close. See
+/// `model_shadow_steps_repro`.
+#[path = "model_shadow_steps_repro.rs"]
+mod model_shadow_steps;
+
+/// Lumps of rubble and pebbles lying, dropped and held. See `boulder_repro`.
+#[path = "boulder_repro.rs"]
+mod boulder;
+
+/// The kiln and the bloomery, cold and alight. See `furnace_repro`.
+#[path = "furnace_repro.rs"]
+mod furnace;
+
+/// **A figure's shadow at its feet on HIGH, before and after «режь».**
+///
+/// ```text
+/// HIGH_LIGHT_TAG=after GPU_REPRO_DIR=C:/absolute/dir \
+///     cargo test -p primitive_client --profile quick --lib what_high_does_to_a_figures_shadow -- --ignored --nocapture
+/// ```
+///
+/// The other player stood on the lawn, the shadows on the Hard step, at
+/// noon and at golden hour, from two sides, in HIGH's light as it was
+/// (Balanced) and as it is (Vivid). Run once on a build of the shader from
+/// before the Hard step read every shadow at the ground's texel and once on
+/// this one, with `HIGH_LIGHT_TAG` naming which, and the pictures put side
+/// by side: the edge of the figure's shadow is smooth in the first and in
+/// the lawn's own pixels in the second.
+#[test]
+#[ignore = "a tool: needs a GPU; photographs a figure's shadow at its feet on the Hard step to GPU_REPRO_DIR"]
+fn what_high_does_to_a_figures_shadow() {
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    let tag = std::env::var("HIGH_LIGHT_TAG").unwrap_or_else(|_| "this".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    std::env::set_var("PRIMITIVE_POSE_PLAYERS", "1");
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    let world = world(device, queue, &textures);
+    let entities = settled_entities();
+    let rig = Rig::new(device, queue, &textures, assets(), (1280, 720), 4);
+    rig.hard.set(true);
+    let feet = FIGURE + Vec3::new(0.5, 0.0, 0.0);
+    let views = [
+        ("feet_from_south", feet + Vec3::new(-1.8, 2.6, 3.2), feet + Vec3::new(0.4, 0.0, -0.6)),
+        ("feet_from_north", feet + Vec3::new(1.8, 2.6, -3.2), feet + Vec3::new(-0.4, 0.0, 0.6)),
+    ];
+    for (view, eye, at) in views {
+        let players = posed_player(eye);
+        let models = models(device, &geometry(&textures, &world, &entities, &players, eye, BLOCK_BARREL, true));
+        for (when, t) in [("noon", 0.5f32), ("golden", 0.70)] {
+            for quality in [Quality::Balanced, Quality::Vivid] {
+                rig.frame(Look::After, quality, true, &world, &models, (eye, at), t);
+                let name = format!("{out}/{tag}_figure_{view}_{when}_{}.png", format!("{quality:?}").to_lowercase());
+                rig.read().save(&name).expect("write png");
+            }
+        }
+    }
+    rig.hard.set(false);
     println!("pictures in {out}");
 }

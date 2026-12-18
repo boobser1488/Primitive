@@ -1,7 +1,8 @@
 //! The pit kiln, end to end over a real socket, built the way a player
 //! builds one: «Выкапывается 1 блок земли в глубину. Кладутся в низ
 //! предметы для обжога и кладётся 8 сена а сверху 8 брёвен. После
-//! поджигается и горит 1 час реального времени.»
+//! поджигается и горит 1 час реального времени.» The hour is fifteen
+//! minutes now (`pit::PIT_KILN_SECONDS`); the rest is the player's words.
 //!
 //! The rules are unit-tested in `primitive_shared::pit` and
 //! `primitive_server::logic::pits`. What only this can see is the wiring:
@@ -10,9 +11,10 @@
 //! reaches the player in words, a kiln that is lit on the server and not
 //! only in a map, and pots that come back out of the ground fired.
 //!
-//! **An hour is not a test.** The burn is run on by `Server::advance_pits`,
-//! the tick's own step with the hour handed in, so what is checked at the
-//! end is what a player would find at the end of the real one.
+//! **Fifteen minutes is not a test.** The burn is run on by
+//! `Server::advance_pits`, the tick's own step with the burn handed in, so
+//! what is checked at the end is what a player would find at the end of the
+//! real one.
 
 use std::time::Duration;
 
@@ -20,12 +22,14 @@ use primitive_server::settings::ServerSettings;
 use primitive_server::RunOptions;
 use primitive_shared::net::{read_message, write_message};
 use primitive_shared::pit::{Stage, PIT_KILN_SECONDS};
-use primitive_shared::protocol::{ClientMessage, ServerMessage, PROTOCOL_VERSION};
+use primitive_shared::protocol::{ClientMessage, ServerMessage};
 use primitive_shared::types::{
-    BlockId, BLOCK_AIR, BLOCK_COBBLESTONE, BLOCK_DIRT, BLOCK_FLINT, BLOCK_FIBER, BLOCK_LOG,
+    BlockId, BLOCK_AIR, BLOCK_DIRT, BLOCK_FLINT, BLOCK_FIBER, BLOCK_LOG,
     BLOCK_VESSEL, BLOCK_VESSEL_RAW,
 };
-use tokio::net::TcpStream;
+
+/// A sealed connection: what every client speaks since protocol sixty.
+type Sealed = primitive_shared::secure::SecureStream<tokio::net::TcpStream>;
 
 fn test_settings() -> ServerSettings {
     ServerSettings {
@@ -47,22 +51,15 @@ fn test_settings() -> ServerSettings {
 }
 
 struct Client {
-    socket: TcpStream,
+    socket: Sealed,
     spawn: (f32, f32, f32),
 }
 
 impl Client {
     async fn connect(address: &str) -> Self {
-        let mut socket = TcpStream::connect(address).await.expect("connect");
-        write_message(
-            &mut socket,
-            &ClientMessage::Hello {
-                protocol_version: PROTOCOL_VERSION,
-                username: "potter".to_string(),
-            },
-        )
+        let (mut socket, _) = primitive_shared::secure::connect(address, &primitive_shared::secure::Login::named("potter"))
         .await
-        .expect("hello");
+        .expect("connect");
         let spawn = match read_message::<_, ServerMessage>(&mut socket).await.expect("welcome") {
             ServerMessage::Welcome { spawn, .. } => spawn,
             other => panic!("expected Welcome, got {other:?}"),
@@ -148,7 +145,13 @@ async fn a_pit_kiln_is_dug_filled_lit_and_gives_back_fired_pottery_over_the_wire
     }
     server.place_block(pit.0, pit.1, pit.2, BLOCK_AIR);
     server.place_block(pit.0, pit.1 + 1, pit.2, BLOCK_AIR);
-    server.place_block(pit.0, pit.1 + 2, pit.2, BLOCK_COBBLESTONE);
+    // **A log, not a stone.** A lone cobblestone over open air is a roof
+    // with nothing beside it, and the collapse rule (`logic::falling`) lets
+    // it go the moment the hole under it is examined: it dropped into the
+    // cell over the pit and the strike was refused as smothered -- this
+    // test went red one run in six, whenever the server's ticks reached that
+    // hole before the flint did. A log laid in a roof is never let go.
+    server.place_block(pit.0, pit.1 + 2, pit.2, BLOCK_LOG);
 
     // A pot laid out until it is bone-dry: a wet one may crack in the fire
     // (`clay::crack_chance`), and this is the test of the kiln, not of luck.
@@ -214,7 +217,7 @@ async fn a_pit_kiln_is_dug_filled_lit_and_gives_back_fired_pottery_over_the_wire
         .await
         .expect("the full kiln never caught");
 
-    // «и горит 1 час реального времени» -- and not a minute less.
+    // «и горит» its fifteen minutes of real time -- and not a minute less.
     server.advance_pits(PIT_KILN_SECONDS - 60.0);
     assert_eq!(
         server.block_at(pit.0, pit.1, pit.2).and_then(Stage::of),
@@ -224,7 +227,7 @@ async fn a_pit_kiln_is_dug_filled_lit_and_gives_back_fired_pottery_over_the_wire
     server.advance_pits(61.0);
     world_reaches(&server, pit, |b| b.and_then(Stage::of) == Some(Stage::Pottery { pieces: 1, fired: true }))
         .await
-        .expect("the hour went by and nothing was fired");
+        .expect("the burn went by and nothing was fired");
 
     // The fired vessel, out of the pit by hand. The pottery slot is empty
     // now, which is what an empty hand is.

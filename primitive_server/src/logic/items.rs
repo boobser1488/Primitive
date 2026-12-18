@@ -10,18 +10,42 @@
 //!
 //! ## Shape of the simulation
 //!
-//! Deliberately small. An item falls, lands, waits, and is absorbed by
-//! the first player close enough. There is no item-to-item collision, no
-//! stacking of nearby drops, and no bouncing: each of those costs a
-//! per-pair pass over everything on the ground, and none of them is
-//! visible next to a cube the size of a fist.
+//! Small. An item falls, lands, and lies where it landed until somebody
+//! **bends down for it** (`pick_up`, a player's `ClientMessage::PickUp`) or
+//! it expires. It used to be absorbed by the first player to walk within
+//! reach, and that is gone: nobody gathers a field of stones by walking
+//! across it, an arrow does not jump out of a tree into a passing quiver,
+//! and the stick a player threw down by a firepit was forever being taken
+//! back by the feet that threw it (see the history in `CHANGELOG.md`, and
+//! the three timers this file used to carry to fight it).
+//!
+//! **Things lying still are in each other's way** (`Heap`). They used to be
+//! points to one another, so ten things tipped out of a pack in one cell lay
+//! at one middle, each inside the other nine -- a lump of ten pictures
+//! through each other, its insides showing through as black where one
+//! model's faces lay in the next one's shadow ("предметы складываются в кучу,
+//! и у кучи сломанный свет"). Now a drop that lands on something lying still
+//! rests on it if that something can bear it and it came down on top of it,
+//! and otherwise is laid at the nearest place beside it (`settle`); and one
+//! moving sideways into something lying still stops against it. A heap is two deep at most -- the ground, and a
+//! thing on a block -- so it spreads as gravel off a shovel spreads, and
+//! never builds a tower or a wall.
+//!
+//! The heap is asked only of things that are moving: a field of resting
+//! drops is still a field of early returns (`step_one`), and the index of
+//! what is lying still is rebuilt once a tick, in the pass that was already
+//! there.
 //!
 //! Two bounds keep it finite: items expire, and there is a hard cap on
 //! how many can exist at once. Without them a player mining continuously
 //! into a full inventory is an unbounded allocation with a network cost
-//! attached.
+//! attached. **And they outlive a quit** (`save`, `load`): a stone left by a
+//! firepit and a skin dropped to make room are where they were, five
+//! minutes counted from when they fell and not from when the server last
+//! started.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -37,72 +61,65 @@ use crate::logic::world::World;
 /// that a busy server is not carrying yesterday's litter.
 pub const LIFETIME: Duration = Duration::from_secs(300);
 
-/// How close a player has to be to pick something up, in blocks.
+/// How long a fresh drop is still settling: popping out of its hole or
+/// landing from a throw, and not yet a thing that merges into a pile
+/// (`is_settling`).
 ///
-/// Measured to the nearest point of the player's *body*, not to a single
-/// point on it. Measuring from chest height made the range depend on
-/// where the item happened to sit vertically: a block broken underfoot
-/// leaves its drop about two metres below the chest, which was outside
-/// a range that felt generous at eye level. Clamping to the collider
-/// first means an item beside your knee is as collectable as one beside
-/// your head, and the number below means what it says.
-const PICKUP_RANGE: f32 = 1.4;
-
-/// Nothing at all can be picked up until it has existed this long.
-///
-/// A drop is a thing in the world, and a thing in the world has to be
-/// *there* before it can be taken: mining a seam used to fill the pack
-/// with blocks that never visibly existed, because the drop spawned and
-/// was absorbed inside the same tick the block broke. Half a second is
-/// long enough for the cube to pop out of the hole and land, which is
-/// what makes mining read as picking things up rather than as blocks
-/// teleporting into a counter.
-///
-/// It also gives every drop a moment in which it can be *seen* -- and,
-/// standing over a full inventory, a moment in which the player can tell
-/// that it was left behind.
-pub const PICKUP_ARM_DELAY: Duration = Duration::from_millis(500);
-
-/// A newly dropped stack ignores the player who threw it for this long.
-///
-/// Longer than the arming delay, and for a different reason: without it,
-/// throwing something out is instantly undone, because the item spawns
-/// on top of the player who dropped it and is picked straight back up.
-const PICKUP_DELAY: Duration = Duration::from_millis(1200);
-
-/// ...and after that, not while the thrower has **never stepped out of
-/// reach of it** -- unless it has lain this long.
-///
-/// **The delay alone undid every throw a player made standing still.** The
-/// lob is gentle on purpose (see `spawn_worn`), so a stack thrown down lands
-/// inside `PICKUP_RANGE` of the feet that threw it, and 1.2 seconds later it
-/// was back in the pack. That is a nuisance for litter and a wall for the
-/// firepit: three sticks and a log *thrown on the ground* and struck is the
-/// first fire there is (`strike_firepit`), and the sticks were gone again
-/// before the flint came out -- the first-hour scenario could not light one
-/// at all. So a throw stays thrown until its thrower has walked away from it
-/// once, which is the moment "I want that back" can mean anything; walking
-/// back over it then picks it up, as it always did.
-///
-/// The minute is for the one case that never walks away: somebody who threw
-/// a stack, stood where they were, and forgot. Rejected: a longer
-/// `PICKUP_DELAY`. Any number short enough not to feel like a lost item is
-/// shorter than laying a firepit and finding the flint.
-const RECLAIM_AFTER: Duration = Duration::from_secs(60);
+/// It used to be the delay before anything could be *picked up* as well
+/// -- mining a seam filled the pack with blocks that never visibly
+/// existed, absorbed the tick they spawned -- and a thrown stack had two
+/// more timers on top of it so the feet that threw it would not walk it
+/// straight back up. Picking up is a hand now (`pick_up`), and a hand
+/// reaches only for what the eye has found, so none of that is needed;
+/// what is left is the half second a drop is in the air.
+pub const SETTLE: Duration = Duration::from_millis(500);
 
 /// The most items that may exist at once.
 ///
-/// A cap rather than a queue: past this, drops are simply not spawned.
-/// Losing a block that a player already could not carry is a better
-/// failure than an unbounded entity list on a busy server.
+/// A cap rather than a queue, but **not one that decides by who came
+/// first.** It used to: past it, every drop was simply not spawned, and the
+/// ground was a shared pool anybody could fill -- a few hundred stones thrown
+/// on a public server, and the next chest broken open spilled into nothing,
+/// a body's overflow vanished, a mined block dropped nothing. Now what was
+/// thrown gives way to what the world lets go (`spawn_worn`), a player can
+/// fill no more than their share of it (`MAX_PER_PLAYER`), and what came out
+/// of a chest or a body is never refused at all (`spawn_kept`).
 pub const MAX_ITEMS: usize = 2048;
+
+/// **How many drops one player's hand may have on the ground at once.** A
+/// throw past it is refused and the stack stays in the pack, as a throw at
+/// the cap always was. A sixteenth of the cap: room for a player clearing
+/// out a pack at a time, and sixteen of them throwing together still leave
+/// the world's own drops a place -- which they take from the oldest thrown
+/// thing anyway.
+pub const MAX_PER_PLAYER: usize = MAX_ITEMS / 16;
+
+/// Past this even a chest's contents are refused: the one bound on the list
+/// that nothing can lift. Four caps -- a server broken into far enough to
+/// reach it has bigger troubles than one more spilled chest.
+const HARD_CEILING: usize = MAX_ITEMS * 4;
 
 const GRAVITY: f32 = -22.0;
 const TERMINAL_VELOCITY: f32 = -30.0;
-/// Horizontal drag per second while sliding after a landing.
-const GROUND_DRAG_PER_SEC: f32 = 0.02;
-/// How much speed a bounce keeps. Low: a dropped block should settle,
-/// not skitter across the floor.
+/// **How a thing comes down is `landing::landing`** of the thing against
+/// the block it lands on: how much of the blow it keeps, how hard the ground
+/// grips it (a skid loses the grip times gravity a second, a landing the
+/// grip times its blow -- `scrub`), and how much of its run goes into the
+/// tumble. A hide flops, a coconut rolls, a stone digs into turf and rings
+/// off rock.
+///
+/// **It was a drag, two hundredths of the speed kept per second** -- a share
+/// lost, not a speed: a fast thing touched down, lost a fifth in the tick of
+/// the hop, sailed on at nearly the speed it arrived with, and on the next
+/// touch was stopped dead by the settle, which zeroes every axis. A hop on
+/// and a halt from full speed in one tick, the owner: "физика приземления
+/// предмета странная и не реалистичная". Friction takes the same speed off
+/// whatever is left, so a slide slows evenly and ends where it would.
+/// Slower than this along the ground, a thing on it has stopped, in blocks a
+/// second: a slide that friction would end within a tick or two.
+const SLIDE_STOP: f32 = 0.3;
+/// How much speed a bounce off a *wall* keeps. Low: a dropped block should
+/// settle, not skitter across the floor. A landing asks `landing::landing`.
 const BOUNCE: f32 = 0.25;
 /// How much of its speed a thing in water keeps, per second.
 ///
@@ -130,26 +147,38 @@ const UNSTICK_LIMIT: i32 = 4;
 pub const ITEM_SIZE: f32 = 0.3;
 const HALF: f32 = ITEM_SIZE / 2.0;
 
-/// Side of a pickup-grid cell, in blocks.
+/// Half the width a thing that is **not** a cube is drawn across, which is
+/// how much ground it takes up beside another thing (`footprint`).
 ///
-/// The grid exists for the same reason `InterestGrid` does, one layer
-/// down: `collect_near` used to walk every item in the world for every
-/// player, every tick -- O(players x items) distance tests that nearly
-/// all said no. Bucketing items by x/z means a pickup query reads the
-/// 3x3 cells around the player and nothing else, and that window is only
-/// exact while a cell is at least `PICKUP_RANGE` across -- an item
-/// further than one cell away is then further than the range. A test
-/// below pins the relationship.
-///
-/// No y axis, again like `InterestGrid`: the pickup range is under two
-/// blocks, so a vertical dimension would triple the bookkeeping to skip
-/// items the 3D distance test rejects for free.
-const PICKUP_CELL: f32 = 2.0;
+/// The client draws a sprite or a model half again the size of the box it
+/// is moved in (`entities::ITEM_DRAWN`), because a plate of a picture reads
+/// smaller than a cube of the same measurement. Against the world that is
+/// left alone -- the box is what keeps a drop out of a wall. Against
+/// another drop it is not: two hides a box apart are two pictures a third
+/// inside each other, which is the fault the heap exists to end.
+const DRAWN_HALF: f32 = ITEM_SIZE * 1.5 / 2.0;
 
-// Checked where it cannot be forgotten: if someone widens the pickup
-// range past the cell, this is what says why drops would have stopped
-// being collectable at the edge of the range.
-const _: () = assert!(PICKUP_CELL >= PICKUP_RANGE);
+/// How many layers a heap may have: the ground, and one thing lying on
+/// another. A third comes down on the second, finds nothing that will
+/// bear it, and is laid beside the heap (`settle`) -- which is what keeps
+/// a heap a heap.
+///
+/// Two rather than three because what makes a pile look like one is that
+/// it is wider than it is tall; and because a thing the client draws flat
+/// only ever lies on a block (`bears`), a third layer would be a block on a
+/// block on a block -- the beginning of a wall made of drops.
+const LAYERS: u8 = 2;
+
+/// How far from where it came down a drop looks for a place in a heap, in
+/// blocks: a little over two drawn widths. Further than that a heap does not
+/// spill on its own -- in a hole a block wide there is no place, and the
+/// drop lies where it came down, the way a crowded hole fills up.
+const SPILL_REACH: f64 = 1.0;
+
+/// The step between the places it tries, outward and around: a third of a
+/// drawn width, fine enough that a heap packs side by side rather than in a
+/// grid of gaps.
+const SPILL_STEP: f64 = 0.15;
 
 /// How close two drops of the same block have to be to become one.
 ///
@@ -181,17 +210,21 @@ pub struct Item {
     pub position: (f64, f64, f64),
     velocity: (f32, f32, f32),
     spawned_at: Instant,
-    /// Who dropped it, if anyone. See `PICKUP_DELAY`.
+    /// Who dropped it, if anyone: nobody for what the world let go.
     dropped_by: Option<u64>,
-    /// Whether the player who threw it has been within reach of it every
-    /// time they were asked about since. See `RECLAIM_AFTER`.
-    thrower_near: bool,
     resting: bool,
+    /// Lying on another drop rather than on the world (`Heap`): its layer is
+    /// the second, and what holds it up is asked every tick it lies there,
+    /// so that taking the stone from under it lets it fall.
+    on_item: bool,
     /// A tumbleweed's rolling (`tumbleweeds::Rolling`): how far since its
     /// last skip, and whether a bush has it. Nought and false for every
     /// other drop, which never reads them.
     travelled: f32,
     snagged: bool,
+    /// What came out of a chest or a body (`Items::spawn_kept`): never the
+    /// one to give way to make room for another drop.
+    kept: bool,
 }
 
 impl Item {
@@ -208,30 +241,168 @@ impl Item {
         }
     }
 
-    fn can_be_picked_up_by(&self, player: u64, now: Instant) -> bool {
-        let age = now.duration_since(self.spawned_at);
-        let wait = match self.dropped_by {
-            // Yours for longer than anyone else's, so a throw is not
-            // undone by the act of walking away from it.
-            Some(owner) if owner == player => {
-                return age >= PICKUP_DELAY && (!self.thrower_near || age >= RECLAIM_AFTER);
-            }
-            _ => PICKUP_ARM_DELAY,
-        };
-        age >= wait
+    /// Who let it go, if anybody did: `None` for what the world dropped.
+    pub fn dropped_by(&self) -> Option<u64> {
+        self.dropped_by
     }
 
-    /// Whether this drop is too new to take part in anything.
-    ///
-    /// Merging has to respect the delays as well as pickup does: a stack
-    /// folded into an older pile inherits that pile's age and owner, and
-    /// can be picked straight back up -- which is exactly what the two
-    /// delays above exist to stop. A drop this new is also still in the
-    /// air, so there is nothing for it to pile onto yet.
+    /// Whether this drop is too new to merge into a pile: still in the
+    /// air, so there is nothing for it to pile onto yet. See `SETTLE`.
     fn is_settling(&self, now: Instant) -> bool {
-        let age = now.duration_since(self.spawned_at);
-        age < PICKUP_ARM_DELAY || (self.dropped_by.is_some() && age < PICKUP_DELAY)
+        now.duration_since(self.spawned_at) < SETTLE
     }
+}
+
+/// How far a drop reaches out from its middle across the ground, against
+/// another drop: a box's half for a thing drawn as a cube, the drawn half
+/// for anything drawn as a picture or a model. See `DRAWN_HALF`.
+pub fn footprint(block: BlockId) -> f32 {
+    if bears(block) {
+        HALF
+    } else {
+        DRAWN_HALF
+    }
+}
+
+/// Whether another drop can lie on top of this one: **a block, drawn as the
+/// cube its box is.** Something drawn flat -- a hide, a knife, an apple's
+/// picture -- is drawn at the floor of its box (`entities::lying_lift`), so
+/// a thing resting on its box's top would hang a hand's breadth over it in
+/// the air; and a model is drawn taller than its box. A block whose cube
+/// fills the box exactly is the one thing whose top is where it looks.
+pub fn bears(block: BlockId) -> bool {
+    use primitive_shared::types as t;
+    t::is_opaque(block) && !t::is_item(block) && !t::is_cross(block) && !t::is_flat(block)
+}
+
+/// One drop lying still, as the heap sees it.
+#[derive(Clone, Copy)]
+struct Lying {
+    at: (f64, f64, f64),
+    /// `footprint`.
+    reach: f64,
+    /// `bears`, and not already lying on something: the second layer
+    /// bears nothing (`LAYERS`).
+    bears: bool,
+}
+
+/// **What a moving drop meets besides the world**: every drop lying still,
+/// by the block column its middle is in. Built once a tick before the step
+/// and kept up to date through it -- a drop that comes to rest is in the way
+/// of the next one stepped the same tick, which is what stops two things
+/// tipped out together landing in each other.
+///
+/// Rejected: **pairs, every tick.** The obvious version is every drop
+/// against every other, and that is quadratic in the case that matters,
+/// a lot of drops in one place. Rejected too: **the heap only at the end
+/// of a tick, pushing apart whatever ended up overlapping.** That is the
+/// shape that makes towers and explosions: a push decides nothing about
+/// *which way up* two things are, and a drop pushed out sideways into a
+/// third gets pushed again. Meeting things on the way down is what
+/// decides who is on top.
+struct Heap {
+    lying: Vec<Option<Lying>>,
+    columns: HashMap<(i32, i32), Vec<u32>>,
+}
+
+impl Heap {
+    fn new(items: &[Item]) -> Self {
+        let mut heap = Heap { lying: vec![None; items.len()], columns: HashMap::new() };
+        for (index, item) in items.iter().enumerate() {
+            heap.update(index, item);
+        }
+        heap
+    }
+
+    /// Says what `item` (at `index`) is now: lying still, or not.
+    fn update(&mut self, index: usize, item: &Item) {
+        let still = item.resting && !crate::logic::tumbleweeds::is_tumbleweed(item.block) && item.count > 0;
+        let was = self.lying[index].is_some();
+        self.lying[index] = still.then(|| Lying {
+            at: item.position,
+            reach: f64::from(footprint(item.block)),
+            bears: bears(item.block) && !item.on_item && LAYERS > 1,
+        });
+        if still && !was {
+            // A drop that has just come to rest is filed where it lies. One
+            // that was lying and is no longer stays filed: the column only
+            // says where to look, `lying` says what is there.
+            let column = (item.position.0.floor() as i32, item.position.2.floor() as i32);
+            let filed = self.columns.entry(column).or_default();
+            if !filed.contains(&(index as u32)) {
+                filed.push(index as u32);
+            }
+        }
+    }
+
+    /// Every drop lying still near `at`, other than `me`.
+    fn near(&self, me: usize, at: (f64, f64, f64)) -> impl Iterator<Item = (usize, Lying)> + '_ {
+        let (cx, cz) = (at.0.floor() as i32, at.2.floor() as i32);
+        (-1..=1)
+            .flat_map(move |dz| (-1..=1).map(move |dx| (cx + dx, cz + dz)))
+            .filter_map(move |column| self.columns.get(&column))
+            .flatten()
+            .filter_map(move |&j| {
+                let j = j as usize;
+                (j != me).then_some(()).and(self.lying[j].map(|lying| (j, lying)))
+            })
+    }
+
+    /// The highest drop lying still that a drop of half-width `reach` at
+    /// `at` has come down onto: their footprints overlap, its bottom is
+    /// below the other's top, and its middle is still above the other's.
+    fn under(&self, me: usize, at: (f64, f64, f64), reach: f64) -> Option<Lying> {
+        let h = f64::from(HALF);
+        self.near(me, at)
+            .filter(|(_, other)| {
+                let across = reach + other.reach - 1e-3;
+                (at.0 - other.at.0).abs() < across
+                    && (at.2 - other.at.2).abs() < across
+                    && at.1 - h < other.at.1 + h - 1e-3
+                    && at.1 > other.at.1
+            })
+            .map(|(_, other)| other)
+            .max_by(|a, b| a.at.1.total_cmp(&b.at.1))
+    }
+
+    /// Whether a drop of half-width `reach` at `at` would be inside a drop
+    /// lying still beside it: footprints overlapping at the same height.
+    fn beside(&self, me: usize, at: (f64, f64, f64), reach: f64) -> bool {
+        self.near(me, at).any(|(_, other)| heap_overlaps(at, reach, &other))
+    }
+}
+
+/// Which way round a drop starts looking for its place in a heap
+/// (`settle`): an angle of its own, the golden angle by its id, so ten
+/// things tipped out at one point do not all take the first place on the
+/// same side and a heap comes out round rather than lopsided.
+fn own_angle(id: EntityId) -> f64 {
+    // By the low bits: an id carries its source in its top ones, and an angle
+    // of 2^50 radians has a sixteenth of a turn between neighbouring floats.
+    ((id % 4096) as f64 * 2.399_963).rem_euclid(std::f64::consts::TAU)
+}
+
+thread_local! {
+    /// The ids spawned on this thread while [`spawned_by_this_thread`] is
+    /// listening. Per thread, because what a drop spawned is what *this*
+    /// handler spawned, and every other handler is on another thread or
+    /// after this one.
+    static RECORDING: std::cell::RefCell<Option<Vec<EntityId>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `drop`, and answers it along with the id of every stack it put on
+/// the ground (`Items::take_these`).
+pub fn spawned_by_this_thread<T>(drop: impl FnOnce() -> T) -> (T, Vec<EntityId>) {
+    let outer = RECORDING.with(|recording| recording.borrow_mut().replace(Vec::new()));
+    let answer = drop();
+    let ids = RECORDING.with(|recording| std::mem::replace(&mut *recording.borrow_mut(), outer)).unwrap_or_default();
+    // Nested, the outer listener hears these too.
+    RECORDING.with(|recording| {
+        if let Some(outer) = recording.borrow_mut().as_mut() {
+            outer.extend(ids.iter().copied());
+        }
+    });
+    (answer, ids)
 }
 
 #[derive(Default)]
@@ -255,21 +426,16 @@ pub struct Items {
     /// that transition tick is exactly when a pile becomes mergeable, and
     /// gating on the current tick alone would skip it forever.
     had_settling: bool,
-    /// cell -> indices into `items`, at `PICKUP_CELL` resolution. See
-    /// that constant for why. Rebuilt whenever indices could have gone
-    /// stale -- after the physics step, and after a pickup that emptied
-    /// a stack -- and appended to on spawn, which is the one mutation
-    /// that never moves anything already indexed.
-    cells: HashMap<(i32, i32), Vec<u32>>,
 }
 
-/// The pickup-grid cell under a point.
-#[inline]
-fn pickup_cell(x: f64, z: f64) -> (i32, i32) {
-    (
-        (x / f64::from(PICKUP_CELL)).floor() as i32,
-        (z / f64::from(PICKUP_CELL)).floor() as i32,
-    )
+/// What a hand took off the ground (`Items::pick_up`): what it was, how
+/// many went into the pack, and where it had been lying -- for the sound,
+/// which is played where the thing was.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Taken {
+    pub block: BlockId,
+    pub count: u32,
+    pub at: (f64, f64, f64),
 }
 
 impl Items {
@@ -330,13 +496,130 @@ impl Items {
         dropped_by: Option<u64>,
         now: Instant,
     ) -> bool {
-        if count == 0 || self.items.len() >= MAX_ITEMS {
+        if count == 0 {
             return false;
         }
+        match dropped_by {
+            // A hand's drop: refused past the player's share or the cap, and
+            // the caller gives the stack back (`throw_from_slot`).
+            Some(player) => {
+                if self.items.len() >= MAX_ITEMS || self.thrown_by(player) >= MAX_PER_PLAYER {
+                    return false;
+                }
+            }
+            // The world's drop -- a block broken, an animal killed: the
+            // oldest thrown thing makes room, then the oldest of the world's
+            // own litter. Only a ground of nothing but chests' contents
+            // refuses it.
+            None => {
+                if self.items.len() >= MAX_ITEMS && !self.make_room() {
+                    return false;
+                }
+            }
+        }
+        self.push(block, count, damage, at, direction, dropped_by, now, false);
+        true
+    }
+
+    /// **A thing already moving**, the world's drop: at exactly `velocity`,
+    /// not the lob a hand's `direction` is made into (`push`). For a thrown
+    /// thing coming off what it met (`throwing::rebound_off`): put through
+    /// the lob, the hop off the grass was doubled and a lift added to it, and
+    /// a stick that struck the ground flat came up off it like a ball.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_moving(
+        &mut self,
+        block: BlockId,
+        count: u32,
+        damage: u32,
+        at: (f64, f64, f64),
+        velocity: (f32, f32, f32),
+        now: Instant,
+    ) -> bool {
+        if !self.spawn_worn(block, count, damage, at, (0.0, 0.0, 0.0), None, now) {
+            return false;
+        }
+        if let Some(item) = self.items.last_mut() {
+            item.velocity = velocity;
+        }
+        true
+    }
+
+    /// **What came out of a chest, a body or a kiln**: spawned whatever the
+    /// cap says, making room the way the world's drops do and going past the
+    /// cap when there is none to make. Those are things somebody owned and
+    /// put away, and a cap that deleted them was a way to delete another
+    /// player's chest -- fill the ground, then break it. Bounded only by
+    /// `HARD_CEILING`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_kept(
+        &mut self,
+        block: BlockId,
+        count: u32,
+        damage: u32,
+        at: (f64, f64, f64),
+        direction: (f32, f32, f32),
+        now: Instant,
+    ) -> bool {
+        if count == 0 {
+            return false;
+        }
+        if self.items.len() >= MAX_ITEMS && !self.make_room() && self.items.len() >= HARD_CEILING {
+            return false;
+        }
+        self.push(block, count, damage, at, direction, None, now, true);
+        true
+    }
+
+    /// How many drops `player`'s hand has on the ground.
+    fn thrown_by(&self, player: u64) -> usize {
+        self.items.iter().filter(|item| item.dropped_by == Some(player) && item.count > 0).count()
+    }
+
+    /// Takes the oldest thing a player threw off the ground, or failing that
+    /// the oldest of the world's own litter, to make room for a drop that
+    /// matters more. Never a chest's contents. False when nothing could go.
+    fn make_room(&mut self) -> bool {
+        let oldest = |items: &[Item], thrown: bool| {
+            items
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| !item.kept && item.dropped_by.is_some() == thrown)
+                .min_by_key(|(_, item)| item.spawned_at)
+                .map(|(index, _)| index)
+        };
+        match oldest(&self.items, true).or_else(|| oldest(&self.items, false)) {
+            Some(index) => {
+                self.items.remove(index);
+                self.expired += 1;
+                true
+            }
+            None => false,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push(
+        &mut self,
+        block: BlockId,
+        count: u32,
+        damage: u32,
+        at: (f64, f64, f64),
+        direction: (f32, f32, f32),
+        dropped_by: Option<u64>,
+        now: Instant,
+        kept: bool,
+    ) {
         self.next_ordinal += 1;
         self.spawned += 1;
+        let id = entity_id(EntitySource::Item, self.next_ordinal);
+        RECORDING.with(|recording| {
+            if let Some(ids) = recording.borrow_mut().as_mut() {
+                ids.push(id);
+            }
+        });
         self.items.push(Item {
-            id: entity_id(EntitySource::Item, self.next_ordinal),
+            id,
             block,
             count,
             damage,
@@ -347,20 +630,73 @@ impl Items {
             velocity: (direction.0 * 2.2, direction.1 * 2.2 + 1.4, direction.2 * 2.2),
             spawned_at: now,
             dropped_by,
-            thrower_near: dropped_by.is_some(),
             resting: false,
+            on_item: false,
             travelled: 0.0,
             snagged: false,
+            kept,
         });
-        // Indexed straight away rather than waiting for the next step:
-        // spawns happen from connection tasks between steps, and the
-        // cell snapshot the tick loop filters players by must not be
-        // blind to them.
-        self.cells
-            .entry(pickup_cell(at.0, at.2))
-            .or_default()
-            .push((self.items.len() - 1) as u32);
-        true
+    }
+
+    /// Offers the stacks `ids` to `take` -- which is handed the block, how
+    /// many and how worn, and answers how many it took -- and takes those off
+    /// the ground. Answers what went, block by block. The ids are what
+    /// [`spawned_by_this_thread`] recorded around one drop.
+    ///
+    /// **By id, not by "everything since a mark".** It was a mark, and the
+    /// ground is everybody's: a stone thrown by another player, or a chest
+    /// spilled across the world, in the instant between the mark and the
+    /// gathering went into the reaper's pack with the wheat.
+    ///
+    /// **What a reaped field is gathered by** (`crate::harvest_into_the_pack`):
+    /// the harvest is spawned exactly as any broken plant's drop is -- the
+    /// pot's yield, the seed it carries, the grub in the stalks, all of it
+    /// the one function's answer (`spawn_block_drop`) -- and the reaper's
+    /// hand takes what the pack has room for before it has touched the
+    /// ground. Rejected: **a second copy of the drop table that answers into
+    /// a pack.** `spawn_block_drop` is forty rules long and every one of
+    /// them was a bug once; two copies would be two answers about what a
+    /// sheaf of wheat gives.
+    pub fn take_these(&mut self, ids: &[EntityId], mut take: impl FnMut(BlockId, u32, u32) -> u32) -> Vec<(BlockId, u32)> {
+        let mut taken = Vec::new();
+        for item in self.items.iter_mut() {
+            if item.count == 0 || !ids.contains(&item.id) {
+                continue;
+            }
+            let took = take(item.block, item.count, item.damage).min(item.count);
+            if took > 0 {
+                item.count -= took;
+                self.collected += 1;
+                taken.push((item.block, took));
+            }
+        }
+        self.items.retain(|item| item.count > 0);
+        taken
+    }
+
+    /// **A hand reaching for one thing on the ground**: the drop `id`, if it
+    /// is still lying there, offered to `take` as `take_spawned_since` offers
+    /// a harvest. Whatever does not fit stays where it lay. `None` for a
+    /// drop that is gone -- somebody else's hand got there first, or it
+    /// expired between the look and the reach.
+    pub fn pick_up(&mut self, id: EntityId, take: impl FnOnce(BlockId, u32, u32) -> u32) -> Option<Taken> {
+        let index = self.items.iter().position(|item| item.id == id && item.count > 0)?;
+        let item = &mut self.items[index];
+        let took = take(item.block, item.count, item.damage).min(item.count);
+        let taken = Taken { block: item.block, count: took, at: item.position };
+        item.count -= took;
+        if took > 0 {
+            self.collected += 1;
+        }
+        if item.count == 0 {
+            self.items.remove(index);
+        }
+        Some(taken)
+    }
+
+    /// Where the drop `id` is lying, if it is.
+    pub fn position_of(&self, id: EntityId) -> Option<(f64, f64, f64)> {
+        self.items.iter().find(|item| item.id == id).map(|item| item.position)
     }
 
     /// Sets the wind the next step rolls tumbleweeds in.
@@ -382,9 +718,25 @@ impl Items {
     pub fn step(&mut self, world: &World, dt: f32, now: Instant) {
         let mut any_moving = false;
         let wind = self.wind;
-        for item in &mut self.items {
-            step_one(item, world, dt, wind);
+        // Back into the world's range after the move, as the animals are:
+        // an item or a tumbleweed that rolled over the date line lies at the
+        // west end of it (`primitive_shared::wrap`). The identity on a plane.
+        let wrap = world.wrap();
+        let mut heap = Heap::new(&self.items);
+        for index in 0..self.items.len() {
+            let item = &mut self.items[index];
+            // **Nothing moves where the world is not there.** A drop lying in
+            // a chunk the server has not got in memory -- the far end of a
+            // world just loaded from disk, before anybody has walked back to
+            // it -- found no ground under it and fell, for ever, through
+            // ground that had not been read yet.
+            if world.cached(ChunkPos::from_global(item.position.0.floor() as i32, item.position.2.floor() as i32).0).is_none() {
+                continue;
+            }
+            step_one(item, world, dt, wind, &heap, index);
+            item.position.0 = wrap.wrap(item.position.0, primitive_shared::wrap::Row::of(item.position.2));
             any_moving |= !item.resting;
+            heap.update(index, &self.items[index]);
         }
         // A world of settled piles is the common case, and rebuilding
         // the merge buckets for it every tick found nothing every time:
@@ -409,46 +761,16 @@ impl Items {
             now.duration_since(item.spawned_at) < life
         });
         self.expired += (before - self.items.len()) as u64;
-        // Everything above may have moved items or shifted indices;
-        // one rebuild covers all of it. O(items), once per tick --
-        // which is the budget the whole grid exists to enforce.
-        self.rebuild_cells();
-    }
-
-    /// Reindexes every item into its pickup cell.
-    fn rebuild_cells(&mut self) {
-        self.cells.clear();
-        for (index, item) in self.items.iter().enumerate() {
-            self.cells
-                .entry(pickup_cell(item.position.0, item.position.2))
-                .or_default()
-                .push(index as u32);
-        }
-    }
-
-    /// The set of cells that currently hold any item at all.
-    ///
-    /// Taken once per tick by the tick loop, so the per-player pickup
-    /// pass can skip the items mutex -- and the player's own state lock
-    /// -- for everyone standing nowhere near a drop, which on a large
-    /// server is nearly everyone.
-    pub fn occupied_cells(&self) -> HashSet<(i32, i32)> {
-        self.cells.keys().copied().collect()
     }
 
     /// Destroys every stack within `radius` of a point and says how many
     /// stacks went.
     ///
-    /// **Destroys, not collects.** The counterpart of `collect_near`,
-    /// and the reason it is a separate call rather than a flag on that
-    /// one: the two do opposite things to a player's afternoon, and a
-    /// single function with a bool would be a function whose name does
-    /// not say which. Added for `ItemsApi::clear_near`, which is the
-    /// tidy-up a mod does after a fight rather than a way to take loot.
-    ///
-    /// A full scan rather than the 3x3 pickup window, because a mod may
-    /// name any radius it likes and the window is sized for a player's
-    /// arms. Not on any hot path: nothing in the game calls this.
+    /// **Destroys, not collects.** The counterpart of `pick_up`: the two do
+    /// opposite things to a player's afternoon. Added for
+    /// `ItemsApi::clear_near`, which is the tidy-up a mod does after a fight
+    /// rather than a way to take loot. Not on any hot path: nothing in the
+    /// game calls this.
     pub fn clear_near(&mut self, at: (f64, f64, f64), radius: f32) -> u32 {
         if !radius.is_finite() || radius < 0.0 {
             return 0;
@@ -463,13 +785,7 @@ impl Items {
             );
             dx * dx + dy * dy + dz * dz > range_sq
         });
-        let gone = before - self.items.len();
-        if gone > 0 {
-            // Removal shifts indices, so the grid has to go with them --
-            // the same rule `collect_near` follows when a stack empties.
-            self.rebuild_cells();
-        }
-        gone as u32
+        (before - self.items.len()) as u32
     }
 
     /// Changes *what* each stack is, without touching where it is.
@@ -480,11 +796,10 @@ impl Items {
     /// the grass by the same clock as the meat in a pack -- a drop that
     /// kept for ever would make the ground the best larder in the game.
     ///
-    /// Deliberately **not** an `iter_mut` over the items. The pickup
-    /// grid is indexed by position and rebuilt only when the step moves
-    /// something; a caller handed `&mut Item` could move one between
-    /// rebuilds and leave the grid pointing at the wrong cell. The
-    /// block is the one field nothing else indexes on.
+    /// Deliberately **not** an `iter_mut` over the items: a caller handed
+    /// `&mut Item` could move one, and where a drop lies is the step's to
+    /// say -- the heap is built from it. The block is a fact a rot pass may
+    /// change; the place is not.
     pub fn rewrite_stacks(&mut self, mut rewrite: impl FnMut(&Item) -> Option<BlockId>) -> usize {
         let mut changed = 0;
         for item in &mut self.items {
@@ -498,19 +813,20 @@ impl Items {
         changed
     }
 
-    /// Whether a player standing at `feet` is close enough to any of
-    /// these cells for a pickup to be possible. The 3x3 window around
-    /// the player's cell, i.e. the same cells `collect_near` would read.
-    pub fn any_within_reach(feet: (f64, f64, f64), occupied: &HashSet<(i32, i32)>) -> bool {
-        let (cx, cz) = pickup_cell(feet.0, feet.2);
-        for dz in -1..=1 {
-            for dx in -1..=1 {
-                if occupied.contains(&(cx + dx, cz + dz)) {
-                    return true;
+    /// [`Items::rewrite_stacks`] for what lives in the wear word as well as
+    /// the id: a jug's goods (`seal`). Answers how many changed.
+    pub fn rewrite_worn(&mut self, mut rewrite: impl FnMut(&Item) -> Option<(BlockId, u32)>) -> usize {
+        let mut changed = 0;
+        for item in &mut self.items {
+            if let Some((block, damage)) = rewrite(item) {
+                if (block, damage) != (item.block, item.damage) {
+                    item.block = block;
+                    item.damage = damage;
+                    changed += 1;
                 }
             }
         }
-        false
+        changed
     }
 
     /// Folds drops of the same block that have come to rest together.
@@ -528,7 +844,6 @@ impl Items {
         if self.items.len() < 2 {
             return;
         }
-        use std::collections::HashMap;
         // One bucket per merge-range cube. Two items in the same bucket
         // are close enough to consider; anything further apart cannot be
         // in it.
@@ -542,9 +857,8 @@ impl Items {
 
         for index in 0..self.items.len() {
             let item = &self.items[index];
-            // A stack that is still settling takes no part: merging it
-            // into an older pile would hand it the older pile's age, and
-            // the delays are the whole point.
+            // A stack still in the air takes no part: there is nothing for
+            // it to pile onto yet.
             // ...nor a tumbleweed: two balls blown against one bush are two
             // balls, and one swallowing the other would be one vanishing.
             if item.count == 0 || item.is_settling(now) || crate::logic::tumbleweeds::is_tumbleweed(item.block) {
@@ -599,59 +913,6 @@ impl Items {
         }
     }
 
-    /// Offers everything near a player to a callback, which returns how
-    /// many of the stack it took.
-    ///
-    /// Written as a callback rather than returning a list because the
-    /// caller holds the player's inventory lock: handing back items to
-    /// be collected in a second pass means either holding that lock
-    /// across the whole sweep or doing the distance work twice.
-    /// `take` is handed the block, how many, and how worn -- and answers
-    /// how many it took. The wear travels with the object: a pack that
-    /// took a half-spent axe has to put a half-spent axe in a slot.
-    pub fn take_lying_in(&mut self, cell: (i32, i32, i32), mut wanted: impl FnMut(BlockId) -> bool, count: u32) -> u32 {
-        // Only what has come to rest in that cell: a stick still in the air
-        // over a fire is not yet laid in it.
-        let mut taken = 0;
-        for item in self.items.iter_mut() {
-            if taken == count {
-                break;
-            }
-            let at = (
-                item.position.0.floor() as i32,
-                item.position.1.floor() as i32,
-                item.position.2.floor() as i32,
-            );
-            if at != cell || item.count == 0 || !wanted(item.block) {
-                continue;
-            }
-            let take = item.count.min(count - taken);
-            item.count -= take;
-            taken += take;
-        }
-        if taken > 0 {
-            self.items.retain(|item| item.count > 0);
-            self.rebuild_cells();
-        }
-        taken
-    }
-
-    /// How many of what `wanted` accepts are lying in a cell.
-    pub fn count_lying_in(&self, cell: (i32, i32, i32), wanted: impl Fn(BlockId) -> bool) -> u32 {
-        self.items
-            .iter()
-            .filter(|item| {
-                wanted(item.block)
-                    && (
-                        item.position.0.floor() as i32,
-                        item.position.1.floor() as i32,
-                        item.position.2.floor() as i32,
-                    ) == cell
-            })
-            .map(|item| item.count)
-            .sum()
-    }
-
     /// Takes up to `count` of what `wanted` accepts out of the stacks lying
     /// in one block cell, and answers how many it took.
     ///
@@ -661,77 +922,168 @@ impl Items {
     /// together -- the server counts first with `count_lying_in` and takes
     /// only when all of it is there -- so a strike short of a log costs
     /// nothing.
-    ///
-    /// Declared after its two helpers, above, for the reader's sake: this
-    /// note is about all three.
-    pub fn collect_near<F>(
-        &mut self,
-        player: u64,
-        feet: (f64, f64, f64),
-        now: Instant,
-        mut take: F,
-    ) where
-        F: FnMut(BlockId, u32, u32) -> u32,
-    {
-        let range_sq = f64::from(PICKUP_RANGE * PICKUP_RANGE);
-        // Only the 3x3 cells around the player, not the whole world --
-        // see `PICKUP_CELL` for why that window loses nothing. The
-        // distance test inside is unchanged.
-        let mut emptied_any = false;
-        let (cx, cz) = pickup_cell(feet.0, feet.2);
-        for dz in -1..=1 {
-            for dx in -1..=1 {
-                let Some(bucket) = self.cells.get(&(cx + dx, cz + dz)) else {
-                    continue;
-                };
-                for index in bucket {
-                    let item = &mut self.items[*index as usize];
-                    if item.count == 0 {
-                        continue;
-                    }
-                    // Nearest point of the collider, then the distance
-                    // to that.
-                    let nearest_y = item
-                        .position
-                        .1
-                        .clamp(feet.1, feet.1 + f64::from(primitive_shared::geometry::PLAYER_HEIGHT));
-                    let (dx, dy, dz) = (
-                        item.position.0 - feet.0,
-                        item.position.1 - nearest_y,
-                        item.position.2 - feet.2,
-                    );
-                    let within = dx * dx + dy * dy + dz * dz <= range_sq;
-                    // The thrower stepping out of reach is what gives a
-                    // throw back to them: see `RECLAIM_AFTER`. Asked before
-                    // the delays, so a step away during them counts.
-                    if !within && item.dropped_by == Some(player) {
-                        item.thrower_near = false;
-                    }
-                    if !within || !item.can_be_picked_up_by(player, now) {
-                        continue;
-                    }
-                    let taken = take(item.block, item.count, item.damage).min(item.count);
-                    item.count -= taken;
-                    if taken > 0 {
-                        self.collected += 1;
-                    }
-                    emptied_any |= item.count == 0;
-                }
+    pub fn take_lying_in(&mut self, cell: (i32, i32, i32), mut wanted: impl FnMut(BlockId) -> bool, count: u32) -> u32 {
+        // Only what has come to rest in that cell: a stick still in the air
+        // over a fire is not yet laid in it.
+        let mut taken = 0;
+        for item in self.items.iter_mut() {
+            if taken == count {
+                break;
             }
+            if !lies_in(item.position, cell) || item.count == 0 || !wanted(item.block) {
+                continue;
+            }
+            let take = item.count.min(count - taken);
+            item.count -= take;
+            taken += take;
         }
-        // A partly collected stack stays; an emptied one goes -- and
-        // removal shifts indices, so the grid is rebuilt with it. Only
-        // when something was actually emptied: the common case is a
-        // player walking past drops they cannot take, and that must
-        // stay free.
-        if emptied_any {
+        if taken > 0 {
             self.items.retain(|item| item.count > 0);
-            self.rebuild_cells();
+        }
+        taken
+    }
+
+    /// How many of what `wanted` accepts are lying in a cell (`lies_in`).
+    pub fn count_lying_in(&self, cell: (i32, i32, i32), wanted: impl Fn(BlockId) -> bool) -> u32 {
+        self.items
+            .iter()
+            .filter(|item| wanted(item.block) && lies_in(item.position, cell))
+            .map(|item| item.count)
+            .sum()
+    }
+
+    fn save_path(dir: &Path) -> PathBuf {
+        dir.join("items.bin")
+    }
+
+    /// **Writes everything lying on the ground**, atomically, the way the
+    /// fires are written: what each thing is, how many, how worn, where it
+    /// lies, and **how long it has lain** -- an age rather than a time,
+    /// because an `Instant` means nothing to the next process, and an age
+    /// carried over is a five-minute clock that goes on where it stopped
+    /// instead of starting again at every launch.
+    ///
+    /// Every save, with no dirty flag, for the herd's reason: a tumbleweed
+    /// rolls every tick, and the file is a few thousand records at most
+    /// (`MAX_ITEMS`).
+    pub fn save(&self, dir: &Path, now: Instant) -> std::io::Result<usize> {
+        std::fs::create_dir_all(dir)?;
+        let items: Vec<SavedItem> = self
+            .items
+            .iter()
+            .filter(|item| item.count > 0)
+            .map(|item| SavedItem {
+                block: item.block,
+                count: item.count,
+                damage: item.damage,
+                at: item.position,
+                age_ms: u64::try_from(now.saturating_duration_since(item.spawned_at).as_millis()).unwrap_or(u64::MAX),
+                dropped_by: item.dropped_by,
+                on_item: item.on_item,
+            })
+            .collect();
+        let count = items.len();
+        let bytes = bincode::serialize(&ItemsFile { version: ITEMS_FILE_VERSION, items })
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        let final_path = Self::save_path(dir);
+        crate::stores::put(&final_path, &bytes)?;
+        Ok(count)
+    }
+
+    /// Reads them back, each as old as it was when it was written, lying
+    /// where it lay -- still, so a heap does not fall through ground that
+    /// is not loaded yet (`step`).
+    ///
+    /// **A missing, unreadable or newer file is an empty ground**, the
+    /// fires' bargain: losing the litter is a nuisance and refusing to start
+    /// is a world nobody can play. Records of a block this build does not
+    /// know -- a world saved by a newer one -- are passed over one by one,
+    /// and the rest come back.
+    pub fn load(&mut self, dir: &Path, now: Instant) -> std::io::Result<usize> {
+        let bytes = match std::fs::read(Self::save_path(dir)) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(e) => return Err(e),
+        };
+        let Some(file) = ItemsFile::read(&bytes) else {
+            return Ok(0);
+        };
+        let mut loaded = 0;
+        for saved in file.items {
+            if !primitive_shared::types::is_known_block(saved.block) || saved.count == 0 {
+                continue;
+            }
+            if ![saved.at.0, saved.at.1, saved.at.2].iter().all(|v| v.is_finite()) {
+                continue;
+            }
+            let age = Duration::from_millis(saved.age_ms);
+            // A drop that was already as old as a drop gets is not brought
+            // back to expire on the first tick.
+            let Some(spawned_at) = now.checked_sub(age) else { continue };
+            // Pushed past the caps, not spawned through them: everything in
+            // the file was on the ground by the rules when it was written,
+            // chests' contents over the cap among it -- and a load that made
+            // room would be a restart deleting the oldest stones.
+            if self.items.len() >= HARD_CEILING {
+                break;
+            }
+            self.push(saved.block, saved.count, saved.damage, saved.at, (0.0, 0.0, 0.0), saved.dropped_by, spawned_at, false);
+            let item = self.items.last_mut().expect("just spawned");
+            item.velocity = (0.0, 0.0, 0.0);
+            item.resting = true;
+            item.on_item = saved.on_item;
+            loaded += 1;
+        }
+        Ok(loaded)
+    }
+}
+
+/// The version `items.bin` is written at. See `ItemsFile::read`.
+const ITEMS_FILE_VERSION: u32 = 1;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ItemsFile {
+    version: u32,
+    items: Vec<SavedItem>,
+}
+
+/// One thing lying on the ground, as `items.bin` holds it.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedItem {
+    block: BlockId,
+    count: u32,
+    damage: u32,
+    at: (f64, f64, f64),
+    /// How long it had lain when it was written, in milliseconds.
+    age_ms: u64,
+    dropped_by: Option<u64>,
+    on_item: bool,
+}
+
+impl ItemsFile {
+    /// The file, if this build can read it.
+    ///
+    /// **The version first, on its own**, and only then the records: bincode
+    /// is not self-describing, so a record that grows a field is a different
+    /// file, and reading a newer one as this one would turn its bytes into
+    /// nonsense rather than into an error. A version this build was not
+    /// written for is an empty ground; a version it was is read as that
+    /// version -- which is where a second one goes, the day there is one,
+    /// beside the first, converted on the way in.
+    fn read(bytes: &[u8]) -> Option<ItemsFile> {
+        let version: u32 = bincode::deserialize(bytes.get(..4)?).ok()?;
+        match version {
+            ITEMS_FILE_VERSION => bincode::deserialize(bytes).ok(),
+            _ => None,
         }
     }
 }
 
-fn step_one(item: &mut Item, world: &World, dt: f32, wind: (f32, f32)) {
+// See `pit::lies_in`: one answer for the server that takes a firepit's
+// makings and the client that decides whether flint is a strike.
+use primitive_shared::pit::lies_in;
+
+fn step_one(item: &mut Item, world: &World, dt: f32, wind: (f32, f32), heap: &Heap, me: usize) {
     // **A tumbleweed rolls**, on dry ground: see `tumbleweeds`. In water
     // it is a drop like any other and floats, as dry stems do.
     if crate::logic::tumbleweeds::is_tumbleweed(item.block) && submerged_sized(world, item.position, crate::logic::tumbleweeds::RADIUS) == 0.0 {
@@ -766,10 +1118,17 @@ fn step_one(item: &mut Item, world: &World, dt: f32, wind: (f32, f32)) {
         let lifted = primitive_shared::types::floats(item.block)
             && submerged(world, item.position)
                 > primitive_shared::types::density(item.block) / primitive_shared::types::WATER_DENSITY;
-        if supported(world, item.position) && !blocked(world, item.position) && !lifted {
+        // ...and a thing lying on another thing is held up by it for as long
+        // as it is there: the stone taken from under an apple lets the apple
+        // down onto the grass. Asked only of the second layer, so the ground
+        // floor of a heap costs what a field of drops always cost.
+        let held = supported(world, item.position)
+            || (item.on_item && heap.under(me, (item.position.0, item.position.1 - 0.05, item.position.2), f64::from(footprint(item.block))).is_some());
+        if held && !blocked(world, item.position) && !lifted {
             return;
         }
         item.resting = false;
+        item.on_item = false;
     }
 
     // An item that has ended up inside something -- a block placed over
@@ -814,6 +1173,16 @@ fn step_one(item: &mut Item, world: &World, dt: f32, wind: (f32, f32)) {
     // crossing the wet pack makes a plan of was one throw.
     if wet > 0.0 {
         item.block = primitive_shared::wet::wetted(item.block);
+        // **...and a lit torch thrown or dropped into it goes out**
+        // (`types::doused_torch`): a fibre wad to the stick, a tarred one to
+        // the torch unlit. Any of it under, not the middle: a torch floats
+        // lying along the water, wad and all. It burnt on at the bottom of a
+        // pool, the one light in the world water did nothing to.
+        // The wear as the hand's would keep it (`Inventory::douse_torch`).
+        if let Some(out) = primitive_shared::types::doused_torch(item.block) {
+            item.damage = if primitive_shared::types::is_tarred_torch(out) { item.damage & primitive_shared::quality::WEAR_MASK } else { 0 };
+            item.block = out;
+        }
     }
     if wet > 0.0 {
         let ratio = primitive_shared::types::density(item.block)
@@ -883,29 +1252,61 @@ fn step_one(item: &mut Item, world: &World, dt: f32, wind: (f32, f32)) {
         f64::from(item.velocity.2 * dt),
     );
 
+    // **Against what is lying still, as against a wall** (`Heap::beside`):
+    // a stone thrown into a heap stops against its side. Only a move *into*
+    // something: a drop that is already in one -- tipped out in the middle
+    // of it -- has to be free to leave.
+    let reach = f64::from(footprint(item.block));
+    let into_the_heap = |at: (f64, f64, f64), from: (f64, f64, f64)| heap.beside(me, at, reach) && !heap.beside(me, from, reach);
+
     let try_x = (item.position.0 + step.0, item.position.1, item.position.2);
-    if blocked(world, try_x) {
+    if blocked(world, try_x) || into_the_heap(try_x, item.position) {
         item.velocity.0 = -item.velocity.0 * BOUNCE;
     } else {
         item.position = try_x;
     }
 
     let try_z = (item.position.0, item.position.1, item.position.2 + step.2);
-    if blocked(world, try_z) {
+    if blocked(world, try_z) || into_the_heap(try_z, item.position) {
         item.velocity.2 = -item.velocity.2 * BOUNCE;
     } else {
         item.position = try_z;
     }
 
-    // Whether this tick ended with the item in contact with a surface
-    // it could rub against. Read by the friction at the bottom, which
-    // is the only thing that has any business knowing it.
-    let mut on_ground = false;
-
     let try_y = (item.position.0, item.position.1 + step.1, item.position.2);
-    if let Some(top) = overlap_top(world, try_y) {
+    // **Coming down onto something lying still** (`Heap::under`), when that
+    // is higher than whatever the world has there: it is what this drop
+    // meets first.
+    let world_top = overlap_top(world, try_y);
+    let on_a_drop = (item.velocity.1 <= 0.0)
+        .then(|| heap.under(me, try_y, reach))
+        .flatten()
+        .filter(|other| world_top.is_none_or(|top| other.at.1 + f64::from(HALF) >= top));
+    if let Some(other) = on_a_drop {
+        let top = other.at.1 + f64::from(HALF);
+        item.position.1 = top + f64::from(HALF);
+        // **It stays up only on a block, and only with its middle over
+        // it** -- the way a stone balances on a stone and an apple dropped
+        // on the edge of one rolls off. Anything else finds a place beside
+        // it (`settle`).
+        let over = (item.position.0 - other.at.0).abs() < other.reach && (item.position.2 - other.at.2).abs() < other.reach;
+        if other.bears && over {
+            if item.velocity.1 < -3.0 {
+                // On a drop, not a floor: turf's numbers.
+                come_down(item, primitive_shared::types::BLOCK_DIRT, true);
+            } else if heap.beside(me, item.position, reach) {
+                // On the block, but inside the thing already on it.
+                settle(item, world, heap, me, ground_under(world, item.position).unwrap_or(item.position));
+            } else {
+                item.velocity = (0.0, 0.0, 0.0);
+                item.resting = true;
+                item.on_item = true;
+            }
+        } else {
+            settle(item, world, heap, me, ground_under(world, item.position).unwrap_or(item.position));
+        }
+    } else if let Some(top) = world_top {
         if item.velocity.1 <= 0.0 {
-            on_ground = true;
             // Landed. Sit exactly on top of whatever stopped it, so the
             // cube rests on the surface rather than half through it.
             //
@@ -918,12 +1319,42 @@ fn step_one(item: &mut Item, world: &World, dt: f32, wind: (f32, f32)) {
             // its box in two cells at once, where the old line settled
             // it inside the floor.
             item.position.1 = top + f64::from(HALF);
-            if item.velocity.1 < -3.0 {
+            let hard = item.velocity.1 < -3.0;
+            // **The blow that stops the fall takes speed off its run with
+            // it**, and a bounce's blow is the fall and the rise again. On a
+            // slide this is the whole of the friction: every tick of it the
+            // fall is one tick of gravity, and the ground's grip times that
+            // is the Coulomb drag of a sliding thing (`landing::Landing::grip`). A
+            // second scrub for being on the ground counted it twice, and a
+            // run of five blocks a second stopped in a seventh of a block.
+            //
+            // **Friction is what the ground does, and it used to be done by
+            // the air.** A drag ran every tick, flying included, at
+            // ninety-eight per cent of the horizontal speed per second -- so
+            // a throw arrived at the ground with eighteen per cent of what
+            // it left with, and a gentle lob became a drop at the player's
+            // feet, just past the bottom of the frame ("выкидываю предметы --
+            // их не видно"). Nothing here touches a thing in the air.
+            let under = (item.position.0.floor() as i32, (top - 1e-3).floor() as i32, item.position.2.floor() as i32);
+            let ground = world.cached_block(under.0, under.1, under.2).unwrap_or(primitive_shared::types::BLOCK_DIRT);
+            come_down(item, ground, hard);
+            if hard {
                 // A real drop bounces once rather than stopping dead.
-                item.velocity.1 *= -BOUNCE;
+            } else if along_the_ground(item.velocity) > SLIDE_STOP {
+                // **Down, and still going**: it slides, on the ground, and
+                // the ground's grip below brings it to a stop where it
+                // would. A heap it slides into stops it as a wall does
+                // (`into_the_heap`), and it settles when it stops.
+                item.velocity.1 = 0.0;
+            } else if heap.beside(me, item.position, reach) {
+                // **Down on the grass, but inside something already lying
+                // there**: two things tipped out together reach the ground
+                // in one tick, and only one of them can have the spot.
+                settle(item, world, heap, me, item.position);
             } else {
                 item.velocity = (0.0, 0.0, 0.0);
                 item.resting = true;
+                item.on_item = false;
             }
         } else {
             item.velocity.1 = 0.0; // clipped a ceiling
@@ -932,36 +1363,138 @@ fn step_one(item: &mut Item, world: &World, dt: f32, wind: (f32, f32)) {
         item.position = try_y;
     }
 
-    // **Friction is what the ground does, and it was being done by the
-    // air.** This ran every tick, flying included, at ninety-eight per
-    // cent of the horizontal speed per second -- so a throw arrived at
-    // the ground with eighteen per cent of what it left with, and a
-    // gentle lob became a drop at the player's feet.
-    //
-    // What that cost is not a number in a file. The thrower's eye is
-    // 1.62 up; a stack landing 0.96 blocks in front of them is 57 degrees
-    // below the horizon, and the bottom edge of the frame is half the
-    // field of view -- 35 degrees at the default 70. The item lands
-    // *just past the bottom of the screen*, which is what "выкидываю
-    // предметы -- их не видно" is. Without the drag in flight the same
-    // throw carries about 1.36 blocks, some 20 degrees down, well inside
-    // the frame.
-    //
-    // The fix is not a bigger throw. A faster lob with the same air
-    // drag would still arrive dead and would sail off every ledge it
-    // was mined from -- see the note on `spawn_worn`'s velocity, which
-    // is where that was already tried once. What was wrong was applying
-    // a *ground* number in the air, and the constant has said so since
-    // it was written.
-    //
-    // The slide it is named for is untouched: an item still in contact
-    // with a surface -- which is every tick of a bounce, and the moment
-    // of a landing -- is scrubbed exactly as before.
-    if on_ground {
-        let drag = GROUND_DRAG_PER_SEC.powf(dt);
-        item.velocity.0 *= drag;
-        item.velocity.2 *= drag;
+}
+
+/// **The blow of a thing coming down on `ground`** (`landing::landing`):
+/// the grip times the blow off its run, and on a `hard` landing -- one that
+/// bounces -- the run cut by the tumble and the fall turned round to the
+/// rebound. A bounce's blow is the fall and the rise again.
+///
+/// The tumble only on a bounce: a soft landing is every tick of a slide, and
+/// the tumble taken there would stop a rolling coconut in three ticks.
+fn come_down(item: &mut Item, ground: BlockId, hard: bool) {
+    let primitive_shared::landing::Landing { rebound, grip, tumble } = primitive_shared::landing::landing(item.block, ground);
+    let blow = -item.velocity.1 * if hard { 1.0 + rebound } else { 1.0 };
+    scrub(&mut item.velocity, grip * blow);
+    if hard {
+        item.velocity.0 *= tumble;
+        item.velocity.2 *= tumble;
+        item.velocity.1 *= -rebound;
     }
+}
+
+/// How fast a thing goes along the ground, in blocks a second.
+fn along_the_ground(velocity: (f32, f32, f32)) -> f32 {
+    (velocity.0 * velocity.0 + velocity.2 * velocity.2).sqrt()
+}
+
+/// Takes `speed` off a thing's run along the ground, down to nothing and
+/// never past it: friction stops a slide, it never sends it back.
+fn scrub(velocity: &mut (f32, f32, f32), speed: f32) {
+    let run = along_the_ground(*velocity);
+    if run <= 1e-6 {
+        return;
+    }
+    let kept = (run - speed.max(0.0)).max(0.0) / run;
+    velocity.0 *= kept;
+    velocity.2 *= kept;
+}
+
+/// Whether a drop of half-width `reach` at `at` and `other` lying still
+/// take up the same space: footprints overlapping, at the same height.
+fn heap_overlaps(at: (f64, f64, f64), reach: f64, other: &Lying) -> bool {
+    let across = reach + other.reach - 1e-3;
+    (at.0 - other.at.0).abs() < across
+        && (at.2 - other.at.2).abs() < across
+        && (at.1 - other.at.1).abs() < f64::from(ITEM_SIZE) - 1e-3
+}
+
+/// **A place in the heap for a drop that cannot rest where it came down**
+/// -- inside something already lying there, or on top of something that
+/// will not bear it. Puts it at the nearest place that will have it and
+/// lays it there; with none within `SPILL_REACH`, it lies where it came
+/// down.
+///
+/// The places are tried outward from `down` (where it came down, at the
+/// height of the ground there) in rings `SPILL_STEP` apart, round each ring
+/// from an angle of the drop's own (`own_angle`), and the first that will
+/// have it wins. A place will have it if it is
+///
+/// * **on the ground**, clear of the world's boxes, standing on the same
+///   ground (`supported`) and clear of everything lying there -- side by
+///   side; or
+/// * **on a block lying on the ground** (`bears`), its middle over the
+///   block's top and clear of everything lying at that height -- a little
+///   on top; never on a thing that is itself on top (`LAYERS`);
+///
+/// and the way to it from `down` goes through nothing solid, so a heap
+/// against a wall spreads along the wall and never through it.
+///
+/// Rejected: **a push, and let it slide.** It was the first shape: the
+/// drop was given a speed away from what it came down on and moved there
+/// the way it moves anywhere. Ten things tipped out together fall
+/// together, land together and were pushed together -- off the first of
+/// them, into each other again, and again, until a line of litter a block
+/// and a half long ended in five things at one point. Sliding is right for
+/// one thing; a heap is a dozen things deciding where to be in the same
+/// instant, and that wants an answer, not a race. The answer is a few tenths
+/// of a block from where the drop landed, which the client eases over like
+/// any other step of it.
+fn settle(item: &mut Item, world: &World, heap: &Heap, me: usize, down: (f64, f64, f64)) {
+    let reach = f64::from(footprint(item.block));
+    let size = f64::from(ITEM_SIZE);
+    let clear_way = |to: (f64, f64, f64)| {
+        let steps = (((to.0 - down.0).powi(2) + (to.2 - down.2).powi(2)).sqrt() / 0.1).ceil().max(1.0) as i32;
+        (1..=steps).all(|k| {
+            let t = f64::from(k) / f64::from(steps);
+            !blocked(world, (down.0 + (to.0 - down.0) * t, down.1, down.2 + (to.2 - down.2) * t))
+        })
+    };
+    let place = |at: (f64, f64, f64)| -> Option<((f64, f64, f64), bool)> {
+        // On the ground, among the things lying on it.
+        if !heap.beside(me, at, reach) {
+            return (!blocked(world, at) && supported(world, at) && clear_way(at)).then_some((at, false));
+        }
+        // ...or on a block among them, if its middle is over one.
+        let block = heap
+            .near(me, at)
+            .map(|(_, other)| other)
+            .find(|other| other.bears && (other.at.1 - at.1).abs() < 0.01 && (at.0 - other.at.0).abs() < other.reach && (at.2 - other.at.2).abs() < other.reach)?;
+        let up = (at.0, block.at.1 + size, at.2);
+        (!heap.beside(me, up, reach) && !blocked(world, up) && clear_way(at)).then_some((up, true))
+    };
+    let mut ring = 0.0f64;
+    while ring <= SPILL_REACH + 1e-9 {
+        let around = if ring < 1e-9 { 1 } else { (std::f64::consts::TAU * ring / SPILL_STEP).ceil() as u32 };
+        let start = own_angle(item.id);
+        for k in 0..around {
+            let angle = start + std::f64::consts::TAU * f64::from(k) / f64::from(around);
+            let at = (down.0 + ring * angle.cos(), down.1, down.2 + ring * angle.sin());
+            if let Some((at, on_item)) = place(at) {
+                item.position = at;
+                item.velocity = (0.0, 0.0, 0.0);
+                item.resting = true;
+                item.on_item = on_item;
+                return;
+            }
+        }
+        ring += SPILL_STEP;
+    }
+    item.position = down;
+    item.velocity = (0.0, 0.0, 0.0);
+    item.resting = true;
+    item.on_item = false;
+}
+
+/// Where a drop at `at` would come to rest on the world, falling straight
+/// down from there: the middle of its box on the highest surface under it,
+/// within two blocks. For a drop that came down on something that would not
+/// bear it, and has to find the ground beside it.
+fn ground_under(world: &World, at: (f64, f64, f64)) -> Option<(f64, f64, f64)> {
+    (0..=20).find_map(|k| {
+        let probe = (at.0, at.1 - 0.1 * f64::from(k), at.2);
+        overlap_top(world, probe).map(|top| (at.0, top + f64::from(HALF), at.2))
+    })
 }
 
 /// Lifts an item out of the block it is inside.
@@ -1201,985 +1734,5 @@ impl crate::logic::tumbleweeds::Ground for WorldGround<'_> {
 }
 
 #[cfg(test)]
-mod tests {
-
-
-    /// **A log does not lie on the bottom of a river.**
-    ///
-    /// Dropped things fell through water exactly as they fall through
-    /// air, which put timber, torches and wool on the lake bed -- the
-    /// one thing every player knows is wrong. What decides it is
-    /// density, and this checks the three cases that matter: something
-    /// lighter than water comes up, something heavier goes down, and the
-    /// one that is *nearly* water settles instead of shooting out.
-    #[test]
-    fn what_floats_comes_up_and_what_sinks_goes_down() {
-        use primitive_shared::types::{
-            density, floats, BLOCK_FAT, BLOCK_IRON_INGOT, BLOCK_LOG, BLOCK_STONE, BLOCK_WOOL,
-            WATER_DENSITY,
-        };
-        assert!(floats(BLOCK_LOG), "timber should float");
-        assert!(floats(BLOCK_WOOL), "a fleece should float");
-        assert!(floats(BLOCK_FAT), "tallow is skimmed off the top of the pot");
-        assert!(!floats(BLOCK_STONE), "rock should not");
-        assert!(!floats(BLOCK_IRON_INGOT), "iron least of all");
-
-        // Fat is the near case: it floats, and only just, so the rise
-        // has to be gentle or it behaves like cork.
-        let gentle = (1.0 - WATER_DENSITY / density(BLOCK_FAT)).abs();
-        let cork = (1.0 - WATER_DENSITY / density(BLOCK_LOG)).abs();
-        assert!(
-            gentle * 3.0 < cork,
-            "tallow rises at {gentle:.2} of gravity and timber at {cork:.2}"
-        );
-        // ...and nothing anywhere is denser than iron or lighter than
-        // the grass family, which is the range the arithmetic assumes.
-        for id in primitive_shared::types::ALL_BLOCK_IDS.iter().map(|(id, _)| *id) {
-            let d = density(id);
-            assert!(
-                (100.0..=9000.0).contains(&d),
-                "{} has a density of {d}",
-                primitive_shared::types::block_name(id)
-            );
-        }
-    }
-
-    use primitive_shared::inventory::MAX_STACK;
-    use super::*;
-    use primitive_shared::types::{collision_height, BLOCK_DIRT, BLOCK_STONE};
-
-    fn now() -> Instant {
-        Instant::now()
-    }
-
-    /// A spawn timestamp old enough that the drop is collectable by
-    /// anyone who did not throw it.
-    ///
-    /// Most of these tests are about collision, merging or collection
-    /// rather than about the delay, and a drop that spawned this instant
-    /// is not collectable by anybody -- see `PICKUP_ARM_DELAY`.
-    fn settled() -> Instant {
-        Instant::now() - PICKUP_ARM_DELAY - Duration::from_millis(50)
-    }
-
-    /// A world with nothing in it; items fall forever.
-    fn empty_world() -> World {
-        World::new(1, 256)
-    }
-
-    /// A world with a solid floor at y = 0..=9 and a wall at x >= 8.
-    fn walled_world() -> World {
-        use primitive_shared::types::{Chunk, ChunkPos, BLOCK_AIR, BLOCK_STONE, CHUNK_VOLUME};
-        let world = World::new(1, 256);
-        let mut blocks = vec![BLOCK_AIR; CHUNK_VOLUME];
-        for y in 0..10 {
-            for z in 0..16 {
-                for x in 0..16 {
-                    blocks[Chunk::index(x, y, z)] = BLOCK_STONE;
-                }
-            }
-        }
-        for y in 10..16 {
-            for z in 0..16 {
-                for x in 8..16 {
-                    blocks[Chunk::index(x, y, z)] = BLOCK_STONE;
-                }
-            }
-        }
-        world.insert(Chunk {
-            pos: ChunkPos::new(0, 0),
-            blocks,
-        });
-        world
-    }
-
-    #[test]
-    fn an_apple_falls_through_the_canopy_it_grew_in() {
-        // **What a player sees when this breaks**: they knock an apple
-        // out of a tree, it lands on the leaves a block below and sits
-        // there at head height in the middle of a canopy, out of reach
-        // unless they climb after it. Leaves are still solid for
-        // everything else -- a player may stand on the same treetop --
-        // so this is the item's rule and nothing more. See
-        // `types::is_canopy`.
-        use primitive_shared::types::{Chunk, ChunkPos, BLOCK_AIR, BLOCK_LEAVES, CHUNK_VOLUME};
-        let world = World::new(1, 256);
-        let mut blocks = vec![BLOCK_AIR; CHUNK_VOLUME];
-        for z in 0..16 {
-            for x in 0..16 {
-                // A floor...
-                blocks[Chunk::index(x, 9, z)] = BLOCK_STONE;
-                // ...and a canopy three blocks over it.
-                blocks[Chunk::index(x, 13, z)] = BLOCK_LEAVES;
-            }
-        }
-        world.insert(Chunk {
-            pos: ChunkPos::new(0, 0),
-            blocks,
-        });
-
-        let mut items = Items::new();
-        assert!(items.spawn(
-            primitive_shared::types::BLOCK_APPLE,
-            1,
-            (8.5, 16.0, 8.5),
-            (0.0, 0.0, 0.0),
-            None,
-            settled(),
-        ));
-        for _ in 0..200 {
-            items.step(&world, 1.0 / 20.0, now());
-        }
-        let resting = items.iter().next().expect("the apple vanished").position.1;
-        assert!(
-            resting < 13.0,
-            "the apple came to rest at {resting}, which is in the canopy rather than under it"
-        );
-        // ...and it did stop, on the floor, rather than falling out of
-        // the world: a rule that let items through everything would
-        // pass this test by deleting the game.
-        assert!(resting > 9.0, "the apple fell through the floor as well");
-    }
-
-    #[test]
-    fn a_dropped_stack_appears_in_the_world() {
-        let mut items = Items::new();
-        assert!(items.is_empty());
-        assert!(items.spawn(BLOCK_STONE, 3, (0.0, 20.0, 0.0), (0.0, 0.0, 0.0), None, now()));
-        assert_eq!(items.len(), 1);
-
-        let states = items.states();
-        assert_eq!(states.len(), 1);
-        assert_eq!(
-            states[0].kind,
-            EntityKind::Item {
-                block: BLOCK_STONE,
-                count: 3
-            }
-        );
-    }
-
-    #[test]
-    fn dropping_nothing_is_not_a_drop() {
-        let mut items = Items::new();
-        assert!(!items.spawn(BLOCK_STONE, 0, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), None, now()));
-        assert!(items.is_empty());
-    }
-
-    #[test]
-    fn items_fall() {
-        let world = empty_world();
-        let mut items = Items::new();
-        items.spawn(BLOCK_STONE, 1, (0.0, 40.0, 0.0), (0.0, 0.0, 0.0), None, now());
-        let start = items.iter().next().unwrap().position.1;
-        for _ in 0..30 {
-            items.step(&world, 1.0 / 20.0, now());
-        }
-        assert!(
-            items.iter().next().unwrap().position.1 < start,
-            "the drop hung in the air"
-        );
-    }
-
-    #[test]
-    fn a_walking_player_picks_things_up() {
-        let mut items = Items::new();
-        items.spawn(BLOCK_STONE, 4, (0.0, 1.0, 0.0), (0.0, 0.0, 0.0), None, settled());
-
-        let mut got = 0;
-        items.collect_near(1, (0.0, 0.5, 0.0), now(), |_, count, _| {
-            got += count;
-            count
-        });
-        assert_eq!(got, 4);
-        assert!(items.is_empty(), "a fully collected stack stayed in the world");
-    }
-
-    #[test]
-    fn nothing_can_be_picked_up_the_instant_it_appears() {
-        // Mining a seam used to fill the pack with blocks that never
-        // visibly existed: the drop spawned and was absorbed on the same
-        // tick the block broke. A drop has to be *there* first.
-        let mut items = Items::new();
-        let dropped = now();
-        items.spawn(BLOCK_STONE, 4, (0.0, 1.0, 0.0), (0.0, 0.0, 0.0), None, dropped);
-
-        let mut got = 0;
-        let collect = |items: &mut Items, at: Instant, got: &mut u32| {
-            items.collect_near(1, (0.0, 0.5, 0.0), at, |_, count, _| {
-                *got += count;
-                count
-            });
-        };
-        collect(&mut items, dropped, &mut got);
-        assert_eq!(got, 0, "a drop was absorbed the moment it appeared");
-        collect(&mut items, dropped + PICKUP_ARM_DELAY / 2, &mut got);
-        assert_eq!(got, 0, "the delay ran out early");
-
-        collect(
-            &mut items,
-            dropped + PICKUP_ARM_DELAY + Duration::from_millis(1),
-            &mut got,
-        );
-        assert_eq!(got, 4, "the drop never became collectable");
-    }
-
-    #[test]
-    fn a_distant_player_picks_up_nothing() {
-        let mut items = Items::new();
-        items.spawn(BLOCK_STONE, 4, (0.0, 1.0, 0.0), (0.0, 0.0, 0.0), None, now());
-        let mut got = 0;
-        items.collect_near(1, (40.0, 1.0, 40.0), now(), |_, count, _| {
-            got += count;
-            count
-        });
-        assert_eq!(got, 0);
-        assert_eq!(items.len(), 1);
-    }
-
-    #[test]
-    fn a_full_pack_leaves_the_rest_on_the_ground() {
-        // The whole reason `collect_near` asks how much was taken: an
-        // inventory that could only fit two of a stack of five must
-        // leave three lying there rather than eating them.
-        let mut items = Items::new();
-        items.spawn(BLOCK_STONE, 5, (0.0, 1.0, 0.0), (0.0, 0.0, 0.0), None, settled());
-        items.collect_near(1, (0.0, 0.5, 0.0), now(), |_, _, _| 2);
-        assert_eq!(items.len(), 1, "the remainder vanished");
-        assert_eq!(items.iter().next().unwrap().count, 3);
-    }
-
-    #[test]
-    fn you_do_not_instantly_pick_up_what_you_just_threw() {
-        // Otherwise throwing something out is undone on the same tick:
-        // it spawns on top of the thrower.
-        let mut items = Items::new();
-        let spawned = now();
-        items.spawn(BLOCK_DIRT, 1, (0.0, 1.0, 0.0), (0.0, 0.0, 0.0), Some(7), spawned);
-
-        // Long enough for anyone else, not long enough for the thrower.
-        let later = spawned + PICKUP_ARM_DELAY + Duration::from_millis(10);
-        assert!(later < spawned + PICKUP_DELAY, "the two delays should differ");
-
-        let mut got = 0;
-        items.collect_near(7, (0.0, 0.5, 0.0), later, |_, c, _| {
-            got += c;
-            c
-        });
-        assert_eq!(got, 0, "the thrower picked it straight back up");
-
-        items.collect_near(9, (0.0, 0.5, 0.0), later, |_, c, _| {
-            got += c;
-            c
-        });
-        assert_eq!(got, 1, "another player could not pick up a settled drop");
-    }
-
-    #[test]
-    fn the_thrower_takes_it_back_by_walking_away_and_back_over_it() {
-        let mut items = Items::new();
-        let spawned = Instant::now() - PICKUP_DELAY - Duration::from_millis(50);
-        items.spawn(BLOCK_DIRT, 1, (0.0, 1.0, 0.0), (0.0, 0.0, 0.0), Some(7), spawned);
-        let mut got = 0;
-        let mut take = |_: BlockId, c: u32, _: u32| {
-            got += c;
-            c
-        };
-        // Standing where it was thrown from, past the delay: still thrown.
-        items.collect_near(7, (0.0, 0.5, 0.0), Instant::now(), &mut take);
-        // A step out of reach, and back over it.
-        items.collect_near(7, (2.5, 0.5, 0.0), Instant::now(), &mut take);
-        items.collect_near(7, (0.0, 0.5, 0.0), Instant::now(), &mut take);
-        assert_eq!(got, 1, "walking away and back over a throw did not pick it up");
-    }
-
-    /// **The firepit's own bug**: sticks thrown down at the feet came back
-    /// into the pack before the flint could strike them.
-    #[test]
-    fn a_throw_stays_on_the_ground_while_its_thrower_stands_over_it() {
-        let mut items = Items::new();
-        let spawned = Instant::now() - PICKUP_DELAY * 5;
-        items.spawn(BLOCK_DIRT, 1, (0.0, 1.0, 0.0), (0.0, 0.0, 0.0), Some(7), spawned);
-        let mut got = 0;
-        items.collect_near(7, (0.0, 0.5, 0.0), Instant::now(), |_, c, _| {
-            got += c;
-            c
-        });
-        assert_eq!(got, 0, "a thrower standing still picked their throw back up");
-        // ...but not for ever: a stack forgotten underfoot comes back.
-        items.collect_near(7, (0.0, 0.5, 0.0), spawned + RECLAIM_AFTER, |_, c, _| {
-            got += c;
-            c
-        });
-        assert_eq!(got, 1, "a throw left underfoot a minute never came back");
-    }
-
-    #[test]
-    fn litter_expires() {
-        let world = empty_world();
-        let mut items = Items::new();
-        let long_ago = Instant::now() - LIFETIME - Duration::from_secs(1);
-        items.spawn(BLOCK_STONE, 1, (0.0, 1.0, 0.0), (0.0, 0.0, 0.0), None, long_ago);
-        items.step(&world, 1.0 / 20.0, Instant::now());
-        assert!(items.is_empty(), "an ancient drop is still there");
-        assert_eq!(items.stats().2, 1);
-    }
-
-    #[test]
-    fn an_item_thrown_at_a_wall_stays_out_of_it() {
-        // The first version only resolved the vertical axis, so anything
-        // thrown horizontally walked straight into the wall and settled
-        // inside it -- unreachable, and alive for its whole lifetime.
-        let world = walled_world();
-        let mut items = Items::new();
-        items.spawn(
-            BLOCK_STONE,
-            1,
-            (4.0, 11.0, 4.0),
-            (1.0, 0.0, 0.0),
-            None,
-            now(),
-        );
-        for _ in 0..200 {
-            items.step(&world, 1.0 / 20.0, now());
-        }
-        let item = items.iter().next().expect("the drop vanished");
-        assert!(
-            !blocked(&world, item.position),
-            "the drop ended up inside a block at {:?}",
-            item.position
-        );
-    }
-
-    #[test]
-    fn drops_of_the_same_block_pile_into_one() {
-        // Sixty entities for a mined seam is both litter on screen and a
-        // crowd on the wire.
-        let world = walled_world();
-        let mut items = Items::new();
-        for i in 0..30 {
-            items.spawn(
-                BLOCK_STONE,
-                1,
-                (f64::from(4.0 + (i % 3) as f32 * 0.1), 11.0, 4.0),
-                (0.0, 0.0, 0.0),
-                None,
-                settled(),
-            );
-        }
-        assert_eq!(items.len(), 30);
-        for _ in 0..60 {
-            items.step(&world, 1.0 / 20.0, now());
-        }
-        assert!(items.len() < 5, "still {} separate drops", items.len());
-        let total: u32 = items.iter().map(|i| i.count).sum();
-        assert_eq!(total, 30, "merging lost or invented blocks");
-    }
-
-    #[test]
-    fn a_stack_just_thrown_does_not_merge_into_an_older_pile() {
-        // Otherwise throwing something out where drops of the same block
-        // already lie undoes itself: the thrown stack folds into a pile
-        // that nobody owns, and is picked straight back up on the next
-        // tick.
-        let world = walled_world();
-        let mut items = Items::new();
-        let now = Instant::now();
-        items.spawn(BLOCK_STONE, 4, (4.0, 11.0, 4.0), (0.0, 0.0, 0.0), None, settled());
-        for _ in 0..40 {
-            items.step(&world, 1.0 / 20.0, now);
-        }
-        // ...and now a player throws more of the same onto it.
-        items.spawn(BLOCK_STONE, 2, (4.0, 11.0, 4.0), (0.0, 0.0, 0.0), Some(7), now);
-        items.step(&world, 1.0 / 20.0, now);
-
-        let mut got = 0;
-        items.collect_near(7, (4.0, 10.0, 4.0), now, |_, count, _| {
-            got += count;
-            count
-        });
-        assert_eq!(got, 4, "the thrower picked up what they had just thrown");
-        assert_eq!(
-            items.iter().map(|i| i.count).sum::<u32>(),
-            2,
-            "the thrown stack was not left behind"
-        );
-    }
-
-    /// A pile is as old as the newest thing in it.
-    ///
-    /// Merging moved the count onto the *older* stack and kept that
-    /// stack's clock, so thirty stone mined onto a heap four minutes and
-    /// fifty seconds old were gone ten seconds later -- from a player who
-    /// had been told a drop waits five minutes.
-    #[test]
-    fn a_fresh_drop_that_joins_an_old_pile_keeps_its_own_five_minutes() {
-        let world = walled_world();
-        let mut items = Items::new();
-        let start = Instant::now();
-        items.spawn(
-            BLOCK_STONE,
-            3,
-            (4.0, 11.0, 4.0),
-            (0.0, 0.0, 0.0),
-            None,
-            start - LIFETIME + Duration::from_secs(20),
-        );
-        items.spawn(BLOCK_STONE, 5, (4.0, 11.0, 4.0), (0.0, 0.0, 0.0), None, settled());
-        for _ in 0..60 {
-            items.step(&world, 1.0 / 20.0, start);
-        }
-        assert_eq!(items.len(), 1, "the two stacks never piled together");
-
-        // Half a minute on: the old pile's time is up, the new stack's is not.
-        items.step(&world, 1.0 / 20.0, start + Duration::from_secs(30));
-        let left: u32 = items.iter().map(|item| item.count).sum();
-        assert!(left >= 5, "the stone mined a moment ago expired with the old pile ({left} left)");
-    }
-
-    #[test]
-    fn different_blocks_never_merge() {
-        let world = walled_world();
-        let mut items = Items::new();
-        items.spawn(BLOCK_STONE, 5, (4.0, 11.0, 4.0), (0.0, 0.0, 0.0), None, settled());
-        items.spawn(BLOCK_DIRT, 5, (4.0, 11.0, 4.0), (0.0, 0.0, 0.0), None, settled());
-        for _ in 0..60 {
-            items.step(&world, 1.0 / 20.0, now());
-        }
-        assert_eq!(items.len(), 2, "two kinds of block became one stack");
-    }
-
-    #[test]
-    fn merging_respects_the_stack_limit() {
-        let world = walled_world();
-        let mut items = Items::new();
-        for _ in 0..4 {
-            items.spawn(
-                BLOCK_STONE,
-                MAX_STACK / 2,
-                (4.0, 11.0, 4.0),
-                (0.0, 0.0, 0.0),
-                None,
-                settled(),
-            );
-        }
-        for _ in 0..60 {
-            items.step(&world, 1.0 / 20.0, now());
-        }
-        let total: u32 = items.iter().map(|i| i.count).sum();
-        assert_eq!(total, MAX_STACK * 2, "merging lost blocks");
-        for item in items.iter() {
-            assert!(item.count <= MAX_STACK, "a pile grew past a stack");
-        }
-    }
-
-    #[test]
-    fn an_item_that_ends_up_inside_a_block_climbs_out() {
-        // However it got there -- a block placed over it, a landing that
-        // clipped a corner -- it must not stay: a stuck drop is both
-        // unreachable and, since every one is sent to every nearby
-        // player twenty times a second, not free.
-        let world = walled_world();
-        let mut items = Items::new();
-        items.spawn(BLOCK_STONE, 1, (10.0, 12.0, 4.0), (0.0, 0.0, 0.0), None, now());
-        assert!(solid_at(&world, items.iter().next().unwrap().position));
-
-        for _ in 0..40 {
-            items.step(&world, 1.0 / 20.0, now());
-        }
-        let item = items.iter().next().expect("the drop vanished");
-        assert!(
-            !solid_at(&world, item.position),
-            "still buried at {:?}",
-            item.position
-        );
-    }
-
-    #[test]
-    fn a_buried_item_gives_up_rather_than_looping() {
-        // Sealed in solid rock with no open cell within reach. It must
-        // stop costing anything and wait out its lifetime.
-        use primitive_shared::types::{Chunk, ChunkPos, BLOCK_STONE as ROCK, CHUNK_VOLUME};
-        let world = World::new(1, 256);
-        world.insert(Chunk {
-            pos: ChunkPos::new(0, 0),
-            blocks: vec![ROCK; CHUNK_VOLUME],
-        });
-        let mut items = Items::new();
-        items.spawn(BLOCK_STONE, 1, (4.0, 20.0, 4.0), (0.0, 0.0, 0.0), None, now());
-        for _ in 0..100 {
-            items.step(&world, 1.0 / 20.0, now());
-        }
-        assert_eq!(items.len(), 1, "it should still exist, just stuck");
-    }
-
-    #[test]
-    fn a_landed_item_comes_to_rest_on_top_of_the_ground() {
-        let world = walled_world();
-        let mut items = Items::new();
-        items.spawn(BLOCK_STONE, 1, (4.0, 14.0, 4.0), (0.0, 0.0, 0.0), None, now());
-        for _ in 0..200 {
-            items.step(&world, 1.0 / 20.0, now());
-        }
-        let item = items.iter().next().expect("the drop vanished");
-        // `position` is the centre of the cube, so resting on a floor at
-        // y = 10 puts the centre half an item above it.
-        let bottom = item.position.1 - f64::from(ITEM_SIZE / 2.0);
-        assert!(
-            (bottom - 10.0).abs() < 0.01,
-            "its underside rested at {bottom} instead of on the floor"
-        );
-        assert!(!blocked(&world, item.position));
-    }
-
-    /// The floor of `walled_world` with `block` laid on top of it at
-    /// (4, 10, 4), which is where these tests drop things.
-    fn floor_topped_with(block: BlockId) -> World {
-        use primitive_shared::types::{Chunk, ChunkPos, BLOCK_AIR, CHUNK_VOLUME};
-        let world = World::new(1, 256);
-        let mut blocks = vec![BLOCK_AIR; CHUNK_VOLUME];
-        for y in 0..10 {
-            for z in 0..16 {
-                for x in 0..16 {
-                    blocks[Chunk::index(x, y, z)] = BLOCK_STONE;
-                }
-            }
-        }
-        for z in 0..16 {
-            for x in 0..16 {
-                blocks[Chunk::index(x, 10, z)] = block;
-            }
-        }
-        // Nine chunks, not one. A drop thrown hard leaves the middle
-        // chunk inside a second, and an absent chunk is nothing to land
-        // on -- so a one-chunk fixture is a floor with a cliff eight
-        // blocks from the middle, and a test that throws anything ends
-        // up measuring the fall out of the world instead.
-        for cx in -1..=1 {
-            for cz in -1..=1 {
-                world.insert(Chunk {
-                    pos: ChunkPos::new(cx, cz),
-                    blocks: blocks.clone(),
-                });
-            }
-        }
-        world
-    }
-
-    /// A stone floor at y = 0..=9 with one `block` standing at
-    /// (4, 10, 4) and open air all round it.
-    ///
-    /// `floor_topped_with` fills the whole layer, which is the right
-    /// fixture for "does a drop land *on* this" and the wrong one for
-    /// "does a drop land *beside* it": with every cell filled there is
-    /// no beside to land in.
-    fn floor_beside(block: BlockId) -> World {
-        use primitive_shared::types::BLOCK_AIR;
-        let world = floor_topped_with(BLOCK_AIR);
-        assert!(world.set_block(4, 10, 4, block), "the fixture is not loaded");
-        world
-    }
-
-    #[test]
-    fn a_log_dropped_on_a_pond_comes_to_rest_on_the_surface_instead_of_hopping_on_it() {
-        // **The twitch a player reported, as motion.** The lift used to
-        // switch on the cell the centre was in, so a floating log crossed
-        // the top of its cell, fell back at a whole g, and was thrown up
-        // again every tick. Two seconds is long enough for any honest
-        // landing to have settled; after that, a second of stepping may
-        // not move it by more than float noise.
-        //
-        // One cell of water on a stone bed, and dropped from above it, so
-        // the log also hits the bottom on the way in -- which is the other
-        // half: a resting drop used to skip the buoyancy and stay there.
-        use primitive_shared::types::{BLOCK_AIR, BLOCK_LOG, BLOCK_WATER};
-        let world = floor_topped_with(BLOCK_WATER);
-        let mut items = Items::new();
-        items.spawn(BLOCK_LOG, 1, (4.5, 12.5, 4.5), (0.0, 0.0, 0.0), None, now());
-        let height = |items: &Items| items.iter().next().expect("the log vanished").position.1;
-
-        for _ in 0..40 {
-            items.step(&world, 1.0 / 20.0, now());
-        }
-        let (mut lowest, mut highest) = (height(&items), height(&items));
-        for _ in 0..20 {
-            items.step(&world, 1.0 / 20.0, now());
-            lowest = lowest.min(height(&items));
-            highest = highest.max(height(&items));
-        }
-        assert!(
-            highest - lowest < 0.002,
-            "a log on still water moved {:.3} blocks in a second after it landed: \
-             it is hopping, not floating",
-            highest - lowest
-        );
-        let surface = 10.0 + primitive_shared::fluid::surface_height_with_above(BLOCK_WATER, BLOCK_AIR);
-        assert!(
-            lowest - f64::from(HALF) < f64::from(surface) && highest + f64::from(HALF) > f64::from(surface),
-            "the log is at {lowest:.3}, and the water's surface at {surface:.3} is not \
-             between its bottom and its top"
-        );
-    }
-
-    #[test]
-    fn kindling_thrown_into_a_pond_comes_out_wet_and_a_stone_comes_out_a_stone() {
-        use primitive_shared::types::{BLOCK_LOG, BLOCK_WATER};
-        let world = floor_topped_with(BLOCK_WATER);
-        let mut items = Items::new();
-        items.spawn(BLOCK_LOG, 1, (4.5, 12.5, 4.5), (0.0, 0.0, 0.0), None, now());
-        items.spawn(BLOCK_STONE, 1, (6.5, 12.5, 6.5), (0.0, 0.0, 0.0), None, now());
-        for _ in 0..40 {
-            items.step(&world, 1.0 / 20.0, now());
-        }
-        let log = items.iter().find(|i| primitive_shared::types::block_kind(i.block) == BLOCK_LOG).expect("the log");
-        assert!(primitive_shared::wet::is_wet(log.block), "a log that floated in a pond is dry");
-        assert!(items.iter().any(|i| i.block == BLOCK_STONE), "a stone came out of the water as something else");
-    }
-
-    /// **A drop beside a rack lies on the ground, not on the rack.**
-    ///
-    /// A drying rack is a full cell tall and two and a half sixteenths
-    /// deep, and this scan asked `collision_height` -- a number with no
-    /// opinion about width. So every drop anywhere in a rack's cell was
-    /// held up at the rack's top: an item hanging at head height beside
-    /// the frame, with a metre of daylight under it, unreachable from
-    /// the ground it looked like it was lying on.
-    ///
-    /// Asserted on the *underside* rather than the centre, because that
-    /// is the surface the fault was about.
-    #[test]
-    fn a_drop_beside_a_drying_rack_lies_on_the_floor_and_not_on_the_frame() {
-        use primitive_shared::types::{faced, Facing, BLOCK_DRYING_RACK};
-
-        let world = floor_beside(faced(BLOCK_DRYING_RACK, Facing::North));
-        let mut items = Items::new();
-        // Inside the rack's own cell and clear of the poles, which
-        // stand at 4.4375..4.59375 on z. The drop is 0.3 across.
-        items.spawn(BLOCK_STONE, 1, (4.2, 14.0, 4.2), (0.0, 0.0, 0.0), None, now());
-        for _ in 0..200 {
-            items.step(&world, 1.0 / 20.0, now());
-        }
-        let item = items.iter().next().expect("the drop vanished");
-        let bottom = item.position.1 - f64::from(HALF);
-        assert!(
-            (bottom - 10.0).abs() < 0.01,
-            "the drop's underside rested at {bottom} rather than on the floor at 10.0",
-        );
-
-        // ...and walking into the frame is still walking into
-        // something: a drop that lands *on* the poles rests on them.
-        let mut items = Items::new();
-        items.spawn(BLOCK_STONE, 1, (4.5, 14.0, 4.5), (0.0, 0.0, 0.0), None, now());
-        for _ in 0..200 {
-            items.step(&world, 1.0 / 20.0, now());
-        }
-        let bottom = items.iter().next().expect("the drop vanished").position.1 - f64::from(HALF);
-        assert!(
-            (bottom - 11.0).abs() < 0.01,
-            "a drop dropped onto the frame fell through it to {bottom}",
-        );
-    }
-
-    /// Every block a drop can land on that does not fill its cell.
-    ///
-    /// Read off the block table for the reason the client's collider
-    /// tests read their copy off it: what broke here is a property of
-    /// anything shorter than its cell, and a list written by hand would
-    /// not grow when the table does.
-    fn part_height_blocks() -> Vec<(BlockId, &'static str, f32)> {
-        let found: Vec<_> = primitive_shared::blocks::BLOCKS
-            .iter()
-            .map(|def| (def.id, def.name, collision_height(def.id)))
-            .filter(|&(_, _, height)| height > 0.0 && height < 1.0)
-            .collect();
-        assert!(!found.is_empty(), "nothing is shorter than its cell any more");
-        found
-    }
-
-    #[test]
-    fn a_drop_lands_on_top_of_a_block_that_does_not_fill_its_cell() {
-        // **"На полу блоках те начинают прыгать."** A landing settled
-        // the drop at the top of the *cell* rather than the top of the
-        // block, so on a campfire or a pack it was put three quarters of
-        // a block into the air, fell back to the real surface, and was
-        // put there again -- twenty times a second, for the five minutes
-        // a drop lives. See `overlap_top`.
-        for (block, name, height) in part_height_blocks() {
-            let world = floor_topped_with(block);
-            let mut items = Items::new();
-            items.spawn(BLOCK_STONE, 1, (4.5, 14.0, 4.5), (0.0, 0.0, 0.0), None, now());
-            for _ in 0..200 {
-                items.step(&world, 1.0 / 20.0, now());
-            }
-            let item = items.iter().next().expect("the drop vanished");
-            let bottom = item.position.1 - f64::from(HALF);
-            assert!(
-                (bottom - f64::from(10.0 + height)).abs() < 0.01,
-                "on a {name} the drop's underside rested at {bottom} rather than on {}",
-                10.0 + height
-            );
-
-            // ...and it stays there. The bounce was never in the
-            // landing, it was in the tick *after* it: the drop was
-            // above its own support, so nothing held it up.
-            let settled = item.position.1;
-            for _ in 0..100 {
-                items.step(&world, 1.0 / 20.0, now());
-                let now_at = items.iter().next().unwrap().position.1;
-                assert!(
-                    (now_at - settled).abs() < 0.001,
-                    "a drop on a {name} moved to {now_at} after settling at {settled}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn horizontal_speed_is_lost_on_the_ground_and_kept_in_the_air() {
-        // **Both halves of what `GROUND_DRAG_PER_SEC` is for, stated as
-        // motion rather than as its value.** It ran every tick, flight
-        // included, which is a ground number being applied by the air:
-        // a throw arrived with eighteen per cent of the speed it left
-        // with and landed at the thrower's feet, out of frame. Taking it
-        // out of the flight must not take it out of the slide it is
-        // named for -- a drop still has to stop rather than skitter --
-        // so the property has to be asserted from both ends or the fix
-        // is one line away from becoming the opposite fault.
-        //
-        // A distance would not do it: a hard throw bounces, contact
-        // ticks are few, and with the friction taken out altogether the
-        // stack settles only four tenths of a block further on. What
-        // separates the two worlds is not where it stops, it is whether
-        // a tick in the air costs it anything.
-        let world = floor_topped_with(BLOCK_STONE);
-        let floor_top = 11.0;
-        let mut items = Items::new();
-        // Dropped from high up so that it is still moving fast when it
-        // arrives, and therefore bounces: a landing gentle enough to
-        // settle zeroes every axis at once, which would prove nothing
-        // about friction.
-        items.spawn(BLOCK_STONE, 1, (4.5, 16.0, 4.5), (5.0, 0.0, 0.0), None, now());
-
-        let speed = |items: &Items| items.iter().next().expect("the drop vanished").velocity.0;
-        let rising = |items: &Items| items.iter().next().unwrap().velocity.1 >= 0.0;
-        let height = |items: &Items| items.iter().next().unwrap().position.1;
-
-        let thrown_at = speed(&items);
-        assert!(thrown_at > 1.0, "the fixture threw nothing: {thrown_at}");
-
-        // The fall, stopping well clear of the floor: every tick of it
-        // has to cost the throw nothing at all.
-        let mut ticks_in_the_air = 0;
-        while height(&items) > floor_top + 2.0 {
-            let before = speed(&items);
-            items.step(&world, 1.0 / 20.0, now());
-            ticks_in_the_air += 1;
-            assert_eq!(
-                speed(&items),
-                before,
-                "a tick in mid-air cost the drop speed, {ticks_in_the_air} ticks in"
-            );
-            assert!(ticks_in_the_air < 400, "it never came down");
-        }
-        assert!(ticks_in_the_air > 3, "it started on the floor, so nothing flew");
-
-        // ...and then the tick it touches down on, which is the one that
-        // turns the fall around. That tick has to cost it some, and not
-        // all: a landing gentle enough to zero every axis at once is a
-        // settle, and proves nothing about a slide.
-        for _ in 0..40 {
-            let before = speed(&items);
-            items.step(&world, 1.0 / 20.0, now());
-            if !rising(&items) && !items.iter().next().unwrap().resting {
-                assert_eq!(before, speed(&items), "still falling, and it cost speed");
-                continue;
-            }
-            assert!(
-                speed(&items) < before,
-                "touching down cost the drop nothing: {before} then {}",
-                speed(&items)
-            );
-            assert!(
-                speed(&items) > 0.0,
-                "the landing stopped it dead rather than scrubbing it, so this                  is a settle and not the slide the friction is named for"
-            );
-            return;
-        }
-        panic!("it never touched down");
-    }
-
-    #[test]
-    fn an_item_collides_as_the_cube_it_is_drawn_as() {
-        // A point-sized collider lets the visible cube bury a third of
-        // itself in a wall its centre is clear of, which is most of what
-        // made drops look wrong.
-        let world = walled_world();
-        // Centre just clear of the wall at x = 8, but the box is not.
-        let centre = (8.0 - f64::from(ITEM_SIZE) / 4.0, 12.0, 4.0);
-        assert!(!solid_at(&world, centre), "the centre is outside the wall");
-        assert!(blocked(&world, centre), "but the box overlaps it");
-    }
-
-    #[test]
-    fn the_item_count_is_bounded() {
-        // A player mining into a full pack must not be an unbounded
-        // allocation with a network cost attached.
-        let mut items = Items::new();
-        for _ in 0..(MAX_ITEMS + 100) {
-            items.spawn(BLOCK_STONE, 1, (0.0, 1.0, 0.0), (0.0, 0.0, 0.0), None, now());
-        }
-        assert_eq!(items.len(), MAX_ITEMS);
-    }
-
-    #[test]
-    fn the_pickup_grid_agrees_with_the_linear_scan_it_replaced() {
-        // The grid is an optimisation over a scan of every item, so any
-        // disagreement is a bug in the optimisation. The positions are
-        // chosen to sit just inside and just outside the range, across
-        // cell seams, on negative coordinates, and above the player's
-        // head where the collider clamp decides the answer.
-        let feet = (1.95f32, 10.0f32, -0.05f32); // next to two cell seams
-        let positions: Vec<(f32, f32, f32)> = vec![
-            (1.95, 10.0, -0.05),  // underfoot
-            (2.05, 10.0, -0.05),  // across the x seam, well inside
-            (1.95, 10.0, 0.05),   // across the z seam, well inside
-            (3.30, 10.0, -0.05),  // just inside, one cell over
-            (3.40, 10.0, -0.05),  // just outside, same cell as the last
-            (0.60, 10.0, -0.05),  // just inside on the other side
-            (0.50, 10.0, -0.05),  // just outside
-            (1.95, 11.0, -0.05),  // beside the body, clamped vertically
-            (1.95, 14.0, -0.05),  // above the head, out of reach
-            (-2.60, 10.0, -2.60), // a diagonal cell away, far outside
-            (30.0, 10.0, 30.0),   // nowhere near
-        ];
-        let mut items = Items::new();
-        for &at in &positions {
-            assert!(items.spawn(BLOCK_STONE, 1, primitive_shared::geometry::wide(at), (0.0, 0.0, 0.0), None, settled()));
-        }
-
-        // What the old linear scan would have taken: the same distance
-        // test, applied to everything.
-        let range_sq = PICKUP_RANGE * PICKUP_RANGE;
-        let expected = positions
-            .iter()
-            .filter(|p| {
-                let nearest_y = p.1.clamp(feet.1, feet.1 + primitive_shared::geometry::PLAYER_HEIGHT);
-                let (dx, dy, dz) = (p.0 - feet.0, p.1 - nearest_y, p.2 - feet.2);
-                dx * dx + dy * dy + dz * dz <= range_sq
-            })
-            .count();
-        assert!(expected > 0, "the test lost its teeth: nothing is in range");
-        assert!(
-            expected < positions.len(),
-            "the test lost its teeth: everything is in range"
-        );
-
-        let mut got = 0usize;
-        items.collect_near(1, primitive_shared::geometry::wide(feet), now(), |_, count, _| {
-            got += count as usize;
-            count
-        });
-        assert_eq!(got, expected, "the grid and the scan disagree on what is in range");
-        assert_eq!(
-            items.len(),
-            positions.len() - expected,
-            "the leftovers disagree too"
-        );
-    }
-
-    #[test]
-    fn the_cell_snapshot_never_hides_a_collectable_drop() {
-        // The tick loop skips the items mutex for players whose 3x3
-        // neighbourhood holds no cells at all, so the snapshot has to
-        // say yes for anyone `collect_near` could possibly serve --
-        // including for a drop spawned this tick, before any step has
-        // rebuilt the index.
-        let mut items = Items::new();
-        items.spawn(BLOCK_STONE, 1, (0.0, 1.0, 0.0), (0.0, 0.0, 0.0), None, settled());
-        let occupied = items.occupied_cells();
-        assert!(Items::any_within_reach((0.5, 0.5, 0.5), &occupied));
-        assert!(Items::any_within_reach((-1.0, 0.5, 1.0), &occupied));
-        assert!(
-            !Items::any_within_reach((40.0, 0.5, 40.0), &occupied),
-            "a player nowhere near a drop should be filtered out"
-        );
-
-        // ...and after the physics step has reindexed everything.
-        let world = empty_world();
-        items.step(&world, 1.0 / 20.0, now());
-        let occupied = items.occupied_cells();
-        assert!(!occupied.is_empty(), "the step lost the index");
-    }
-
-    #[test]
-    fn every_item_has_its_own_id() {
-        let mut items = Items::new();
-        for _ in 0..50 {
-            items.spawn(BLOCK_STONE, 1, (0.0, 1.0, 0.0), (0.0, 0.0, 0.0), None, now());
-        }
-        let mut ids: Vec<EntityId> = items.iter().map(|i| i.id).collect();
-        ids.sort_unstable();
-        let before = ids.len();
-        ids.dedup();
-        assert_eq!(ids.len(), before, "two items share an id");
-    }
-
-    /// The stone floor and wall of `walled_world`, in the chunk `(cx, cz)`.
-    fn walled_world_at(cx: i32, cz: i32) -> World {
-        use primitive_shared::types::{Chunk, ChunkPos, BLOCK_AIR, BLOCK_STONE, CHUNK_VOLUME};
-        let world = World::new(1, 256);
-        let mut blocks = vec![BLOCK_AIR; CHUNK_VOLUME];
-        for z in 0..16 {
-            for x in 0..16 {
-                for y in 0..10 {
-                    blocks[Chunk::index(x, y, z)] = BLOCK_STONE;
-                }
-                if x >= 8 {
-                    for y in 10..16 {
-                        blocks[Chunk::index(x, y, z)] = BLOCK_STONE;
-                    }
-                }
-            }
-        }
-        world.insert(Chunk { pos: ChunkPos::new(cx, cz), blocks });
-        world
-    }
-
-    /// **A stack thrown a long way out lands where it lands at home.** Its
-    /// position was an `f32`: a million blocks out a slide along the floor
-    /// was a stack that stood still and then jumped a sixteenth, and ten
-    /// million out a stone thrown at a wall moved a whole block a tick and
-    /// was put down inside the stone (`for_each_block_box_f64` is the other
-    /// half of it -- the wall's face was a rounding too). Thrown at the wall
-    /// from the same place in the same chunk, it has to come to rest at the
-    /// same spot to the micron, on the floor and short of the wall.
-    #[test]
-    fn a_stack_thrown_far_from_zero_lands_where_it_lands_at_home() {
-        let throw = |cx: i32, cz: i32| {
-            let world = walled_world_at(cx, cz);
-            let corner = (f64::from(cx) * 16.0, 0.0, f64::from(cz) * 16.0);
-            let mut items = Items::new();
-            assert!(items.spawn(BLOCK_STONE, 1, (corner.0 + 5.3, 12.0, corner.2 + 4.7), (1.0, 0.0, 0.2), None, settled()));
-            let mut path = Vec::new();
-            for _ in 0..200 {
-                items.step(&world, 1.0 / 20.0, now());
-                let at = items.iter().next().expect("the stack vanished").position;
-                path.push((at.0 - corner.0, at.1, at.2 - corner.2));
-            }
-            path
-        };
-        let home = throw(0, 0);
-        let rest = *home.last().unwrap();
-        assert!((rest.1 - (10.0 + f64::from(HALF))).abs() < 1e-3, "at home the stone came to rest at {rest:?}");
-        assert!(rest.0 <= 8.0 - f64::from(HALF) + 1e-3 && rest.0 > 6.0, "at home the stone is not at the wall: {rest:?}");
-        for (cx, cz) in [(62_500, 62_500), (-62_500, 62_500), (625_000, -625_000), (-625_000, -625_000)] {
-            let far = throw(cx, cz);
-            for (tick, (a, b)) in home.iter().zip(&far).enumerate() {
-                assert!(
-                    (a.0 - b.0).abs() < 1e-5 && (a.1 - b.1).abs() < 1e-5 && (a.2 - b.2).abs() < 1e-5,
-                    "chunk ({cx}, {cz}), tick {tick}: at home the stone was at {a:?} from the corner, out there at {b:?}"
-                );
-            }
-        }
-    }
-}
+#[path = "items_tests.rs"]
+mod tests;

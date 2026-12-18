@@ -429,7 +429,21 @@ pub struct Particles {
     /// fraction of a sample the last frame's rate left over, so the rate in
     /// `FOAM_SAMPLES_PER_SECOND` is the rate at any frame rate.
     foam_owed: f32,
+    /// The player's own body at the water (`watch_the_body`): whether it
+    /// was in the water last frame, and how fast it was going in the air
+    /// before it.
+    body_was_in_water: bool,
+    body_falling: f32,
+    /// Where and how hard the body last went into the water: what the
+    /// plunge's sound is sized by and what a scenario asks. No particle is
+    /// thrown for it -- see `watch_the_body`.
+    pub last_body_splash: Option<(Vec3, f32)>,
 }
+
+/// How hard a body has to hit the water, in blocks a second, to count as a
+/// plunge rather than a step in: about a two-block drop (`physics::GRAVITY`'s
+/// 22, `v = sqrt(2 g h)`).
+pub const PLUNGE_SPEED: f32 = 9.0;
 
 impl Particles {
     pub fn new() -> Self {
@@ -438,7 +452,36 @@ impl Particles {
             seed: 0x1234_5678,
             hearths: Vec::new(),
             foam_owed: 0.0,
+            body_was_in_water: true,
+            body_falling: 0.0,
+            last_body_splash: None,
         }
+    }
+
+    /// **The player's own body going into the water**, once a frame: where
+    /// and how hard, on the frame the water is first touched
+    /// (`last_body_splash`). The speed is the one it had in the air the
+    /// frame before -- on the frame it touches, the water's drag has
+    /// already taken some of it (`physics`'s quadratic drag), and a cliff
+    /// would sound like a step.
+    ///
+    /// **No splash is thrown.** There was one, sized by the speed -- a ring
+    /// of beads off the bank, a crown of sixty from a cliff -- and in the
+    /// river's foam drawn as specks it read as a heap of ice cubes on the
+    /// water; the owner looked at it and said "убери всплески". The plunge
+    /// is heard (`soundscape`'s splash, sized by this speed) and felt (the
+    /// body goes under as deep as the fall says), not drawn.
+    pub fn watch_the_body(&mut self, player: &crate::logic::physics::Player) {
+        if player.in_water && !self.body_was_in_water && !player.flying {
+            let horizontal = player.velocity.with_y(0.0).length();
+            let speed = self.body_falling.max(horizontal * 0.5);
+            let surface = player.position.as_vec3() + Vec3::Y * player.submersion;
+            self.last_body_splash = Some((surface, speed));
+        }
+        if !player.in_water {
+            self.body_falling = (-player.velocity.y).max(0.0);
+        }
+        self.body_was_in_water = player.in_water;
     }
 
     /// How many are alive. Shown in the F3 panel, which is where a
@@ -504,11 +547,37 @@ impl Particles {
             if matches!(particle.look, Look::Blood | Look::Stain) && liquid_at(chunks, particle.position.as_vec3()) {
                 dissolve(particle);
             }
+            // **A mark goes with the floor it lies on.** A stain is laid on a
+            // face and then never asked about it again, so the body it fell
+            // on being taken up, or the block under it broken, left a red
+            // disc hanging in the air for the rest of its forty seconds. One
+            // lookup a mark, and there are `STAIN_MAX` of them at most.
+            if particle.look == Look::Stain
+                && !blood_lands_in(chunks, particle.position.as_vec3() - Vec3::Y * (STAIN_LIFT + 0.01))
+            {
+                particle.life = 0.0;
+                continue;
+            }
             particle.velocity.y -= particle.gravity * dt;
             if particle.drag < 1.0 {
                 particle.velocity *= particle.drag.powf(dt);
             }
-            let step = particle.velocity * dt;
+            let mut step = particle.velocity * dt;
+            // **A flake flutters; a drop does not.** Snow fell as rain does,
+            // in straight lines at a slower speed, and a slow straight line
+            // is a streak of rain seen through a slow camera -- not a
+            // snowfall. Each flake turns a small circle of its own on the
+            // way down, at its own rate and from its own start (the two
+            // bytes `texel` carries for a flake, which nothing draws), so a
+            // field of them tumbles rather than marching. In the step and
+            // not in the velocity: the wind and the drag stay what they
+            // were, and the circle never adds up to a drift.
+            if particle.look == Look::Snow {
+                let age = particle.total - particle.life;
+                let rate = FLUTTER_RATE.0 + (FLUTTER_RATE.1 - FLUTTER_RATE.0) * f32::from(particle.texel.1) / 255.0;
+                let turn = age * rate * std::f32::consts::TAU + f32::from(particle.texel.0) / 255.0 * std::f32::consts::TAU;
+                step += Vec3::new(turn.cos(), 0.0, turn.sin()) * (FLUTTER * dt);
+            }
             let next = particle.position + step.as_dvec3();
 
             // **Water stops a raindrop and nothing else.** The
@@ -526,6 +595,7 @@ impl Particles {
             let landed = particle.collides
                 && match particle.look {
                     Look::Rain => surface_at(chunks, next.as_vec3()),
+                    Look::Blood => blood_lands_in(chunks, next.as_vec3()),
                     _ => solid_at(chunks, next.as_vec3()),
                 };
             if landed {
@@ -659,6 +729,7 @@ impl Particles {
                 ),
             };
             let snowing = falling == Precipitation::Snow;
+            let flutter = if snowing { ((self.random() * 255.0) as u8, (self.random() * 255.0) as u8) } else { (0, 0) };
             // Spawned in a ring above the player, high enough to be seen
             // falling and low enough that most of them land in sight -- and
             // **the ring is put upwind by half of what the wind will carry
@@ -683,7 +754,8 @@ impl Particles {
                 total: life,
                 size,
                 look,
-                texel: (0, 0),
+                // A flake's own phase and rate of flutter (see `update`).
+                texel: flutter,
                 gravity: if snowing { 0.0 } else { 6.0 },
                 drag: if snowing { 0.85 } else { 1.0 },
                 collides: true,
@@ -694,7 +766,13 @@ impl Particles {
     /// A block coming apart: a handful of chips of it, thrown outward.
     pub fn block_broken(&mut self, at: (i32, i32, i32), block: BlockId) {
         let centre = Vec3::new(at.0 as f32 + 0.5, at.1 as f32 + 0.5, at.2 as f32 + 0.5);
-        for _ in 0..CHIPS {
+        // **A tuft is not a block** ("при ломании маленького пучка травы
+        // слишком много частиц"): a plant or a thing lying flat throws a
+        // few, and smaller -- and the turf under a tuft is mown by the same
+        // swing (`grass_cut`), which throws its own on top of these.
+        let small = primitive_shared::types::is_cross(block) || primitive_shared::types::is_flat(block);
+        let (count, scale) = if small { (CHIPS_SMALL, 0.7) } else { (CHIPS, 1.0) };
+        for _ in 0..count {
             // Every number first, then the particle: the emitter borrows
             // the pool and the generator is part of it.
             let spread = Vec3::new(
@@ -708,7 +786,7 @@ impl Particles {
                 self.between(-2.2, 2.2),
             );
             let life = self.between(0.5, 1.1);
-            let size = self.between(0.045, 0.085);
+            let size = self.between(CHIP_SIZE.0, CHIP_SIZE.1) * scale;
             // **One texel of the block, picked per chip.** Whole-texture
             // chips read as a wall shrunk to a speck -- mortar lines and
             // all -- where what a broken block throws is *grit the
@@ -727,6 +805,150 @@ impl Particles {
                 texel,
                 gravity: 16.0,
                 drag: 1.0,
+                collides: true,
+            });
+        }
+    }
+
+    /// **The grass cut off a turf** (`garden::MOWN`): a spray of green
+    /// specks thrown up off its top, light enough to drift.
+    ///
+    /// The mow is a block change from turf to the same turf with one bit
+    /// set, so `block_broken` -- which is for a cell that emptied -- never
+    /// saw it, and the one thing a player's swing at a meadow did was swap
+    /// the picture on one face. On a phone, which draws no blades by default
+    /// (`settings::grass_reach`), that was the whole of it: "трава не
+    /// ломается". So the cut throws what was cut, from where it stood.
+    ///
+    /// **Chips of the grass top's own picture**, not of the stubble left
+    /// behind and not of a tuft's sprite (whose texels are mostly empty, so
+    /// most chips would be holes): the green the eye had been looking at. Out
+    /// of the top of the cell, low and short, slowed by the air -- a blade of
+    /// grass flutters and a chip of stone does not.
+    ///
+    /// **Straw off the dry grounds** (`garden::carries_blades`): what flies
+    /// off a mown savanna is the colour of its blades, the dry turf's top, and
+    /// not the meadow's green -- the sandy soils' few blades are the same straw.
+    pub fn grass_cut(&mut self, at: (i32, i32, i32), top: f32, turf: primitive_shared::types::BlockId) {
+        let chip = if primitive_shared::types::block_kind(turf) == primitive_shared::types::BLOCK_GRASS {
+            primitive_shared::types::BLOCK_GRASS
+        } else {
+            primitive_shared::types::BLOCK_DRY_TURF
+        };
+        let middle = Vec3::new(at.0 as f32 + 0.5, at.1 as f32 + top + 0.15, at.2 as f32 + 0.5);
+        for _ in 0..GRASS_CUT {
+            let spread = Vec3::new(self.between(-0.45, 0.45), self.between(0.0, 0.3), self.between(-0.45, 0.45));
+            let velocity = Vec3::new(self.between(-1.4, 1.4), self.between(1.2, 2.8), self.between(-1.4, 1.4));
+            let life = self.between(0.6, 1.2);
+            let size = self.between(GRASS_CUT_SIZE.0, GRASS_CUT_SIZE.1);
+            let texel = (
+                (self.random() * TEXTURE_GRID as f32) as u8,
+                (self.random() * TEXTURE_GRID as f32) as u8,
+            );
+            self.emit(Particle {
+                position: (middle + spread).as_dvec3(),
+                velocity,
+                life,
+                total: life,
+                size,
+                look: Look::Chip(chip),
+                texel,
+                gravity: 7.0,
+                drag: 0.3,
+                collides: true,
+            });
+        }
+    }
+
+    /// **Pebbles off a slope that is about to go** (`upheaval::Stage::Warning`
+    /// for a landslide): a few grains of the slope's own earth trickling off
+    /// the crown at `at`, the middle of the edge cell, and rolling down the
+    /// face. The block's own texels, for `block_broken`'s reason -- a grain
+    /// of turf is green and a grain of sand is sand -- and fewer and smaller
+    /// than a broken block's, because a warning is a trickle and not a fall.
+    /// The server says it again every few seconds while the warning stands,
+    /// so a slope about to go is a slope that keeps shedding.
+    pub fn pebbles(&mut self, at: glam::DVec3, block: BlockId) {
+        for _ in 0..PEBBLES {
+            let spread = Vec3::new(self.between(-1.2, 1.2), self.between(0.3, 0.5), self.between(-1.2, 1.2));
+            let velocity = Vec3::new(self.between(-0.8, 0.8), self.between(0.0, 0.6), self.between(-0.8, 0.8));
+            let life = self.between(0.9, 1.6);
+            let size = self.between(0.03, 0.05);
+            let texel = ((self.random() * TEXTURE_GRID as f32) as u8, (self.random() * TEXTURE_GRID as f32) as u8);
+            self.emit(Particle {
+                position: at + spread.as_dvec3(),
+                velocity,
+                life,
+                total: life,
+                size,
+                look: Look::Chip(block),
+                texel,
+                gravity: 16.0,
+                drag: 1.0,
+                collides: true,
+            });
+        }
+    }
+
+    /// **Crumbs out of a mortar** (`logic::mortar`): the pestle pressing
+    /// down throws a few bits of what is in the bowl up over the rim, in its
+    /// own picture -- a fleck of leaf, a grain of ochre, a smear of paste --
+    /// which fall back into the bowl or just past it. `at` is the middle of
+    /// the bowl's hollow.
+    ///
+    /// Few and small, and short-lived: a stroke is most of a second and a
+    /// bowl is pounded for half a minute, so what one stroke throws has to be
+    /// gone before the next, or the bowl stands in a cloud of its own crumbs.
+    pub fn crumbs(&mut self, at: glam::DVec3, block: BlockId) {
+        for _ in 0..CRUMBS {
+            let spread = Vec3::new(self.between(-0.15, 0.15), 0.0, self.between(-0.15, 0.15));
+            let out = spread.normalize_or_zero();
+            let velocity = Vec3::new(out.x * self.between(0.4, 0.9), self.between(1.0, 1.7), out.z * self.between(0.4, 0.9));
+            let life = self.between(0.35, 0.6);
+            let size = self.between(0.018, 0.03);
+            let texel = ((self.random() * TEXTURE_GRID as f32) as u8, (self.random() * TEXTURE_GRID as f32) as u8);
+            self.emit(Particle {
+                position: at + spread.as_dvec3(),
+                velocity,
+                life,
+                total: life,
+                size,
+                look: Look::Chip(block),
+                texel,
+                gravity: 9.0,
+                drag: 0.6,
+                collides: true,
+            });
+        }
+    }
+
+    /// **Dust off a sagging roof** (`upheaval::Stage::Warning` for a
+    /// cave-in): a sift of the rock's own grit from the underside of the roof
+    /// cell at `at`, drifting down through the gallery.
+    ///
+    /// **Chips and not `Look::Dust`**, though dust is what it is: the dust
+    /// storm's look is lit by the sky (`Look::light`), and a sift of grit in
+    /// a mine lit like a field at noon would be the one bright thing in the
+    /// gallery -- the fault `particle_repro` was written to catch. A chip is
+    /// lit where it is. What makes it dust rather than a broken block is that
+    /// it is tiny, many, and falls slowly against the air.
+    pub fn ceiling_dust(&mut self, at: glam::DVec3, block: BlockId) {
+        for _ in 0..CEILING_DUST {
+            let spread = Vec3::new(self.between(-1.5, 1.5), -0.52, self.between(-1.5, 1.5));
+            let velocity = Vec3::new(self.between(-0.1, 0.1), self.between(-0.3, 0.0), self.between(-0.1, 0.1));
+            let life = self.between(1.5, 2.6);
+            let size = self.between(0.012, 0.024);
+            let texel = ((self.random() * TEXTURE_GRID as f32) as u8, (self.random() * TEXTURE_GRID as f32) as u8);
+            self.emit(Particle {
+                position: at + spread.as_dvec3(),
+                velocity,
+                life,
+                total: life,
+                size,
+                look: Look::Chip(block),
+                texel,
+                gravity: 1.6,
+                drag: 0.35,
                 collides: true,
             });
         }
@@ -1139,6 +1361,13 @@ impl Particles {
         true
     }
 
+    /// The lit hearths this keeps a plume over: what the heat haze rises
+    /// from too (`engine::haze`), so every fire with smoke over it has
+    /// shimmer under the smoke and none has one without.
+    pub fn hearth_cells(&self) -> impl Iterator<Item = (i32, i32, i32)> + '_ {
+        self.hearths.iter().map(|hearth| hearth.cell)
+    }
+
     /// Sparks and smoke over whatever is burning nearby.
     ///
     /// **Found by sampling, and then remembered.** The client has no
@@ -1332,9 +1561,7 @@ impl Particles {
             // A burning pit kiln or log pile smokes as a hearth does
             // (`pit::smokes`), and without it a kiln alight for an hour
             // was a heap of glowing logs with no plume over it.
-            let still_here = chunks
-                .block_at(x, y, z)
-                .is_some_and(|block| primitive_shared::hearth::is_lit(block) || primitive_shared::pit::smokes(block));
+            let still_here = chunks.block_at(x, y, z).is_some_and(smokes);
             let dx = x as f32 + 0.5 - at.x;
             let dz = z as f32 + 0.5 - at.z;
             // A little further than the search, so a fire found at the
@@ -1356,7 +1583,7 @@ impl Particles {
             };
             for y in eye - FIRE_BELOW..=eye + FIRE_ABOVE {
                 let here = column.block(y);
-                if !primitive_shared::hearth::is_lit(here) && !primitive_shared::pit::smokes(here) {
+                if !smokes(here) {
                     continue;
                 }
                 let cell = (x, y, z);
@@ -1498,12 +1725,26 @@ impl Particles {
             // Which corner of the picture this particle wears. A chip
             // takes one texel of its block; everything else takes the
             // whole of its own small picture.
+            //
+            // **A chip is its texel's middle at all four corners**, not the
+            // texel's square ("некоторые частицы видны только тонкой полоской
+            // с краю"). Spread over the square, the corners sat on the
+            // texel's edges: the frame is multisampled and this pass's
+            // coordinate is not `centroid`, so a pixel on the quad's rim
+            // read a little past the edge, in the next texel -- and the
+            // trilinear minification of a speck a few pixels wide mixed the
+            // neighbours in as well. A chip of a tuft's mostly empty picture
+            // was cut away whole except that rim: a thin bright slice down
+            // one side of nothing. One point is one colour, the one the chip
+            // is, and with no change across the quad the sampler stays on
+            // the full-size picture. A chip of an empty texel is now simply
+            // not there.
             let (u0, v0, u1, v1) = match particle.look {
                 Look::Chip(_) => {
                     let step = 1.0 / TEXTURE_GRID as f32;
-                    let u = particle.texel.0 as f32 * step;
-                    let v = particle.texel.1 as f32 * step;
-                    (u, v, u + step, v + step)
+                    let u = (particle.texel.0 as f32 + 0.5) * step;
+                    let v = (particle.texel.1 as f32 + 0.5) * step;
+                    (u, v, u, v)
                 }
                 _ => (0.0, 0.0, 1.0, 1.0),
             };
@@ -1610,10 +1851,12 @@ const INDICES_PER_PARTICLE: usize = 12;
 /// air's side of it.
 pub fn under_water_at(chunks: &ChunkManager, at: Vec3) -> bool {
     let (x, y, z) = (at.x.floor() as i32, at.y.floor() as i32, at.z.floor() as i32);
-    let Some(block) = chunks.block_at(x, y, z) else {
+    // Through the water a cell holds (`ChunkManager::wet_block_at`), which
+    // the mesher draws in a flooded campfire's ring and a torch's cell.
+    let Some(block) = chunks.wet_block_at(x, y, z) else {
         return false;
     };
-    let above = chunks.block_at(x, y + 1, z).unwrap_or(primitive_shared::types::BLOCK_AIR);
+    let above = chunks.wet_block_at(x, y + 1, z).unwrap_or(primitive_shared::types::BLOCK_AIR);
     primitive_shared::fluid::covers_with_above(block, above, at.y - y as f32)
 }
 
@@ -1650,33 +1893,90 @@ fn solid_at(chunks: &ChunkManager, at: Vec3) -> bool {
         .is_some_and(primitive_shared::types::is_collidable)
 }
 
+/// Is this a block a drop of blood stops on at all, at whatever its boxes are?
+///
+/// **Not on a body.** A dead player and a carcass are a part-height cube
+/// to every rule that asks (half a cell for a body, three eighths for a
+/// carcass) and a figure on its side to the eye (`mesh::drawn_as_model`).
+/// A drop that met the cube left its mark on the cube's roof: a flat red
+/// disc floating at the height of the figure's hip, through its arm and
+/// its leg -- the owner, after a fight: "остается горизонтальной каплей
+/// застревая в руках и ногах". The last blows of a fight are the ones that
+/// fall on the body they made, so every death in a fight did it. Through
+/// the cell, then, to the ground under it, where a mark shows round the
+/// figure as blood under a body does, and is hidden by it where it is under
+/// it. The same for anything else drawn as something other than its cube,
+/// for the same reason: what the eye sees there is not the cube's roof.
+fn blood_stops_on(block: BlockId) -> bool {
+    primitive_shared::types::is_collidable(block) && !crate::engine::mesh::drawn_as_model(block)
+}
+
+/// The boxes of the block in the cell `at` is in that a drop stops on, in
+/// world space: what a body would stand on there (`geometry::for_each_block_box`),
+/// not the cell.
+fn blood_boxes(chunks: &ChunkManager, cell: (i32, i32, i32), mut visit: impl FnMut([f32; 3], [f32; 3], BlockId)) {
+    let Some(block) = chunks.block_at(cell.0, cell.1, cell.2) else {
+        return;
+    };
+    if !blood_stops_on(block) {
+        return;
+    }
+    let near = |dx: i32, dy: i32, dz: i32| {
+        chunks.block_at(cell.0 + dx, cell.1 + dy, cell.2 + dz).unwrap_or(primitive_shared::types::BLOCK_AIR)
+    };
+    primitive_shared::geometry::for_each_block_box(block, cell.0, cell.1, cell.2, near, |min, max| visit(min, max, block));
+}
+
+/// Does a drop of blood stop at this point: is it inside the box of
+/// something it stops on?
+///
+/// **The boxes, not the cell.** It asked whether the *cell* was collidable,
+/// which is the cell's roof for every block -- and every generated slope is
+/// lipped (`dig::lowered`, `worldgen::lips`): turf with a quarter or more
+/// bitten off its top, the meadow drawn on what is left and its grass and
+/// flowers let down onto it (`types::rest_drop`). A drop stopped at the
+/// lip's roof, a quarter of a block over the grass, and laid its mark there:
+/// "кровь летает в воздухе, если под ней трава". A frame of poles is the
+/// same question asked of its poles, and a drop now falls between them.
+fn blood_lands_in(chunks: &ChunkManager, at: Vec3) -> bool {
+    let mut inside = false;
+    blood_boxes(chunks, (at.x.floor() as i32, at.y.floor() as i32, at.z.floor() as i32), |min, max, _| {
+        inside |= (0..3).all(|axis| at[axis] >= min[axis] && at[axis] <= max[axis]);
+    });
+    inside
+}
+
 /// The top of whatever a falling drop has just landed on, or `None` if
 /// it did not land on a top at all.
 ///
-/// **Where a mark on the ground is allowed to be.** `solid_at` answers
-/// "is this point inside something", which is all a drop needs to stop
-/// and nowhere near enough to lay a decal: a drop that hit the *side* of
-/// a boulder would put its stain on the boulder's roof, a metre above
+/// **Where a mark on the ground is allowed to be.** `blood_lands_in`
+/// answers "is this point inside something", which is all a drop needs to
+/// stop and nowhere near enough to lay a decal: a drop that hit the *side*
+/// of a boulder would put its stain on the boulder's roof, a metre above
 /// where anything touched it, and one that hit a ceiling would put it
 /// there too. So two things are asked. It has to have been going *down*
-/// and to have crossed the top face during this step -- which is the
-/// same as saying it came from the free air above -- and the mark is
-/// then laid on that face rather than at the point of contact.
+/// and to have crossed the top of a box during this step -- which is the
+/// same as saying it came from the free air above -- and the mark is then
+/// laid on that top rather than at the point of contact.
 ///
-/// The face, not the cell's roof: a block that fills half its cell (a
-/// path, a layer of ash, a slab -- `types::block_layers`) is stood on at
-/// its own height, and the collision test above cannot see that because
-/// it only knows the id. A stain on the roof of a half block would hang
-/// four inches over it.
+/// The box's top, not the cell's roof: a block that fills half its cell (a
+/// path, a layer of ash, a slab), a turf lip bitten down a quarter, a step's
+/// tread -- each is stood on at its own height, and that is the height a
+/// body's collider is given (`geometry::for_each_block_box`), so a mark lies
+/// where a boot would.
 fn landing_face(chunks: &ChunkManager, from: Vec3, to: Vec3) -> Option<Vec3> {
     if to.y >= from.y {
         return None;
     }
     let cell = (to.x.floor() as i32, to.y.floor() as i32, to.z.floor() as i32);
-    let block = chunks.block_at(cell.0, cell.1, cell.2)?;
-    if !primitive_shared::types::is_collidable(block) {
-        return None;
-    }
+    let mut top: Option<(f32, BlockId)> = None;
+    blood_boxes(chunks, cell, |min, max, block| {
+        let over = to.x >= min[0] && to.x <= max[0] && to.z >= min[2] && to.z <= max[2];
+        if over && max[1] <= from.y && max[1] >= to.y && top.is_none_or(|(t, _)| max[1] > t) {
+            top = Some((max[1], block));
+        }
+    });
+    let (top, block) = top?;
     // **A frame is not a floor.** A drying rack is a full cell to
     // everything that asks "is this solid" -- the drop stops on it, the
     // player walks round it -- and it is four poles with daylight
@@ -1686,12 +1986,6 @@ fn landing_face(chunks: &ChunkManager, from: Vec3, to: Vec3) -> Option<Vec3> {
     // metre below it. `collision_depth` is the table's own answer to
     // "does this stand narrower than its cell", so it is what is asked.
     if primitive_shared::types::collision_depth(block).is_some() {
-        return None;
-    }
-    let top = cell.1 as f32
-        + primitive_shared::types::block_layers(block) as f32
-            / primitive_shared::types::LAYERS_PER_BLOCK as f32;
-    if from.y < top {
         return None;
     }
     // **Not under water.** A mark on a lake bed is the other half of what
@@ -1772,6 +2066,11 @@ const CEILING: f32 = 11.0;
 
 const RAIN_SPEED: f32 = 22.0;
 const SNOW_SPEED: f32 = 1.8;
+/// How fast a flake swings round its little circle, blocks a second, and
+/// the range of turns a second one flake takes (`Particles::update`): a
+/// third of the fall, so the path is a lazy corkscrew rather than a spring.
+const FLUTTER: f32 = 0.6;
+const FLUTTER_RATE: (f32, f32) = (0.35, 0.9);
 
 /// How fast grit falls, and how hard the wind drives it.
 ///
@@ -1787,8 +2086,63 @@ const DUST_DRIVE: f32 = 3.5;
 /// see through, and one you cannot is brown confetti.
 const DUST_ALPHA: f32 = 0.5;
 
-/// How many chips a broken block throws.
-const CHIPS: usize = 12;
+/// How many chips a broken block throws. Twelve until the owner said
+/// "частицы: меньше и мельче" -- a block coming apart read as a fountain.
+const CHIPS: usize = 8;
+
+/// ...and a plant or a thing that lies flat: a tuft is a pinch of blades,
+/// and twelve chips of it, with the mown turf's own specks over them, was
+/// thirty specks for a pinch.
+const CHIPS_SMALL: usize = 3;
+
+/// How big a chip is, half its width in blocks: two thirds of what it was
+/// (0.045 to 0.085), grit rather than gravel.
+const CHIP_SIZE: (f32, f32) = (0.03, 0.055);
+
+/// How many specks a mown turf throws. Eighteen until "меньше и мельче":
+/// a cut under every tuft broken made each swing at a meadow a burst.
+const GRASS_CUT: usize = 8;
+
+/// How big a speck of mown grass is: smaller than a chip, for its lightness.
+const GRASS_CUT_SIZE: (f32, f32) = (0.025, 0.045);
+
+/// How many grains a slope about to go sheds each time the server says so
+/// (every few seconds while the warning stands): a trickle, a third of a
+/// broken block's chips.
+const PEBBLES: usize = 4;
+
+impl Particles {
+    /// **A drop of fat off a roast** (`logic::spit`): one chip of `block`'s
+    /// picture -- the fat's cream -- let go under the piece and falling
+    /// straight into the fire, where the spark it makes is the caller's.
+    pub fn drip(&mut self, at: glam::DVec3, block: BlockId) {
+        let life = self.between(0.3, 0.45);
+        let texel = ((self.random() * TEXTURE_GRID as f32) as u8, (self.random() * TEXTURE_GRID as f32) as u8);
+        let velocity = Vec3::new(self.between(-0.05, 0.05), -0.2, self.between(-0.05, 0.05));
+        let size = self.between(0.02, 0.03);
+        self.emit(Particle {
+            position: at,
+            velocity,
+            life,
+            total: life,
+            size,
+            look: Look::Chip(block),
+            texel,
+            gravity: 9.0,
+            drag: 0.2,
+            collides: true,
+        });
+    }
+
+}
+
+/// How many crumbs a pestle's press throws out of the bowl: a few, which
+/// is what pounding looks like from a stride away. See `Particles::crumbs`.
+const CRUMBS: usize = 5;
+
+/// How many grains of grit a sagging roof sifts each time: many and tiny,
+/// which is what reads as dust rather than as a block coming apart.
+const CEILING_DUST: usize = 14;
 
 /// How many drops one blow throws.
 ///
@@ -1935,6 +2289,23 @@ const FIRE_RANGE: f32 = 64.0;
 const FIRE_BELOW: i32 = 40;
 const FIRE_ABOVE: i32 = 18;
 
+/// Does a fire in this block throw sparks and smoke? A lit hearth, a pit
+/// kiln or a log pile burning (`pit::smokes`) -- and **anything alight**
+/// (`wildfire::is_blazing`): a burning wall, a crown, the grass. Those had
+/// no plume at all, so a wood on fire a hundred blocks off was invisible
+/// by day, and the plume is the thing a fire is seen by across a valley.
+///
+/// The cost is the hearths' own and bounded the same way: `MAX_HEARTHS`
+/// cells kept at once and `SMOKE_MAX` puffs alive. A wood on fire fills
+/// the slots with whatever the sampling finds first, and as a tuft burns
+/// out its slot goes to the next one, so the plume wanders over the fire
+/// the way the fire does -- for no more puffs than the cap allows a camp.
+fn smokes(block: BlockId) -> bool {
+    primitive_shared::hearth::is_lit(block)
+        || primitive_shared::pit::smokes(block)
+        || primitive_shared::wildfire::is_blazing(block)
+}
+
 /// How far a fire found earlier is kept.
 ///
 /// Wider than the search, and the gap is hysteresis: a fire sitting
@@ -1947,7 +2318,13 @@ const FIRE_KEEP: f32 = FIRE_RANGE + 4.0;
 /// A cap on the work, not on the world: eight is more than any camp has
 /// and it bounds both the per-frame upkeep (one block read each) and
 /// the particles, since every remembered fire is emitting.
-const MAX_HEARTHS: usize = 8;
+///
+/// **Sixteen since a wood can burn** (`smokes`): eight slots over a fire
+/// of three hundred cells drew eight thin wisps, and from across a valley
+/// that read as a camp, not a forest fire. The puffs are still capped by
+/// `SMOKE_MAX` whatever this says, so a phone pays sixteen block reads a
+/// frame for it and not one particle more than the cap.
+const MAX_HEARTHS: usize = 16;
 
 /// How often a fire throws a spark, and a puff of smoke.
 ///
@@ -2078,1256 +2455,5 @@ const SMOKE_ALPHA: f32 = 0.34;
 const SMOKE_GROWTH: f32 = 2.2;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use primitive_shared::weather::Precipitation;
-    use primitive_shared::lighting::LightMap;
-    use primitive_shared::types::{BLOCK_AIR, BLOCK_STONE};
-
-    fn world_with_floor() -> ChunkManager {
-        crate::logic::physics::tests::floor_world()
-    }
-
-    fn drop_at(position: Vec3) -> Particle {
-        Particle {
-            position: position.as_dvec3(),
-            velocity: Vec3::new(0.0, -20.0, 0.0),
-            life: 2.0,
-            total: 2.0,
-            size: 0.04,
-            look: Look::Rain,
-            texel: (0, 0),
-            gravity: 0.0,
-            drag: 1.0,
-            collides: true,
-        }
-    }
-
-    #[test]
-    fn a_particle_falls_and_then_expires() {
-        let chunks = ChunkManager::new(4);
-        let mut particles = Particles::new();
-        let mut drop = drop_at(Vec3::new(0.5, 40.0, 0.5));
-        drop.collides = false;
-        drop.life = 0.1;
-        particles.emit(drop);
-
-        particles.update(&chunks, 0.05);
-        assert_eq!(particles.len(), 1, "it died halfway through its life");
-        assert!(particles.live[0].position.y < 40.0, "it did not fall");
-
-        particles.update(&chunks, 0.1);
-        assert!(particles.is_empty(), "it outlived its lifetime");
-    }
-
-    #[test]
-    fn rain_bursts_on_what_it_lands_on() {
-        // **The thing a sheet of rain could never do.** A drop stops at
-        // the ground, and what is left is a splash rather than a drop
-        // that carried on through the floor.
-        let chunks = world_with_floor();
-        let mut particles = Particles::new();
-        // Just above the floor `floor_world` builds -- stone below ten
-        // -- falling fast enough to cross it in one step.
-        particles.emit(drop_at(Vec3::new(0.5, 10.4, 0.5)));
-        particles.update(&chunks, 0.1);
-
-        assert!(
-            particles.live.iter().all(|p| p.look != Look::Rain),
-            "the drop went through the floor"
-        );
-        assert!(
-            particles.live.iter().any(|p| p.look == Look::Splash),
-            "it landed and left nothing"
-        );
-    }
-
-    /// **What is across a water surface from the eye is drawn before the
-    /// water.** The blended pass writes no depth, so a particle drawn after
-    /// it lands on top of it: a swimmer under a lake in the rain saw every
-    /// streak of the shower over their head drawn crisp across the underside
-    /// of the water -- "под водой полосы". Checked on what decides the order,
-    /// the front of the index list, from both sides of the surface, with a
-    /// splash the rain itself left on the lake among the particles.
-    #[test]
-    fn particles_across_a_water_surface_from_the_eye_come_before_the_rest() {
-        let chunks = crate::logic::physics::tests::world_of(|y| match y {
-            0..=9 => primitive_shared::types::BLOCK_STONE,
-            10..=13 => primitive_shared::types::BLOCK_WATER,
-            _ => primitive_shared::types::BLOCK_AIR,
-        });
-        let mut particles = Particles::new();
-        // A shower falling on the lake: the drop bursts on the surface and
-        // what it leaves is what a swimmer looks up at.
-        particles.emit(drop_at(Vec3::new(0.5, 14.4, 0.5)));
-        particles.update(&chunks, 0.1);
-        let mut high = drop_at(Vec3::new(3.5, 17.0, 3.5));
-        high.collides = false;
-        particles.emit(high);
-        let mut cloud = drop_at(Vec3::new(2.5, 12.0, 2.5));
-        cloud.collides = false;
-        cloud.look = Look::Cloud;
-        particles.emit(cloud);
-        let in_water: Vec<bool> = particles.live.iter().map(|p| under_water_at(&chunks, p.position.as_vec3())).collect();
-        assert!(in_water.iter().any(|&w| w) && in_water.iter().any(|&w| !w), "the fixture needs both sides: {in_water:?}");
-
-        let layers = FaceLayers::empty_for_test();
-        for (eye, eye_in_water) in [(Vec3::new(1.5, 12.5, 1.5), true), (Vec3::new(1.5, 15.6, 1.5), false)] {
-            let (mut vertices, mut indices) = (Vec::new(), Vec::new());
-            particles.build_into(Vec3::ZERO, Vec3::X, Vec3::Y, &layers, &LightMap::new(), &mut vertices, &mut indices);
-            let mut before = indices.clone();
-            let split = particles.behind_water_first(&chunks, eye, &mut indices) as usize;
-            let expected = in_water.iter().filter(|&&w| w != eye_in_water).count() * INDICES_PER_PARTICLE;
-            assert_eq!(split, expected, "eye in water: {eye_in_water}");
-            for (range, across) in [(0..split, true), (split..indices.len(), false)] {
-                for quad in indices[range].chunks(INDICES_PER_PARTICLE) {
-                    let particle = quad[0] as usize / 4;
-                    assert!(quad.iter().all(|&i| i as usize / 4 == particle), "a quad was torn apart: {quad:?}");
-                    assert_eq!(
-                        in_water[particle] != eye_in_water,
-                        across,
-                        "particle {particle} at {:?} is on the wrong side of the water pass (eye in water: {eye_in_water})",
-                        particles.live[particle].position
-                    );
-                }
-            }
-            before.sort_unstable();
-            indices.sort_unstable();
-            assert_eq!(before, indices, "reordering lost or invented indices");
-        }
-    }
-
-    #[test]
-    fn rain_bursts_on_a_lake_rather_than_on_its_bed() {
-        // **The one place a shower is most obviously a shower.** The
-        // collision test asks `is_collidable`, which water is not, so
-        // every drop fell through the lake and burst on the bottom of
-        // it -- pale flecks two metres under the surface, and a flat
-        // dead sheet of water in a downpour.
-        let chunks = crate::logic::physics::tests::world_of(|y| match y {
-            0..=9 => primitive_shared::types::BLOCK_STONE,
-            10..=13 => primitive_shared::types::BLOCK_WATER,
-            _ => primitive_shared::types::BLOCK_AIR,
-        });
-        let mut particles = Particles::new();
-        particles.emit(drop_at(Vec3::new(0.5, 14.4, 0.5)));
-        particles.update(&chunks, 0.1);
-        assert!(
-            particles.live.iter().all(|p| p.look != Look::Rain),
-            "the drop went into the lake"
-        );
-        let splashes: Vec<&Particle> =
-            particles.live.iter().filter(|p| p.look == Look::Splash).collect();
-        assert!(!splashes.is_empty(), "it hit the water and left nothing");
-        assert!(
-            splashes.iter().all(|p| p.position.y > 13.0),
-            "the splash is under the surface: {:?}",
-            splashes.iter().map(|p| p.position.y).collect::<Vec<_>>()
-        );
-    }
-
-    #[test]
-    fn a_roof_keeps_the_rain_off() {
-        // The other half of the same rule, and the one a player notices:
-        // rain that fell through a roof was what made the old version
-        // read as a texture in front of the camera rather than as
-        // weather in the world.
-        let chunks = world_with_floor();
-        let mut particles = Particles::new();
-        particles.emit(drop_at(Vec3::new(0.5, 10.4, 0.5)));
-        for _ in 0..20 {
-            particles.update(&chunks, 0.05);
-        }
-        assert!(
-            particles.live.iter().all(|p| p.position.y > 9.0),
-            "something fell through the world"
-        );
-    }
-
-    #[test]
-    fn the_pool_is_bounded_however_hard_it_is_pushed() {
-        // The one failure mode a particle system has.
-        let chunks = ChunkManager::new(4);
-        let mut particles = Particles::new();
-        for _ in 0..500 {
-            particles.block_broken((0, 30, 0), BLOCK_STONE);
-        }
-        assert!(particles.len() <= MAX, "{} particles", particles.len());
-        // ...and it still steps in a sensible time, which is what the
-        // cap is protecting.
-        particles.update(&chunks, 0.016);
-    }
-
-    #[test]
-    fn a_broken_block_throws_chips_of_itself() {
-        let mut particles = Particles::new();
-        particles.block_broken((3, 30, 4), BLOCK_STONE);
-        assert_eq!(particles.len(), CHIPS);
-        assert!(particles
-            .live
-            .iter()
-            .all(|p| p.look == Look::Chip(BLOCK_STONE)));
-        // Thrown outward and upward: a burst that fell straight down
-        // reads as the block sinking rather than as it coming apart.
-        assert!(particles.live.iter().any(|p| p.velocity.y > 1.0));
-    }
-
-    #[test]
-    fn a_blow_throws_a_short_burst_of_blood() {
-        let mut particles = Particles::new();
-        particles.blood(Vec3::new(4.0, 31.0, -2.0));
-        assert_eq!(particles.len(), BLOOD_DROPS);
-        assert!(particles.live.iter().all(|p| p.look == Look::Blood));
-        // Short: a burst still on screen a second later is a burst that
-        // is still there when the next one lands, and two of these on
-        // top of each other is a puddle in mid-air.
-        assert!(
-            particles.live.iter().all(|p| p.total < 1.0),
-            "a drop of blood outlives its own blow"
-        );
-        // Thrown outward and upward rather than dropped: a burst that
-        // fell straight down reads as the animal leaking rather than as
-        // it being struck.
-        assert!(particles.live.iter().any(|p| p.velocity.y > 0.5));
-    }
-
-    /// A blow leaves marks **on the ground**, and the whole of that
-    /// mechanism is the drops it already threw.
-    ///
-    /// The player asked for it in the plainest possible terms: "упал --
-    /// оставил следы крови на земле, которые потом пройдут". What was
-    /// there was a spray that arced through the air and evaporated a
-    /// foot above the floor, because a drop lived less than the fall
-    /// took -- so this measures the two halves together: the drops land
-    /// at all, and landing is what makes a mark.
-    #[test]
-    fn a_blow_leaves_marks_on_the_ground_that_fade_and_go() {
-        let chunks = world_with_floor();
-        let mut particles = Particles::new();
-        // Chest height over the floor, which stands at y=10.
-        particles.blood(Vec3::new(4.0, 11.3, 4.0));
-        for _ in 0..120 {
-            particles.update(&chunks, 1.0 / 60.0);
-        }
-        let marks: Vec<Particle> = particles
-            .live
-            .iter()
-            .copied()
-            .filter(|p| p.look == Look::Stain)
-            .collect();
-        assert!(
-            !marks.is_empty(),
-            "a burst of blood fell to the floor and left nothing on it"
-        );
-        assert!(
-            particles.live.iter().all(|p| p.look != Look::Blood),
-            "a drop of blood is still in the air two seconds after the blow"
-        );
-        for mark in &marks {
-            // On the floor's own top face, lifted clear of it. Not
-            // inside it, and not hanging where the drop happened to
-            // stop.
-            assert!(
-                (mark.position.y - f64::from(10.0 + STAIN_LIFT)).abs() < 1e-4,
-                "a mark landed at y={} where the floor is at 10",
-                mark.position.y,
-            );
-            assert!(mark.velocity == Vec3::ZERO, "a mark on the ground is moving");
-            assert!(mark.gravity == 0.0 && !mark.collides);
-            assert!(
-                mark.total >= STAIN_LIFE.0 && mark.total <= STAIN_LIFE.1,
-                "a mark lives {} seconds",
-                mark.total,
-            );
-        }
-        // ...and it goes on its own. Half a minute is not "for ever",
-        // which is the other half of what was asked for.
-        for _ in 0..(STAIN_LIFE.1 as usize * 60 + 120) {
-            particles.update(&chunks, 1.0 / 60.0);
-        }
-        assert!(
-            particles.is_empty(),
-            "{} particles outlived the longest stain",
-            particles.len(),
-        );
-    }
-
-    /// A mark **lies on the ground** rather than standing up out of it,
-    /// and it is the same mark whichever way the player is facing.
-    ///
-    /// Every other particle in this pool is built in the camera's own
-    /// axes, because a speck seen edge-on is a speck that is not there.
-    /// A stain built that way is a red disc standing upright in the
-    /// grass that spins to follow the player round it -- which is the
-    /// one thing a mark on the floor must never do, and it is invisible
-    /// from the seat it was drawn at. So the quad is built in world
-    /// axes, and this checks it from two cameras a quarter turn apart.
-    #[test]
-    fn a_mark_on_the_ground_lies_flat_whichever_way_the_player_faces() {
-        let chunks = world_with_floor();
-        let layers = FaceLayers::empty_for_test();
-        let mut particles = Particles::new();
-        particles.blood(Vec3::new(4.0, 11.3, 4.0));
-        for _ in 0..120 {
-            particles.update(&chunks, 1.0 / 60.0);
-        }
-        assert!(particles.live.iter().any(|p| p.look == Look::Stain));
-
-        let corners = |right: Vec3, up: Vec3| {
-            let (mut vertices, mut indices) = (Vec::new(), Vec::new());
-            particles.build_into(Vec3::ZERO, right, up, &layers, &LightMap::new(), &mut vertices, &mut indices);
-            vertices
-                .iter()
-                .map(|v| Vec3::from_array(v.position))
-                .collect::<Vec<_>>()
-        };
-        let facing_x = corners(Vec3::Z, Vec3::Y);
-        let facing_z = corners(-Vec3::X, Vec3::Y);
-        assert_eq!(facing_x.len(), facing_z.len());
-        for (a, b) in facing_x.iter().zip(facing_z.iter()) {
-            assert!(
-                (*a - *b).length() < 1e-6,
-                "a mark turned with the camera: {a} from one seat, {b} from the other",
-            );
-        }
-        // Flat: every quad is level, and its normal is the vertical.
-        for quad in facing_x.chunks_exact(4) {
-            let normal = (quad[1] - quad[0]).cross(quad[2] - quad[1]).normalize();
-            assert!(
-                normal.y.abs() > 0.999,
-                "a mark is standing up out of the floor: its normal is {normal}",
-            );
-            for corner in quad {
-                assert!(
-                    (corner.y - quad[0].y).abs() < 1e-6,
-                    "a corner of a mark is off the floor's plane",
-                );
-                // Above the ground it is drawn on, and by less than a
-                // texel: below it and the terrain hides it, further and
-                // it is a sticker floating over the grass.
-                assert!(
-                    corner.y > 10.0 && corner.y < 10.0 + 1.0 / 16.0,
-                    "a mark sits at y={}, and the floor is at 10",
-                    corner.y,
-                );
-            }
-        }
-    }
-
-    /// A drop that hits a **wall** leaves nothing hanging over it.
-    ///
-    /// `solid_at` -- what stops a drop -- answers "is this point inside
-    /// something", which is not enough to lay a decal: a drop that hit
-    /// the side of a boulder at knee height would put its mark on the
-    /// boulder's roof, a metre up in the air, and one that hit a ceiling
-    /// would put it there too. See `landing_face`, which is what asks
-    /// the other question.
-    #[test]
-    fn a_drop_that_hits_a_wall_leaves_no_mark_hanging_in_the_air() {
-        let chunks = world_with_floor();
-        // Down through the floor's top face: a landing.
-        assert!(landing_face(&chunks, Vec3::new(4.0, 10.05, 4.0), Vec3::new(4.0, 9.95, 4.0))
-            .is_some());
-        // Sideways into the same block, well below its top: a wall.
-        assert!(landing_face(&chunks, Vec3::new(4.0, 9.5, 4.0), Vec3::new(4.2, 9.49, 4.0))
-            .is_none());
-        // Upward into it: a ceiling.
-        assert!(landing_face(&chunks, Vec3::new(4.0, 9.4, 4.0), Vec3::new(4.0, 9.6, 4.0))
-            .is_none());
-        // ...and terrain that has not arrived is not a floor. A mark on
-        // an unloaded chunk is a mark in mid-air, the same fault the
-        // rain's splashes were fixed for.
-        assert!(landing_face(&chunks, Vec3::new(900.0, 10.05, 900.0), Vec3::new(900.0, 9.95, 900.0))
-            .is_none());
-    }
-
-    /// A mark never hangs over the edge of what it landed on.
-    ///
-    /// **Photographed on the plaza of the test world**: a drop that
-    /// landed a few centimetres from the edge of the block the player
-    /// stood on left a disc with a third of itself out past the edge,
-    /// floating over the grass a metre below. The pass cannot clip one
-    /// surface to another, so the mark is nudged in far enough to fit
-    /// -- see `Particles::stain`. Checked at the worst case, which is a
-    /// turned square: its corners reach half a width by root two.
-    #[test]
-    fn a_mark_never_hangs_over_the_edge_of_what_it_landed_on() {
-        let chunks = world_with_floor();
-        let layers = FaceLayers::empty_for_test();
-        let mut particles = Particles::new();
-        // Blows all over one block, so plenty of drops land near its
-        // edges: it is the near-edge landing that used to overhang.
-        for step in 0..40 {
-            let along = step as f32 / 40.0;
-            particles.blood(Vec3::new(4.0 + along, 11.3, 4.0 + along));
-            for _ in 0..90 {
-                particles.update(&chunks, 1.0 / 60.0);
-            }
-        }
-        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
-        particles.build_into(Vec3::ZERO, Vec3::X, Vec3::Y, &layers, &LightMap::new(), &mut vertices, &mut indices);
-        let mut marks = 0;
-        for (particle, quad) in particles
-            .live
-            .iter()
-            .zip(vertices.chunks_exact(4))
-            .filter(|(particle, _)| particle.look == Look::Stain)
-        {
-            marks += 1;
-            let cell = (particle.position.x.floor(), particle.position.z.floor());
-            for corner in quad {
-                let [x, _, z] = corner.position;
-                assert!(
-                    x >= (cell.0 - 1e-4) as f32 && x <= (cell.0 + 1.0 + 1e-4) as f32,
-                    "a mark on the block at {cell:?} reaches out to x={x}",
-                );
-                assert!(
-                    z >= (cell.1 - 1e-4) as f32 && z <= (cell.1 + 1.0 + 1e-4) as f32,
-                    "a mark on the block at {cell:?} reaches out to z={z}",
-                );
-            }
-        }
-        assert!(marks > 0, "forty blows left no mark to measure");
-    }
-
-    /// Nothing is marked that is not a floor.
-    ///
-    /// **Photographed on the plaza**: a drying rack is a whole cell to
-    /// every question the particles ask -- a drop stops on it, a player
-    /// walks round it -- and what it actually is, is four poles with
-    /// daylight between them. A mark laid on the top of its cell was a
-    /// disc bridging the gap with grass a metre below it. See
-    /// `landing_face`.
-    #[test]
-    fn a_frame_of_poles_is_not_a_floor_to_be_marked() {
-        use primitive_shared::types::BLOCK_DRYING_RACK;
-
-        let racks = crate::logic::physics::tests::world_of(|y| {
-            if y < 10 {
-                BLOCK_DRYING_RACK
-            } else {
-                BLOCK_AIR
-            }
-        });
-        assert!(
-            landing_face(&racks, Vec3::new(4.0, 10.05, 4.0), Vec3::new(4.0, 9.95, 4.0)).is_none(),
-            "a mark was laid across the top of a rack",
-        );
-        // ...and the ordinary floor beside it still takes one, so this
-        // is a rule about frames rather than a rule that stopped
-        // everything.
-        let stone = world_with_floor();
-        assert!(
-            landing_face(&stone, Vec3::new(4.0, 10.05, 4.0), Vec3::new(4.0, 9.95, 4.0)).is_some(),
-        );
-    }
-
-    /// The floor of a long fight cannot fill up with marks.
-    ///
-    /// A stain outlives everything else here by a factor of fifty, so
-    /// it is the one look that accumulates: a pack of wolves on a
-    /// player is a blow a second for a minute, and without a ceiling of
-    /// its own the ground would hold the whole pool and the rain would
-    /// stop. At the ceiling the faintest mark is recycled rather than
-    /// the new one refused -- a blow that leaves no mark is the fault
-    /// this exists to fix.
-    #[test]
-    fn the_ground_holds_only_so_many_marks() {
-        let chunks = world_with_floor();
-        let mut particles = Particles::new();
-        for _ in 0..80 {
-            particles.blood(Vec3::new(4.0, 11.3, 4.0));
-            for _ in 0..90 {
-                particles.update(&chunks, 1.0 / 60.0);
-            }
-        }
-        let marks = particles
-            .live
-            .iter()
-            .filter(|p| p.look == Look::Stain)
-            .count();
-        assert!(marks > 0, "eighty blows left no mark at all");
-        assert!(
-            marks <= STAIN_MAX,
-            "the ground is holding {marks} marks against a budget of {STAIN_MAX}",
-        );
-        assert!(particles.len() <= MAX);
-    }
-
-    /// A mark is dark red, holds its colour, and then dries out.
-    #[test]
-    fn a_mark_holds_its_colour_and_then_dries_out() {
-        for shade in 0..=255u8 {
-            let [r, g, b, a] = Look::Stain.tint(1.0, 1.0, shade);
-            assert!(r > g * 3.0 && r > b * 3.0, "shade {shade} is {r},{g},{b}");
-            // Darker than the spray that made it -- blood soaked into
-            // the ground rather than lying on top of it -- and never
-            // opaque, so the grain of the floor reads through it.
-            let [drop, _, _, _] = Look::Blood.tint(1.0, 1.0, shade);
-            assert!(r < drop, "a mark is no darker than the drop that made it");
-            assert!(a < 1.0 && a > 0.5, "a mark is {a} opaque");
-        }
-        assert_eq!(Look::Stain.tint(0.0, 0.0, 0)[3], 0.0, "a mark never goes");
-    }
-
-    #[test]
-    fn a_long_fight_cannot_crowd_out_the_weather() {
-        // The cap is shared, and blood is the one thing here that is
-        // emitted in bursts on an event a player controls.
-        let chunks = ChunkManager::new(4);
-        let mut particles = Particles::new();
-        for _ in 0..500 {
-            particles.blood(Vec3::new(0.0, 30.0, 0.0));
-        }
-        assert!(particles.len() <= MAX, "{} particles", particles.len());
-        particles.update(&chunks, 0.016);
-    }
-
-    #[test]
-    fn blood_is_red_whatever_shade_of_it_a_drop_drew() {
-        // It is a *tint on a snowflake*: the picture is very nearly
-        // white, so the whole of the colour is in these numbers, and a
-        // palette that let the green or the blue through would be a
-        // spray of pink or mauve rather than blood.
-        for shade in 0..=255u8 {
-            let [r, g, b, a] = Look::Blood.tint(1.0, 1.0, shade);
-            assert!(r > 0.15, "shade {shade} came out at {r} red, which is black");
-            assert!(r > g * 3.0 && r > b * 3.0, "shade {shade} is {r},{g},{b}");
-            assert_eq!(a, 1.0, "shade {shade} is see-through before it fades");
-        }
-        // ...and it is gone at the end of a life rather than blinking
-        // off at full strength.
-        assert_eq!(Look::Blood.tint(0.0, 0.0, 0)[3], 0.0);
-    }
-
-    #[test]
-    fn weather_stops_when_the_sky_clears() {
-        let mut particles = Particles::new();
-        particles.weather(0.0, Precipitation::Rain, Vec3::ZERO, Vec3::ZERO, 0.1);
-        assert!(particles.is_empty(), "it rained in clear weather");
-        particles.weather(1.0, Precipitation::Rain, Vec3::ZERO, Vec3::ZERO, 0.1);
-        assert!(!particles.is_empty(), "a storm produced nothing");
-    }
-
-    /// A stone floor with a lit campfire on it at (4, 10, 4), and the
-    /// player standing beside it.
-    fn world_with_a_fire() -> (ChunkManager, Vec3) {
-        let chunks = crate::logic::physics::tests::floor_with(
-            4,
-            4,
-            primitive_shared::types::BLOCK_CAMPFIRE_LIT,
-        );
-        (chunks, Vec3::new(4.5, 11.0, 6.5))
-    }
-
-    /// Runs `fires` for `seconds` at `fps` and hands back what is alive.
-    fn burn(particles: &mut Particles, chunks: &ChunkManager, at: Vec3, seconds: f32, fps: f32) {
-        let dt = 1.0 / fps;
-        for _ in 0..(seconds * fps) as usize {
-            particles.fires(chunks, at, dt);
-            particles.update(chunks, dt);
-        }
-    }
-
-    fn count(particles: &Particles, look: Look) -> usize {
-        particles.live.iter().filter(|p| p.look == look).count()
-    }
-
-    /// **A rapid is white and a lazy reach is not.** Water at the river's
-    /// level running faster than a swimmer throws foam within a second, and
-    /// the foam goes the way the water goes; the same water running at a
-    /// walking pace throws none, and neither does ground with no water on it.
-    #[test]
-    fn a_rapid_throws_foam_downstream_and_a_lazy_reach_throws_none() {
-        use primitive_shared::worldgen::SEA_LEVEL;
-        let river = crate::logic::physics::tests::world_of(|y| match y as i32 {
-            y if y < SEA_LEVEL - 3 => BLOCK_STONE,
-            y if y < SEA_LEVEL => primitive_shared::types::BLOCK_WATER,
-            _ => BLOCK_AIR,
-        });
-        let at = Vec3::new(8.0, SEA_LEVEL as f32, 8.0);
-        let run = |speed: f32, chunks: &ChunkManager| {
-            let mut particles = Particles::new();
-            for _ in 0..60 {
-                particles.rapids(chunks, at, |_, _, _| (speed, 0.0), 1.0 / 60.0);
-                particles.update(chunks, 1.0 / 60.0);
-            }
-            particles
-        };
-        let rapid = run(3.0, &river);
-        assert!(count(&rapid, Look::Foam) > 10, "a second over a rapid threw {} flecks of foam", count(&rapid, Look::Foam));
-        let downstream = rapid.live.iter().filter(|p| p.look == Look::Foam && p.velocity.x > 0.0).count();
-        assert!(downstream * 10 >= count(&rapid, Look::Foam) * 9, "the foam is not going the way the river goes");
-        assert_eq!(count(&run(0.8, &river), Look::Foam), 0, "a lazy reach threw foam");
-        let dry = crate::logic::physics::tests::floor_world();
-        assert_eq!(count(&run(3.0, &dry), Look::Foam), 0, "dry ground threw foam");
-    }
-
-    #[test]
-    fn a_lit_fire_is_remembered_rather_than_stumbled_upon_again() {
-        // **The bug this system had for its whole life.** Emission used
-        // to happen only on the frames whose random sample landed on
-        // the fire's own cell -- one cell in thousands -- so
-        // `EMBERS_PER_SECOND = 6.0` was about one spark every twenty
-        // seconds and a campfire sat there inert. The cell is kept now,
-        // and the constants mean what they say.
-        let (chunks, at) = world_with_a_fire();
-        let mut particles = Particles::new();
-        burn(&mut particles, &chunks, at, 4.0, 60.0);
-        assert_eq!(
-            particles.hearths.iter().map(|h| h.cell).collect::<Vec<_>>(),
-            vec![(4, 10, 4)],
-            "four seconds beside a campfire and it was never found"
-        );
-        assert!(
-            count(&particles, Look::Smoke) >= 4,
-            "a lit fire produced almost no smoke: {}",
-            count(&particles, Look::Smoke)
-        );
-        assert!(
-            count(&particles, Look::Ember) >= 1,
-            "a lit fire threw no sparks at all"
-        );
-    }
-
-    #[test]
-    fn a_fire_sparks_at_the_rate_the_constant_says() {
-        // **The bug a countdown replaced.** Emission used to be a coin
-        // flipped once a frame against `rate * dt`, which asks a
-        // three-shift generator for a rare event at a fixed stride --
-        // and it obliged: four seconds beside a campfire produced *no*
-        // sparks where twelve were due, and half the smoke that was
-        // asked for. Nothing about the code said so; the constants read
-        // correctly and the fire simply sat there.
-        //
-        // Counted as emissions rather than as survivors, because how
-        // many are alive also depends on how long they live.
-        let (chunks, at) = world_with_a_fire();
-        let mut particles = Particles::new();
-        let (mut sparks, mut puffs) = (0usize, 0usize);
-        let seconds = 20.0;
-        let dt = 1.0 / 60.0;
-        for _ in 0..(seconds / dt) as usize {
-            let before = (count(&particles, Look::Ember), count(&particles, Look::Smoke));
-            particles.fires(&chunks, at, dt);
-            sparks += count(&particles, Look::Ember).saturating_sub(before.0);
-            puffs += count(&particles, Look::Smoke).saturating_sub(before.1);
-            particles.update(&chunks, dt);
-        }
-        let expected_sparks = (EMBERS_PER_SECOND * seconds) as usize;
-        // The fire is two blocks from the player, so the distance takes
-        // nothing off the rate -- but it stands in the open, and an open
-        // fire's plume is deliberately taller and thinner than a roofed
-        // one's (`SMOKE_OPEN_SHARE`), which is where the rest of it goes.
-        let expected_puffs = (SMOKE_PER_SECOND * SMOKE_OPEN_SHARE * seconds) as usize;
-        assert!(
-            sparks * 4 > expected_sparks * 3 && sparks < expected_sparks * 5 / 4,
-            "{sparks} sparks in {seconds}s where {expected_sparks} were asked for"
-        );
-        assert!(
-            puffs * 4 > expected_puffs * 3 && puffs < expected_puffs * 5 / 4,
-            "{puffs} puffs in {seconds}s where {expected_puffs} were asked for"
-        );
-    }
-
-    #[test]
-    fn a_fire_that_goes_out_stops_smoking() {
-        // The other half of remembering: a cell held after the fire in
-        // it is gone would be a plume rising out of a cold ring of
-        // stones, which is worse than no plume at all.
-        let (chunks, at) = world_with_a_fire();
-        let mut particles = Particles::new();
-        burn(&mut particles, &chunks, at, 2.0, 60.0);
-        assert!(!particles.hearths.is_empty(), "the fire was never found");
-
-        let cold = crate::logic::physics::tests::floor_with(
-            4,
-            4,
-            primitive_shared::types::BLOCK_CAMPFIRE,
-        );
-        particles.fires(&cold, at, 1.0 / 60.0);
-        assert!(
-            particles.hearths.is_empty(),
-            "a fire that went out is still smoking"
-        );
-    }
-
-    #[test]
-    fn a_plume_is_the_same_thickness_at_twenty_frames_a_second_as_at_sixty() {
-        // Emission is a rate scaled by the frame, and a phone is where
-        // that matters: the same fire on a slow device must not smoke a
-        // third as much. Compared as a count of what is alive after the
-        // same *time*, which is the thing an eye judges.
-        let (chunks, at) = world_with_a_fire();
-        let mut fast = Particles::new();
-        burn(&mut fast, &chunks, at, 6.0, 60.0);
-        let mut slow = Particles::new();
-        burn(&mut slow, &chunks, at, 6.0, 20.0);
-        let (fast, slow) = (count(&fast, Look::Smoke), count(&slow, Look::Smoke));
-        assert!(
-            (fast as i32 - slow as i32).abs() <= 4,
-            "{fast} puffs at 60 fps against {slow} at 20"
-        );
-    }
-
-    #[test]
-    fn smoke_starts_above_the_flame_and_never_covers_the_fire() {
-        // Two complaints in one: a puff born inside the cell is a grey
-        // blob over the fire a player is stood at feeding -- and the
-        // fire is a screen you open by looking at it -- and a puff that
-        // was ever opaque would be a hole in the world rather than
-        // smoke. `mesh::FLAME_TOP` is 0.98 of the cell.
-        let (chunks, at) = world_with_a_fire();
-        let mut particles = Particles::new();
-        burn(&mut particles, &chunks, at, 4.0, 60.0);
-        let born_low = particles
-            .live
-            .iter()
-            .filter(|p| p.look == Look::Smoke)
-            .any(|p| p.position.y < 11.0);
-        assert!(!born_low, "a puff of smoke was born inside the fire");
-        for left in 0..=10 {
-            let alpha = Look::Smoke.tint(1.0, left as f32 / 10.0, 0)[3];
-            assert!(alpha <= 0.35, "smoke at {alpha} opacity is a wall");
-        }
-        assert_eq!(Look::Smoke.tint(0.0, 0.0, 0)[3], 0.0, "smoke never clears");
-    }
-
-    #[test]
-    fn no_puff_of_smoke_is_ever_inside_the_block_over_a_fire() {
-        // "If a block stands above a campfire it turns black": the puffs
-        // rose through it, lit by the nought inside it. A block straight
-        // over the fire refuses the smoke; a ceiling three up lets it
-        // rise and die under it. Every frame, not only at the end.
-        use primitive_shared::types::BLOCK_PLANKS;
-        for gap in [1, 3] {
-            let (mut chunks, at) = world_with_a_fire();
-            let pos = primitive_shared::types::ChunkPos::new(0, 0);
-            let mut chunk = chunks.get(pos).unwrap().clone();
-            chunk.set(4, 10 + gap, 4, BLOCK_PLANKS);
-            chunks.insert(chunk);
-            let mut particles = Particles::new();
-            let mut seen = 0;
-            for _ in 0..(8.0 * 60.0) as usize {
-                particles.fires(&chunks, at, 1.0 / 60.0);
-                particles.update(&chunks, 1.0 / 60.0);
-                for puff in particles.live.iter().filter(|p| p.look == Look::Smoke && p.life > 0.0) {
-                    seen += 1;
-                    let top = puff.position.y + f64::from(puff.size * (1.0 + SMOKE_GROWTH));
-                    assert!(
-                        top < f64::from((10 + gap) as f32),
-                        "a puff reached {top} under a block at {} over the fire",
-                        10 + gap
-                    );
-                }
-            }
-            if gap == 1 {
-                assert_eq!(seen, 0, "a fire with a block on it still smoked into the block");
-            } else {
-                assert!(seen > 0, "a fire with a ceiling three blocks up gave no smoke at all");
-            }
-        }
-    }
-
-    /// **Smoke is how one player's camp reaches another player's eye**, and
-    /// for the whole life of this file it could not: the look was thirty
-    /// blocks across and five *down*, so a hearth in a valley was invisible
-    /// from the down above it -- which is the one place a player stands when
-    /// they are looking for somewhere to go. See `FIRE_BELOW`.
-    #[test]
-    fn a_fire_in_the_valley_is_found_and_smoking_when_it_is_looked_down_on_from_a_hill() {
-        let (chunks, _) = world_with_a_fire();
-        // On a crown twenty-six blocks over the fire and eight out from it:
-        // the old band reached five down and would have swept this circle
-        // for ever without ever looking at the right height.
-        let hill = Vec3::new(4.5, 36.0, 12.5);
-        let mut particles = Particles::new();
-        burn(&mut particles, &chunks, hill, 20.0, 60.0);
-        assert_eq!(
-            particles.hearths.iter().map(|h| h.cell).collect::<Vec<_>>(),
-            vec![(4, 10, 4)],
-            "twenty seconds looking down at a lit fire and it was never found",
-        );
-        assert!(
-            count(&particles, Look::Smoke) > 0,
-            "the fire was found from the hill and drew no smoke for the hill to see",
-        );
-    }
-
-    /// ...and what is seen from there has to be a *column*. A plume three
-    /// blocks high is a smudge at forty; the open-air numbers
-    /// (`SMOKE_LIFE_OPEN`) are what make it a line going up.
-    #[test]
-    fn a_fire_under_the_open_sky_sends_its_smoke_higher_than_one_under_a_roof() {
-        use primitive_shared::types::{ChunkPos, BLOCK_PLANKS};
-        let tallest = |roof: Option<usize>| {
-            let (mut chunks, at) = world_with_a_fire();
-            if let Some(gap) = roof {
-                let mut chunk = chunks.get(ChunkPos::new(0, 0)).unwrap().clone();
-                chunk.set(4, 10 + gap, 4, BLOCK_PLANKS);
-                chunks.insert(chunk);
-            }
-            let mut particles = Particles::new();
-            let mut top = 0.0f64;
-            for _ in 0..(20.0 * 60.0) as usize {
-                particles.fires(&chunks, at, 1.0 / 60.0);
-                particles.update(&chunks, 1.0 / 60.0);
-                for puff in particles.live.iter().filter(|p| p.look == Look::Smoke) {
-                    top = top.max(puff.position.y - 10.0);
-                }
-            }
-            top
-        };
-        let open = tallest(None);
-        let roofed = tallest(Some(4));
-        assert!(open > 5.0, "an open fire's plume reached {open:.1} blocks: that is a smudge, not a column");
-        assert!(
-            open > roofed * 1.5,
-            "open sky {open:.1} blocks against a roof's {roofed:.1}: the sky buys nothing",
-        );
-    }
-
-    #[test]
-    fn a_camp_of_fires_cannot_fill_the_pool_with_smoke() {
-        // Smoke is the one look here that lives for seconds, so it is
-        // the one that can accumulate -- and the cap is what keeps a
-        // phone out of trouble. Eight fires in a row, run long enough
-        // that every puff of the first second has been replaced twice.
-        let mut chunks = crate::logic::physics::tests::floor_world();
-        for x in 0..8 {
-            let mut chunk = chunks
-                .get(primitive_shared::types::ChunkPos::new(0, 0))
-                .unwrap()
-                .clone();
-            chunk.set(x * 2, 10, 8, primitive_shared::types::BLOCK_CAMPFIRE_LIT);
-            chunks.insert(chunk);
-        }
-        let mut particles = Particles::new();
-        burn(&mut particles, &chunks, Vec3::new(8.0, 11.0, 8.0), 20.0, 60.0);
-        assert!(
-            count(&particles, Look::Smoke) <= SMOKE_MAX,
-            "{} puffs against a cap of {SMOKE_MAX}",
-            count(&particles, Look::Smoke)
-        );
-        assert!(particles.len() <= MAX);
-    }
-
-    #[test]
-    fn every_look_draws_something() {
-        // A particle that draws no geometry is a particle that is not
-        // there, which is the one bug this system can have that nothing
-        // else would notice.
-        let layers = FaceLayers::empty_for_test();
-        for look in [
-            Look::Rain,
-            Look::Snow,
-            Look::Splash,
-            Look::Chip(BLOCK_STONE),
-            Look::Chip(BLOCK_AIR),
-            Look::Ember,
-            Look::Blood,
-            Look::Smoke,
-            Look::Stain,
-            Look::Cloud,
-        ] {
-            let mut particles = Particles::new();
-            particles.emit(Particle {
-                position: (Vec3::new(1.0, 2.0, 3.0)).as_dvec3(),
-                velocity: Vec3::new(0.0, -8.0, 0.0),
-                life: 1.0,
-                total: 1.0,
-                size: 0.06,
-                look,
-                texel: (3, 5),
-                gravity: 0.0,
-                drag: 1.0,
-                collides: false,
-            });
-            let (mut vertices, mut indices) = (Vec::new(), Vec::new());
-            particles.build_into(Vec3::ZERO, Vec3::X, Vec3::Y, &layers, &LightMap::new(), &mut vertices, &mut indices);
-            assert_eq!(vertices.len(), 4, "{look:?} drew no quad");
-            assert_eq!(indices.len(), 12, "{look:?} is missing a winding");
-        }
-    }
-
-    /// A drop of blood is drawn in front of the wolf it came off, not in
-    /// the sky above it.
-    ///
-    /// **Reported by a player as blood and sparks high in the sky with
-    /// nothing there to bleed.** The particles were uploaded in world
-    /// coordinates while `view_proj` had been rebuilt around the frame's
-    /// render origin, which from the first frame of a world is the
-    /// player's own floored position -- so every particle was drawn that
-    /// position further on: the player's altitude straight up, and their
-    /// x and z across. Every check that looked at the particles
-    /// themselves passed, because their positions were right; only the
-    /// space they were handed to the card in was wrong.
-    ///
-    /// So this goes through the matrix the renderer actually builds
-    /// (`Camera::view_proj_about(render_origin)`, with `camera_pos`
-    /// relative to the same origin) and compares where the drop lands on
-    /// the screen with where the blow was in the world. The player is put
-    /// well away from the middle of the map, where the old fault drew
-    /// the drop hundreds of blocks off, and the settings are the player's
-    /// own (fov 95).
-    #[test]
-    fn a_drop_of_blood_is_drawn_where_the_blow_landed_wherever_the_render_origin_stands() {
-        use crate::engine::camera::Camera;
-
-        let layers = FaceLayers::empty_for_test();
-        let mut camera = Camera::new((Vec3::new(301.5, 72.6, -455.5)).as_dvec3(), 16.0 / 9.0);
-        camera.fov_y_radians = 95f32.to_radians();
-        camera.yaw = -std::f32::consts::FRAC_PI_2;
-        camera.pitch = -0.2;
-        // What `render_origin_for` makes of a player this far from zero:
-        // their own position, floored.
-        let origin = camera.position.floor();
-        // A wolf's chest two blocks ahead and a little below the eye.
-        let struck = camera.position.as_vec3() + Vec3::new(0.0, -0.6, -2.0);
-
-        let mut particles = Particles::new();
-        particles.blood(struck);
-        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
-        let (right, up) = billboard_axes(&camera);
-        particles.build_into(
-            origin.as_vec3(),
-            right,
-            up,
-            &layers,
-            &LightMap::new(),
-            &mut vertices,
-            &mut indices,
-        );
-        assert_eq!(vertices.len(), BLOOD_DROPS * 4);
-
-        // The globals exactly as `Renderer::render` fills them.
-        let view_proj = camera.view_proj_about(origin.as_vec3());
-        let camera_pos = camera.position - origin;
-        // ...and the world as a camera with no origin at all sees it,
-        // which at a few hundred blocks out an `f32` still holds to well
-        // under a pixel.
-        let truth = camera.view_proj_about(Vec3::ZERO) * struck.extend(1.0);
-        let truth = truth.truncate() / truth.w;
-
-        for quad in vertices.chunks_exact(4) {
-            // A drop just born is at full size and its quad is centred
-            // on it, so the mean of the corners is the drop.
-            let centre = quad
-                .iter()
-                .map(|v| Vec3::from_array(v.position))
-                .sum::<Vec3>()
-                / 4.0;
-            // `particles.wgsl`, `vs_main`: one multiply.
-            let clip = view_proj * centre.extend(1.0);
-            assert!(clip.w > 0.0, "a drop of blood is behind the player");
-            let ndc = clip.truncate() / clip.w;
-            assert!(
-                ndc.x.abs() < 1.0 && ndc.y.abs() < 1.0,
-                "a drop of blood struck in front of the player is off the screen at {ndc}",
-            );
-            assert!(
-                (ndc - truth).truncate().length() < 1e-3,
-                "a drop of blood is drawn at {ndc} on the screen, and the blow landed at {truth}",
-            );
-            // The fog is measured in the same space, as `view_distance`.
-            let seen_at = (centre - camera_pos.as_vec3()).length();
-            let really = (struck - camera.position.as_vec3()).length();
-            assert!(
-                (seen_at - really).abs() < 1e-3,
-                "the fog puts a drop {really} blocks away at {seen_at}",
-            );
-        }
-    }
-
-    /// Nothing outlives its own life, and nothing climbs further than it
-    /// was thrown -- through hitches as well as smooth frames.
-    ///
-    /// Written while hunting the blood in the sky, to rule out the
-    /// integration as the cause: a long frame launching a drop, a
-    /// buoyant spark with no ceiling, a stain that forgot to die. None
-    /// of them was it (see the test above for what was), and this keeps
-    /// them from becoming it. Every emitter in the pool runs together
-    /// over a stone floor at y=10 with a fire on it, frames alternate
-    /// between a sixtieth of a second and stalls of half a second and
-    /// three seconds, and the ceilings are what each look's own launch
-    /// numbers allow -- with room to spare, and far below the seventy
-    /// blocks the reported fault drew blood at.
-    #[test]
-    fn no_particle_outlives_its_life_or_climbs_higher_than_it_was_thrown() {
-        let (chunks, at) = world_with_a_fire();
-        let mut particles = Particles::new();
-        let frames = [1.0 / 60.0, 1.0 / 60.0, 0.5, 1.0 / 144.0, 3.0, 1.0 / 30.0];
-        // The highest anything of each look can honestly be. Blood is
-        // thrown from 11.3 at 2.6 up against 14 down; chips leave the
-        // cell above the floor at 4.5 against 16; a spark starts at
-        // 10.45 and rises for at most 1.4 s; smoke starts at 11.06 and
-        // rises for at most 3.6 s; weather starts `CEILING` over the
-        // player and only falls.
-        let ceiling = |look: Look| match look {
-            Look::Blood => 11.3 + 1.0,
-            // A drop may come down on the fire's own cell rather than
-            // on the floor, so the top of a whole block standing on it.
-            Look::Stain => 11.0 + STAIN_LIFT + 0.5,
-            Look::Chip(_) => 12.0 + 1.5,
-            Look::Ember => 10.45 + 1.8 * 1.4 + 0.6 * 1.4 * 1.4 + 1.0,
-            Look::Smoke => 11.06 + 0.16 + 1.2 * 3.6 + 0.225 * 3.6 * 3.6 + 1.0,
-            // Grit starts where the rain does and is blown sideways
-            // rather than upward, so it shares the ceiling.
-            Look::Rain | Look::Snow | Look::Splash | Look::Dust => at.y + CEILING + 1.0,
-            // There is no water in this world; a cloud would be where a drop
-            // went in, which is no higher than the drop.
-            Look::Cloud => 11.3 + 1.0,
-            // There is no river in this world either.
-            Look::Foam => at.y + 1.0,
-        };
-        for frame in 0..1_200 {
-            let dt = frames[frame % frames.len()];
-            if frame % 20 == 0 {
-                particles.blood(Vec3::new(4.5, 11.3, 6.5));
-                particles.block_broken((6, 10, 6), BLOCK_STONE);
-            }
-            particles.weather(
-                0.3,
-                if frame % 400 > 200 { Precipitation::Snow } else { Precipitation::Rain },
-                at,
-                Vec3::new(2.5, 0.0, 0.0),
-                dt,
-            );
-            particles.fires(&chunks, at, dt);
-            particles.update(&chunks, dt);
-            for particle in &particles.live {
-                assert!(
-                    particle.position.is_finite() && particle.velocity.is_finite(),
-                    "a {:?} has gone to {} after a {dt}s frame",
-                    particle.look,
-                    particle.position,
-                );
-                assert!(
-                    particle.position.y <= f64::from(ceiling(particle.look)),
-                    "a {:?} climbed to y={} after a {dt}s frame",
-                    particle.look,
-                    particle.position.y,
-                );
-                assert!(
-                    particle.life <= particle.total,
-                    "a {:?} has more life left than it started with",
-                    particle.look,
-                );
-            }
-        }
-        // ...and once nothing is emitting, everything goes -- stains
-        // last, and they are the longest-lived thing in the pool.
-        for _ in 0..((STAIN_LIFE.1 + 1.0) * 60.0) as usize {
-            particles.update(&chunks, 1.0 / 60.0);
-        }
-        assert!(
-            particles.is_empty(),
-            "{} particles outlived the longest life anything is given",
-            particles.len(),
-        );
-    }
-
-    /// **Every kind of particle is drawn on the pixel of the point it is at,
-    /// and faces the camera it is drawn for** -- through the matrix the frame
-    /// builds, from render origins that are not the camera's block, with the
-    /// axes the frame passes (`billboard_axes`).
-    ///
-    /// The truth each one is measured against is the terrain's: a block face at
-    /// that point, as `GraphicsState::set_chunk_mesh` hands one to the card --
-    /// the vertex measured from its chunk's corner, the instance offset from
-    /// that corner to the origin. That is the pixel the ground a drop lands on
-    /// is drawn at, so a particle that disagrees with it is a drop beside its
-    /// own stain. Every emitter the pool has, a drip as well as a burst, and
-    /// every look, from four cameras including one looking all but straight
-    /// down. Every quad but a mark on the floor and a streak of rain is checked
-    /// square to the view: with the world's up for an axis, a chip broken at the
-    /// player's feet was a hairline seen edge-on.
-    #[test]
-    fn every_particle_is_drawn_on_its_own_pixel_and_faces_the_camera_wherever_the_origin_stands() {
-        use crate::engine::camera::Camera;
-        use primitive_shared::types::CHUNK_SIZE_X;
-
-        let layers = FaceLayers::empty_for_test();
-        let light = LightMap::new();
-        let eye = Vec3::new(301.5, 72.6, -455.5);
-        let (width, height) = (1280.0f32, 720.0f32);
-        let pixel = |clip: glam::Vec4| {
-            glam::Vec2::new((clip.x / clip.w * 0.5 + 0.5) * width, (0.5 - clip.y / clip.w * 0.5) * height)
-        };
-        let origins = [
-            eye.floor(),
-            eye.floor() + Vec3::new(-63.0, 20.0, 41.0),
-            Vec3::new(256.0, 64.0, -512.0),
-            Vec3::ZERO,
-        ];
-        let cameras = [
-            (-std::f32::consts::FRAC_PI_2, -0.2),
-            (0.7, -1.3),
-            (2.5, 0.9),
-            (4.0, -1.55),
-        ];
-        let mut checked = 0;
-        for origin in origins {
-            for (yaw, pitch) in cameras {
-                let mut camera = Camera::new(eye.as_dvec3(), width / height);
-                camera.fov_y_radians = 95f32.to_radians();
-                camera.yaw = yaw;
-                camera.pitch = pitch;
-                let ahead = eye + camera.forward() * 3.0;
-
-                let mut particles = Particles::new();
-                particles.spray(ahead, BLOOD_DROPS);
-                particles.spray(ahead, 1);
-                particles.block_broken(
-                    (ahead.x.floor() as i32, ahead.y.floor() as i32, ahead.z.floor() as i32),
-                    BLOCK_STONE,
-                );
-                particles.ember(ahead);
-                particles.smoke_under(ahead - Vec3::Y * SMOKE_BIRTH_HEIGHT, f32::INFINITY, true);
-                particles.weather(1.0, Precipitation::Rain, ahead - Vec3::Y * CEILING, Vec3::ZERO, 0.1);
-                particles.weather(1.0, Precipitation::Snow, ahead - Vec3::Y * CEILING, Vec3::ZERO, 0.1);
-                for look in [Look::Splash, Look::Stain, Look::Cloud] {
-                    particles.emit(Particle {
-                        position: ahead.as_dvec3(),
-                        velocity: Vec3::new(0.0, -3.0, 0.0),
-                        life: 1.0,
-                        total: 1.0,
-                        size: 0.06,
-                        look,
-                        texel: (1, 40),
-                        gravity: 0.0,
-                        drag: 1.0,
-                        collides: false,
-                    });
-                }
-
-                let (right, up) = billboard_axes(&camera);
-                let (mut vertices, mut indices) = (Vec::new(), Vec::new());
-                particles.build_into(origin, right, up, &layers, &light, &mut vertices, &mut indices);
-                assert_eq!(vertices.len(), particles.len() * 4);
-                let view_proj = camera.view_proj_about(origin);
-
-                for (particle, quad) in particles.live.iter().zip(vertices.chunks_exact(4)) {
-                    let chunk = CHUNK_SIZE_X as f32;
-                    let corner = (particle.position.as_vec3() / chunk).floor() * chunk;
-                    let truth = view_proj * ((particle.position.as_vec3() - corner) + (corner - origin)).extend(1.0);
-                    if truth.w <= 0.05 {
-                        continue;
-                    }
-                    let corners: Vec<Vec3> = quad.iter().map(|v| Vec3::from_array(v.position)).collect();
-                    let centre = corners.iter().copied().sum::<Vec3>() / 4.0;
-                    let off = (pixel(view_proj * centre.extend(1.0)) - pixel(truth)).length();
-                    assert!(
-                        off < 0.5,
-                        "a {:?} at {} is drawn {off} pixels from its place (origin {origin}, yaw {yaw}, pitch {pitch})",
-                        particle.look,
-                        particle.position,
-                    );
-                    if !matches!(particle.look, Look::Stain | Look::Rain) {
-                        let normal = (corners[1] - corners[0]).cross(corners[2] - corners[1]).normalize_or_zero();
-                        let facing = normal.dot(camera.forward()).abs();
-                        assert!(
-                            facing > 0.999,
-                            "a {:?} is turned {:.0} degrees away from a camera at pitch {pitch}",
-                            particle.look,
-                            facing.clamp(-1.0, 1.0).acos().to_degrees(),
-                        );
-                    }
-                    checked += 1;
-                }
-            }
-        }
-        assert!(checked > 100, "only {checked} particles were in front of a camera to check");
-    }
-
-    /// **Blood in water clouds and is gone; it does not fall like a drop in
-    /// air.**
-    ///
-    /// "кровь должно растворятся под водой": a drop in a lake was the same
-    /// drop falling at the same speed as in the air, and it left its mark on
-    /// the bed. The same blow struck under the surface and in the air above it,
-    /// stepped the same way: the one in the air falls over a block in half a
-    /// second; the one in the water is a cloud from its first frame, barely
-    /// moves, leaves no mark and is gone inside `CLOUD_LIFE`.
-    #[test]
-    fn a_drop_of_blood_born_in_water_clouds_fades_quickly_and_never_falls_like_one_in_air() {
-        use primitive_shared::types::BLOCK_WATER;
-        let lake = crate::logic::physics::tests::world_of(|y| match y {
-            0..=9 => BLOCK_STONE,
-            10..=13 => BLOCK_WATER,
-            _ => BLOCK_AIR,
-        });
-        let under = Vec3::new(4.5, 12.5, 4.5);
-        let over = Vec3::new(4.5, 30.5, 4.5);
-        let (mut in_water, mut in_air) = (Particles::new(), Particles::new());
-        in_water.blood(under);
-        in_air.blood(over);
-        let dt = 1.0 / 60.0;
-        in_water.update(&lake, dt);
-        in_air.update(&lake, dt);
-        assert!(
-            in_water.live.iter().all(|p| p.look == Look::Cloud),
-            "a drop born under water is still a drop: {:?}",
-            in_water.live.iter().map(|p| p.look).collect::<Vec<_>>(),
-        );
-        for _ in 0..30 {
-            in_water.update(&lake, dt);
-            in_air.update(&lake, dt);
-        }
-        let (low, high) = in_water
-            .live
-            .iter()
-            .fold((f32::MAX, f32::MIN), |(l, h), p| (l.min(p.position.y as f32), h.max(p.position.y as f32)));
-        assert!(
-            low > under.y - 0.2 && high < under.y + 0.2,
-            "blood in water moved from {} to between {low} and {high} in half a second",
-            under.y,
-        );
-        let fallen = in_air.live.iter().map(|p| p.position.y as f32).fold(f32::MAX, f32::min);
-        assert!(fallen < over.y - 1.0, "blood in the air did not fall (lowest {fallen})");
-
-        for _ in 0..((CLOUD_LIFE * 60.0) as usize) {
-            in_water.update(&lake, dt);
-            assert!(in_water.live.iter().all(|p| p.look != Look::Stain), "blood left a mark on a lake bed");
-        }
-        assert!(in_water.is_empty(), "{} clouds outlived their second", in_water.len());
-
-        // ...and it is a thin red cloud, not a speck.
-        for shade in 0..BLOOD.len() as u8 {
-            let [r, g, b, a] = Look::Cloud.tint(1.0, 1.0, shade);
-            assert!(r > g * 3.0 && r > b * 3.0, "a cloud of shade {shade} is {r},{g},{b}");
-            assert!(a <= CLOUD_ALPHA && a > 0.0, "a cloud is {a} opaque");
-        }
-        assert_eq!(Look::Cloud.tint(0.0, 0.0, 0)[3], 0.0, "a cloud never clears");
-    }
-
-    /// A mark on the ground that water comes over goes the way a drop in water
-    /// does: a cloud, and then nothing -- not a stain lying on a flooded floor.
-    #[test]
-    fn a_mark_on_the_ground_that_water_covers_clouds_and_goes() {
-        use primitive_shared::types::BLOCK_WATER;
-        let dry = world_with_floor();
-        let flooded = crate::logic::physics::tests::world_of(|y| match y {
-            0..=9 => BLOCK_STONE,
-            10..=12 => BLOCK_WATER,
-            _ => BLOCK_AIR,
-        });
-        let mut particles = Particles::new();
-        particles.blood(Vec3::new(4.0, 11.3, 4.0));
-        for _ in 0..120 {
-            particles.update(&dry, 1.0 / 60.0);
-        }
-        assert!(particles.live.iter().any(|p| p.look == Look::Stain), "the blow left no mark to flood");
-
-        particles.update(&flooded, 1.0 / 60.0);
-        assert!(
-            particles.live.iter().all(|p| p.look == Look::Cloud),
-            "a mark under water is still a mark: {:?}",
-            particles.live.iter().map(|p| p.look).collect::<Vec<_>>(),
-        );
-        for _ in 0..((CLOUD_LIFE * 60.0) as usize + 2) {
-            particles.update(&flooded, 1.0 / 60.0);
-        }
-        assert!(particles.is_empty(), "{} particles outlived the flood", particles.len());
-    }
-}
+#[path = "particles_tests.rs"]
+mod tests;

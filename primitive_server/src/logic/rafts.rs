@@ -16,6 +16,7 @@
 //! onto its deck by their own client (`physics::Player::decks`).
 
 use std::path::{Path, PathBuf};
+use primitive_shared::wrap::Row;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -313,7 +314,9 @@ impl Rafts {
         Struck::Broke(body)
     }
 
-    /// Moves every raft that somebody is near by `dt`.
+    /// Moves every raft that somebody is near by `dt`, and answers the ones
+    /// that broke up against a bank doing it (`raft::ram_blows`): taken out of
+    /// the store, for the caller to throw their salvage on the water.
     pub fn step(
         &mut self,
         world: &World,
@@ -324,9 +327,10 @@ impl Rafts {
         players: &[(f32, f32, f32)],
         now: Instant,
         dt: f32,
-    ) {
+    ) -> Vec<Body> {
         let block = |x: i32, y: i32, z: i32| world.cached_block(x, y, z);
         let mut moved = false;
+        let mut wrecked = Vec::new();
         for raft in &mut self.rafts {
             raft.hurt = (raft.hurt - HURT_DECAY_PER_SECOND * dt).max(0.0);
             let oars = raft.oars_at(now);
@@ -347,10 +351,39 @@ impl Rafts {
             // with too (`WorldGen::river_current`); nothing on a lake or the
             // sea.
             let river = world.generator().river_current(raft.body.x as f32, raft.body.y, raft.body.z as f32);
-            raft::step(&mut raft.body, oars, wind, world_days, river, &block, dt);
+            let impact = raft::step(&mut raft.body, oars, wind, world_days, river, &block, dt);
+            // **A bank met at speed is a blow**, billed on the count a swing
+            // is (`HITS_TO_BREAK`), so a raft half broken by an axe and then
+            // run onto the rocks is the one raft that was both.
+            let blows = raft::ram_blows(impact);
+            if blows > 0 {
+                raft.hits += blows;
+                raft.hurt = 1.0;
+                if raft.hits >= raft::HITS_TO_BREAK {
+                    wrecked.push(raft.id);
+                }
+            }
+            // Back into the world's range after the move, as the animals are
+            // (`primitive_shared::wrap`): a raft sailed over the date line is
+            // at the west end of it, and so is everyone standing on it, who
+            // is carried from where the raft is.
+            raft.body.x = world.wrap().wrap(raft.body.x, Row::of(raft.body.z));
             moved |= raft.body != before;
         }
         self.dirty |= moved;
+        if wrecked.is_empty() {
+            return Vec::new();
+        }
+        self.dirty = true;
+        let mut bodies = Vec::new();
+        self.rafts.retain(|raft| {
+            let keep = !wrecked.contains(&raft.id);
+            if !keep {
+                bodies.push(raft.body);
+            }
+            keep
+        });
+        bodies
     }
 
     pub fn states(&self) -> impl Iterator<Item = EntityState> + '_ {
@@ -373,9 +406,7 @@ impl Rafts {
         let bytes = bincode::serialize(&SaveFile { version: SAVE_FORMAT_VERSION, rafts })
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         let final_path = Self::save_path(dir);
-        let tmp_path = final_path.with_extension("bin.tmp");
-        std::fs::write(&tmp_path, &bytes)?;
-        std::fs::rename(&tmp_path, &final_path)?;
+        crate::stores::put(&final_path, &bytes)?;
         self.dirty = false;
         Ok(count)
     }
@@ -489,10 +520,12 @@ pub(crate) fn tick(ctx: &std::sync::Arc<crate::Context>, handles: &[std::sync::A
     let now = Instant::now();
     let wind = raft::wind(ctx.clock.world_days(), lock(&ctx.sky).weather());
     let feet: Vec<(f32, f32, f32)> = handles.iter().map(|handle| primitive_shared::geometry::narrow(lock(&handle.state).position)).collect();
+    // A raft over the date line from its crew is beside a copy of them
+    // (`Wrap::with_copies_over_the_line`), or it is a raft nobody is near
+    // and stops dead under the oars.
+    let feet = ctx.world.wrap().with_copies_over_the_line(&feet, f64::from(STILL_BEYOND), |p| (f64::from(p.0), Row::of(p.2)), |p, x| (x as f32, p.1, p.2));
     let mut rafts = lock(&ctx.rafts);
-    if !rafts.is_empty() {
-        rafts.step(&ctx.world, wind, ctx.clock.world_days(), &feet, now, dt);
-    }
+    let wrecked = if rafts.is_empty() { Vec::new() } else { rafts.step(&ctx.world, wind, ctx.clock.world_days(), &feet, now, dt) };
     let mut stood = Vec::new();
     for handle in handles {
         let mut state = lock(&handle.state);
@@ -516,7 +549,10 @@ pub(crate) fn tick(ctx: &std::sync::Arc<crate::Context>, handles: &[std::sync::A
         let local = if rowing { raft::SEAT } else { local };
         let world = body.world_of(local);
         let before = state.position;
-        let carried = (world[0] - before.0, world[1] - before.1, world[2] - before.2);
+        // East the short way round: a deck that floated over the date line
+        // carried its crew a stride, not minus a lap -- which read as a
+        // `/tp` below and put them off it in the middle of the sea.
+        let carried = (ctx.world.wrap().kept_east_of(before.0, Row::of(before.2), world[0], Row::of(world[2])), world[1] - before.1, world[2] - before.2);
         // **Something other than the raft moved them** -- a respawn, a
         // `/tp` -- and a deck that dragged them back across the map would be
         // undoing it every tick. A raft moves a fraction of a block in one.
@@ -548,6 +584,12 @@ pub(crate) fn tick(ctx: &std::sync::Arc<crate::Context>, handles: &[std::sync::A
         rafts.let_go(handle.id);
     }
     drop(rafts);
+    // Run onto the rocks: what the timber gives back goes on the water where
+    // it broke, as an axe's would (`salvage`). Everybody aboard was already
+    // put in the water above -- the raft was gone when they were looked for.
+    for body in wrecked {
+        salvage(ctx, body);
+    }
     for handle in stood {
         handle.send(primitive_shared::protocol::ServerMessage::Oars { raft: None });
         handle.send(primitive_shared::protocol::ServerMessage::Posture {
@@ -621,7 +663,7 @@ pub(crate) fn deck(
         let at = state.position;
         state.anticheat.reset_to(at);
         // A jump from a cliff onto a deck is still a fall.
-        state.vitals.on_transform((world[1]) as f32, on_ground, false)
+        state.vitals.on_transform((world[1]) as f32, on_ground, 0)
     };
     crate::report_vitals(ctx, handle, outcome);
 }
@@ -777,7 +819,9 @@ pub(crate) fn launch(
     // the two can leave a player with a raft in the pack *and* one afloat.
     let taken = {
         let mut state = lock(&handle.state);
-        let taken = state.inventory.take_one(BLOCK_RAFT);
+        let slot = state.selected_slot;
+        let taken = state.inventory.block_in(slot).is_some_and(|id| block_kind(id) == BLOCK_RAFT)
+            && state.inventory.take_from(slot, 1) == 1;
         state.inventory_dirty |= taken;
         taken
     };
@@ -819,6 +863,17 @@ pub(crate) fn strike(
     let Struck::Broke(body) = lock(&ctx.rafts).strike(id, 1) else {
         return;
     };
+    salvage(ctx, body);
+    handle.send(primitive_shared::protocol::ServerMessage::Chat {
+        from: None,
+        username: "server".to_string(),
+        text: "the raft comes apart".to_string(),
+    });
+}
+
+/// What a raft broken at `body` gives back, thrown on the water there: an
+/// axe's work and a bank's the same (`raft::SALVAGE`).
+fn salvage(ctx: &std::sync::Arc<crate::Context>, body: Body) {
     let now = Instant::now();
     {
         let mut items = lock(&ctx.items);
@@ -837,11 +892,6 @@ pub(crate) fn strike(
             );
         }
     }
-    handle.send(primitive_shared::protocol::ServerMessage::Chat {
-        from: None,
-        username: "server".to_string(),
-        text: "the raft comes apart".to_string(),
-    });
 }
 
 /// A player left the server: nobody is at their oars any more.
@@ -850,163 +900,5 @@ pub(crate) fn forget(ctx: &std::sync::Arc<crate::Context>, player: PlayerId) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(tag: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!(
-                "primitive_rafts_{}_{tag}_{:?}",
-                std::process::id(),
-                std::thread::current().id()
-            ));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).expect("temp dir");
-            Self(dir)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    #[test]
-    fn a_raft_is_where_it_was_left_after_a_save_and_load() {
-        let dir = TempDir::new("save");
-        let mut rafts = Rafts::new();
-        let mut left = Body::at_rest(12.25, 62.88, -40.5, 1.2);
-        left.sail = true;
-        left.sail_angle = -0.8;
-        left.vx = 1.5;
-        rafts.launch(left).expect("launch");
-        assert!(rafts.is_dirty());
-        assert_eq!(rafts.save(&dir.0).expect("save"), 1);
-
-        let mut again = Rafts::new();
-        assert_eq!(again.load(&dir.0).expect("load"), 1);
-        let body = again.states().next().map(|s| (s.x as f32, s.y as f32, s.z as f32)).expect("a raft came back");
-        assert_eq!(body, (12.25, 62.88, -40.5), "the raft moved while the world was closed");
-        let back = again.rafts[0].body;
-        assert_eq!(back.yaw, 1.2, "the raft came back pointing another way");
-        assert!(back.sail, "the sail came back furled");
-        assert_eq!(back.sail_angle, -0.8, "the yard came back braced somewhere else");
-        assert_eq!(back.speed(), 0.0, "the raft came back already moving");
-    }
-
-    #[test]
-    fn a_world_saved_before_rafts_has_none_and_is_not_an_error() {
-        let dir = TempDir::new("none");
-        assert_eq!(Rafts::new().load(&dir.0).expect("no file is no rafts"), 0);
-    }
-
-    #[test]
-    fn a_world_saved_before_the_sail_had_an_angle_still_has_its_rafts() {
-        // The one thing a save-format bump must not do: turn somebody's
-        // rafts into an error message with the rafts still inside it. The
-        // file is written by hand in the shape version one wrote, because
-        // the struct that wrote it no longer exists.
-        let dir = TempDir::new("v1");
-        #[derive(Serialize)]
-        struct OldSave {
-            version: u32,
-            rafts: Vec<BodyV1Out>,
-        }
-        #[derive(Serialize)]
-        struct BodyV1Out {
-            x: f32,
-            y: f32,
-            z: f32,
-            yaw: f32,
-            vx: f32,
-            vz: f32,
-            spin: f32,
-            sail: bool,
-        }
-        let old = OldSave {
-            version: 1,
-            rafts: vec![
-                BodyV1Out { x: 1.5, y: 62.0, z: -2.5, yaw: 0.75, vx: 0.0, vz: 0.0, spin: 0.0, sail: true },
-                BodyV1Out { x: 40.0, y: 62.0, z: 8.0, yaw: 0.0, vx: 0.0, vz: 0.0, spin: 0.0, sail: false },
-            ],
-        };
-        std::fs::create_dir_all(&dir.0).expect("dir");
-        std::fs::write(Rafts::save_path(&dir.0), bincode::serialize(&old).expect("serialize")).expect("write");
-
-        let mut rafts = Rafts::new();
-        assert_eq!(rafts.load(&dir.0).expect("a version one file was refused"), 2);
-        let first = rafts.rafts[0].body;
-        assert_eq!((first.x, first.z, first.yaw), (1.5, -2.5, 0.75), "the raft came back somewhere else");
-        assert!(first.sail, "the sail came back furled");
-        assert_eq!(first.sail_angle, 0.0, "a yard nobody has touched came back braced round");
-        // ...and what this build writes is read back as this build's.
-        assert_eq!(rafts.save(&dir.0).expect("save"), 2);
-        assert_eq!(Rafts::new().load(&dir.0).expect("load"), 2);
-        // A version from the future is still a refusal rather than a guess.
-        std::fs::write(Rafts::save_path(&dir.0), bincode::serialize(&SaveFile { version: 99, rafts: Vec::new() }).expect("serialize")).expect("write");
-        assert!(Rafts::new().load(&dir.0).is_err(), "a file from a later build was read anyway");
-    }
-
-    #[test]
-    fn the_yard_is_braced_where_it_is_asked_and_never_through_its_own_mast() {
-        let mut rafts = Rafts::new();
-        let id = rafts.launch(Body::at_rest(0.0, 10.0, 0.0, 0.0)).expect("launch");
-        assert_eq!(rafts.trim(id, 0.5), Some(0.5));
-        assert_eq!(rafts.get(id).expect("raft").body.sail_angle, 0.5);
-        // What the server answers is the clamped angle, so a client
-        // predicting with an angle the mast refuses is told the real one
-        // rather than being left to tremble against it.
-        assert_eq!(rafts.trim(id, 99.0), Some(raft::SAIL_MAX_ANGLE));
-        assert_eq!(rafts.trim(id, f32::NAN), Some(0.0));
-        assert!(rafts.get(id).expect("raft").body.is_sane(), "a NaN off the wire reached the raft");
-        assert_eq!(rafts.trim(id + 1, 0.2), None, "a raft that does not exist was trimmed");
-    }
-
-    #[test]
-    fn one_person_rows_a_raft_and_a_passengers_oars_move_nothing() {
-        let mut rafts = Rafts::new();
-        let id = rafts.launch(Body::at_rest(0.0, 10.0, 0.0, 0.0)).expect("launch");
-        let now = Instant::now();
-        assert!(rafts.take_oars(id, 1).is_ok());
-        assert!(rafts.take_oars(id, 2).is_err(), "two people at one pair of oars");
-        assert!(!rafts.row(id, 2, Oars { stroke: 1.0, turn: 0.0 }, now), "a passenger rowed");
-        assert!(rafts.row(id, 1, Oars { stroke: 1.0, turn: 0.0 }, now));
-        assert!(rafts.get(id).expect("raft").oars_at(now).pulling());
-        assert_eq!(rafts.let_go(1), Some(id));
-        assert!(!rafts.get(id).expect("raft").oars_at(now).pulling(), "the oars pull with nobody at them");
-    }
-
-    #[test]
-    fn oars_nobody_is_sending_stop_pulling() {
-        let mut rafts = Rafts::new();
-        let id = rafts.launch(Body::at_rest(0.0, 10.0, 0.0, 0.0)).expect("launch");
-        let now = Instant::now();
-        rafts.take_oars(id, 7).expect("oars");
-        rafts.row(id, 7, Oars { stroke: 1.0, turn: 0.0 }, now);
-        let later = now + OARS_TIMEOUT + Duration::from_millis(100);
-        assert!(!rafts.get(id).expect("raft").oars_at(later).pulling(), "a ghost at the oars");
-    }
-
-    #[test]
-    fn a_raft_comes_apart_after_enough_blows_and_not_before() {
-        let mut rafts = Rafts::new();
-        let id = rafts.launch(Body::at_rest(5.0, 10.0, 5.0, 0.0)).expect("launch");
-        for _ in 1..raft::HITS_TO_BREAK {
-            assert_eq!(rafts.strike(id, 1), Struck::Hit);
-        }
-        assert!(matches!(rafts.strike(id, 1), Struck::Broke(body) if body.x == 5.0));
-        assert!(rafts.is_empty());
-        assert_eq!(rafts.strike(id, 1), Struck::Missed);
-    }
-
-    #[test]
-    fn a_raft_is_not_launched_on_top_of_another() {
-        let mut rafts = Rafts::new();
-        assert!(rafts.launch(Body::at_rest(0.0, 10.0, 0.0, 0.0)).is_some());
-        assert!(rafts.launch(Body::at_rest(1.0, 10.0, 1.0, 0.0)).is_none());
-        assert!(rafts.launch(Body::at_rest(6.0, 10.0, 0.0, 0.0)).is_some());
-    }
-}
+#[path = "rafts_tests.rs"]
+mod tests;

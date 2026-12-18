@@ -1,0 +1,32 @@
+[package]
+name = "sepia"
+version = "1.0.0"
+edition = "2021"
+license = "Apache-2.0 AND LicenseRef-Primitive-Assets"
+publish = false
+
+# A **Rust** mod: a `cdylib` like the C ones, but built against the game's
+# own crates rather than against `primitive_modapi`. See `docs/modding/rust-mods.md`.
+[lib]
+name = "sepia"
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[features]
+# **The dedicated server's build of this mod.** `primitive_server.exe` is
+# built with its `plugins` feature and the client's server without it, so
+# their `Context`s differ and one library cannot be both: the stamp would
+# refuse it in one of the two (`docs/modding/rust-mods.md`). `cargo build -p <mod>`
+# is the build for the game; `--features dedicated` the one for the
+# server's own `mods/` folder.
+dedicated = ["primitive_server/plugins"]
+
+[dependencies]
+# **The game itself, as ordinary Rust libraries** -- the whole point of a
+# Rust mod. The server is asked for with exactly the features the client
+# asks for (`primitive_client/Cargo.toml`), because a different feature set
+# is a different layout of `Context`, and the loader refuses a mod whose
+# fingerprint says so (`engine/bad_engine_build/src/lib.rs`).
+primitive_client = { path = "../../primitive_client" }
+primitive_server = { path = "../../primitive_server", default-features = false, features = ["mods"] }
+primitive_shared = { path = "../../primitive_shared" }

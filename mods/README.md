@@ -20,6 +20,13 @@ anything doing work per block or per tick.
 If you are not sure which you want, you want a plugin. See
 `plugins/README.md`.
 
+**And a third kind, Rust mods**, compiled against the game's own crates
+rather than against `primitive_modapi`: handed the game's real structures
+and chains to wrap its functions, at the price of being tied to one build
+of the game and one compiler. Their folders hold a `rustmod.ron` instead
+of a `mod.ron` (the loader here leaves them alone): `low_gravity/`,
+`marble_block/`, `ping_pong/`, `sepia/`. See `docs/modding/rust-mods.md`.
+
 ## What a mod looks like
 
 ```text

@@ -134,7 +134,7 @@
 //! finishes chopping -- against the thousands the same tick spends on
 //! water and sand.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use primitive_shared::types::{
     block_kind, is_air, is_branch, is_collidable, is_liquid, oriented, Axis, BlockId,
@@ -142,6 +142,7 @@ use primitive_shared::types::{
     BLOCK_PALM_TRUNK,
     CHUNK_SIZE_Y,
 };
+use primitive_shared::snag::Fate;
 use primitive_shared::worldgen::ACACIA_REACH;
 
 /// The tallest trunk this will walk up.
@@ -204,6 +205,27 @@ pub struct Felled {
     /// the axe would be the way to take honey without paying the bees, and
     /// the whole of what a hive costs is the bees (`bees`).
     pub hives: Vec<((i32, i32, i32), BlockId)>,
+    /// Which way the trunk went, one step along x or z: what the picture of
+    /// the fall turns it toward (`fall::TreeFall::toward`). Nought when
+    /// nothing was laid.
+    pub toward: (i32, i32),
+    // **No lips are packed under a felled trunk any more** -- "падающее
+    // дерево при приземлении заменяет плавные переходы под собой на полные
+    // блоки". There was a list here of the lips under the laid logs, made
+    // whole when the logs landed (`types::packs_a_lip`, the rule for a block
+    // a player puts down), because over a lip a log lay a quarter of a block
+    // above the turf. A placed block stays; a felled log is picked up within
+    // the minute, and what it left behind was a hillside of whole steps where
+    // the gentle slope had been -- for good, since nothing makes a lip again.
+    // A quarter of daylight under a log that is about to be carried off is
+    // the cheaper picture. Rejected as well: the log taking the lip's cell,
+    // which leaves a hole in the slope instead of a step once it is lifted.
+    /// The tree's wood as it stood, cell and block: what is turned over as
+    /// one rigid thing and laid where it comes to rest ([`topple`]).
+    pub pieces: Vec<((i32, i32, i32), BlockId)>,
+    /// How many whole cells the turned tree dropped (negative) or was lifted
+    /// (positive) to rest (`fall::TreeFall::drop`).
+    pub drop: i32,
 }
 
 impl Felled {
@@ -240,7 +262,13 @@ fn is_canopy_of(wood: BlockId, block: BlockId) -> bool {
         primitive_shared::types::BLOCK_FIR_LOG => block_kind(block) == primitive_shared::types::BLOCK_FIR_NEEDLES,
         primitive_shared::types::BLOCK_SAXAUL_LOG => block_kind(block) == primitive_shared::types::BLOCK_SAXAUL_LEAVES,
         primitive_shared::types::BLOCK_PINE_LOG => block_kind(block) == primitive_shared::types::BLOCK_PINE_NEEDLES,
-        primitive_shared::types::BLOCK_WILLOW_LOG => block_kind(block) == primitive_shared::types::BLOCK_WILLOW_LEAVES,
+        // ...and a desert poplar's, on the willow's timber (`types::BLOCK_POPLAR_LEAVES`).
+        primitive_shared::types::BLOCK_WILLOW_LOG => matches!(
+            block_kind(block),
+            primitive_shared::types::BLOCK_WILLOW_LEAVES | primitive_shared::types::BLOCK_POPLAR_LEAVES
+        ),
+        // ...and a prickly pear's crown is its clumps of pads (`opuntia`).
+        primitive_shared::types::BLOCK_CACTUS_LOG => block_kind(block) == primitive_shared::types::BLOCK_CACTUS,
         _ => matches!(
             block_kind(block),
             BLOCK_LEAVES
@@ -522,7 +550,9 @@ pub fn fell(
     let total = felled_length((trunk.len() + limbs.len()) as i32) as u32;
     let length = if old { tallest } else { trunk.len() };
     plan.wood = block_kind(wood);
+    plan.pieces = trunk.iter().chain(&limbs).filter_map(|&c| look(c.0, c.1, c.2).map(|b| (c, b))).collect();
     lay_timber(&mut plan, stump, &look, feller, length, total, None);
+    topple(&mut plan, stump, &look);
     // **The hives on it come down with it** -- *after* the lane is chosen,
     // for two reasons: `lay_timber` weighs the crown by counting `cleared`
     // (`lean_towards`), and a comb counted as a leaf would tip a tree a cell
@@ -530,11 +560,90 @@ pub fn fell(
     // lane is measured, so a comb at the stump's own height would block the
     // fall as the trunk it hangs on does. See [`take_the_hives`].
     take_the_hives(&mut plan, trunk.iter().chain(&limbs), &look);
+    // **...and the twigs growing out of its sides**, after the lane for the
+    // hives' reason. See [`take_the_stubs`].
+    take_the_stubs(&mut plan, &trunk, &limbs, wood, &look);
     // ...and the cut itself, which is not in the trunk: the walk starts a
     // cell above it. A hive hung on the very log the axe took is the tree's
     // as much as one two cells higher.
     hive_on_the_cut(&mut plan);
     plan
+}
+
+/// The twigs and boughs of this tree's own bark that grow out of the sides
+/// of a trunk that is coming down, and whatever piece of branch they carry,
+/// added to the plan as twigs.
+///
+/// **A fir grows stubs on its trunk below the crown**, and the trunk walk
+/// takes logs and the canopy box takes leaves -- a piece of branch is
+/// neither, so felling a fir left two twigs hanging in the air where the
+/// trunk had been, for as long as anybody looked. Pieces of branch are never
+/// placed by hand, so one beside a trunk grew there; only this wood's bark
+/// is taken, and only a run of pieces nothing else holds up, so a
+/// neighbour's limb reaching across stays where it is.
+fn take_the_stubs(
+    plan: &mut Felled,
+    trunk: &[(i32, i32, i32)],
+    limbs: &[(i32, i32, i32)],
+    wood: BlockId,
+    look: &impl Fn(i32, i32, i32) -> Option<BlockId>,
+) {
+    let (twig, bough) = primitive_shared::types::OWN_BARK
+        .iter()
+        .find(|&&(log, _, _)| block_kind(log) == block_kind(wood))
+        .map_or((primitive_shared::types::BLOCK_TWIG, primitive_shared::types::BLOCK_BOUGH), |&(_, twig, bough)| (twig, bough));
+    let ours = |block: BlockId| block_kind(block) == block_kind(twig) || block_kind(block) == block_kind(bough);
+    let tree: HashSet<(i32, i32, i32)> = trunk.iter().chain(limbs).copied().collect();
+    let mut taken: HashSet<(i32, i32, i32)> = HashSet::new();
+    for &(tx, ty, tz) in trunk.iter().chain(limbs) {
+        for (dx, dz) in DIRECTIONS {
+            let start = (tx + dx, ty, tz + dz);
+            if taken.contains(&start) || tree.contains(&start) || !look(start.0, start.1, start.2).is_some_and(ours) {
+                continue;
+            }
+            let mut pieces = vec![start];
+            let mut seen: HashSet<(i32, i32, i32)> = HashSet::from([start]);
+            let mut frontier = vec![start];
+            let mut held = false;
+            while let Some((cx, cy, cz)) = frontier.pop() {
+                match look(cx, cy - 1, cz) {
+                    Some(under) if !is_branch(under) && is_collidable(under) && !tree.contains(&(cx, cy - 1, cz)) => {
+                        held = true;
+                        break;
+                    }
+                    None => {
+                        held = true;
+                        break;
+                    }
+                    _ => {}
+                }
+                for (fx, fy, fz) in FACES {
+                    let near = (cx + fx, cy + fy, cz + fz);
+                    if tree.contains(&near) || seen.contains(&near) {
+                        continue;
+                    }
+                    if look(near.0, near.1, near.2).is_some_and(ours) {
+                        seen.insert(near);
+                        pieces.push(near);
+                        frontier.push(near);
+                        if pieces.len() > MOST_PIECES {
+                            held = true;
+                            break;
+                        }
+                    }
+                }
+                if held {
+                    break;
+                }
+            }
+            if held {
+                continue;
+            }
+            plan.twigs += pieces.len() as u32;
+            taken.extend(pieces.iter().copied());
+            plan.cleared.extend(pieces);
+        }
+    }
 }
 
 /// The wild hives stuck to the cells of a trunk that is coming down, added
@@ -688,6 +797,11 @@ fn limbs_of_bole(
 /// of the stump, and counts the rest of `total` -- what there was no room
 /// for, and every log of the tree past its length -- as spare.
 ///
+/// **Since the tree falls whole (`topple`), what this decides is the lane**:
+/// the way it goes, by the four rules of the module note. The logs it lays
+/// are the answer for a tree with no pieces to turn, and `topple` lays the
+/// tree that stood over them.
+///
 /// Split out of `fell` so a tree of log cubes and a tree of branches
 /// land by the same four rules -- see the module note -- rather than by two
 /// copies of them that drift. `heading` is a leaning palm's lean
@@ -703,7 +817,6 @@ fn lay_timber(
 ) {
     let wood = plan.wood;
     let timber_along = |axis: Axis| oriented(wood, axis);
-    let palm = heading.is_some();
 
     // Every direction is scored and the best one wins -- see `Lane` for
     // what "best" is and the module note for why. Scored rather than
@@ -718,18 +831,30 @@ fn lay_timber(
         let mut height = y;
         for step in 1..=length {
             let (cx, cz) = (x + dx * step as i32, z + dz * step as i32);
-            // **A palm's log may lie one lower than the one before**, where
-            // the cell it would take and the one under it are both open: a
-            // palm leans over the fall of a beach, and its lane is that fall.
-            // One a step, so a trunk lies along a slope and never pours down
-            // a cliff face.
-            if palm && look(cx, height, cz).is_some_and(is_air) && look(cx, height - 1, cz).is_some_and(is_air) {
+            // **A log may lie one lower than the one before**, where the cell
+            // it would take and the one under it are both open: a trunk lies
+            // down the slope it fell on, as a palm always did over the fall
+            // of its beach. One a step, so a trunk lies along a slope and
+            // never pours down a cliff face.
+            //
+            // It was the palm's alone, and every other tree was measured at
+            // the stump's own height ("a felled tree lies on the ground it was
+            // rooted in"): on a hillside -- terraces a block apart with lips
+            // up each rise (`worldgen::lips`) -- that was a trunk laid out a
+            // block over the next terrace down, or no lane at all.
+            if look(cx, height, cz).is_some_and(is_air) && look(cx, height - 1, cz).is_some_and(is_air) {
                 height -= 1;
             }
-            // The cell the trunk would occupy has to be empty, and for every
-            // other tree it is measured at the stump's own height: a felled
-            // tree lies on the ground it was rooted in, not on whatever
-            // slope is next to it.
+            // **...and one higher, over a lip**: the rise of a terrace is a
+            // lowered block at the stump's height, and a trunk falling up a
+            // gentle slope lies on it -- the lip left as it is, `packs_a_lip`
+            // asked only whether it is one. Only over a lip: a whole block in the
+            // lane is a wall, and the lane ends there as it always has.
+            if look(cx, height, cz).is_some_and(|b| primitive_shared::types::packs_a_lip(timber_along(Axis::X), b).is_some())
+                && look(cx, height + 1, cz).is_some_and(is_air)
+            {
+                height += 1;
+            }
             match look(cx, height, cz) {
                 Some(block) if is_air(block) => {}
                 _ => break,
@@ -741,7 +866,7 @@ fn lay_timber(
             // rather than laying a jetty out over the sea.
             match look(cx, height - 1, cz) {
                 Some(under) if !is_air(under) && !is_liquid(under) => supported += 1,
-                Some(under) if palm && is_liquid(under) => break,
+                Some(under) if heading.is_some() && is_liquid(under) => break,
                 _ => {}
             }
             cells.push((cx, height, cz));
@@ -767,6 +892,9 @@ fn lay_timber(
     // log a player places against a face, so a felled trunk and a placed
     // one are drawn the same way round.
     let axis = Axis::of_normal(dx, 0, dz).unwrap_or(Axis::X);
+    plan.toward = (dx, dz);
+    // A lip under a log is left a lip: see the note where `Felled` once
+    // listed the lips it packed.
     for cell in cells {
         plan.laid.push((cell, timber_along(axis)));
     }
@@ -776,6 +904,140 @@ fn lay_timber(
         plan.laid.push(((x, y, z), timber_along(axis)));
     }
     plan.spare = total.max(length as u32).saturating_sub(plan.laid.len() as u32);
+}
+
+/// How far a turned tree is let drop to find something to rest on: further
+/// is a tree over a cliff, which shatters (its wood is spare at the stump).
+const MOST_DROP: i32 = 8;
+
+/// **The tree turned over as one rigid thing** (`fall`): every piece of its
+/// wood ([`Felled::pieces`]) turned a quarter about the edge of the stump's
+/// cell toward the lane `lay_timber` chose, then dropped whole cells until
+/// the wood rests on something -- or lifted one, over a lip or a low wall
+/// in its way. What it rests on is the world as it is with the tree gone.
+/// The lane's own choice is tried first and the other three after it, in
+/// the fixed order; a tree that cannot lie any way breaks up, its wood spare
+/// at the stump, as a tree that falls into a wall always did.
+///
+/// This replaces what `lay_timber` laid -- a lane of logs at the stump's
+/// height, stepped down where the ground fell away -- with the tree that
+/// stood, turned: a limb lies where the limb was, a bole lies as a bole, and
+/// nothing bends. See `fall`'s module note for why, and for the leaves.
+///
+/// A log is turned with the tree: upright it lies along the fall, along the
+/// fall it stands up, across it stays across. A bough or a piece of palm
+/// lies as a log of the tree's wood along the fall: it is timber, and the
+/// thin wood of a branch has no lying shape of its own.
+pub fn topple(plan: &mut Felled, stump: (i32, i32, i32), look: &impl Fn(i32, i32, i32) -> Option<BlockId>) {
+    topple_clear_of(plan, stump, look, &|_| false, MOST_DROP);
+}
+
+/// [`topple`], with cells the tree must not come to rest in -- `keep_clear`
+/// says which -- and a drop of its own.
+///
+/// **For a tree nobody felled** ([`burnt_tree`]). An axe's tree lands where
+/// the four rules put it, on the feller too if they stood there: that is
+/// the risk of swinging one, and `lib::crush_anyone_under` is the price. A
+/// trunk that burnt through on its own has no feller to blame, and one that
+/// came down on a player who was only walking through the ash would be the
+/// world picking somebody -- so the cells a body stands in count as a wall
+/// to the lanes, and a burnt tree with no lane but through somebody stays
+/// up. `most_drop` is further for a snag's top, which breaks off half a
+/// tree up and has that far to come down before it lies.
+fn topple_clear_of(
+    plan: &mut Felled,
+    stump: (i32, i32, i32),
+    look: &impl Fn(i32, i32, i32) -> Option<BlockId>,
+    keep_clear: &dyn Fn((i32, i32, i32)) -> bool,
+    most_drop: i32,
+) {
+    use primitive_shared::types::{block_axis, collision_height, layer_placement, Placement};
+    if plan.pieces.is_empty() {
+        return;
+    }
+    let total = plan.pieces.len() as u32;
+    let gone: std::collections::HashSet<(i32, i32, i32)> = plan.cleared.iter().copied().collect();
+    let first = plan.toward;
+    let order = std::iter::once(first).chain(DIRECTIONS.iter().copied().filter(move |&d| d != first));
+    for (dx, dz) in order {
+        if (dx, dz) == (0, 0) {
+            continue;
+        }
+        let fall = primitive_shared::fall::TreeFall {
+            stump,
+            toward: (dx as i8, dz as i8),
+            drop: 0,
+            laid: Vec::new(),
+            falling: Vec::new(),
+        };
+        let along = Axis::of_normal(dx, 0, dz).unwrap_or(Axis::X);
+        let lying = |block: BlockId| -> BlockId {
+            if !primitive_shared::wood::is_log(block) {
+                return oriented(plan.wood, along);
+            }
+            let axis = match block_axis(block) {
+                Axis::Y => along,
+                axis if axis == along => Axis::Y,
+                axis => axis,
+            };
+            oriented(block, axis)
+        };
+        let turned: Vec<((i32, i32, i32), BlockId)> =
+            plan.pieces.iter().map(|&(cell, block)| (fall.landed_of(cell), lying(block))).collect();
+        let cells: std::collections::HashSet<(i32, i32, i32)> = turned.iter().map(|&(c, _)| c).collect();
+        // A cell the tree cannot be in: anything there that a log would not be
+        // written over, unless it is the tree itself, coming down.
+        let blocked = |dy: i32| {
+            turned.iter().any(|&((x, y, z), block)| {
+                let at = (x, y + dy, z);
+                keep_clear(at)
+                    || (!gone.contains(&at)
+                        && !look(at.0, at.1, at.2)
+                            .is_some_and(|here| matches!(layer_placement(here, block), Some(Placement::Fresh))))
+            })
+        };
+        // ...and resting: some piece of it with something under it that holds
+        // a body up, which is not the tree -- **and is not something the log
+        // would be written over**. A layer of fallen snow holds a body up a
+        // quarter of a block and is pressed out by a log
+        // (`types::layer_placement`); counted as a rest, the trunk stopped on
+        // the drift and packed it into whole snow blocks no thaw takes.
+        let resting = |dy: i32| {
+            turned.iter().any(|&((x, y, z), block)| {
+                let under = (x, y + dy - 1, z);
+                !cells.contains(&(x, y - 1, z))
+                    && !gone.contains(&under)
+                    && look(under.0, under.1, under.2).is_some_and(|b| {
+                        collision_height(b) > 0.0
+                            && !is_liquid(b)
+                            && !matches!(layer_placement(b, block), Some(Placement::Fresh))
+                    })
+            })
+        };
+        let mut dy = 0;
+        if blocked(0) {
+            if blocked(1) {
+                continue;
+            }
+            dy = 1;
+        }
+        while !resting(dy) && dy > -most_drop && !blocked(dy - 1) {
+            dy -= 1;
+        }
+        if !resting(dy) {
+            continue;
+        }
+        plan.toward = (dx, dz);
+        plan.drop = dy;
+        // Resting on a lip is resting on it: the lip stays a lip, the log a
+        // quarter over its turf (see the note in `Felled`).
+        plan.laid = turned.iter().map(|&((x, y, z), block)| ((x, y + dy, z), block)).collect();
+        plan.spare = 0;
+        return;
+    }
+    plan.laid.clear();
+    plan.drop = 0;
+    plan.spare = total;
 }
 
 // ---- trees of branches ----
@@ -1066,7 +1328,13 @@ fn fell_branches(
     let length = felled_length(boughs as i32) as usize;
     if length > 0 {
         if on_the_ground {
+            plan.pieces = falling
+                .iter()
+                .filter_map(|&c| look(c.0, c.1, c.2).map(|b| (c, b)))
+                .filter(|&(_, b)| primitive_shared::types::is_bough(b) || block_kind(b) == BLOCK_PALM_TRUNK)
+                .collect();
             lay_timber(&mut plan, stump, look, feller, length, length as u32, heading);
+            topple(&mut plan, stump, look);
         } else {
             plan.spare = length as u32;
         }
@@ -1079,6 +1347,275 @@ fn fell_branches(
     // generator grows out of pieces.
     take_the_hives(&mut plan, falling.iter().chain(std::iter::once(&stump)), look);
     Some(plan)
+}
+
+// ---- trees a fire has burnt out ----
+
+/// What becomes of one tree a fire has burnt out: see [`burnt_tree`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Burnt {
+    /// The cell of its lowest piece of trunk, which its fate is read off
+    /// (`snag::fate`). The server keeps it, so a tree is settled once.
+    pub foot: (i32, i32, i32),
+    /// The fate it got: the one the foot gave it, or standing whole when that
+    /// one had nowhere to put what came down.
+    pub fate: Fate,
+    /// Cells written where they stand: a conifer's char cubes turned into the
+    /// tapering pieces of a snag (`snag::trunk_width`), and its bare branches
+    /// (`snag::stubs`).
+    pub dressed: Vec<((i32, i32, i32), BlockId)>,
+    /// What comes down, and the cell it turns over the edge of -- the top of
+    /// the stump, or the broken top of the snag: a plan for the second half
+    /// of `lib::fell_tree`, so it falls, lands, crushes and is told exactly
+    /// as a felled tree is.
+    pub fall: Option<((i32, i32, i32), Felled)>,
+}
+
+/// How far a snag's broken top may drop to find the ground: a whole tree's
+/// height, where a felled tree's is [`MOST_DROP`]. It breaks off up to
+/// three fifths of the way up a trunk and turns over the break, so it lies
+/// out at the break's height and comes down from there.
+const MOST_DROP_OFF_A_SNAG: i32 = MAX_TRUNK;
+
+/// A cell of a standing tree as a fire finds it or leaves it: a piece of
+/// branch of any bark, alive, alight or char, or a log of any wood on end --
+/// the conifer's trunk -- alive, alight or char.
+fn is_standing_wood(block: BlockId) -> bool {
+    use primitive_shared::types::{block_axis, BLOCK_BURNING_LOG, BLOCK_CHARRED_LOG};
+    is_branch(block)
+        || (block_axis(block) == Axis::Y
+            && (primitive_shared::wood::is_log(block) || matches!(block_kind(block), BLOCK_CHARRED_LOG | BLOCK_BURNING_LOG)))
+}
+
+/// Is this what a fire leaves of wood: char, of a log, a bough or a twig?
+fn is_char(block: BlockId) -> bool {
+    use primitive_shared::types::{BLOCK_CHARRED_BOUGH, BLOCK_CHARRED_LOG, BLOCK_CHARRED_TWIG};
+    matches!(block_kind(block), BLOCK_CHARRED_LOG | BLOCK_CHARRED_BOUGH | BLOCK_CHARRED_TWIG)
+}
+
+/// Is this a block somebody builds a wall of: a log, alive or burnt, or
+/// boards. Beside a column of charred cubes it says the column is a corner of
+/// a burnt cabin, not a fir.
+fn builds_a_wall(block: BlockId) -> bool {
+    use primitive_shared::types::{BLOCK_BURNING_LOG, BLOCK_BURNING_PLANKS, BLOCK_CHARRED_LOG, BLOCK_CHARRED_PLANKS};
+    primitive_shared::wood::is_log(block)
+        || matches!(block_kind(block), BLOCK_CHARRED_LOG | BLOCK_BURNING_LOG | BLOCK_CHARRED_PLANKS | BLOCK_BURNING_PLANKS)
+        || primitive_shared::wildfire::fuel(block) == Some(primitive_shared::wildfire::Fuel::Boards)
+}
+
+/// What stays of a burnt tree written into it, what comes down off it, and
+/// whether the fate could be carried out: see `burnt_tree`.
+type Settled = (Vec<((i32, i32, i32), BlockId)>, Option<((i32, i32, i32), Felled)>, bool);
+
+/// **What a fire leaves of the tree whose wood is at `at`**, once nothing of
+/// it is burning: `None` while some of it still is, or when it is not a tree
+/// this can answer for. See `primitive_shared::snag` for the fates and why
+/// they are chosen by the place.
+///
+/// The tree is every cell of standing wood joined face to face to `at`, and
+/// it is one only when all of this holds -- each a refusal, because leaving
+/// a burnt thing as the fire left it is always safe and felling the wrong
+/// thing never is:
+///
+/// * **nothing of it is alight** (`wildfire::is_blazing`): a tree goes over
+///   when its fire is out, not with half its wood still burning;
+/// * **one foot**: one cell of it standing on the ground. Two crowns whose
+///   pieces touch are two trees, and which of them this is is not a question
+///   it can answer;
+/// * **its trunk is char from the foot up**, at least `snag::SHORTEST` of
+///   it: a tree whose crown burnt and whose trunk did not stands as it is;
+/// * **no wall beside its cubes**: a column of charred logs with boards or
+///   logs on end beside it at two heights, or lying logs at three, is the
+///   corner of a burnt house (the felling's acacia argument -- a player's
+///   wall must never be taken for a tree);
+/// * **nothing unloaded** anywhere it looks, as everywhere in this module.
+///
+/// What comes down comes down by the felling's own rules: the lane by
+/// [`lay_timber`], with the fate's side as the heading a palm's lean is, and
+/// the rest by [`topple`] -- through no wall and onto nothing but what a log
+/// may be written over -- and, being a tree nobody felled, **never into a
+/// cell `keep_clear` names**, which is where the players are. A fate that
+/// has nowhere to put its fall is not forced: the tree stands whole, with
+/// its bare branches.
+pub fn burnt_tree(
+    at: (i32, i32, i32),
+    look: impl Fn(i32, i32, i32) -> Option<BlockId>,
+    keep_clear: impl Fn((i32, i32, i32)) -> bool,
+) -> Option<Burnt> {
+    use primitive_shared::snag;
+    use primitive_shared::types::{branch_width, is_leafy, is_twig, piece_in, BLOCK_CHARRED_LOG};
+
+    let first = look(at.0, at.1, at.2).filter(|&b| is_standing_wood(b))?;
+    let mut tree: HashMap<(i32, i32, i32), BlockId> = HashMap::from([(at, first)]);
+    let mut frontier = vec![at];
+    while let Some((x, y, z)) = frontier.pop() {
+        for (dx, dy, dz) in FACES {
+            let near = (x + dx, y + dy, z + dz);
+            if tree.contains_key(&near) {
+                continue;
+            }
+            let block = look(near.0, near.1, near.2)?;
+            if is_standing_wood(block) {
+                tree.insert(near, block);
+                frontier.push(near);
+                if tree.len() > MOST_PIECES {
+                    return None;
+                }
+            }
+        }
+    }
+    if tree.values().any(|&b| primitive_shared::wildfire::is_blazing(b)) {
+        return None;
+    }
+    let mut feet = tree.keys().copied().filter(|&(x, y, z)| {
+        !tree.contains_key(&(x, y - 1, z))
+            && look(x, y - 1, z).is_some_and(|under| is_collidable(under) && !is_leafy(under) && !is_standing_wood(under))
+    });
+    let foot = feet.next()?;
+    if feet.next().is_some() {
+        return None;
+    }
+    let column: Vec<(i32, i32, i32)> =
+        (0..).map(|k| (foot.0, foot.1 + k, foot.2)).take_while(|c| tree.contains_key(c)).collect();
+    let height = column.len() as i32;
+    if height < snag::SHORTEST || !column.iter().all(|c| is_char(tree[c])) {
+        return None;
+    }
+    // **A wall beside it up the post, not a log or two**: a trunk that fell
+    // against another's foot is a log beside one cell of it, and a second
+    // that came down across the first lies a cell higher -- two heights of
+    // lying char beside a fir that is a fir. So a lying log counts from
+    // three heights, and what a wall is built of standing -- a log on end,
+    // a board -- from two. The first version counted any log at one height,
+    // and in one run in four the pine a burnt fir fell against stood on as
+    // a pole of char cubes.
+    let walled = |counts: &dyn Fn(BlockId) -> bool| {
+        column
+            .iter()
+            .filter(|&&(x, y, z)| {
+                block_kind(tree[&(x, y, z)]) == BLOCK_CHARRED_LOG
+                    && DIRECTIONS.iter().any(|&(dx, dz)| look(x + dx, y, z + dz).is_some_and(counts))
+            })
+            .count()
+    };
+    let is_log = |b: BlockId| {
+        primitive_shared::wood::is_log(b)
+            || matches!(block_kind(b), BLOCK_CHARRED_LOG | primitive_shared::types::BLOCK_BURNING_LOG)
+    };
+    let standing_wall = |b: BlockId| builds_a_wall(b) && (!is_log(b) || primitive_shared::types::block_axis(b) == Axis::Y);
+    if walled(&standing_wall) >= 2 || walled(&builds_a_wall) >= 3 {
+        return None;
+    }
+
+    // What stays standing of a trunk cut to `keep`, written into it, and
+    // what comes down off it -- with `false` when there is something over the
+    // cut and nowhere for it to lie.
+    let settle = |keep: i32, branches: bool, toward: (i32, i32)| -> Settled {
+        let keep = keep.clamp(1, height);
+        let top = column[keep as usize - 1];
+        // What stands: the trunk to the cut, and every piece still joined to
+        // it once the trunk over the cut is gone -- a limb out of the snag
+        // stays on it, as far as it reaches. What comes down is the trunk
+        // over the cut and whatever was joined to the tree only through it,
+        // so nothing is left on nothing: what stands is joined to the foot,
+        // which is the felling's own rule for what is held.
+        let above: HashSet<(i32, i32, i32)> = column[keep as usize..].iter().copied().collect();
+        let mut kept: HashSet<(i32, i32, i32)> = column[..keep as usize].iter().copied().collect();
+        let mut walk: Vec<(i32, i32, i32)> = kept.iter().copied().collect();
+        while let Some((x, y, z)) = walk.pop() {
+            for (dx, dy, dz) in FACES {
+                let near = (x + dx, y + dy, z + dz);
+                if !above.contains(&near) && tree.contains_key(&near) && kept.insert(near) {
+                    walk.push(near);
+                }
+            }
+        }
+        let mut falling: Vec<(i32, i32, i32)> = tree.keys().copied().filter(|c| !kept.contains(c)).collect();
+        falling.sort_unstable();
+
+        let mut dressed: Vec<((i32, i32, i32), BlockId)> = Vec::new();
+        for (k, &cell) in column[..keep as usize].iter().enumerate() {
+            if block_kind(tree[&cell]) == BLOCK_CHARRED_LOG {
+                // Tapered as the whole tree was, not as the snag: a trunk
+                // snapped half way up is thick at the break.
+                dressed.push((cell, piece_in(BLOCK_CHARRED_LOG, snag::trunk_width(k as i32 + 1, height))));
+            }
+        }
+        // What comes down, first: worked out on the world with the snag
+        // dressed but its branches not yet out, so the top lies on the
+        // ground and never across a branch of its own snag in the air.
+        let fall = if falling.is_empty() {
+            Ok(None)
+        } else {
+            let pieces: Vec<((i32, i32, i32), BlockId)> =
+                falling.iter().map(|&c| (c, tree[&c])).filter(|&(_, b)| !is_twig(b)).collect();
+            let after = |x: i32, y: i32, z: i32| {
+                dressed.iter().find(|&&(c, _)| c == (x, y, z)).map(|&(_, b)| b).or_else(|| look(x, y, z))
+            };
+            let mut plan = Felled {
+                cleared: falling.clone(),
+                wood: BLOCK_CHARRED_LOG,
+                twigs: (falling.len() - pieces.len()) as u32,
+                pieces,
+                ..Felled::default()
+            };
+            if plan.pieces.is_empty() {
+                Err(())
+            } else {
+                let length = (height - keep) as usize;
+                let total = plan.pieces.len() as u32;
+                lay_timber(&mut plan, top, &after, None, length, total, Some(toward));
+                let most_drop = if branches { MOST_DROP_OFF_A_SNAG } else { MOST_DROP };
+                topple_clear_of(&mut plan, top, &after, &keep_clear, most_drop);
+                if plan.laid.is_empty() {
+                    Err(())
+                } else {
+                    Ok(Some((top, plan)))
+                }
+            }
+        };
+        let Ok(fall) = fall else {
+            return (dressed, None, false);
+        };
+        // ...then the branches, round where it will lie.
+        let lies: HashSet<(i32, i32, i32)> =
+            fall.iter().flat_map(|(_, plan)| plan.laid.iter().map(|&(c, _)| c)).collect();
+        if branches {
+            for stub in snag::stubs(foot, keep) {
+                let from = column[stub.level as usize - 1];
+                let trunk = dressed.iter().find(|&&(c, _)| c == from).map_or(tree[&from], |&(_, b)| b);
+                let width = branch_width(trunk).unwrap_or(16);
+                for (cell, piece) in snag::stub_cells(from, stub, width) {
+                    // Only into open air, and the branch stops where it
+                    // meets anything: a neighbour, a rock, a body, the top
+                    // that broke off it.
+                    let open = look(cell.0, cell.1, cell.2).is_some_and(is_air)
+                        && !keep_clear(cell)
+                        && !lies.contains(&cell)
+                        && !tree.contains_key(&cell)
+                        && !dressed.iter().any(|&(c, _)| c == cell);
+                    if !open {
+                        break;
+                    }
+                    dressed.push((cell, piece));
+                }
+            }
+        }
+        (dressed, fall, true)
+    };
+
+    let fate = snag::fate(foot, height);
+    let (keep, branches, toward) = match fate {
+        Fate::Falls { stump, toward } => (stump, false, toward),
+        Fate::Snaps { keep, toward } => (keep, true, toward),
+    };
+    let (dressed, fall, done) = settle(keep, branches, toward);
+    if done {
+        return Some(Burnt { foot, fate, dressed, fall });
+    }
+    // Nowhere to put what comes down: it stands whole, with its branches.
+    let (dressed, fall, _) = settle(height, true, toward);
+    Some(Burnt { foot, fate: Fate::Snaps { keep: height, toward }, dressed, fall })
 }
 
 /// How far a palm's course has to lean off its stump, in columns, before
@@ -1289,1247 +1826,156 @@ pub fn unheld_palm_crown(
     falling
 }
 
+/// How far from a cut an orphaned crown is looked for, across and up: an
+/// old tree's crown is the widest thing the world grows.
+const ORPHAN_REACH: i32 = 9;
+
+/// **The leaves round `broken` that are joined to no wood any more**: a
+/// crown left in the air when the bough or the log it hung on was cut.
+///
+/// "Деревья оставляют летающую листву": felling (`fell`) takes a crown down
+/// with a trunk cut from the foot, and `unheld_palm_crown` a palm's; a bough
+/// broken off a branching tree, a trunk cut down from the top by somebody up
+/// a ladder, or the last log of a stump taken from under a crown the fall
+/// did not reach, all left their leaves hanging where they were. So **every
+/// break asks the leaves next to the cell what they still hang on**.
+///
+/// Each crown touching the cut is walked through its leaves -- across edges
+/// and corners, as a crown is seen -- and is **held** the moment a leaf of
+/// it touches wood (a log or a piece of branch), the walk reaches a chunk
+/// nobody has loaded, runs further than [`ORPHAN_REACH`] or grows past
+/// [`MOST_ORPHANED`]. Every leaf of a crown that is not held comes down.
+///
+/// Rejected: **Minecraft's decay**, a distance number in every leaf and a
+/// leaf a tick forgetting it -- a value stored in every canopy cell of the
+/// world, and a wood that thins for minutes after one cut. A crown that has
+/// lost its wood is decided by one walk on the cut that took it.
+pub fn orphaned_crown(
+    broken: (i32, i32, i32),
+    look: impl Fn(i32, i32, i32) -> Option<BlockId>,
+) -> Vec<(i32, i32, i32)> {
+    use primitive_shared::types::{is_canopy, is_palm_crown};
+    let (bx, by, bz) = broken;
+    let around = || (-1..=1).flat_map(|dy| (-1..=1).flat_map(move |dz| (-1..=1).map(move |dx| (dx, dy, dz))));
+    let leaf = |block: BlockId| is_canopy(block) && !is_palm_crown(block);
+    let wood = is_wood;
+    let mut seen: std::collections::HashSet<(i32, i32, i32)> = std::collections::HashSet::new();
+    let mut falling = Vec::new();
+    for (dx, dy, dz) in around() {
+        let start = (bx + dx, by + dy, bz + dz);
+        if start == broken || seen.contains(&start) || !look(start.0, start.1, start.2).is_some_and(leaf) {
+            continue;
+        }
+        seen.insert(start);
+        let mut crown = vec![start];
+        let mut frontier = vec![start];
+        let mut held = false;
+        'walk: while let Some((cx, cy, cz)) = frontier.pop() {
+            for (nx, ny, nz) in around() {
+                let near = (cx + nx, cy + ny, cz + nz);
+                if near == broken {
+                    continue;
+                }
+                let Some(block) = look(near.0, near.1, near.2) else {
+                    held = true;
+                    break 'walk;
+                };
+                if wood(block) {
+                    held = true;
+                    break 'walk;
+                }
+                if !leaf(block) || seen.contains(&near) {
+                    continue;
+                }
+                let far = (near.0 - bx).abs() > ORPHAN_REACH
+                    || (near.2 - bz).abs() > ORPHAN_REACH
+                    || (near.1 - by).abs() > ORPHAN_REACH;
+                if far || crown.len() >= MOST_ORPHANED {
+                    held = true;
+                    break 'walk;
+                }
+                seen.insert(near);
+                crown.push(near);
+                frontier.push(near);
+            }
+        }
+        if !held {
+            falling.extend(crown);
+        }
+    }
+    falling.sort_unstable();
+    falling
+}
+
+/// The most leaves one orphaned crown may hold before the walk gives up and
+/// calls it held: an old oak's crown, with room. A palm's star is smaller
+/// (`MOST_CROWN`); a broadleaf's is not.
+const MOST_ORPHANED: usize = 900;
+
+/// Wood a crown hangs on: a log standing or lying, a piece of branch, a
+/// palm's trunk.
+pub fn is_wood(block: BlockId) -> bool {
+    primitive_shared::wood::is_log(block) || is_branch(block) || block_kind(block) == BLOCK_PALM_TRUNK
+}
+
 #[cfg(test)]
-mod tests {
+mod orphan_tests {
     use super::*;
-    use primitive_shared::types::{block_axis, BLOCK_AIR, BLOCK_STONE};
+    use std::collections::HashMap;
 
-    /// **A hive is part of the tree it grew on, and a felled tree takes it.**
-    ///
-    /// Nothing holds a hive up (`blocks`, `propped: false`), so felling the
-    /// oak under one left the comb hanging in the air over an empty stump --
-    /// still filling, still stinging, attached to a trunk that was on the
-    /// ground beside it. `take_the_hives` is what brings it down, and what
-    /// the plan hands back is the honey that was in it so the caller can
-    /// drop it and charge the bees for it.
-    #[test]
-    fn a_felled_tree_takes_the_hive_off_its_own_trunk_and_leaves_the_neighbours_alone() {
-        use primitive_shared::bees::{hive_holding, honey_in, HIVE_FULL};
-        use primitive_shared::types::{hive_against, Facing};
-
-        // Two trees a few cells apart, each with a hive on the side facing
-        // the other, and the near one is cut at the foot.
-        let g = 20;
-        let world = Wood::new(g)
-            .tree(0, 0, 6)
-            .tree(4, 0, 6)
-            // On the east wall of the near trunk: the comb is in the cell at
-            // +x, and its side points back west at the bark.
-            .put((1, g + 5, 0), hive_against(hive_holding(HIVE_FULL), Facing::West))
-            // ...and on the west wall of the far one, in the cell at 3.
-            .put((3, g + 5, 0), hive_against(hive_holding(1), Facing::East))
-            .put((0, g + 1, 0), BLOCK_AIR);
-        let plan = fell((0, g + 1, 0), world.look(), None);
-
-        assert!(
-            plan.cleared.contains(&(1, g + 5, 0)),
-            "the hive on the felled trunk was left hanging in the air: {:?}",
-            plan.hives
-        );
-        assert_eq!(plan.hives.len(), 1, "a fall took a hive that was not on its trunk: {:?}", plan.hives);
-        assert_eq!(plan.hives[0].0, (1, g + 5, 0));
-        assert_eq!(honey_in(plan.hives[0].1), HIVE_FULL, "the fall forgot what was in the comb");
-        assert!(
-            !plan.cleared.contains(&(3, g + 5, 0)),
-            "felling one tree robbed the hive on the tree beside it"
-        );
+    fn world(cells: &[((i32, i32, i32), BlockId)]) -> impl Fn(i32, i32, i32) -> Option<BlockId> + '_ {
+        let map: HashMap<(i32, i32, i32), BlockId> = cells.iter().copied().collect();
+        move |x, y, z| Some(*map.get(&(x, y, z)).unwrap_or(&BLOCK_AIR))
     }
 
-    /// A tree with nothing on it still reports no hives, and the comb's cell
-    /// is never counted as crown: the lane is chosen before the hives are
-    /// taken, so a hive cannot tip a tree over (see `fell`).
-    #[test]
-    fn a_hive_on_a_trunk_does_not_change_which_way_the_tree_goes() {
-        use primitive_shared::bees::{hive_holding, HIVE_FULL};
-        use primitive_shared::types::{hive_against, Facing};
-
-        let g = 20;
-        let bare = Wood::new(g).tree(0, 0, 6).put((0, g + 1, 0), BLOCK_AIR);
-        let plain = fell((0, g + 1, 0), bare.look(), None);
-        assert!(plain.hives.is_empty(), "a tree with no hive on it reported one");
-
-        let hived = Wood::new(g)
-            .tree(0, 0, 6)
-            .put((1, g + 5, 0), hive_against(hive_holding(HIVE_FULL), Facing::West))
-            .put((0, g + 1, 0), BLOCK_AIR);
-        let with = fell((0, g + 1, 0), hived.look(), None);
-        assert_eq!(
-            direction_of(&with, (0, 0)),
-            direction_of(&plain, (0, 0)),
-            "the comb on the trunk changed the way the tree fell"
-        );
-        assert_eq!(with.laid, plain.laid, "the comb on the trunk moved the logs");
-    }
-
-    #[test]
-    fn a_dead_tree_with_no_crown_falls_and_lays_every_log_it_was() {
-        // A bare trunk exactly as `Biome::DeadForest` plants one: no leaf
-        // anywhere over it. It used to be left standing on air over the cut
-        // ("в мёртвом лесу деревья вообще не падают"), and before that it
-        // fell and kept a third of itself ("пропадают"). Both halves: it
-        // comes down, and nothing of it goes missing.
-        let mut world = Wood::new(20);
-        for n in 1..=7 {
-            world = world.put((0, 20 + n, 0), BLOCK_LOG);
-        }
-        world = world.put((0, 21, 0), BLOCK_AIR); // the log a player just cut
-        let plan = cut(&world, 0, 0);
-        for n in 2..=7 {
-            assert!(plan.cleared.contains(&(0, 20 + n, 0)), "the dead trunk's log at y={} was left in the air", 20 + n);
-        }
-        assert_eq!(plan.leaves, 0, "a bare trunk brought down leaves it never had");
-        assert_eq!(plan.laid.len() as u32 + plan.spare, 6, "six logs stood over the cut and the fall gave back another number");
-        assert!(plan.laid.iter().all(|&((_, y, _), b)| y == 21 && block_axis(b) != Axis::Y), "the dead trunk did not lie down");
-    }
-
-    /// The same claim against the real generator: a `Biome::DeadForest`
-    /// chunk, a real standing trunk's foot found in it, cut, and every log
-    /// over the cut accounted for as laid or spare.
-    #[test]
-    fn a_real_dead_forest_tree_comes_down_whole_from_its_foot() {
-        use primitive_shared::types::{ChunkPos, CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z};
-        use primitive_shared::worldgen::{Biome, WorldGen};
-
-        let gen = WorldGen::new(12345);
-        let mut checked = 0;
-        // **Wide and sparse, and stopping once there is enough**: a dead
-        // wood is a rare burnt patch now (`worldgen::WorldGen::burnt`), a
-        // clearing every several kilometres rather than a sixth of the land,
-        // and a square of two kilometres round the origin may hold none.
-        'search: for cx in (-360..360).step_by(3) {
-            for cz in (-360..360).step_by(3) {
-                if checked > 20 {
-                    break 'search;
-                }
-                let (gx, gz) = (cx * CHUNK_SIZE_X as i32 + 8, cz * CHUNK_SIZE_Z as i32 + 8);
-                if gen.biome_at(gx, gz) != Biome::DeadForest {
-                    continue;
-                }
-                let chunk = gen.generate_chunk(ChunkPos::new(cx, cz));
-                for lx in 3..CHUNK_SIZE_X - 3 {
-                    for lz in 3..CHUNK_SIZE_Z - 3 {
-                        let col_gx = cx * CHUNK_SIZE_X as i32 + lx as i32;
-                        let col_gz = cz * CHUNK_SIZE_Z as i32 + lz as i32;
-                        if gen.biome_at(col_gx, col_gz) != Biome::DeadForest {
-                            continue;
-                        }
-                        for ly in 1..(CHUNK_SIZE_Y - 2) {
-                            let (here, above) = (chunk.get(lx, ly, lz), chunk.get(lx, ly + 1, lz));
-                            if !is_standing_trunk(here) || !is_standing_trunk(above) || is_standing_trunk(chunk.get(lx, ly - 1, lz)) {
-                                continue;
-                            }
-                            let stump = (lx as i32, ly as i32, lz as i32);
-                            let look = |x: i32, y: i32, z: i32| {
-                                if x < 0 || z < 0 || x >= CHUNK_SIZE_X as i32 || z >= CHUNK_SIZE_Z as i32 || y < 0 || y >= CHUNK_SIZE_Y as i32 {
-                                    return None;
-                                }
-                                if (x, y, z) == stump {
-                                    return Some(BLOCK_AIR); // already cut
-                                }
-                                Some(chunk.get(x as usize, y as usize, z as usize))
-                            };
-                            let over: Vec<(i32, i32, i32)> = (ly + 1..CHUNK_SIZE_Y)
-                                .take_while(|&y| is_standing_trunk(chunk.get(lx, y, lz)))
-                                .map(|y| (lx as i32, y as i32, lz as i32))
-                                .collect();
-                            let plan = fell(stump, look, None);
-                            for log in &over {
-                                assert!(
-                                    plan.cleared.contains(log),
-                                    "a real dead-forest trunk at {stump:?} in chunk {:?} left its log at {log:?} standing on air",
-                                    (cx, cz)
-                                );
-                            }
-                            assert_eq!(
-                                plan.laid.len() + plan.spare as usize,
-                                over.len(),
-                                "a real dead-forest trunk at {stump:?} of {} logs over the cut gave back another number",
-                                over.len()
-                            );
-                            checked += 1;
-                        }
+    /// A trunk four tall at the origin with a crown of leaves round its top.
+    fn tree() -> Vec<((i32, i32, i32), BlockId)> {
+        let mut cells: Vec<((i32, i32, i32), BlockId)> = (1..=4).map(|y| ((0, y, 0), BLOCK_LOG)).collect();
+        for x in -2..=2 {
+            for z in -2..=2 {
+                for y in 4..=5 {
+                    if (x, z) != (0, 0) || y == 5 {
+                        cells.push(((x, y, z), BLOCK_LEAVES));
                     }
                 }
             }
         }
-        assert!(checked > 5, "found too few dead-forest trunks to trust the result ({checked})");
-    }
-
-    // ---- savanna ----
-
-    #[test]
-    fn a_real_acacia_comes_down_whole_and_leaves_nothing_in_the_air() {
-        // The crooked stem from the generator rather than typed in: the
-        // shape standing in the world today is a fact about the generator,
-        // and a hand-built acacia would go on passing after the real one
-        // changed. It is `branches::place_branch_acacia` now -- the ordinary
-        // world grows its acacias out of pieces -- so a root is a log or a
-        // piece of branch, and what has to come down is either.
-        use primitive_shared::types::{Chunk, ChunkPos, BLOCK_DIRT, BLOCK_GRASS, CHUNK_SIZE_X};
-        use primitive_shared::worldgen::{Biome, Preset, WorldGen, Zone};
-
-        // **In the tropics**, where open savanna is the country: at real
-        // scale a temperate world has none within a day's walk
-        // (`worldgen::Zone`), and the dry belt's is broken up by desert, so
-        // lone acacias there are too few to trust a count.
-        let gen = WorldGen::with_zone(12345, Preset::Normal, Zone::Tropics);
-        let side = CHUNK_SIZE_X as i32;
-        let reach = ACACIA_REACH;
-        let (mut places, mut checked) = (0, 0);
-        // **Along the transect, as the generator's own tests search.**
-        // Climate lies by latitude, and there is no savanna within a
-        // kilometre of spawn: the first version of this looked in a
-        // square round the origin, found no savanna at all, and said so
-        // as "too few lone acacias (0)" -- a sentence about felling,
-        // failing about a map. See `worldgen::tests::chunks_in`.
-        'search: for cz in (-360..360).step_by(4) {
-            for cx in (-160..160).step_by(5) {
-                if places == 40 {
-                    break 'search;
-                }
-                if gen.biome_at(cx * side + 8, cz * side + 8) != Biome::Savanna {
-                    continue;
-                }
-                places += 1;
-                // Three chunks by three, so a tree near the edge of the
-                // middle one is all there -- and so is any neighbour close
-                // enough to have leaves in its box.
-                let mut near: Vec<Chunk> = Vec::new();
-                for dz in -1..=1 {
-                    for dx in -1..=1 {
-                        near.push(gen.generate_chunk(ChunkPos::new(cx + dx, cz + dz)));
-                    }
-                }
-                let at = |x: i32, y: i32, z: i32| -> Option<BlockId> {
-                    if !(0..3 * side).contains(&x)
-                        || !(0..3 * side).contains(&z)
-                        || !(0..CHUNK_SIZE_Y as i32).contains(&y)
-                    {
-                        return None;
-                    }
-                    let chunk = &near[((z / side) * 3 + x / side) as usize];
-                    Some(chunk.get((x % side) as usize, y as usize, (z % side) as usize))
-                };
-                let soil = |x: i32, y: i32, z: i32| {
-                    at(x, y, z).is_some_and(|b| {
-                        matches!(
-                            block_kind(b),
-                            BLOCK_GRASS | BLOCK_DIRT | primitive_shared::types::BLOCK_SANDY_SOIL | primitive_shared::types::BLOCK_DRY_TURF
-                        )
-                    })
-                };
-                // **A trunk of pieces stands on soil, or on its own flare in
-                // it.** Where the generator's slope wanted a lip under a
-                // trunk it put the trunk's log in that cell instead
-                // (`worldgen::lips`), so the lowest piece stands on a log and
-                // the log on the ground. Asked for soil directly under the
-                // wood, this missed every tree rooted in a lip -- and the
-                // crowding check below then called a grove a lone acacia and
-                // blamed felling for the neighbour's leaves. A log-cube trunk
-                // needs no arm of its own: its flare is one more log of it,
-                // and that log stands on the ground.
-                let ground_under = |x: i32, y: i32, z: i32| {
-                    at(x, y, z).is_some_and(|b| {
-                        !is_standing_trunk(b) && !primitive_shared::types::is_branch(b) && primitive_shared::types::is_collidable(b)
-                    })
-                };
-                let rooted = |x: i32, y: i32, z: i32| {
-                    at(x, y, z).is_some_and(|b| is_standing_trunk(b) || primitive_shared::types::is_branch(b))
-                        && (soil(x, y - 1, z)
-                            || (at(x, y, z).is_some_and(primitive_shared::types::is_branch)
-                                && at(x, y - 1, z).is_some_and(is_standing_trunk)
-                                && ground_under(x, y - 2, z)))
-                };
-                // Roots anywhere their whole neighbourhood is inside the
-                // three chunks, not only in the middle one: at the
-                // savanna's spacing a lone acacia is about one tree in
-                // six, and the middle chunk holds about one tree.
-                for lz in 2 * reach..3 * side - 2 * reach {
-                    for lx in 2 * reach..3 * side - 2 * reach {
-                        let Some(ly) = (1..CHUNK_SIZE_Y as i32).find(|&ly| rooted(lx, ly, lz))
-                        else {
-                            continue;
-                        };
-                        let world = ((cx - 1) * side + lx, (cz - 1) * side + lz);
-                        if gen.biome_at(world.0, world.1) != Biome::Savanna {
-                            continue;
-                        }
-                        // **Alone**: no other root within two reaches, so
-                        // every leaf in this tree's box is this tree's.
-                        //
-                        // **At any height whose crown could reach the box,
-                        // not four blocks either way.** On a hillside a
-                        // neighbour rooted five up the slope hangs its
-                        // plate straight into this tree's box and passed
-                        // for "alone"; felling rightly left its leaves,
-                        // and the test called that a leaf left in the air.
-                        // It surfaced when the savanna grew into warmer,
-                        // hillier country and its trees gathered into
-                        // groves -- a fact about the sample, not about
-                        // felling.
-                        let crowded = (-2 * reach..=2 * reach).any(|dz| {
-                            (-2 * reach..=2 * reach).any(|dx| {
-                                (dx, dz) != (0, 0)
-                                    && (ly - MAX_TRUNK..=ly + MAX_TRUNK)
-                                        .any(|y| rooted(lx + dx, y, lz + dz))
-                            })
-                        });
-                        if crowded {
-                            continue;
-                        }
-                        let stump = (lx, ly, lz);
-                        let look = |x: i32, y: i32, z: i32| {
-                            if (x, y, z) == stump {
-                                Some(BLOCK_AIR) // already cut
-                            } else {
-                                at(x, y, z)
-                            }
-                        };
-                        let plan = fell(stump, look, None);
-                        for dy in 1..=MAX_TRUNK {
-                            for dz in -reach..=reach {
-                                for dx in -reach..=reach {
-                                    let cell = (lx + dx, ly + dy, lz + dz);
-                                    let Some(block) = at(cell.0, cell.1, cell.2) else {
-                                        continue;
-                                    };
-                                    if is_standing_trunk(block)
-                                        || primitive_shared::types::is_branch(block)
-                                        || block_kind(block) == BLOCK_ACACIA_LEAVES
-                                    {
-                                        assert!(
-                                            plan.cleared.contains(&cell),
-                                            "felling the acacia rooted at {world:?} left \
-                                             block {} standing at {cell:?}",
-                                            block_kind(block)
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                        checked += 1;
-                    }
-                }
-            }
-        }
-        assert!(places > 0, "no savanna anywhere along the transect for seed 12345");
-        assert!(checked >= 3, "found too few lone acacias to trust the result ({checked})");
+        cells
     }
 
     #[test]
-    fn a_crooked_trunk_is_followed_only_where_an_acacia_crown_says_it_is_a_tree() {
-        // A gable end a player stacked out of logs: a column, then two
-        // steps up across corners. That is the exact shape of an acacia's
-        // limb, and felling one column of a house by its bottom log must
-        // not take the steps above it.
-        let mut gable = Wood::new(20);
-        for y in 21..=23 {
-            gable = gable.put((0, y, 0), BLOCK_LOG);
-        }
-        gable = gable
-            .put((1, 24, 0), BLOCK_LOG)
-            .put((2, 25, 0), BLOCK_LOG)
-            .put((0, 21, 0), BLOCK_AIR);
-        let plan = cut(&gable, 0, 0);
-        assert!(plan.cleared.contains(&(0, 23, 0)), "the straight column stopped coming down");
-        assert!(
-            !plan.cleared.contains(&(1, 24, 0)),
-            "felling one column of a stepped gable took the step above it"
-        );
-
-        // ...and the same logs with an acacia's plate on the end are a
-        // tree, and come down whole.
-        let acacia = gable
-            .put((2, 26, 0), BLOCK_ACACIA_LEAVES)
-            .put((3, 26, 0), BLOCK_ACACIA_LEAVES)
-            .put((5, 26, 1), BLOCK_ACACIA_LEAVES);
-        let plan = cut(&acacia, 0, 0);
-        for cell in [(1, 24, 0), (2, 25, 0), (2, 26, 0), (3, 26, 0), (5, 26, 1)] {
-            assert!(
-                plan.cleared.contains(&cell),
-                "the acacia's limb or plate at {cell:?} was left in the air"
-            );
-        }
-    }
-
-    /// A world of air over stone at `ground`, with whatever is put into
-    /// it on top.
-    struct Wood {
-        ground: i32,
-        cells: std::collections::HashMap<(i32, i32, i32), BlockId>,
-    }
-
-    impl Wood {
-        fn new(ground: i32) -> Self {
-            Self {
-                ground,
-                cells: std::collections::HashMap::new(),
-            }
-        }
-
-        /// A trunk of `height` standing on the ground at (x, z), with a
-        /// canopy over it.
-        fn tree(mut self, x: i32, z: i32, height: i32) -> Self {
-            for n in 0..height {
-                self.cells.insert((x, self.ground + 1 + n, z), BLOCK_LOG);
-            }
-            let top = self.ground + height;
-            for ly in (top - 1)..=(top + 1) {
-                for lz in -2..=2i32 {
-                    for lx in -2..=2i32 {
-                        if lx == 0 && lz == 0 && ly <= top {
-                            continue;
-                        }
-                        self.cells.entry((x + lx, ly, z + lz)).or_insert(BLOCK_LEAVES);
-                    }
-                }
-            }
-            self
-        }
-
-        fn put(mut self, at: (i32, i32, i32), block: BlockId) -> Self {
-            self.cells.insert(at, block);
-            self
-        }
-
-        fn look(&self) -> impl Fn(i32, i32, i32) -> Option<BlockId> + '_ {
-            move |x, y, z| {
-                if !(0..CHUNK_SIZE_Y as i32).contains(&y) {
-                    return None;
-                }
-                if let Some(&block) = self.cells.get(&(x, y, z)) {
-                    return Some(block);
-                }
-                Some(if y <= self.ground { BLOCK_STONE } else { BLOCK_AIR })
-            }
-        }
-    }
-
-    /// Cutting the base: the cell is already air by the time `fell` runs.
-    fn cut(world: &Wood, x: i32, z: i32) -> Felled {
-        fell((x, world.ground + 1, z), world.look(), None)
-    }
-
-    /// ...with somebody standing at `from`, which is the last tie-break.
-    fn cut_standing_at(world: &Wood, x: i32, z: i32, from: (i32, i32)) -> Felled {
-        fell((x, world.ground + 1, z), world.look(), Some(from))
-    }
-
-    /// Which way the trunk went, as a step.
-    fn direction_of(plan: &Felled, stump: (i32, i32)) -> (i32, i32) {
-        let ((lx, _, lz), _) = *plan
-            .laid
-            .iter()
-            .find(|((lx, _, lz), _)| (*lx, *lz) != stump)
-            .expect("a felled tree laid nothing away from its stump");
-        ((lx - stump.0).signum(), (lz - stump.1).signum())
-    }
-
-    /// A small tree of branches as `worldgen::branches` grows one: boughs
-    /// twelve, ten and eight wide and a twig of six on the ground at (0, 0),
-    /// a limb to +X out of the third piece -- out, out and up, four, two and
-    /// two -- and leaves over its tip and over the top.
-    fn branch_tree(world: Wood) -> Wood {
-        use primitive_shared::types::branch;
-        let g = world.ground;
-        world
-            .put((0, g + 1, 0), branch(12))
-            .put((0, g + 2, 0), branch(10))
-            .put((0, g + 3, 0), branch(8))
-            .put((0, g + 4, 0), branch(6))
-            .put((1, g + 3, 0), branch(4))
-            .put((2, g + 3, 0), branch(2))
-            .put((2, g + 4, 0), branch(2))
-            .put((2, g + 5, 0), BLOCK_LEAVES)
-            .put((0, g + 5, 0), BLOCK_LEAVES)
-            .put((-1, g + 5, 0), BLOCK_LEAVES)
+    fn a_crown_still_on_its_trunk_stays_up() {
+        let cells = tree();
+        // A leaf broken out of the crown leaves the crown on its trunk.
+        let mut without_leaf = cells.clone();
+        without_leaf.retain(|(at, _)| *at != (2, 4, 2));
+        assert!(orphaned_crown((2, 4, 2), world(&without_leaf)).is_empty());
     }
 
     #[test]
-    fn a_tree_of_branches_cut_at_the_foot_comes_down_as_logs_sticks_and_leaves() {
-        let world = branch_tree(Wood::new(20)).put((0, 21, 0), BLOCK_AIR);
-        let plan = cut(&world, 0, 0);
-        for piece in [(0, 22, 0), (0, 23, 0), (0, 24, 0), (1, 23, 0), (2, 23, 0), (2, 24, 0)] {
-            assert!(plan.cleared.contains(&piece), "the piece at {piece:?} was left in the air");
-        }
-        for leaf in [(2, 25, 0), (0, 25, 0), (-1, 25, 0)] {
-            assert!(plan.cleared.contains(&leaf), "the leaf at {leaf:?} was left in the air");
-        }
-        // Two boughs over the cut are timber, and a fall gives back both.
-        assert_eq!(plan.laid.len() as u32 + plan.spare, felled_length(2) as u32);
-        assert_eq!(plan.wood, BLOCK_LOG, "a tree of branches landed as something other than oak");
-        for (_, block) in &plan.laid {
-            assert_eq!(block_kind(*block), BLOCK_LOG);
-            assert_ne!(block_axis(*block), Axis::Y, "a felled log landed standing");
-        }
-        assert_eq!(plan.twigs, 4, "the six-wide top and the limb are four twigs");
-    }
-
-    /// **A tree rooted in a hillside's lip falls from its flare and from its
-    /// foot alike.** Where the generator's slope wanted a lip under a trunk
-    /// of pieces, the cell is the trunk's own log instead
-    /// (`worldgen::lips`, "What stands on a lip"). Cut at that flare, the
-    /// tree over it comes down whole; cut at the piece over the flare, it
-    /// comes down and the flare stays in the ground as the stump.
-    #[test]
-    fn a_tree_rooted_in_a_lip_comes_down_whether_its_flare_or_its_foot_is_cut() {
-        let g = 20;
-        let pieces = [(0, g + 2, 0), (0, g + 3, 0), (0, g + 4, 0), (1, g + 3, 0), (2, g + 3, 0), (2, g + 4, 0)];
-        // The ground cell under the tree is the flare, and it is cut.
-        let flared = branch_tree(Wood::new(g)).put((0, g, 0), BLOCK_AIR);
-        let plan = fell((0, g, 0), flared.look(), None);
-        for piece in [(0, g + 1, 0)].iter().chain(&pieces) {
-            assert!(plan.cleared.contains(piece), "cut at the flare, the piece at {piece:?} was left in the air");
-        }
-        // ...and the piece over it is cut, the flare standing.
-        let flared = branch_tree(Wood::new(g)).put((0, g, 0), BLOCK_LOG).put((0, g + 1, 0), BLOCK_AIR);
-        let plan = cut(&flared, 0, 0);
-        for piece in &pieces {
-            assert!(plan.cleared.contains(piece), "cut over the flare, the piece at {piece:?} was left in the air");
-        }
-        assert!(!plan.cleared.contains(&(0, g, 0)), "the flare went with the tree");
-    }
-
-    /// **The bug the player reported, against every tree the world grows
-    /// and every stage it grows through.**
-    ///
-    /// "Ты когда ломаешься маленькое дерево снизу. Ломаю 3 сверху блок.
-    /// Листва остаётся. Снизу она пропадает." Break the bottom block of a
-    /// small tree and part of its crown came down while the rest of it
-    /// stayed in the air over the hole -- the near leaves gone and the far
-    /// ones hanging, which is worse than either on its own, because a
-    /// player cannot tell from it whether the game meant anything by it.
-    ///
-    /// Two separate causes, both of them a box that was the wrong size:
-    ///
-    /// * A young tree of five blocks (`branches::young_cells(5, 6, ..)`,
-    ///   the stage a sapling grows into) is six sixteenths of wood at the
-    ///   foot and thinner above, so every piece of it is a twig and not
-    ///   one is a bough -- and the canopy box was gated on there being a
-    ///   bough among what fell. Nothing outside a column of the stem came
-    ///   down.
-    /// * A grown tree carries its crown out to `BRANCH_REACH`, five
-    ///   columns, and the box was `CANOPY_RADIUS`, three. The outer rim of
-    ///   every limb's clump hung.
-    ///
-    /// The claim is the one a player can check by looking: **cut the foot
-    /// and not one leaf of that tree is left**. Stated over each leaf the
-    /// generator can dress a tree in (an oak, a birch, an apple, a maple
-    /// and an acacia -- see `is_canopy_of`, which is what makes one wood
-    /// wear several crowns), each of the four stages
-    /// (`branches::TREE_STAGES`), and a spread of variants, because the
-    /// shape is rolled: how many limbs, which way each turns, whether
-    /// there is a side shoot.
-    #[test]
-    fn a_small_tree_of_any_wood_and_any_age_cut_at_the_foot_leaves_no_leaf_in_the_air() {
-        use primitive_shared::types::{
-            is_leafy, BLOCK_APPLE_LEAVES, BLOCK_MAPLE_LEAVES,
-        };
-        use primitive_shared::worldgen::{tree_stage_cells, TREE_STAGES};
-
-        let crowns = [
-            BLOCK_LEAVES,
-            BLOCK_BIRCH_LEAVES,
-            BLOCK_APPLE_LEAVES,
-            BLOCK_MAPLE_LEAVES,
-            BLOCK_ACACIA_LEAVES,
-        ];
-        let mut trees = 0;
-        for &leaves in &crowns {
-            for stage in 0..TREE_STAGES {
-                for variant in [0u32, 1, 2, 5, 11, 23, 47, 91, 0xBEEF, 0x5A91] {
-                    // Flat ground, so a limb is never refused for want of
-                    // air under it and the shape is the fullest the roll
-                    // can make.
-                    let Some(cells) = tree_stage_cells(stage, variant, leaves, |_, _| 0) else {
-                        continue;
-                    };
-                    let mut world = Wood::new(20);
-                    for &((dx, dy, dz), id) in &cells {
-                        world = world.put((dx, 20 + dy, dz), id);
-                    }
-                    // Read the leaves back out of the finished tree rather
-                    // than off the list: wood is written after leaves and
-                    // takes the cells they share (`branches::in_bark`), so
-                    // the list holds leaf cells that no longer hold a leaf.
-                    let standing: Vec<(i32, i32, i32)> = cells
-                        .iter()
-                        .map(|&(at, _)| (at.0, 20 + at.1, at.2))
-                        .filter(|&at| world.look()(at.0, at.1, at.2).is_some_and(is_leafy))
-                        .collect();
-                    assert!(!standing.is_empty(), "stage {stage} variant {variant} grew no leaves");
-
-                    let cut = world.put((0, 21, 0), BLOCK_AIR);
-                    let plan = fell((0, 21, 0), cut.look(), None);
-                    for leaf in &standing {
-                        assert!(
-                            plan.cleared.contains(leaf),
-                            "a {} tree at stage {stage}, variant {variant}: the leaf at {leaf:?} \
-                             was left hanging in the air after its foot was cut",
-                            primitive_shared::types::block_name(leaves),
-                        );
-                    }
-                    trees += 1;
-                }
-            }
-        }
-        assert!(trees >= 100, "only {trees} trees were actually built");
+    fn a_crown_whose_last_log_is_cut_comes_down_whole() {
+        // Cut down from the top: the logs gone one by one, the last of them
+        // the one the crown was on.
+        let cells: Vec<_> = tree().into_iter().filter(|(_, block)| *block != BLOCK_LOG).collect();
+        let falling = orphaned_crown((0, 4, 0), world(&cells));
+        assert_eq!(falling.len(), cells.len(), "{} of {} leaves came down", falling.len(), cells.len());
     }
 
     #[test]
-    fn cutting_through_a_limb_brings_down_the_limb_and_leaves_the_tree_standing() {
-        // The case a trunk walk cannot see: the cut is in the air, beside
-        // the trunk, and what hangs from it is sideways.
-        let world = branch_tree(Wood::new(20)).put((1, 23, 0), BLOCK_AIR);
-        let plan = fell((1, 23, 0), world.look(), None);
-        assert!(plan.cleared.contains(&(2, 23, 0)) && plan.cleared.contains(&(2, 24, 0)), "the limb hangs on");
-        for trunk in [(0, 21, 0), (0, 22, 0), (0, 23, 0), (0, 24, 0)] {
-            assert!(!plan.cleared.contains(&trunk), "cutting a limb took the trunk at {trunk:?}");
-        }
-        assert!(plan.laid.is_empty() && plan.spare == 0, "a limb of twigs gave timber");
-        assert_eq!(plan.twigs, 2);
-    }
-
-    #[test]
-    fn a_sapling_pulled_up_at_the_foot_falls_as_sticks() {
-        use primitive_shared::types::branch;
-        let world = Wood::new(20)
-            .put((0, 22, 0), branch(4))
-            .put((0, 23, 0), branch(2))
-            .put((0, 24, 0), BLOCK_LEAVES);
-        let plan = cut(&world, 0, 0);
-        for cell in [(0, 22, 0), (0, 23, 0), (0, 24, 0)] {
-            assert!(plan.cleared.contains(&cell), "the sapling's {cell:?} was left in the air");
-        }
-        assert!(plan.laid.is_empty() && plan.spare == 0, "a sapling gave a log");
-        assert_eq!(sticks_from_twigs(plan.twigs), 1, "two twigs over the foot are one stick");
-    }
-
-    #[test]
-    fn a_branch_that_still_stands_on_something_is_not_felled() {
-        // A limb propped on a pillar is held up, and a cut beside it
-        // brings nothing down -- not even through the log walk after it.
-        let world = branch_tree(Wood::new(20))
-            .put((2, 21, 0), BLOCK_STONE)
-            .put((2, 22, 0), BLOCK_STONE)
-            .put((1, 23, 0), BLOCK_AIR);
-        let plan = fell((1, 23, 0), world.look(), None);
-        assert!(plan.is_empty(), "a propped limb fell: {plan:?}");
-    }
-
-    #[test]
-    fn cutting_the_base_brings_the_whole_trunk_down() {
-        // The bug, stated: chopping the bottom block used to leave five
-        // metres of trunk standing in the air with a canopy over it.
-        let world = Wood::new(20).tree(0, 0, 6).put((0, 21, 0), BLOCK_AIR);
-        let plan = cut(&world, 0, 0);
-        for n in 1..6 {
-            assert!(
-                plan.cleared.contains(&(0, 21 + n, 0)),
-                "the log at y={} was left standing",
-                21 + n
-            );
-        }
-        assert!(plan.leaves > 0, "the canopy was left floating");
-    }
-
-    #[test]
-    fn what_lands_is_every_log_that_stood_and_still_has_its_bark() {
-        // Both halves of what a fall does to a tree. It used to take the
-        // bark as well, which threw away which tree you had cut and left
-        // timber softer than the deadfall the generator scatters -- so
-        // cutting a tree down yourself gave you *different wood* from
-        // finding one already down. And it used to keep two thirds of
-        // the trunk, which made cutting a tree down worth less than
-        // cutting it apart.
-        let world = Wood::new(20).tree(0, 0, 9).put((0, 21, 0), BLOCK_AIR);
-        let plan = cut(&world, 0, 0);
-        let logs = plan.laid.len() as u32 + plan.spare;
-        assert_eq!(logs, 8, "eight logs stood over the cut of a nine-block trunk and the fall gave back {logs}");
-        assert_eq!(plan.wood, BLOCK_LOG, "the plan forgot what wood it was");
-        for (_, block) in &plan.laid {
-            assert_eq!(block_kind(*block), BLOCK_LOG, "the fall stripped the bark");
-            assert_ne!(block_axis(*block), Axis::Y, "a felled log landed standing");
-        }
-    }
-
-    #[test]
-    fn a_birch_lands_as_birch_and_an_oak_as_oak() {
-        // The point of keeping the bark: the two woods are still two
-        // woods on the ground, and the drops match what was standing.
-        let oak = Wood::new(20).tree(0, 0, 6).put((0, 21, 0), BLOCK_AIR);
-        let mut birch = Wood::new(20);
-        for n in 1..6 {
-            birch = birch.put((0, 21 + n, 0), BLOCK_BIRCH_LOG);
-        }
-        birch = birch.put((1, 26, 0), BLOCK_BIRCH_LEAVES);
-        let felled_oak = cut(&oak, 0, 0);
-        let felled_birch = cut(&birch, 0, 0);
-        let kinds = |p: &Felled| -> Vec<BlockId> {
-            p.laid.iter().map(|(_, b)| block_kind(*b)).collect()
-        };
-        assert!(kinds(&felled_oak).iter().all(|&k| k == BLOCK_LOG));
-        assert!(kinds(&felled_birch).iter().all(|&k| k == BLOCK_BIRCH_LOG));
-        assert_eq!(felled_oak.wood, BLOCK_LOG);
-        assert_eq!(felled_birch.wood, BLOCK_BIRCH_LOG);
-        assert_eq!(kinds(&felled_oak).len(), kinds(&felled_birch).len());
-    }
-
-    #[test]
-    fn a_tree_that_cannot_fall_still_gives_its_wood() {
-        // Walled in on all four sides. Nothing can be laid down, so
-        // everything comes back as loose timber -- a tree that fell into
-        // a wall and gave you nothing would be a tree nobody cuts twice.
-        let mut world = Wood::new(20).tree(0, 0, 6).put((0, 21, 0), BLOCK_AIR);
-        for &(dx, dz) in &DIRECTIONS {
-            world = world.put((dx, 21, dz), BLOCK_STONE);
-        }
-        let plan = cut(&world, 0, 0);
-        // One log lands: the butt, straight down into the hole the cut
-        // left. A tree hemmed in on every side drops where it stood,
-        // which is both what happens and what keeps the stump reading as
-        // the place the tree came from.
-        assert_eq!(
-            plan.laid,
-            // Along Z: with nowhere to go, every direction scores the
-            // same and the fixed order decides, which is north.
-            vec![((0, 21, 0), oriented(BLOCK_LOG, Axis::Z))],
-            "it laid a log through a wall"
-        );
-        // ...and everything else comes back as loose timber. A tree that
-        // fell into a wall and gave you nothing would be a tree nobody
-        // cuts twice.
-        assert!(plan.spare > 0, "a walled-in tree gave nothing back");
-        assert_eq!(plan.spare + 1, felled_length(5) as u32);
-    }
-
-    #[test]
-    fn the_same_tree_in_the_same_place_falls_the_same_way() {
-        // Everything that decides is a fact about the world, so felling
-        // is something a player can aim rather than something that
-        // happens to them.
-        let world = Wood::new(20).tree(0, 0, 6).put((0, 21, 0), BLOCK_AIR);
-        let a = cut(&world, 0, 0);
-        let b = cut(&world, 0, 0);
-        assert_eq!(a.laid, b.laid);
-        assert!(!a.laid.is_empty());
-        // All in a line, all at the stump's own height.
-        for ((_, ly, _), _) in &a.laid {
-            assert_eq!(*ly, 21, "a felled log floated or sank");
-        }
-    }
-
-    #[test]
-    fn a_tree_falls_the_way_it_leans() {
-        // The rule that makes it readable from the ground: the crown is
-        // the part a player can see, so a tree whose crown hangs east
-        // goes east. Every direction here has all the room and all the
-        // ground it could want, so the lean is what is left to decide.
-        let mut world = Wood::new(20).tree(0, 0, 6).put((0, 21, 0), BLOCK_AIR);
-        for ly in 25..=27 {
-            for lz in -1..=1 {
-                world = world.put((3, ly, lz), BLOCK_LEAVES);
-                world = world.put((2, ly, lz), BLOCK_LEAVES);
-            }
-        }
-        assert_eq!(direction_of(&cut(&world, 0, 0), (0, 0)), (1, 0), "it fell the wrong way");
-
-        // ...and the mirror of it, so the test is about the lean rather
-        // than about east.
-        let mut west = Wood::new(20).tree(0, 0, 6).put((0, 21, 0), BLOCK_AIR);
-        for ly in 25..=27 {
-            for lz in -1..=1 {
-                west = west.put((-3, ly, lz), BLOCK_LEAVES);
-                west = west.put((-2, ly, lz), BLOCK_LEAVES);
-            }
-        }
-        assert_eq!(direction_of(&cut(&west, 0, 0), (0, 0)), (-1, 0));
-    }
-
-    #[test]
-    fn a_tree_would_rather_not_lie_out_over_a_hole() {
-        // Room is not everything: a trunk laid across a pit is a trunk
-        // hanging in the air. North has the ground dug out from under
-        // it, so the tree goes east instead -- with no lean either way
-        // to argue about.
-        let mut world = Wood::new(20).tree(0, 0, 6).put((0, 21, 0), BLOCK_AIR);
-        for step in 1..=4 {
-            world = world.put((0, 20, -step), BLOCK_AIR);
-        }
-        assert_eq!(direction_of(&cut(&world, 0, 0), (0, 0)), (1, 0));
-    }
-
-    #[test]
-    fn a_tree_with_a_choice_does_not_pick_the_cell_you_are_standing_in() {
-        // The last tie-break, and the only one that knows a player
-        // exists. It is last on purpose: a tree that always fell away
-        // from you could never hurt you, and one that fell on you for no
-        // reason you could see would be a trap.
-        let world = Wood::new(20).tree(0, 0, 6).put((0, 21, 0), BLOCK_AIR);
-        // With nobody there it takes the first direction: north.
-        assert_eq!(direction_of(&cut(&world, 0, 0), (0, 0)), (0, -1));
-        // Stand in that cell and it takes the next one that is just as
-        // good.
-        let moved = cut_standing_at(&world, 0, 0, (0, -1));
-        assert_ne!(direction_of(&moved, (0, 0)), (0, -1), "it fell on the feller");
-
-        // ...but a tree with only one way to go still takes it, standing
-        // there or not. This is the death in `lib::crush_anyone_under`.
-        let mut boxed = Wood::new(20).tree(0, 0, 6).put((0, 21, 0), BLOCK_AIR);
-        for &(dx, dz) in &[(0, -1), (1, 0), (-1, 0)] {
-            boxed = boxed.put((dx, 21, dz), BLOCK_STONE);
-        }
-        let nowhere_else = cut_standing_at(&boxed, 0, 0, (0, 1));
-        assert_eq!(
-            direction_of(&nowhere_else, (0, 0)),
-            (0, 1),
-            "a tree with one way out refused to take it"
-        );
-    }
-
-    #[test]
-    fn a_single_log_is_not_a_tree() {
-        // One block somebody placed. Felling it would turn a block into
-        // a different block for no reason anybody could explain.
-        let world = Wood::new(20).put((0, 22, 0), BLOCK_STONE);
-        assert!(cut(&world, 0, 0).is_empty());
-        let bare = Wood::new(20);
-        assert!(cut(&bare, 0, 0).is_empty());
-    }
-
-    #[test]
-    fn a_log_already_lying_down_is_not_felled_again() {
-        // Deadfall is already fallen. Felling it would be a way to turn
-        // one tree into two.
-        let world = Wood::new(20).put((0, 22, 0), oriented(BLOCK_LOG, Axis::X));
-        assert!(cut(&world, 0, 0).is_empty());
-    }
-
-    #[test]
-    fn felling_stops_at_the_edge_of_what_is_loaded() {
-        // `None` is "not loaded", and writing into a chunk nobody has is
-        // writing into a chunk the generator will paint over.
-        let plan = fell((0, 21, 0), |_x, y, _z| (y < 24).then_some(BLOCK_LOG), None);
-        assert!(
-            plan.cleared.iter().all(|&(_, y, _)| y < 24),
-            "it felled through the edge of the loaded world"
-        );
-    }
-
-    #[test]
-    fn a_neighbouring_tree_keeps_its_leaves() {
-        // Only this wood's canopy, and only within the radius the
-        // generator plants one in. A wood is not one tree.
-        let world = Wood::new(20).tree(0, 0, 6).tree(9, 0, 6);
-        let plan = cut(&world, 0, 0);
-        assert!(
-            plan.cleared.iter().all(|&(cx, _, _)| cx < 9 - CANOPY_RADIUS),
-            "felling one tree stripped its neighbour"
-        );
-    }
-
-    #[test]
-    fn a_trunk_taller_than_anything_is_still_bounded() {
-        // A column of logs somebody stacked to the roof of the world.
-        let plan = fell(
-            (0, 1, 0),
-            |_x, y, _z| (0..CHUNK_SIZE_Y as i32).contains(&y).then_some(BLOCK_LOG),
-            None,
-        );
-        assert!(
-            plan.cleared.len() < 4096,
-            "felling walked {} cells",
-            plan.cleared.len()
-        );
-    }
-
-    // ---- palms ----
-
-    /// The generator's palm `variant` leaning `lean`, rooted at (0, 0) on a
-    /// beach that falls away under its lean the way `worldgen::palm_lean`
-    /// chooses one: a column lower for each of the first three columns out
-    /// that way, then flat -- with the root's cell already cut.
-    fn a_palm_over_a_beach(variant: u32, (sx, sz): (i32, i32)) -> Wood {
-        let mut beach = Wood::new(20);
-        for cz in -12..=12 {
-            for cx in -12..=12 {
-                let out = (cx * sx + cz * sz).clamp(0, 3);
-                for y in 21 - out..=20 {
-                    beach = beach.put((cx, y, cz), BLOCK_AIR);
-                }
-            }
-        }
-        for ((dx, dy, dz), id) in primitive_shared::worldgen::palm_cells(variant, (sx, sz)) {
-            beach = beach.put((dx, 20 + dy, dz), id);
-        }
-        beach.put((0, 21, 0), BLOCK_AIR)
-    }
-
-    #[test]
-    fn a_leaning_palm_falls_the_way_it_leans_wherever_the_feller_stands() {
-        // "падение пальм не зависит от их наклона". A palm leans over the fall
-        // of its beach, so the ground rule sent every one along the shore or
-        // inland. Every height and both bends, leaning each way, felled from
-        // nowhere and from each side of the stump -- the lean side included,
-        // where it falls on the feller: the lean is the thing a player can
-        // see from the ground and stand clear of.
-        let sides = [(1, 0), (0, 1), (-1, 0), (0, -1)];
-        for variant in [0u32, 0x11, 0x2, 0x3, 0x13] {
-            for lean in sides {
-                let beach = a_palm_over_a_beach(variant, lean);
-                for feller in std::iter::once(None).chain(sides.into_iter().map(Some)) {
-                    let plan = fell((0, 21, 0), beach.look(), feller);
-                    let name = format!("palm {variant:#x} leaning {lean:?} felled from {feller:?}");
-                    assert!(!plan.laid.is_empty(), "{name} laid nothing");
-                    assert_eq!(direction_of(&plan, (0, 0)), lean, "{name} fell the wrong way");
-                    for &((lx, ly, lz), _) in &plan.laid {
-                        assert!(lx * lean.0 + lz * lean.1 >= 0, "{name} laid a log behind its stump at {:?}", (lx, ly, lz));
-                        // **On the sand, not over it**: the lane of a leaning
-                        // palm is the beach falling away, and a trunk laid at
-                        // the stump's height there hangs a block in the air.
-                        let under = beach.look()(lx, ly - 1, lz);
-                        let laid_under = plan.laid.iter().any(|&(c, _)| c == (lx, ly - 1, lz));
-                        assert!(
-                            laid_under || under.is_some_and(|b| !is_air(b)),
-                            "{name} left the log at {:?} hanging over the beach",
-                            (lx, ly, lz)
-                        );
-                    }
-                    assert_eq!(
-                        plan.laid.len() as u32 + plan.spare,
-                        felled_length(plan.cleared.iter().filter(|&&c| beach.look()(c.0, c.1, c.2).is_some_and(is_branch)).count() as i32) as u32,
-                        "{name} lost timber following the slope"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_straight_palm_still_falls_by_room_and_ground() {
-        // The other half: a palm with nothing to lean on is an oak to the four
-        // rules, and on the same beach it does not lie out over the fall of it.
-        let mut beach = Wood::new(20);
-        for cz in -12..=12 {
-            for cx in 1..=12 {
-                for y in 21 - cx.min(3)..=20 {
-                    beach = beach.put((cx, y, cz), BLOCK_AIR);
-                }
-            }
-        }
-        let trunk = primitive_shared::worldgen::palm_cells(0, (1, 0))[0].1;
-        for y in 21..=28 {
-            beach = beach.put((0, y, 0), trunk);
-        }
-        beach = beach.put((0, 29, 0), primitive_shared::types::BLOCK_PALM_FRONDS).put((0, 21, 0), BLOCK_AIR);
-        let plan = fell((0, 21, 0), beach.look(), None);
-        assert_ne!(direction_of(&plan, (0, 0)), (1, 0), "a straight palm lay out over the fall of the beach");
-        assert!(plan.laid.iter().all(|&((_, ly, _), _)| ly == 21), "a straight palm's logs left the stump's height");
-    }
-
-    // ---- what a real tree gives ----
-
-    /// One tree the generator grew, felled from its foot: how many cells of
-    /// timber it stood in, and how many logs the fall handed back.
-    #[derive(Debug, Clone, Copy)]
-    struct Yield {
-        timber: u32,
-        logs: u32,
-    }
-
-    /// Is this a cell a player would call a log of a tree: a log, standing
-    /// or lying (an old tree's limbs lie), or a piece of branch that gives a
-    /// log when cut?
-    fn is_timber(block: BlockId) -> bool {
-        use primitive_shared::types::{block_drop, is_branch, BLOCK_STICK};
-        primitive_shared::wood::is_log(block)
-            || (is_branch(block) && block_drop(block).is_some_and(|drop| drop != BLOCK_STICK))
-    }
-
-    /// Fells up to `want` trees of `biome` in a world of `zone`, found along
-    /// the generator's own transect, and says what each gave.
-    ///
-    /// **The tree is the timber joined to its root**, walked through every
-    /// cell touching another (an acacia's limb steps across a corner), and
-    /// stopped at timber lying on the ground more than a column from the
-    /// root: that is another tree's foot, or deadfall. A wood's crowns touch,
-    /// so asking for lone trees found almost none -- one in a forest.
-    fn fell_real_trees(
-        zone: primitive_shared::worldgen::Zone,
-        biome: primitive_shared::worldgen::Biome,
-        want: usize,
-    ) -> Vec<Yield> {
-        use primitive_shared::types::{
-            is_branch, Chunk, ChunkPos, BLOCK_ASH, BLOCK_DIRT, BLOCK_GRASS, BLOCK_SAND, BLOCK_SNOW, CHUNK_SIZE_X,
-        };
-        use primitive_shared::worldgen::{Preset, WorldGen, BRANCH_REACH};
-
-        let gen = WorldGen::with_zone(12345, Preset::Normal, zone);
-        let side = CHUNK_SIZE_X as i32;
-        let reach = BRANCH_REACH.max(ACACIA_REACH) + 1;
-        let mut out = Vec::new();
-        let mut places = 0;
-        'search: for cz in (-360..360).step_by(4) {
-            for cx in (-160..160).step_by(5) {
-                if out.len() >= want || places >= 24 {
-                    break 'search;
-                }
-                if gen.biome_at(cx * side + 8, cz * side + 8) != biome {
-                    continue;
-                }
-                places += 1;
-                let mut near: Vec<Chunk> = Vec::new();
-                for dz in -1..=1 {
-                    for dx in -1..=1 {
-                        near.push(gen.generate_chunk(ChunkPos::new(cx + dx, cz + dz)));
-                    }
-                }
-                let at = |x: i32, y: i32, z: i32| -> Option<BlockId> {
-                    if !(0..3 * side).contains(&x) || !(0..3 * side).contains(&z) || !(0..CHUNK_SIZE_Y as i32).contains(&y) {
-                        return None;
-                    }
-                    let chunk = &near[((z / side) * 3 + x / side) as usize];
-                    Some(chunk.get((x % side) as usize, y as usize, (z % side) as usize))
-                };
-                let on_ground = |x: i32, y: i32, z: i32| {
-                    at(x, y - 1, z).is_some_and(|b| {
-                        // As what the ground stands in for: a dead forest's
-                        // andosol is earth (`ground::as_common`).
-                        matches!(
-                            primitive_shared::ground::as_common(b),
-                            BLOCK_GRASS
-                                | BLOCK_DIRT
-                                | BLOCK_ASH
-                                | BLOCK_SAND
-                                | BLOCK_SNOW
-                                | BLOCK_STONE
-                                | primitive_shared::types::BLOCK_SANDY_SOIL
-                                | primitive_shared::types::BLOCK_DRY_TURF
-                        )
-                    })
-                };
-                // A sapling's stem is twigs, sticks to a hand: not a tree to fell.
-                let rooted = |x: i32, y: i32, z: i32| {
-                    at(x, y, z).is_some_and(|b| (is_standing_trunk(b) || is_branch(b)) && is_timber(b)) && on_ground(x, y, z)
-                };
-                // One tree in a place in three chunks' middle, so every tree
-                // is whole inside the three.
-                for lz in (side + 1)..(2 * side - 1) {
-                    for lx in (side + 1)..(2 * side - 1) {
-                        if out.len() >= want {
-                            break 'search;
-                        }
-                        let Some(ly) = (1..CHUNK_SIZE_Y as i32).find(|&ly| rooted(lx, ly, lz)) else {
-                            continue;
-                        };
-                        if gen.biome_at((cx - 1) * side + lx, (cz - 1) * side + lz) != biome {
-                            continue;
-                        }
-                        // Not the second column of an old tree's bole.
-                        if rooted(lx - 1, ly, lz) || rooted(lx, ly, lz - 1) || rooted(lx - 1, ly, lz - 1) {
-                            continue;
-                        }
-                        let mut seen = std::collections::HashSet::new();
-                        let mut frontier = vec![(lx, ly, lz)];
-                        seen.insert((lx, ly, lz));
-                        while let Some((x, y, z)) = frontier.pop() {
-                            for dy in -1..=1 {
-                                for dz in -1..=1 {
-                                    for dx in -1..=1 {
-                                        let n = (x + dx, y + dy, z + dz);
-                                        if (n.0 - lx).abs() > reach || (n.2 - lz).abs() > reach || n.1 < ly || seen.contains(&n) {
-                                            continue;
-                                        }
-                                        if !at(n.0, n.1, n.2).is_some_and(is_timber) {
-                                            continue;
-                                        }
-                                        let foreign = on_ground(n.0, n.1, n.2) && ((n.0 - lx).abs() > 1 || (n.2 - lz).abs() > 1);
-                                        if foreign {
-                                            continue;
-                                        }
-                                        seen.insert(n);
-                                        frontier.push(n);
-                                    }
-                                }
-                            }
-                        }
-                        // **Chopped as a player chops**: the lowest piece of
-                        // the tree still standing, over and over, each cut
-                        // worth what that piece drops by hand and each fall
-                        // worth what it lays and spares, until none of the
-                        // tree is left standing. A tree on two feet falls
-                        // from the second cut, not the first, and a count
-                        // that cut only one foot would say it gave nothing.
-                        let mut edits: HashMap<(i32, i32, i32), BlockId> = HashMap::new();
-                        let mut logs = 0u32;
-                        for _ in 0..seen.len() {
-                            let now = |x: i32, y: i32, z: i32| edits.get(&(x, y, z)).copied().or_else(|| at(x, y, z));
-                            let Some(&cut_at) = seen
-                                .iter()
-                                .filter(|c| now(c.0, c.1, c.2).is_some_and(is_timber))
-                                .min_by_key(|c| (c.1, c.0, c.2))
-                            else {
-                                break;
-                            };
-                            let piece = now(cut_at.0, cut_at.1, cut_at.2).unwrap_or(BLOCK_AIR);
-                            if primitive_shared::types::block_drop(piece).is_some_and(|d| d != primitive_shared::types::BLOCK_STICK) {
-                                logs += 1;
-                            }
-                            edits.insert(cut_at, BLOCK_AIR);
-                            let plan = fell(cut_at, |x, y, z| edits.get(&(x, y, z)).copied().or_else(|| at(x, y, z)), None);
-                            logs += plan.laid.len() as u32 + plan.spare;
-                            for cell in plan.cleared {
-                                edits.insert(cell, BLOCK_AIR);
-                            }
-                            // What was laid is on the ground as timber a
-                            // player carries off, counted above -- not more
-                            // tree to cut.
-                            for (cell, _) in plan.laid {
-                                edits.insert(cell, BLOCK_AIR);
-                            }
-                        }
-                        out.push(Yield { timber: seen.len() as u32, logs });
-                    }
-                }
-            }
-        }
-        out
-    }
-
-    /// What felling gives, tree by tree, for every wood the generator grows.
-    ///
-    /// ```text
-    /// cargo test -p primitive_server --lib -- --ignored --nocapture what_felling_gives
-    /// ```
-    #[test]
-    #[ignore = "a measurement, not an assertion"]
-    fn what_felling_gives() {
-        use primitive_shared::worldgen::{Biome, Zone};
-        for (zone, biome) in [
-            (Zone::Temperate, Biome::Forest),
-            (Zone::Temperate, Biome::BirchForest),
-            (Zone::Temperate, Biome::Plains),
-            (Zone::Temperate, Biome::Swamp),
-            (Zone::Temperate, Biome::DeadForest),
-            (Zone::North, Biome::Taiga),
-            (Zone::North, Biome::Tundra),
-            (Zone::Tropics, Biome::Savanna),
-            (Zone::DryBelt, Biome::Desert),
-        ] {
-            let trees = fell_real_trees(zone, biome, 12);
-            let timber: u32 = trees.iter().map(|t| t.timber).sum();
-            let logs: u32 = trees.iter().map(|t| t.logs).sum();
-            let each: Vec<String> = trees.iter().map(|t| format!("{}/{}", t.logs, t.timber)).collect();
-            println!(
-                "{biome:?} ({zone:?}): {} trees, {timber} cells of timber, {logs} logs -- logs/timber each: {}",
-                trees.len(),
-                each.join(" ")
-            );
-        }
-    }
-
-    #[test]
-    fn a_fall_gives_back_every_log_it_was() {
-        assert_eq!(felled_length(0), 0);
-        for pieces in 1..=4 * MAX_TRUNK {
-            assert_eq!(felled_length(pieces), pieces, "a fall of {pieces} logs lost some of them");
-        }
-    }
-
-    /// **The report, against the trees the world grows.** "С огромного
-    /// дерева падает 3-4 бревна": every wood in every zone that grows one,
-    /// chopped down the way a player chops (see `fell_real_trees`), gives at
-    /// least a log for every cell of timber it stood in. Measured before the
-    /// fall stopped keeping two thirds, the same trees gave 170 logs for 254
-    /// cells in an oak wood, 213 for 317 in the taiga, 233 for 323 on the
-    /// savanna -- see `what_felling_gives`.
-    #[test]
-    fn every_tree_the_world_grows_gives_a_log_for_every_log_it_stood_in() {
-        use primitive_shared::worldgen::{Biome, Zone};
-        for (zone, biome) in [
-            (Zone::Temperate, Biome::Forest),
-            (Zone::Temperate, Biome::BirchForest),
-            (Zone::Temperate, Biome::Swamp),
-            (Zone::Temperate, Biome::DeadForest),
-            (Zone::North, Biome::Taiga),
-            (Zone::Tropics, Biome::Savanna),
-            (Zone::DryBelt, Biome::Desert),
-        ] {
-            let trees = fell_real_trees(zone, biome, 6);
-            assert!(trees.len() >= 3, "only {} trees of {biome:?} found to fell", trees.len());
-            for tree in trees {
-                assert!(
-                    tree.logs >= tree.timber,
-                    "a tree of {biome:?} standing in {} cells of timber gave {} logs",
-                    tree.timber,
-                    tree.logs
-                );
-            }
-        }
-    }
-
-    /// An old tree's bole, four columns of `height` on the ground at (0, 0)
-    /// to (1, 1), a limb of three lying logs out of it to +X five up, and a
-    /// crown over the top as wide as an old tree's.
-    fn old_tree(height: i32) -> Wood {
-        let mut world = Wood::new(20);
-        let top = 20 + height;
-        for ly in top - 2..=top + 1 {
-            for lz in -3..=4 {
-                for lx in -3..=4 {
-                    world = world.put((lx, ly, lz), BLOCK_LEAVES);
-                }
-            }
-        }
-        for (bx, bz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-            for n in 1..=height {
-                world = world.put((bx, 20 + n, bz), BLOCK_LOG);
-            }
-        }
-        for n in 2..=4 {
-            world = world.put((n, 26, 0), oriented(BLOCK_LOG, Axis::X));
-        }
-        world
-    }
-
-    #[test]
-    fn an_old_tree_stands_until_the_last_foot_of_its_bole_is_cut_and_then_comes_down_whole() {
-        let mut world = old_tree(10);
-        let feet = [(0, 0), (1, 0), (0, 1)];
-        for (n, &(fx, fz)) in feet.iter().enumerate() {
-            world = world.put((fx, 21, fz), BLOCK_AIR);
-            let plan = cut(&world, fx, fz);
-            assert!(plan.is_empty(), "the bole fell with {} of its four feet cut: {plan:?}", n + 1);
-        }
-        world = world.put((1, 21, 1), BLOCK_AIR);
-        let plan = cut(&world, 1, 1);
-        for (bx, bz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-            for y in 22..=30 {
-                assert!(plan.cleared.contains(&(bx, y, bz)), "the bole's log at {:?} was left in the air", (bx, y, bz));
-            }
-        }
-        for n in 2..=4 {
-            assert!(plan.cleared.contains(&(n, 26, 0)), "the limb's log at {:?} was left hanging", (n, 26, 0));
-        }
-        for leaf in [(-3, 29, -3), (4, 31, 4)] {
-            assert!(plan.cleared.contains(&leaf), "the crown's leaf at {leaf:?} was left in the air");
-        }
-        assert_eq!(
-            plan.laid.len() as u32 + plan.spare,
-            4 * 9 + 3,
-            "a bole of four nine-log columns and a limb of three gave back another number"
-        );
-        assert!(plan.laid.len() <= 9, "the bole was laid out longer than it stood");
-    }
-
-    #[test]
-    fn two_trees_rooted_side_by_side_are_not_a_bole() {
-        // A wood's spacing puts two trunks on neighbouring columns now and
-        // then. Only a square of four is an old tree, so cutting one of a
-        // pair still fells it.
-        let world = Wood::new(20).tree(0, 0, 6).tree(1, 0, 6).put((0, 21, 0), BLOCK_AIR);
-        let plan = cut(&world, 0, 0);
-        assert!(plan.cleared.contains(&(0, 26, 0)), "a tree beside another did not fall");
-        assert!(!plan.cleared.contains(&(1, 26, 0)), "felling one tree of a pair took the other");
+    fn a_neighbours_crown_touching_this_one_holds_both() {
+        let mut cells: Vec<_> = tree().into_iter().filter(|(_, block)| *block != BLOCK_LOG).collect();
+        // A second tree whose crown touches this one at the edge.
+        cells.push(((5, 4, 0), BLOCK_LOG));
+        cells.push(((4, 4, 0), BLOCK_LEAVES));
+        cells.push(((3, 4, 0), BLOCK_LEAVES));
+        assert!(orphaned_crown((0, 4, 0), world(&cells)).is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "felling_tests.rs"]
+mod tests;
+
+#[cfg(test)]
+#[path = "felling_burnt_tests.rs"]
+mod burnt_tests;

@@ -47,6 +47,10 @@ pub enum Resting {
     /// `head_yaw` points from the middle of the body toward the head, in
     /// the `Camera::forward` convention.
     Lying { head_yaw: f32 },
+    /// **In the saddle.** A seat like a stool's -- no front of its own, the
+    /// horse turns under the rider and the view goes with the reins
+    /// (`horseback`) -- but not one the feet stand on: see `eye`.
+    Astride,
 }
 
 impl Resting {
@@ -75,16 +79,19 @@ impl Resting {
             // ...nor `Posture::Crawling`: a client learns it is on the ground
             // from `ServerMessage::Downed`, and the eye goes low off that.
             Posture::Crawling => Resting::Standing,
+            // ...nor `Posture::Crouching`: the crouch is this client's own
+            // (`Player::crouched`), and the eye goes down off that.
+            Posture::Crouching => Resting::Standing,
             // A rider sits, and with no front of their own to be turned to:
             // the horse turns under them and the view goes with the reins
             // (`horseback`), not with a chair.
-            Posture::Mounted => Resting::Sitting { facing: None },
+            Posture::Mounted => Resting::Astride,
         }
     }
 
     /// Whether the body is on a seat of any kind.
     pub fn is_sitting(self) -> bool {
-        matches!(self, Resting::Sitting { .. })
+        matches!(self, Resting::Sitting { .. } | Resting::Astride)
     }
 
     /// The camera's yaw on sitting down in a chair: the way it faces, so a
@@ -103,12 +110,67 @@ impl Resting {
         let offset = match self {
             Resting::Standing => Vec3::Y * EYE_HEIGHT,
             Resting::Sitting { .. } => Vec3::Y * SEATED_EYE,
+            // **Over the saddle, not over the feet.** A rider was read as a
+            // sitter, whose eye is `SEATED_EYE` over where the server puts
+            // the feet because on a stool the feet *are* on the seat. In the
+            // saddle they are not: the server puts them `horse::RIDER_LIFT`
+            // over the horse's, and the seat is a good half block above that
+            // (`animal_model::saddle_top`). So the eye stood a quarter of a
+            // block over the horse's back, level with its crest and under its
+            // ears -- "я проваливаюсь в лошадь". Now it is a seated eye over
+            // the seat, where the rider the others see has theirs.
+            Resting::Astride => {
+                let seat = crate::logic::animal_model::saddle_top() - primitive_shared::horse::RIDER_LIFT;
+                Vec3::Y * (seat + SEATED_EYE)
+            }
             Resting::Lying { head_yaw } => {
                 let at = primitive_shared::geometry::lying_eye((0.0, 0.0, 0.0), head_yaw);
                 Vec3::new(at.0, at.1, at.2)
             }
         };
         feet + offset.as_dvec3()
+    }
+
+    /// **A rider under a lintel ducks**: an eye in the saddle that is in a
+    /// block, or nearer the underside of one than the view's near plane, is
+    /// put under it -- as far as a rider bent along the neck, `DUCK` and no
+    /// further. Every other body leaves the eye where `eye` put it.
+    ///
+    /// A ridden horse does not carry its rider into a wall
+    /// (`horse::rider_clear`), but it is not frozen under a roof it was
+    /// mounted beneath, and there the eye was in the stone: the walls drawn
+    /// from inside, and through them the caves. The view only, like the
+    /// posture's own eye -- what the server measures reach from is
+    /// `eye_position`.
+    pub fn ducked<F>(self, eye: glam::DVec3, block: F) -> glam::DVec3
+    where
+        F: Fn(i32, i32, i32) -> Option<primitive_shared::types::BlockId>,
+    {
+        /// How far a rider bends: flat along the neck.
+        const DUCK: f64 = 0.9;
+        /// Kept between the eye and the underside it ducked under: more than
+        /// the near plane, or the block is cut open from below.
+        const CLEAR: f64 = 0.12;
+        if !matches!(self, Resting::Astride) {
+            return eye;
+        }
+        // The underside of what is in a cell, if it reaches over the eye: a
+        // slab lying in the lower half of the eye's cell is under it.
+        let over = |y: f64| {
+            let (x, cy, z) = (eye.x.floor() as i32, y.floor() as i32, eye.z.floor() as i32);
+            block(x, cy, z)
+                .and_then(|id| primitive_shared::geometry::block_box(id, x, cy, z))
+                .filter(|&(_, hi)| f64::from(hi[1]) > eye.y)
+                .map(|(lo, _)| f64::from(lo[1]))
+        };
+        // The cell the eye is in, and the one over it within reach of the
+        // near plane: an underside a hair over the eye still cuts the view.
+        let underside = [over(eye.y), over(eye.y + CLEAR)].into_iter().flatten().fold(f64::MAX, f64::min);
+        if underside == f64::MAX || underside - CLEAR >= eye.y {
+            return eye;
+        }
+        let y = (underside - CLEAR).max(eye.y - DUCK);
+        glam::DVec3::new(eye.x, y, eye.z)
     }
 
     /// The camera's yaw and pitch on lying down: from the pillow, along the
@@ -119,6 +181,102 @@ impl Resting {
             _ => None,
         }
     }
+
+    /// **Whether the head is under water**, which is what the frame draws
+    /// the murk and the underwater fog for: `submerged`, the depth physics
+    /// measures to a standing eye -- except lying down, where the head is not
+    /// over the feet at all and a bedroom the water is standing in over the
+    /// pillow measures dry. The same rule the server bills the breath from
+    /// (`body::sleeper_head_under_water`), so the tint and the drowning
+    /// arrive together.
+    pub fn head_under_water<F>(self, feet: glam::DVec3, submerged: bool, block: F) -> bool
+    where
+        F: Fn(i32, i32, i32) -> Option<primitive_shared::types::BlockId>,
+    {
+        match self {
+            Resting::Lying { head_yaw } => {
+                primitive_shared::body::sleeper_head_under_water(feet.as_vec3().into(), head_yaw, block)
+            }
+            _ => submerged,
+        }
+    }
+}
+
+/// How much further than the near plane's reach the eye is kept off the
+/// water's lid: a hair, so the lid is never drawn in the plane itself, where
+/// the depth test decides pixel by pixel whether it is there.
+const LID_SKIN: f64 = 0.005;
+
+/// **The top of the water the eye is at**: the lid of the column of water
+/// the eye is in, however far over it, or of the one under the eye if it is
+/// no further down than `reach` -- as a height in the world, where the mesher draws it
+/// (`fluid::surface_height_with_above`, so a lid under ice is the ice's
+/// underside).
+///
+/// Water that only starts *over* the eye is not looked for: that is the
+/// underside of a body of water hanging over air, not a lid to be above or
+/// under.
+pub fn lid_near<F>(eye: glam::DVec3, reach: f64, block: F) -> Option<f64>
+where
+    F: Fn(i32, i32, i32) -> Option<primitive_shared::types::BlockId>,
+{
+    use primitive_shared::types::is_liquid;
+    let (x, z) = (eye.x.floor() as i32, eye.z.floor() as i32);
+    let wet = |y: i32| block(x, y, z).is_some_and(is_liquid);
+    let first = ((eye.y - reach).floor() as i32..=eye.y.floor() as i32).find(|&y| wet(y))?;
+    // Up the column to its top: a diver deep in a lake is in a column whose
+    // lid is far over the eye, and is answered with it.
+    let mut top = first;
+    while top < first + 256 && wet(top + 1) {
+        top += 1;
+    }
+    let here = block(x, top, z)?;
+    let above = block(x, top + 1, z).unwrap_or(primitive_shared::types::BLOCK_AIR);
+    let lid = f64::from(top) + f64::from(primitive_shared::fluid::surface_height_with_above(here, above));
+    (lid >= eye.y - reach).then_some(lid)
+}
+
+/// **The eye kept clear of the water's lid by more than the near plane
+/// reaches** (`Camera::near_reach`), on the side the frame draws it:
+/// under the lid when the head is under water (`Resting::head_under_water`,
+/// which is what turns the underwater fog on), over it when it is not.
+///
+/// "через воду видно что под землей, особенно при всплытии". A swimmer
+/// afloat rides with the eye a few hundredths over the water -- the owner's
+/// was four (66.3 + 1.62 over a lid at 67.88) -- and the near plane of the
+/// view reaches eight below it at a field of view of 100°. The lid, nearer
+/// than that under the eye, was clipped off along a straight line across
+/// the lower half of the screen, and through the cut the pool's bed and
+/// banks were drawn dry: sharp, unfogged, lit as if in the air, the earth
+/// of the bank and whatever was under it from inside the water. Coming up
+/// from a dive the eye crosses the same band from below, and the frames
+/// spent in it showed the world over the water cut off the same way.
+/// Measured on the owner's own pool by `surfacing_repro`.
+///
+/// Rejected:
+///
+/// * **A nearer near plane.** The band is narrower and still there, and the
+///   depth buffer's precision is spent on the first centimetres in front of
+///   the eye -- the far terrain fights itself for it.
+/// * **Drawing the water's underside, or a screen-wide tint under the
+///   line.** A second pass of the lid and a screen-space line to find, for a
+///   band a swimmer can simply not be drawn in: the eye is moved a few
+///   hundredths, which nobody sees, and the frame the eye crosses the
+///   surface it goes across the band in one step, as it crosses from the
+///   air's colour into the water's.
+///
+/// The view only, like `Resting::ducked`: the reach and the server's eye are
+/// `eye_position`'s.
+pub fn clear_of_the_lid<F>(eye: glam::DVec3, under: bool, reach: f64, block: F) -> glam::DVec3
+where
+    F: Fn(i32, i32, i32) -> Option<primitive_shared::types::BlockId>,
+{
+    let clear = reach + LID_SKIN;
+    let Some(lid) = lid_near(eye, clear, block) else {
+        return eye;
+    };
+    let y = if under { eye.y.min(lid - clear) } else { eye.y.max(lid + clear) };
+    glam::DVec3::new(eye.x, y, eye.z)
 }
 
 /// How long the dark is held after a sleeper is told they are awake,
@@ -291,160 +449,5 @@ impl Rising {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_seated_eye_is_lower_than_a_standing_one_and_above_the_seat() {
-        // The bug: a player "sitting" on a stool saw the world from
-        // standing height, because nothing but the server knew they sat.
-        let feet = Vec3::new(3.5, 10.5, 7.5);
-        let standing = Resting::Standing.eye(feet.as_dvec3());
-        let seated = Resting::Sitting { facing: None }.eye(feet.as_dvec3());
-        assert!(seated.y < standing.y - 0.5, "sitting did not lower the eye");
-        assert!(seated.y > f64::from(feet.y + 0.5), "the seated eye is down at the seat");
-        assert_eq!((seated.x, seated.z), (f64::from(feet.x), f64::from(feet.z)));
-    }
-
-    #[test]
-    fn a_lying_eye_is_at_the_pillow_and_looks_toward_the_foot() {
-        // A sleeper's body is laid across the middle of a two-cell bed; the
-        // eye has to be at the head end of it, low, and the view along the
-        // bed toward the foot -- the direction opposite the head.
-        let feet = Vec3::new(10.0, 64.375, 5.5);
-        for quarter in 0..4 {
-            let head_yaw = quarter as f32 * std::f32::consts::FRAC_PI_2;
-            let lying = Resting::Lying { head_yaw };
-            let eye = lying.eye(feet.as_dvec3());
-            let toward_head = Vec3::new(head_yaw.cos(), 0.0, head_yaw.sin());
-            assert!((eye.as_vec3() - feet).dot(toward_head) > 0.5, "the eye is not at the head end");
-            assert!(eye.y - f64::from(feet.y) < 0.5, "a lying eye at standing height");
-            let (yaw, _) = lying.look_on_lying_down().unwrap();
-            let looking = Vec3::new(yaw.cos(), 0.0, yaw.sin());
-            assert!(looking.dot(toward_head) < -0.99, "the sleeper looks at the headboard");
-        }
-        assert_eq!(Resting::Sitting { facing: None }.look_on_lying_down(), None);
-    }
-
-    #[test]
-    fn sitting_in_a_chair_faces_the_chair_and_sitting_on_a_stool_turns_nothing() {
-        // A chair is put down facing something, and sitting in it looks
-        // there. A stool has no front: the yaw the server sends with it is
-        // the player's own, already stale by the time it arrives, and
-        // turning the camera to it would be a jolt for nothing.
-        use primitive_shared::types::{faced, seat_yaw, Facing, BLOCK_CHAIR, BLOCK_STOOL};
-        let chair = faced(BLOCK_CHAIR, Facing::East);
-        let yaw = seat_yaw(chair).expect("a chair faces a way");
-        let seated = Resting::from_wire(Posture::Sitting, yaw, Some(chair));
-        assert_eq!(seated.face_on_sitting_down(), Some(yaw));
-        assert!(seated.is_sitting());
-        let on_stool = Resting::from_wire(Posture::Sitting, 1.25, Some(BLOCK_STOOL));
-        assert_eq!(on_stool.face_on_sitting_down(), None, "a stool turned the view");
-        assert!(on_stool.is_sitting());
-        assert_eq!(Resting::from_wire(Posture::Standing, yaw, Some(chair)).face_on_sitting_down(), None);
-        // East is +x, which is a yaw of nought in the camera's convention.
-        assert!(yaw.abs() < 1e-6, "an east-facing chair is sat in facing {yaw}");
-    }
-
-    const FRAME: f32 = 1.0 / 60.0;
-
-    #[test]
-    fn the_night_passes_in_the_dark_and_the_dark_lifts_on_a_player_still_lying_in_bed() {
-        // The whole sequence a sleeper sees, a frame at a time: lying down,
-        // the screen going dark gradually, the night passing (on the
-        // server's clock) behind a screen that is already black, the waking,
-        // a moment's more dark, the dark lifting -- and the body still in
-        // the bed until a key is pressed.
-        use primitive_shared::body::{FALLING_ASLEEP_SECONDS, NIGHT_PASSES_AFTER_SECONDS};
-        let lying = Resting::Lying { head_yaw: 0.0 };
-        let (mut sleep, mut rising) = (Sleep::default(), Rising::default());
-        assert_eq!(sleep.darkness(), 0.0);
-
-        sleep.set_asleep(true);
-        let (mut t, mut last) = (0.0, 0.0);
-        while t < FALLING_ASLEEP_SECONDS * 0.5 {
-            assert!(!sleep.tick(FRAME), "a sleeper going to sleep was told it is morning");
-            assert!(!rising.ask(lying, false));
-            t += FRAME;
-            assert!(sleep.darkness() >= last, "the dark flickered on the way down");
-            last = sleep.darkness();
-        }
-        assert!(
-            sleep.darkness() > 0.05 && sleep.darkness() < 0.95,
-            "half way through the fall the screen is at {}, not part way dark",
-            sleep.darkness()
-        );
-        while t < NIGHT_PASSES_AFTER_SECONDS {
-            sleep.tick(FRAME);
-            t += FRAME;
-        }
-        assert_eq!(
-            sleep.darkness(),
-            1.0,
-            "the server passes the night at {NIGHT_PASSES_AFTER_SECONDS} s and the screen is not black yet"
-        );
-
-        // The new hour, then the waking.
-        sleep.set_asleep(false);
-        sleep.tick(DAWN_HOLD_SECONDS * 0.5);
-        assert_eq!(sleep.darkness(), 1.0, "the dark lifted on the frame the waking came, before the sky caught up");
-        let mut frames = 0;
-        while !sleep.tick(FRAME) {
-            frames += 1;
-            assert!(frames < 600, "the dark never lifted, or lifted without the morning being said");
-        }
-        assert_eq!(sleep.darkness(), 0.0);
-        assert!(!sleep.tick(FRAME), "the morning was said twice");
-
-        // Still lying: nothing here gets anybody up until they ask.
-        assert!(!rising.ask(lying, false));
-        assert!(rising.ask(lying, true), "a step in the morning did not ask to get up");
-        assert!(!rising.ask(lying, true), "a held key asked to get up every frame");
-        assert!(!rising.ask(Resting::Standing, true));
-    }
-
-    #[test]
-    fn a_key_still_held_from_walking_to_the_bed_does_not_get_the_player_straight_back_up() {
-        // The client's half of "при сне игрок сразу встает": the player walks
-        // up holding forward and clicks the bed, and the key they were
-        // already holding asked to get up on the first frame they lay there.
-        for resting in [Resting::Lying { head_yaw: 1.0 }, Resting::Sitting { facing: None }] {
-            let mut rising = Rising::default();
-            for _ in 0..30 {
-                assert!(!rising.ask(resting, true), "a key held since before {resting:?} got the player up");
-            }
-            assert!(!rising.ask(resting, false));
-            assert!(rising.ask(resting, true), "a fresh press after letting go did not get them up");
-        }
-    }
-
-    #[test]
-    fn getting_up_before_the_screen_is_black_lifts_the_dark_at_once_and_is_not_a_morning() {
-        let mut sleep = Sleep::default();
-        sleep.set_asleep(true);
-        sleep.tick(primitive_shared::body::FALLING_ASLEEP_SECONDS * 0.4);
-        let partway = sleep.darkness();
-        sleep.set_asleep(false);
-        sleep.tick(FRAME);
-        assert!(sleep.darkness() < partway, "a waking that interrupted the fall was held in the dark");
-        let mut morning = false;
-        for _ in 0..300 {
-            morning |= sleep.tick(FRAME);
-        }
-        assert_eq!(sleep.darkness(), 0.0);
-        assert!(!morning, "getting straight back up was greeted as the morning");
-    }
-
-    #[test]
-    fn a_sleeper_is_told_the_night_is_waiting_on_the_others_only_once_it_should_have_passed() {
-        use primitive_shared::body::NIGHT_PASSES_AFTER_SECONDS;
-        let mut sleep = Sleep::default();
-        sleep.set_asleep(true);
-        sleep.tick(NIGHT_PASSES_AFTER_SECONDS);
-        assert!(!sleep.waiting(), "a lone sleeper was told somebody is awake before the night could pass");
-        sleep.tick(LONELY_AFTER_SECONDS);
-        assert!(sleep.waiting());
-        sleep.set_asleep(false);
-        assert!(!sleep.waiting(), "a waking sleeper is still waiting for the night");
-    }
-}
+#[path = "posture_tests.rs"]
+mod tests;

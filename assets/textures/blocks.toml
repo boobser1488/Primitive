@@ -78,12 +78,23 @@ bough = { top = "terrain/log_top.png", bottom = "terrain/log_top.png", side = "t
 # the same bark, the same files, no layer.
 drowned_twig = "terrain/log_side.png"
 drowned_bough = { top = "terrain/log_top.png", bottom = "terrain/log_top.png", side = "terrain/log_side.png" }
+# A hollow log (`primitive_shared::hollow`). The world draws it as its walls in
+# the bark and the end grain of the log it rotted from (`mesh::hollow_log_block`),
+# so the only face this row's pictures are for in the world is the **bottom**,
+# which is not a face at all: it is the punk wood lining the core, read off this
+# row the way a pit kiln reads its materials off theirs. The top is the oak
+# log's end with its heart rotted out, and is its icon; the birch's, the fir's
+# and the willow's are with the furniture's woods (`texture::EXTRA_HOLLOW_ENDS`).
+hollow_log = { top = "terrain/hollow_log_end.png", bottom = "terrain/hollow_log_inside.png", side = "terrain/log_side.png", item = "terrain/hollow_log_end.png" }
 birch_leaves = "plants/birch_leaves.png"
 # ---- savanna ----
 # The acacia's plate: the oak's picture recoloured grey-green, and left
 # untinted -- see `types::BLOCK_ACACIA_LEAVES`. The termite mound: dirt
 # recoloured to red ochre -- see `types::BLOCK_TERMITE_MOUND`.
 acacia_leaves = "plants/acacia_leaves.png"
+# The desert poplar's crown: the willow's leaf recoloured grey-green, on the
+# willow's bark -- see `types::BLOCK_POPLAR_LEAVES`.
+poplar_leaves = "plants/poplar_leaves.png"
 termite_mound = "terrain/termite_mound.png"
 # The maple: the oak leaf recoloured red-orange, untinted -- see
 # `types::BLOCK_MAPLE_LEAVES`.
@@ -112,7 +123,11 @@ grub = "plants/grub.png"
 roasted_grubs = "plants/roasted_grubs.png"
 fishing_fly = "plants/fishing_fly.png"
 
-cactus = { top = "plants/cactus_top.png", bottom = "plants/cactus_top.png", side = "plants/cactus.png" }
+# The prickly pear is never drawn as the cube its row describes: it is pads
+# (`mesh::opuntia_block`), and its three faces are its three materials --
+# the pad on the sides, the flower on the top, the fruit on the bottom. In
+# the pack it is a pad.
+cactus = { top = "plants/opuntia_flower.png", bottom = "plants/opuntia_fruit.png", side = "plants/opuntia_pad.png", item = "plants/opuntia_pad_item.png" }
 # Not a block: fibre is an item, and this is what it looks like lying on
 # the ground and in the pack. Opaque on purpose -- see `generate_fiber`.
 fiber = "plants/fiber.png"
@@ -204,10 +219,14 @@ gravel = "terrain/gravel.png"
 # ---- ore and metal ----
 #
 # The four ores are the same picture on every face: a vein has no up, and
-# in any case what you see of one is a face in a wall of stone. Each is
-# the stone texture with nodules of its own colour stamped into it, which
-# is what makes them readable as ore *at a distance* -- the eye picks out
-# a speckle against known rock much faster than it picks out a new grey.
+# in any case what you see of one is a face in a wall of stone. Each is a
+# rock's own picture with the mineral grown through it as it grows in a
+# real wall -- coal a seam that runs on into the next block, copper green
+# along a crack, tin black crystals in a milky quartz vein, iron red masses
+# in a rusted halo -- so each reads as *its* ore at a glance and none of
+# them as a grey square. These are the plain stone's; the same lode in
+# granite, limestone, sandstone, shale and lava is drawn in that rock
+# (`lode::Host`, `texture::lode_picture`) by `tools/textures/draw_lodes.py`.
 coal_ore = "metal/coal_ore.png"
 copper_ore = "metal/copper_ore.png"
 tin_ore = "metal/tin_ore.png"
@@ -252,9 +271,15 @@ stone_pick_head = "tools/stone_pick_head.png"
 # the campfire's own six frames drawn over the head, which is why a
 # carried fire costs no layer of its own and cannot drift from the fire
 # it came from.
-torch = "tools/torch.png"
-torch_lit = "tools/torch_lit.png"
-torch_spent = "tools/torch_spent.png"
+#
+# Each row's `all` is the stuff of its head and `item` the icon: held,
+# dropped or set up on a pole, a torch is a model (`mesh::torch_head`), and
+# its wad wears fibre, embers or char -- drawn as a material whose rows are
+# the head's heights (`generate_torch_wad`), so the cord lands on the
+# binding wherever the head is.
+torch = { all = "tools/torch_wad.png", item = "tools/torch.png" }
+torch_lit = { all = "tools/torch_wad_lit.png", item = "tools/torch_lit.png" }
+torch_spent = { all = "tools/torch_wad_spent.png", item = "tools/torch_spent.png" }
 
 flint_knife = "tools/flint_knife.png"
 stone_axe = "tools/stone_axe.png"
@@ -268,9 +293,14 @@ stone_pickaxe = "tools/stone_pickaxe.png"
 # stripped read as the same plant rather than as a different one.
 berry_bush = "plants/berry_bush.png"
 bare_bush = "plants/bare_bush.png"
-mushroom = "food/mushroom.png"
+# Upright where it grows, leaned in the pack like every item: a cross
+# sprite stands on its bottom row, and the leaned icon has nothing there,
+# so the one picture for both floated a texel over its ground
+# (`a_mushroom_stands_on_the_ground_and_not_a_texel_over_it`).
+mushroom = { all = "plants/mushroom.png", item = "food/mushroom.png" }
 reeds = "plants/reeds.png"
-flower = "plants/flower.png"
+# A flower out of its season wears its leaves, the `side` (see below).
+flower = { top = "plants/flower.png", side = "plants/flower_leaves.png", item = "plants/flower.png" }
 # The wild plants (`types::BLOCK_FIREWEED`). A tall plant is one row for its
 # two cells: the lower half and a shoot wear `side`, the upper half `top`
 # (`mesh::cross_face`). Three of the pictures are borrowed rather than drawn,
@@ -283,13 +313,19 @@ cattail = { top = "plants/cattail_top.png", side = "plants/reeds.png" }
 arundo = { top = "plants/arundo_top.png", side = "plants/arundo.png" }
 cane = "plants/cane.png"
 nettle = { top = "plants/nettle_top.png", side = "plants/nettle.png" }
-bracken = { top = "plants/fern.png", side = "plants/bracken.png" }
+# Bracken's upper half is fronds (`plant_form::Form::Fern`): its `top` is the
+# one frond the fern spreads, not the whole fern.
+bracken = { top = "plants/fern_frond.png", side = "plants/bracken.png" }
 bilberry = "plants/bilberry.png"
 bilberry_bare = "plants/bilberry_bare.png"
 strawberry = "plants/strawberry.png"
 strawberry_bare = "plants/strawberry_bare.png"
 plantain = "plants/plantain.png"
-fern = "plants/fern.png"
+# A fern is drawn as its fronds (`plant_form::Form::Fern`), each one strip
+# bent along its rachis wearing the frond in `side`, cut to its outline
+# (`plant_model::FROND_OUTLINE`); the whole fern is the cross past the near
+# line and the icon. Both drawn by `tools/textures/draw_fern.py`.
+fern = { top = "plants/fern.png", side = "plants/fern_frond.png", item = "plants/fern.png" }
 sundew = "plants/sundew.png"
 # The second round (`types::BLOCK_TUMBLEWEED`). Every picture a recolour or a
 # trim of one above: the four flowers are the first flower's head in their
@@ -312,6 +348,29 @@ poppy = { top = "plants/poppy.png", side = "plants/flower_leaves.png", item = "p
 cornflower = { top = "plants/cornflower.png", side = "plants/flower_leaves.png", item = "plants/cornflower.png" }
 bluebell = { top = "plants/bluebell.png", side = "plants/flower_leaves.png", item = "plants/bluebell.png" }
 buttercup = { top = "plants/buttercup.png", side = "plants/flower_leaves.png", item = "plants/buttercup.png" }
+# The third round (`types::BLOCK_HIGH_GRASS`). High grass is one picture drawn
+# thirty-two tall and cut in two, so its blades run through the seam. Hop's
+# bine wanders and comes back to the same column, so its cells stack into one
+# rope; its last cell wears the tip (`bottom`). The rest are crosses of one
+# picture each: the shrubs once wore foliage pictures of their own on heaps of
+# cubes, and those five layers went with the cubes (`plant_form`).
+high_grass = { top = "plants/high_grass_top.png", side = "plants/high_grass.png", item = "plants/high_grass_top.png" }
+hop = { top = "plants/hop_bine.png", side = "plants/hop_bine.png", bottom = "plants/hop_tip.png", item = "plants/hop_bine.png" }
+wormwood = "plants/wormwood.png"
+horsetail = "plants/horsetail.png"
+cloudberry = "plants/cloudberry.png"
+cloudberry_bare = "plants/cloudberry_leaves.png"
+cloudberries = "food/cloudberries.png"
+prickly_pear = "food/prickly_pear.png"
+roasted_pad = "food/roasted_pad.png"
+# Cactus wood, and the prickly pear's limb and trunk in its bark: the
+# ribbed skeleton of an old opuntia (`opuntia`, "the tree").
+cactus_log = { top = "terrain/cactus_wood_top.png", bottom = "terrain/cactus_wood_top.png", side = "terrain/cactus_wood_side.png" }
+cactus_twig = "terrain/cactus_wood_side.png"
+cactus_bough = { top = "terrain/cactus_wood_top.png", bottom = "terrain/cactus_wood_top.png", side = "terrain/cactus_wood_side.png" }
+camelthorn = "plants/camelthorn.png"
+# Forest moss lies flat, and is the mossy stone's own moss (`EXTRA_TEXTURES`).
+forest_moss = "plants/moss_patch.png"
 
 # What you carry. Only raw meat and the hide are ever a face of anything --
 # a carcass at that stage -- and those name a face apart from the icon.
@@ -329,6 +388,10 @@ salted_fish = "food/salted_fish.png"
 dried_fish = "food/dried_fish.png"
 dried_salted_meat = "food/dried_salted_meat.png"
 dried_salted_fish = "food/dried_salted_fish.png"
+smoked_meat = "food/smoked_meat.png"
+smoked_fish = "food/smoked_fish.png"
+smoked_salted_meat = "food/smoked_salted_meat.png"
+smoked_salted_fish = "food/smoked_salted_fish.png"
 # A sheep at its hide stage wears this face, and the folded-hide icon
 # wrapped round a body read as a picture pasted on, the way raw meat's
 # icon did -- so the face is the stretched hide the rack already uses.
@@ -397,6 +460,11 @@ copper_hoe = "tools/copper_hoe.png"
 # The mouth is the front and the other three walls are plain daub -- a
 # kiln with a stoke hole on every side is a box with four mouths and no
 # back. See the note on the chest above for how the front is chosen.
+# **The kiln is a model now** (`workstations/kiln.bbmodel`), and its boxes
+# wear these pictures cut to where they lie (`mesh::furnace_block`): the
+# hole painted on the front is the back wall of the modelled stoke hole,
+# x 6..10 and three to eight up, and the dark square on the top is the floor
+# of the flue, 5..11. Move a hole here and move its box there.
 kiln = { top = "fire/kiln_top.png", side = "fire/kiln_side.png", bottom = "fire/kiln_side.png", north = "fire/kiln_front.png" }
 kiln_lit = { top = "fire/kiln_lit_top.png", side = "fire/kiln_lit_side.png", bottom = "fire/kiln_side.png", north = "fire/kiln_lit_front.png" }
 brick = "pottery/brick.png"
@@ -442,7 +510,12 @@ planter = { top = "pottery/planter_top.png", bottom = "pottery/planter_side.png"
 mould_raw = "pottery/mould_raw.png"
 mould = "pottery/mould.png"
 iron_bloom = "metal/iron_bloom.png"
-bloomery = { top = "fire/bloomery_top.png", side = "fire/bloomery_side.png", bottom = "fire/bloomery_side.png", north = "fire/bloomery_front.png" }
+# The bloomery is a model too (`workstations/bloomery.bbmodel`), worn the
+# kiln's way: clay in courses on a footing of stones (the bottom two rows),
+# the tap hole painted where the model's is, at the foot of the front
+# (x 6..10, two to seven up), and the open top's charge at 5..11. Recoloured
+# from the grey stone shaft it was: a bloomery is a shaft of clay.
+bloomery ={ top = "fire/bloomery_top.png", side = "fire/bloomery_side.png", bottom = "fire/bloomery_side.png", north = "fire/bloomery_front.png" }
 bloomery_lit = { top = "fire/bloomery_lit_top.png", side = "fire/bloomery_lit_side.png", bottom = "fire/bloomery_side.png", north = "fire/bloomery_lit_front.png" }
 
 # ---- 1.8: ice ----
@@ -453,6 +526,10 @@ bloomery_lit = { top = "fire/bloomery_lit_top.png", side = "fire/bloomery_lit_si
 # block. Light does pass (see `blocks::BlockDef::opacity` for ice); sight
 # does not.
 ice = "terrain/ice.png"
+# A sheet of it, one to seven eighths thick (`types::BLOCK_ICE_SHEET`): the same
+# file, so the two share a layer and the atlas does not grow. The thickness is
+# the box the mesher draws (`ice::sheet_box`), not a picture.
+ice_sheet = "terrain/ice.png"
 
 # ---- 1.7: the tannery, the jug, and what a person wears ----
 
@@ -501,6 +578,12 @@ hide_frame = { all = "terrain/drying_rack.png", item = "furniture/hide_frame_ite
 # else -- see `generate_toadstool`, which draws the flecks that are the
 # whole difference between food and a mistake.
 roots = "plants/roots.png"
+wild_carrot = "plants/wild_carrot.png"
+wild_turnip = "plants/wild_turnip.png"
+wild_onion = "plants/wild_onion.png"
+carrot = "food/carrot.png"
+turnip = "food/turnip.png"
+onion = "food/onion.png"
 root = "food/root.png"
 roasted_root = "food/roasted_root.png"
 toadstool = "plants/toadstool.png"
@@ -577,6 +660,14 @@ cloth_cap = "worn/cap.png"
 cloth_tunic = "worn/tunic.png"
 cloth_trousers = "worn/leggings.png"
 cloth_wraps = "worn/boots.png"
+# What went on over the clothing and under it when there came to be two
+# layers (`equipment::layer_of`): a cloak and mittens have pictures of
+# their own, the shoes and the jacket share the boots' and the tunic's.
+grass_cape = "worn/cloak.png"
+wool_cloak = "worn/cloak.png"
+leather_shoes = "worn/boots.png"
+quilted_jacket = "worn/tunic.png"
+fur_mittens = "worn/mittens.png"
 # Wheat's stalks, dead and folded over. One picture for every crop that
 # froze -- see `types::BLOCK_WITHERED_CROP`.
 withered_crop = "plants/withered_crop.png"
@@ -634,22 +725,24 @@ workbench = { all = "terrain/planks.png", item = "furniture/workbench_item.png" 
 mason_block = { all = "terrain/stone.png", item = "furniture/mason_block_item.png" }
 potters_wheel = { all = "terrain/planks.png", item = "furniture/potters_wheel_item.png" }
 leather_bench = { all = "terrain/planks.png", item = "furniture/leather_bench_item.png" }
-# The barter stall: a model (`furniture/stall.bbmodel`), so its faces are the
-# crumbs' planks and its one picture of its own is the icon.
-stall = { all = "terrain/planks.png", item = "furniture/stall_item.png" }
 # The two stations of the edge: models (`workstations/sawhorse.bbmodel`,
 # `workstations/honing_stone.bbmodel`), so each face row is only the far
 # picture, and the one picture of each's own is the icon.
 sawhorse = { all = "terrain/planks.png", item = "furniture/sawhorse_item.png" }
 honing_stone = { all = "terrain/sandstone.png", item = "furniture/honing_stone_item.png" }
 # The lean-to: a model (`furniture/lean_to.bbmodel`, the whole hut of fifteen
-# cells) of the leaf litter's own picture and the log's bark, so the face row
-# is the litter -- no layer of its own -- and the icon is the one picture of
-# its own: the hut from its mouth, three quarters on, the fork crossed over
-# the dark door and the heap running down to its tail. The litter with the
-# earth painted in (the pit cover's), since the ground's own has holes: a
-# thatch is a heap, and a heap has no daylight through it.
-lean_to = { all = "plants/pit_cover.png", item = "furniture/lean_to_item.png" }
+# cells) of spruce boughs and the log's bark, so the face row is the boughs --
+# the picture its every course wears -- and the icon is the one picture of its
+# own: the hut from its mouth, three quarters on, the fork crossed over the
+# dark door and the heap running down to its tail, its litter recoloured to
+# boughs. The owner kept the hut's shape and asked for its picture and its
+# collider only (a canopy on posts was tried and turned down).
+# **Boughs, not leaf litter**: it wore the pit cover's litter, the earth
+# between the leaves painted in, and the owner's word for it was "осенние
+# кленовые листья". `plants/lapnik.png` is the fir crown's needles recoloured
+# into a laid heap -- the crown's holes filled with the shade of the layer
+# under them, a heap having no daylight through it -- with twigs across.
+lean_to = { all = "plants/lapnik.png", item = "furniture/lean_to_item.png" }
 
 # ---- the smith and the joiner ----
 #
@@ -659,7 +752,20 @@ lean_to = { all = "plants/pit_cover.png", item = "furniture/lean_to_item.png" }
 # the clay blocks. A picture nothing places would have had to be an extra
 # texture with an index to keep in step; a block that *is* the metal needs no
 # such thing.
-anvil = { all = "furniture/bronze.png", item = "furniture/anvil_item.png" }
+#
+# **Cast bronze gone old, not a bright ingot.** It wore `bronze.png`: the
+# ingot's gold with lone darker and lighter dots over it, which on a block
+# the size of an anvil read as a yellow plastic toy with "горошек". This is
+# the same gold darkened where the casting is thick, a few seams, and
+# verdigris in patches -- what bronze left out in the rain turns.
+anvil = { all = "furniture/anvil.png", item = "furniture/anvil_item.png" }
+# The butcher's table (`butchery`): a model (`workstations/butcher_table.bbmodel`)
+# whose top wears this row's top -- the oak's end grain scrubbed pale and
+# scored by the chopper -- and the three bloodied tops in `texture.rs` as the
+# blood soaks in. The sides are only the far, simplified table's.
+butcher_table = { top = "furniture/butcher_top.png", side = "terrain/planks.png", bottom = "terrain/planks.png", item = "furniture/butcher_table_item.png" }
+# The bronze cleaver: the bronze knife's haft and colours under a broad blade.
+bronze_cleaver = "tools/bronze_cleaver.png"
 # Three hammers and two chisels, in the ingots' own colours, so a player can
 # tell at a glance which bar a head came out of. The stone one has its lashing
 # drawn on: a stone head is tied to its haft, and the metal ones are driven
@@ -810,14 +916,15 @@ wool_boots = "worn/boots.png"
 # told apart by its tint alone (`types::garment_tint`). Two garments
 # rather than four: see `types::BLOCK_FUR_CLOAK`.
 fur_hood = "worn/cap.png"
-fur_cloak = "worn/tunic.png"
+fur_cloak = "worn/cloak.png"
 
-# A trunk with the bark off it. The pale cut end of a log on every face,
-# which is what debarked timber looks like -- and because it is the same
-# *filename* the log already uses for its ends, it shares that texture
-# and costs no layer at all. With 255 of 256 layers spent, that is not a
-# nicety.
-stripped_log = "terrain/log_top.png"
+# A trunk with the bark off it: the log's own cut ends, with their rings,
+# and along it the pale debarked wood, straight-grained, with a knot or
+# two. It wore the cut end on every face once, when 255 of 256 layers
+# were spent and one more picture was one too many -- and a stack of them
+# read as a heap of sawn rounds rather than as poles. The atlas holds
+# 2048 now; the side costs one layer.
+stripped_log = { top = "terrain/log_top.png", bottom = "terrain/log_top.png", side = "terrain/stripped_log_side.png" }
 
 # ---- the rock under the soil, in three kinds ----
 #
@@ -832,6 +939,16 @@ granite = "terrain/granite.png"
 # see `dripstone`). Drawn cropped, so a thin tip wears two columns of it.
 stalagmite = "terrain/dripstone.png"
 stalactite = "terrain/dripstone.png"
+# An icicle is the ice's own picture in the stalactite's tiers: the same
+# file, so the same layer, and nothing new in the atlas.
+icicle = "terrain/ice.png"
+# What a piece of dripstone breaks into: pale rhombs of spar, the
+# kiln's best lime. Drawn by recolouring nothing -- an item on a clear
+# ground, lit from the upper left like the others.
+calcite = "rocks/calcite.png"
+# The spring's rock: limestone's light and shade, warmer, in broken beds
+# with pores in patches.
+travertine = "rocks/travertine.png"
 
 # ---- the bog's fuel ----
 # Three stages of one sod, and each is a thing (`types::BLOCK_DRYING_PEAT`):
@@ -852,19 +969,22 @@ dried_peat = { all = "fire/dried_peat_side.png", item = "fire/dried_peat.png" }
 # so they cost no layer at all.
 sinew = "hide/sinew.png"
 bone = "hide/bone.png"
-carcass_hare = "food/hide.png"
+# ...but the three carried whole (`carcass::carried_whole`) are things in a
+# pack as well, and there the folded hide said "a skin" of a whole hare:
+# their icons are the animal lying on its side.
+carcass_hare = { all = "food/hide.png", item = "food/carcass_hare.png" }
 carcass_deer = "food/hide.png"
 carcass_boar = "food/hide.png"
 carcass_wolf = "food/hide.png"
 carcass_sheep = "food/hide.png"
 carcass_bear = "food/hide.png"
-carcass_fowl = "food/hide.png"
+carcass_fowl = { all = "food/hide.png", item = "food/carcass_fowl.png" }
 carcass_zebra = "food/hide.png"
 carcass_antelope = "food/hide.png"
 carcass_lion = "food/hide.png"
 carcass_horse = "food/hide.png"
 carcass_elk = "food/hide.png"
-carcass_fox = "food/hide.png"
+carcass_fox = { all = "food/hide.png", item = "food/carcass_fox.png" }
 carcass_beaver = "food/hide.png"
 
 # The floor of the world. Its own picture, because a rock a player
@@ -917,6 +1037,12 @@ whetstone = "tools/whetstone.png"
 slag = "metal/slag.png"
 steel_ingot = "metal/steel_ingot.png"
 stream_tin = "metal/stream_tin.png"
+# The prospector's signs (`lode`): the rusty cap over a lode, and a lump of
+# its green lying on the ground. The cap's green-stained face and every lode
+# drawn in its own rock are in `EXTRA_TEXTURES` (`texture::lode_picture`),
+# since they are a variant of a kind and not a kind.
+gossan = "rocks/gossan.png"
+malachite = "metal/malachite.png"
 
 # ---- wild bees ----
 #
@@ -983,15 +1109,19 @@ pegged_saxaul_planks = "terrain/pegged_saxaul_planks.png"
 
 # ---- what an animal gives ----
 #
-# The four meats and the two skins share the pictures they always had:
-# a hare's haunch and a bear's are the same red on a 16x16 icon, and
-# the atlas has 256 layers to spend on things the eye can actually tell
-# apart (see the note at the top of this file). What tells them apart
-# is the name in the pack and the number in `food::nutrition`.
-hare_meat = "food/raw_meat.png"
-fowl_meat = "food/raw_meat.png"
-bear_meat = "food/raw_meat.png"
-wolf_meat = "food/raw_meat.png"
+# **Each meat its own cut** ("сделать отдельную текстуру для каждого вида
+# мяса"): a hare's long hind leg, a plucked drumstick off a bird, a
+# bear's dark marbled slab with the rind down its side, and a wolf's lean
+# strip with the sinew in it. They shared the steak once, when the atlas
+# had 256 layers and a hare's haunch and a bear's were "the same red on a
+# 16x16 icon" -- four pictures out of 2048 is no longer the question, and
+# four cuts the eye could not tell apart in the pack was. The skins still
+# share theirs. Cooked, all four are `cooked_meat`, as the recipes make
+# them; on the rack they hang as `raw_meat` (`rack::hanging_index`).
+hare_meat = "food/hare_meat.png"
+fowl_meat = "food/fowl_meat.png"
+bear_meat = "food/bear_meat.png"
+wolf_meat = "food/wolf_meat.png"
 pelt = "food/hide.png"
 bear_hide = "food/hide.png"
 # ...and the four that are genuinely new objects.
@@ -1013,6 +1143,10 @@ roasted_ribs = "food/roasted_ribs.png"
 kelp = "plants/kelp.png"
 kelp_top = "plants/kelp_top.png"
 seagrass = "plants/seagrass.png"
+# What cutting it gives: the fibre's hank recoloured, not drawn, from pale
+# straw to the grey-olive eelgrass dries to on a shore -- what tells it from
+# fibre and hay in the pack at a glance. See `types::BLOCK_DRIED_SEAGRASS`.
+dried_seagrass = "plants/dried_seagrass.png"
 sea_fan = "plants/sea_fan.png"
 staghorn_coral = "plants/staghorn_coral.png"
 brain_coral = "terrain/brain_coral.png"
@@ -1054,7 +1188,10 @@ hanging_moss = "plants/hanging_moss.png"
 # pad of fungus half wrapped in a leaf. See `types::BLOCK_BANDAGE`.
 bandage = "medicine/bandage.png"
 splint = "medicine/splint.png"
-poultice = "medicine/poultice.png"
+# The poultice's faces are the herb paste a mortar pounds it from, which is
+# what the bowl shows while it is in there (`mesh::mortar_block`); its icon
+# is the dressing.
+poultice = { all = "food/paste_herb.png", item = "medicine/poultice.png" }
 
 # What is slung over the shoulders (`types::BLOCK_RUCKSACK`).
 #
@@ -1106,15 +1243,33 @@ firepit_lit = { top = "fire/campfire_lit_top.png", side = "fire/campfire_side.pn
 # stands on its top (`mesh::flame_block`).
 burning_log = { top = "fire/charred_log_top.png", bottom = "fire/charred_log_top.png", side = "fire/burning_log_side.png" }
 burning_planks = "fire/burning_planks.png"
+# A crown and a tuft alight: the leaves and the dry grass, recoloured the
+# same way, so the crown burning is the crown it was gone black with its
+# veins glowing. The flame is drawn over them (`mesh::flame_block`).
+burning_leaves = "fire/burning_leaves.png"
+burning_grass = "fire/burning_grass.png"
 charred_log = { top = "fire/charred_log_top.png", bottom = "fire/charred_log_top.png", side = "fire/charred_log_side.png" }
 charred_planks = "fire/charred_planks.png"
+# A tree's own pieces alight and burnt out (`types::BLOCK_BURNING_TWIG`): the
+# burning and the charred log's pictures, the files a log already uses, so no
+# layer is added.
+burning_twig = "fire/burning_log_side.png"
+burning_bough = { top = "fire/charred_log_top.png", bottom = "fire/charred_log_top.png", side = "fire/burning_log_side.png" }
+charred_twig = "fire/charred_log_side.png"
+charred_bough = { top = "fire/charred_log_top.png", bottom = "fire/charred_log_top.png", side = "fire/charred_log_side.png" }
 # The standing torch is a model (`mesh::standing_torch_block`): its pole
-# wears the oak's bark and costs nothing, and each top's own `all` is its
-# wad -- alight, the campfire's embers; burnt out, a knot of char. Only the
-# icon is new: the hand torch's picture with its wad gone to resin.
-standing_torch = { all = "terrain/log_side.png", item = "tools/standing_torch.png" }
-standing_torch_lit = { all = "fire/campfire_lit_top.png", item = "tools/standing_torch.png" }
-standing_torch_out = { all = "fire/charred_log_top.png", item = "tools/standing_torch.png" }
+# wears the oak's bark and costs nothing, and its head is the hand torch's
+# (`mesh::torch_head`) -- the same embers and the same char, the same files
+# and so the same layers. The pole's own row carries the one picture only it
+# has: the lump of resin it is carried with before it is set up.
+standing_torch = { all = "tools/torch_wad_resin.png", item = "tools/standing_torch.png" }
+standing_torch_lit = { all = "tools/torch_wad_lit.png", item = "tools/standing_torch.png" }
+standing_torch_out = { all = "tools/torch_wad_spent.png", item = "tools/standing_torch.png" }
+# A torch on a wall is the hand torch's head on a short stick
+# (`mesh::wall_torch_block`): its rows wear the head's own materials, so it
+# costs no layer, and its icon is the hand torch's.
+wall_torch = { all = "tools/torch_wad_lit.png", item = "tools/torch_lit.png" }
+wall_torch_out = { all = "tools/torch_wad_spent.png", item = "tools/torch_spent.png" }
 # Snow lying on a meadow: the snow's own picture, so no new layer.
 snow_cover = "terrain/snow.png"
 # Fallen leaves: brown leaves scattered on nothing, so the earth shows
@@ -1239,6 +1394,33 @@ curd = "food/curd.png"
 cheese = "food/cheese.png"
 jug_must = "food/jug_must.png"
 jug_mead = "food/jug_mead.png"
+# The dairy (`dairy`): the jug of milk is the jug of water with milk at its
+# mouth; the barrels are the grain barrel's staves with milk, curd or whey
+# lying at the level instead of grain -- the renneted milk is milk to look
+# at, since nothing shows until it sets. Bilberries are the bilberry bush's
+# own blue fruit, drawn beside the cloudberries.
+jug_milk = "food/jug_milk.png"
+rennet = "food/rennet.png"
+bilberries = "food/bilberries.png"
+barrel_milk = { top = "terrain/barrel_hoop.png", side = "terrain/barrel_side.png", bottom = "food/barrel_milk.png", item = "terrain/barrel_item.png" }
+barrel_rennet = { top = "terrain/barrel_hoop.png", side = "terrain/barrel_side.png", bottom = "food/barrel_milk.png", item = "terrain/barrel_item.png" }
+barrel_curd = { top = "terrain/barrel_hoop.png", side = "terrain/barrel_side.png", bottom = "food/barrel_curd.png", item = "terrain/barrel_item.png" }
+barrel_whey = { top = "terrain/barrel_hoop.png", side = "terrain/barrel_side.png", bottom = "food/barrel_whey.png", item = "terrain/barrel_item.png" }
+# The sealed jugs (`seal`): one picture for the three kinds, because a seal
+# hides what is inside -- and the plug in it is drawn by what it is made of
+# (`texture::sealed_icon`, the six pictures in `EXTRA_TEXTURES`). This row is
+# the clay-sealed jug, which is what the dropped and held model is cut from.
+jug_sealed = "pottery/jug_sealed_clay.png"
+jug_water_sealed = "pottery/jug_sealed_clay.png"
+jug_mead_sealed = "pottery/jug_sealed_clay.png"
+# What a cache is buried in (`cache`), drawn as models (`mesh::cache_block`)
+# whose boxes wear these by face: the bundle's sides and top are the hide,
+# and its "bottom" picture is the cord the model ties round it -- the one
+# face of a bundle standing in a hole nobody sees, lent to the one picture
+# the model needs that is not hide. The pot is the jug's clay with the lid's
+# darker clay on top.
+cache_bundle = { top = "cache/bundle_top.png", side = "cache/bundle_side.png", bottom = "cache/bundle_cord.png", item = "cache/bundle_item.png" }
+cache_pot = { top = "cache/pot_lid.png", side = "pottery/jug_clay.png", bottom = "pottery/jug_clay.png", item = "cache/pot_item.png" }
 pemmican = "food/pemmican.png"
 birch_bark = "plants/birch_bark.png"
 tar = "food/tar.png"
@@ -1291,11 +1473,25 @@ cooked_mussels = "food/cooked_mussels.png"
 crab_meat = "food/crab_meat.png"
 cooked_crab = "food/cooked_crab.png"
 # A frog, whole, from above: bait for a pike (`types::BLOCK_FROG`). Drawn
-# by `tools/draw_fauna.py` beside the frog's own sheet.
+# by `tools/textures/draw_fauna.py` beside the frog's own sheet.
 frog = "food/frog.png"
 # A beaver's dam: sticks every way through a packing of mud, the one block
 # in the world an animal lays (`types::BLOCK_BEAVER_DAM`).
 beaver_dam = "terrain/beaver_dam.png"
+# The squirrel's, the turtle's, the snakes' and the ostrich's, drawn by
+# `tools/textures/draw_wild_newcomers.py` beside their sheets. The skeletons past the
+# thirty-second species share the one bone file (`types::BLOCK_BONES_5`), and
+# the three carcasses the hide's, as every carcass does: a carcass is drawn
+# from its animal's model and this picture is only its cracks.
+bones_5 = "hide/bone.png"
+carcass_ostrich = "food/hide.png"
+carcass_python = "food/hide.png"
+carcass_turtle = "food/hide.png"
+turtle_shell = "hide/turtle_shell.png"
+squirrel_cache = "terrain/squirrel_cache.png"
+nuts = "food/nuts.png"
+ostrich_nest = "terrain/ostrich_nest.png"
+ostrich_egg = "food/ostrich_egg.png"
 
 # Winter feed. **Both recoloured, neither drawn**: hay is the fibre's hank
 # and a haystack the straw pallet's stalks, each pushed from pale straw
@@ -1304,3 +1500,83 @@ beaver_dam = "terrain/beaver_dam.png"
 # from a bed in a house. See `types::BLOCK_HAY`.
 hay = "plants/hay.png"
 haystack = "plants/haystack.png"
+
+# A pot carried with its plant: the planter's clay and earth with a sprig in
+# it, recoloured out of the planter and the flower. What it holds is in the
+# stack's word, so one picture does for every plant. See
+# `types::BLOCK_POTTED_PLANT`.
+potted_plant = "pottery/potted_plant.png"
+# ---- the arms (`primitive_shared::arms`) ----
+#
+# **A picture for every material, and no tints**: an arrow's head and a
+# loose head drawn in flint, bone, copper, bronze and iron by one script
+# (the scratchpad's `draw_arms.py`) with the head's palette swapped and the
+# shaft, the binding and the fletching left alone. Drawn on the diagonal,
+# point top right, like every haft in the pack -- which is what lets an
+# arrow in the world be laid along its flight (`entities::append_arrow`).
+bow = "arms/bow.png"
+composite_bow = "arms/composite_bow.png"
+flint_arrowhead = "arms/flint_arrowhead.png"
+bone_arrowhead = "arms/bone_arrowhead.png"
+copper_arrowhead = "arms/copper_arrowhead.png"
+bronze_arrowhead = "arms/bronze_arrowhead.png"
+iron_arrowhead = "arms/iron_arrowhead.png"
+flint_arrow = "arms/flint_arrow.png"
+bone_arrow = "arms/bone_arrow.png"
+copper_arrow = "arms/copper_arrow.png"
+bronze_arrow = "arms/bronze_arrow.png"
+iron_arrow = "arms/iron_arrow.png"
+wooden_shield = "arms/wooden_shield.png"
+hide_shield = "arms/hide_shield.png"
+bound_shield = "arms/bound_shield.png"
+club = "arms/club.png"
+
+# ---- the ground moving, and the dry summer ----
+#
+# Torn turf at a slope's crown, the warning before it slides, and bare
+# earth split by a drought. **Both recoloured, neither drawn**: the grass
+# top with a tear of the dirt's own browns through it, and the dirt lifted
+# toward dust with its plates' edges in its darkest brown -- see
+# `tools/textures/draw_cracks.py` and `types::BLOCK_CRACKED_TURF`. The torn turf's
+# sides are the turf's, so a slope about to go is told from above, which is
+# where a player standing on its crown is looking.
+cracked_turf = { top = "terrain/cracked_turf_top.png", side = "terrain/grass_side.png", bottom = "terrain/dirt.png" }
+cracked_earth = "terrain/cracked_earth.png"
+
+# ---- the mortar and the dyes (`mortar`, `dye`) ----
+#
+# The mortar's model wears the plain stone on its walls and its pestle and
+# the dark of a worn hollow inside (`mesh::mortar_block`); its icon is the
+# bowl with the pestle in it. A dye's faces are its paste as it lies in the
+# bowl, and its icon is the paste on the dock leaf it is carried in.
+mortar_bowl = { top = "terrain/stone.png", side = "terrain/stone.png", bottom = "terrain/basalt.png", item = "furniture/mortar_item.png" }
+mortar_loaded = { top = "terrain/stone.png", side = "terrain/stone.png", bottom = "terrain/basalt.png", item = "furniture/mortar_item.png" }
+dye_ochre = { all = "food/paste_ochre.png", item = "food/dye_ochre.png" }
+dye_black = { all = "food/paste_black.png", item = "food/dye_black.png" }
+dye_blue = { all = "food/paste_blue.png", item = "food/dye_blue.png" }
+dye_yellow = { all = "food/paste_yellow.png", item = "food/dye_yellow.png" }
+dye_brown = { all = "food/paste_brown.png", item = "food/dye_brown.png" }
+dye_red = { all = "food/paste_red.png", item = "food/dye_red.png" }
+
+# ---- the churn (`churn`) ----
+#
+# The churn's model wears the barrel's staves on its tub and the barrel's
+# hoop on its rim (`mesh::churn_block`); its icon is the tub with the
+# dasher's handle standing out of the lid. Butter's faces are its cut yellow,
+# which is what floats in the churn when it has come, and its icon is the
+# pat; buttermilk is the bowl of milk gone thin. A full churn's top is the
+# milk, which is what the drops a stroke throws out of it wear
+# (`Particles::crumbs`).
+churn = { top = "terrain/barrel_hoop.png", side = "terrain/barrel_side.png", bottom = "terrain/barrel_side.png", item = "furniture/churn_item.png" }
+churn_full = { top = "food/barrel_milk.png", side = "terrain/barrel_side.png", bottom = "terrain/barrel_hoop.png", item = "furniture/churn_item.png" }
+butter = { all = "food/butter_cut.png", item = "food/butter.png" }
+bowl_buttermilk = "food/bowl_buttermilk.png"
+
+# ---- the spit (`spit`) ----
+#
+# A roast's four colours ride on the spit's faces, because the frame draws
+# each side of the piece in the colour of its heat (`mesh::spit_moving`):
+# the bare spit's top is raw flesh, its sides browned and its bottom done,
+# and the loaded spit is the charred black. Its sticks wear the log's bark.
+spit = { top = "food/flesh.png", side = "food/roast_browned.png", bottom = "food/roast_done.png", item = "furniture/spit_item.png" }
+spit_loaded = { all = "food/roast_charred.png", item = "furniture/spit_item.png" }

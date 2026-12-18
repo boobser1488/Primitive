@@ -21,9 +21,21 @@ path = "src/main.rs"
 # process the system already started and calls `android_main` -- and a
 # desktop does not mind, so there is one arrangement rather than two.
 #
-# `rlib` alongside `cdylib` so that `cargo test` still has something to
-# link the tests against; a `cdylib` alone is not a Rust library as far
-# as the test harness is concerned.
+# **Only `lib` here, and the `cdylib` is asked for by the one build that
+# wants it.** This used to say `["lib", "cdylib"]`, and then every
+# desktop build made a `primitive.dll` nobody loads -- in a release, a
+# fat LTO of the whole game of its own, for a library that came out at
+# 115 KB because off Android it exports nothing. It cost 40-55 s of each
+# release build of the client (`--timings`, the client's library unit
+# 194-240 s with it, 142-144 s without on a quiet machine). Cargo has no
+# crate type per target, so `package-android.sh` says it on the command
+# line instead: `cargo rustc --lib --crate-type cdylib`. **A plain
+# `cargo build --target aarch64-linux-android` therefore makes no `.so`**
+# -- build an APK with the script, which is the only thing that wants one.
+#
+# `lib` rather than nothing so that `cargo test` and the binary have a
+# Rust library to link against; a `cdylib` alone is not one.
+#
 # `primitive`, not `primitive_client`, and the difference matters on
 # Windows: a bin and a lib with the same name in one package both want
 # to write `primitive_client.pdb`, which cargo reports as an output
@@ -37,7 +49,21 @@ path = "src/main.rs"
 [lib]
 name = "primitive"
 path = "src/lib.rs"
-crate-type = ["lib", "cdylib"]
+crate-type = ["lib"]
+
+[features]
+# **A build with no name on it**: "Voxel Game" wherever the game would
+# say "Primitive", and no credits screen. The owner asked for a copy to
+# hand out without the authors or the title in it; everything the player
+# reads of either goes through `brand`, so this is the one switch. Off by
+# default -- the game is Primitive -- and built into its own target
+# directory by `package.ps1 -Unbranded` / `package-android.sh --unbranded`
+# so switching between the two does not rebuild the other from scratch.
+#
+# Forwarded to the server because the in-process server names a
+# singleplayer world's server, and a standalone one its own default
+# `server_name` -- one feature, so the two cannot be built disagreeing.
+unbranded = ["primitive_server/unbranded"]
 
 [dependencies]
 primitive_shared = { path = "../primitive_shared" }
@@ -63,30 +89,41 @@ bytemuck = { version = "1", features = ["derive"] }
 glam = "0.27"
 toml = { workspace = true }
 image = { version = "0.24", default-features = false, features = ["png"] }
-hound = "3.5"
-# The recorded sound effects are Ogg Vorbis, and this is what reads them:
-# pure Rust (nothing for the NDK to compile) and one small crate plus
-# `ogg`. `symphonia` was the other candidate and is a dozen crates for
-# the one format; WAV through `hound` would have needed no new crate and
-# made the recordings five times the size. See `audio::recorded`.
-lewton = "0.10"
+# The window, the keys, the clipboard, the crash log and the Android
+# glue -- Bad Engine's platform crate, which was `src/platform/` here.
+# **winit is named there and nowhere in this manifest any more**, per
+# platform and with every reason that used to be written here: the X11
+# restriction on a desktop, `android-game-activity` and the version
+# chain it is bound to (winit 0.29 -> android-activity 0.5 ->
+# GameActivity 2.0.2). The client reaches winit only through it, so
+# the features the graph gets are exactly the ones that file asks for.
+bad_engine_platform = { path = "../engine/bad_engine_platform" }
+# The sound's machinery -- Bad Engine's audio crate, which was most of
+# `src/audio/`: the device and its silent fallback, the mixer, the
+# composer, the underrun watch, Vorbis and WAV. **cpal, `hound` and
+# `lewton` are named there and nowhere in this manifest any more**, cpal
+# per platform with `oboe-shared-stdcxx` on Android and the reason for it.
+# The game's sounds -- the bank, the recordings, the soundscape, the
+# moods and motifs the composer is handed -- stayed here.
+bad_engine_audio = { path = "../engine/bad_engine_audio" }
+# The interface's machinery -- Bad Engine's UI crate, which was most of
+# `src/ui/widgets.rs`, the text field, the input method's mirror, the
+# key-binding and style-sheet mechanisms and the font's metrics. The
+# screens, the font sheet, the game's style sheet and its actions stayed
+# here.
+bad_engine_ui = { path = "../engine/bad_engine_ui" }
+# What the renderer stands on -- Bad Engine's render crate, which was the
+# camera, the frustum, the section walk, the arena, GPU timing, capture,
+# the mod pass and the atlas's split. The renderer itself, the shaders and
+# the pictures stayed here (plan step 8).
+bad_engine_render = { path = "../engine/bad_engine_render" }
+bad_engine_voxel = { path = "../engine/bad_engine_voxel" }
+# The keyring the client remembers servers by -- Bad Engine's net crate,
+# which was `src/net/trust.rs` (step 10a-ii); `net::trust` re-exports it.
+# The handshake itself still arrives through `primitive_shared::secure`.
+bad_engine_net = { path = "../engine/bad_engine_net" }
 
-# winit, per platform, because the backends are not the same thing.
-#
-# A desktop gets X11 only: winit's default features pull in Wayland too,
-# whose dependency chain (wayland-scanner -> quick-xml, etc.) needed
-# newer Cargo-edition features than the toolchain this was built with
-# supports. X11-only is fine for this prototype, and irrelevant on
-# Windows/macOS where winit uses a different backend entirely -- drop
-# the restriction if you want Wayland on Linux and have a modern-enough
-# toolchain.
-#
-# Features are additive across target sections, so this cannot be one
-# entry with an extra feature: asking for `x11` in the shared table
-# would ask for it on Android too, where there is no X server to find.
 [target.'cfg(not(target_os = "android"))'.dependencies]
-winit = { version = "0.29", default-features = false, features = ["rwh_06", "x11"] }
-cpal = "0.15"
 # Native mods in a singleplayer world -- and everywhere except a phone.
 #
 # The same entry as above with one feature added; cargo unions the two,
@@ -99,72 +136,13 @@ primitive_server = { path = "../primitive_server", default-features = false, fea
     "mods",
 ] }
 
-# Android is not a smaller desktop. Three things differ, and all three
-# are here rather than behind a `cfg` in the source:
-#
-#   * winit talks to an *activity*, not a compositor, and the backend
-#     that does so is a feature rather than the default.
-#   * cpal reaches AAudio through `oboe`, which needs the JNI handle the
-#     activity was given -- see `audio::android`.
-#   * `ndk-*` is how a Rust library sees the APK it was loaded from:
-#     the assets are in a zip inside the package, not on a filesystem
-#     anything can `open`. See `platform::android::unpack_assets`.
+# Android is not a smaller desktop, and nothing that differs is the
+# client's own any more. The sound -- cpal reaching AAudio through `oboe`,
+# and the shared stdc++ runtime that needs -- is the audio crate's
+# (`engine/bad_engine_audio/Cargo.toml`); the window, the activity and
+# logcat are the platform crate's (its `Cargo.toml` and `android.rs`),
+# along with `libc`, which was here only for the logcat pipe.
 [target.'cfg(target_os = "android")'.dependencies]
-winit = { version = "0.29", default-features = false, features = [
-    "rwh_06",
-    # ## Why GameActivity and not NativeActivity
-    #
-    # This used to say `android-native-activity`, and the game could not
-    # be typed in. A `NativeActivity`'s content view is a plain `View`,
-    # so it does not implement `onCreateInputConnection` -- and a view
-    # with no input connection is described to the input method as
-    # `TYPE_NULL`. What a `TYPE_NULL` editor is sent is *key events*,
-    # not text.
-    #
-    # Key events carry keycodes, and **there is no keycode for `щ`**.
-    # The font in `engine::texture` declares ASCII, the whole of
-    # Cyrillic and Polish diacritics, and the interface ships in
-    # Russian: three of those four alphabets cannot be expressed as
-    # keycodes at all. That is not a bug to be tuned out of the
-    # NativeActivity path; it is the path being incapable.
-    #
-    # `GameActivity` is a real Java activity whose view *does* return an
-    # input connection -- GameTextInput's -- so the input method commits
-    # whole text rather than pressing keys at us. See
-    # `platform::winit_backend`'s `ime_text` for how the game reads it.
-    #
-    # The price is a Java class in the package, which is why
-    # `package-android.sh` now runs `d8` and the manifest says
-    # `hasCode="true"`. It is one 21 KB `classes.dex` and no Gradle.
-    #
-    # ## Why not `android-activity` 0.6
-    #
-    # Because winit 0.29 depends on 0.5, and the two crates must agree:
-    # winit's `EventLoopBuilder::with_android_app` takes *its own*
-    # `AndroidApp`, and a second copy of the glue in the graph is a
-    # second `ALooper`, a second input queue and a type mismatch at the
-    # one call site that matters. 0.6 arrives with winit 0.30, which is
-    # the `ApplicationHandler` rewrite of the whole event loop -- a
-    # migration that has nothing to do with typing Russian.
-    #
-    # So the version pair is decided by winit, and it decides the Java
-    # side too: android-activity 0.5.2 vendors GameActivity 2.0.2, and
-    # the `.aar` whose classes go in the package has to be that exact
-    # version. The C++ and the Java halves of GameActivity are one
-    # library split across two languages; mixing versions is a
-    # `NoSuchMethodError` on a background thread at startup. See
-    # `android/README-games-activity.txt`.
-    "android-game-activity",
-] }
-# cpal reaches AAudio through `oboe`, which is C++ -- hence the shared
-# stdc++ runtime, which is also what the NDK's own libraries link
-# against. Statically linking a second copy is how you get two C++
-# runtimes in one process and a crash nobody can read.
-cpal = { version = "0.15", features = ["oboe-shared-stdcxx"] }
-# For the two things that need a system call rather than a crate: the
-# pipe that carries the game's output to logcat, and `__android_log_write`
-# at the far end of it. See `platform::android::log_to_logcat`.
-libc = "0.2"
 
 # No `jni` and no `ndk-context` any more, and their going is the point
 # of this change.
@@ -174,19 +152,46 @@ libc = "0.2"
 # `showSoftInput` would stop being dropped with
 # `Ignoring showSoftInput() as view=NativeContentView is not served`.
 # That got a keyboard on screen and never got a letter out of it -- see
-# the note on `android-game-activity` above. GameActivity's view is
+# the note on `android-game-activity` in
+# `engine/bad_engine_platform/Cargo.toml`. GameActivity's view is
 # served and has an input connection because it is written to be one,
 # so there is nothing left here to reach through JNI for.
 
-# No `android-activity` or `ndk` entry here on purpose. winit already
-# depends on both, and naming them again is how you end up with two
-# versions in one graph and an `AndroidApp` that is not the `AndroidApp`
-# winit's own event loop will accept. The types come from
-# `winit::platform::android::activity` instead, which is winit's
-# re-export of exactly the version it was built against.
+# No `winit`, `android-activity` or `ndk` entry here on purpose. The
+# platform crate depends on winit, winit on the other two, and naming
+# any of them again is how you end up with two versions in one graph and
+# an `AndroidApp` that is not the `AndroidApp` winit's own event loop
+# will accept. `android_main` takes `platform::AndroidApp`, which is
+# winit's re-export of exactly the version it was built against.
 
 [dev-dependencies]
+# The scripting engine, **for the scenarios and nowhere else.** The game
+# links none (see the note on the dependency above), but the door is a
+# plugin's to keep -- `plugins/auth` asks for the password -- and a scenario
+# of two players logging in has to run the plugin that ships rather than a
+# stand-in for it. Cargo unites features only for the build that asks, so
+# `cargo build -p primitive_client` still has no Rhai in it.
+primitive_server = { path = "../primitive_server", default-features = false, features = ["plugins"] }
 # Same shader compiler wgpu 0.19 uses internally. Pulled in so the WGSL
 # can be parsed and type-checked by `cargo test`, rather than only
-# failing at pipeline-creation time on a machine with a GPU.
-naga = { version = "0.19", features = ["wgsl-in"] }
+# failing at pipeline-creation time on a machine with a GPU. `glsl-out` so
+# the sky can be written as GLSL ES the way a phone's driver receives it
+# (`the_sky_shader_compiles_for_a_phone`); wgpu's own GL backend already
+# builds naga with it, so this adds nothing to a build that has a GL path.
+naga = { version = "0.19", features = ["wgsl-in", "glsl-out"] }
+# The interface's test tools and its rasteriser, **for the tests and
+# nowhere else**: the recorders of what a painter wrote, the thread's own
+# pretend skin, phone and sheet, the contrast arithmetic -- `#[cfg(test)]`
+# while they were in this crate, which a dependency's tests cannot see --
+# and the CPU painting `ui::snapshot` and the golden frames are made of.
+# Cargo unites features only for the build that asks, so the game has
+# none of it; a binary built by `cargo test` itself is a test build and
+# draws its pictures and sheet per thread.
+bad_engine_ui = { path = "../engine/bad_engine_ui", features = ["test-support", "snapshot"] }
+# ...and the renderer's: the one test device a binary shares, the mods'
+# passes over a picture and the validator they are held to -- `#[cfg(test)]`
+# while they were in this crate, for the same reason as the interface's.
+bad_engine_render = { path = "../engine/bad_engine_render", features = ["test-support"] }
+
+[build-dependencies]
+bad_engine_build = { path = "../engine/bad_engine_build" }

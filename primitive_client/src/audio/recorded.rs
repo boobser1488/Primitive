@@ -30,28 +30,21 @@
 //!    because the rule since the first texture pack is that what the
 //!    player put in the folder wins.
 //!
-//! A sound with neither is silent. [`SILENT`] lists the sounds that have
-//! no recording, each with the reason, so "no row" is a decision somebody
-//! wrote down rather than a row somebody forgot --
-//! `every_sound_is_either_recorded_or_says_why_not` holds the two lists to
-//! exactly `bank::all()`. There used to be a list of sounds that stayed
-//! recipes beside it; it is gone with the recipes.
+//! **Every sound but the music has a row**, and
+//! `every_sound_but_the_music_is_a_recording` holds the table to exactly
+//! `bank::all()`. There used to be two lists beside it -- the sounds that
+//! stayed recipes, then the sounds left silent with the reason -- and both
+//! are gone: the recipes with the synthesiser, the last silence (the
+//! hover, which only a mod can ask for) with a row of its own. The music
+//! is composed, not sampled, and is not a `Sfx` (see `music`).
 //!
 //! ## Why Vorbis, and why `lewton`
 //!
-//! Three ways to carry four hundred short clips (about six minutes of
-//! audio) were weighed:
-//!
-//! * **16-bit WAV**, which `hound` already reads: about 9 MB, embedded in
-//!   an eight-megabyte executable and packed again into every APK. Rejected
-//!   on size alone.
-//! * **`symphonia`**: decodes everything, and is a dozen crates to link
-//!   for one format.
-//! * **Ogg Vorbis through `lewton`** -- chosen. Pure Rust (nothing for the
-//!   NDK to compile), one small crate plus `ogg`, and the whole set is
-//!   3.95 MB at quality 0.3 mono (0.1 to 0.2 at 24 kHz for the beds, winds
-//!   and animals, 16 kHz for the horse), which on foley, rain and cries is not something anybody
-//!   can hear.
+//! See `bad_engine_audio::vorbis`, where the decoding went with the three
+//! ways that were weighed. What it means here: the whole set is 4.6 MB at
+//! quality 0.3 mono (0.1 to 0.2 at 24 kHz for the beds, winds and
+//! animals, 16 kHz for the horse), which on foley, rain and cries is not
+//! something anybody can hear.
 //!
 //! Decoding happens once, on its own thread while the game starts (it
 //! is most of a second even on a desktop -- see `Bank::load_recordings`),
@@ -92,6 +85,20 @@ pub struct Recording {
     /// -- a compressed punch, a swish -- the trim is lower than the peak
     /// alone would say, because the ear hears energy, not peaks.
     pub gain: f32,
+    /// The corner, in Hz, of a gentle low-pass laid over the recording at
+    /// decode -- two one-pole stages, twelve dB an octave -- or nought for
+    /// the file as it is.
+    ///
+    /// **For the rain, which was a hiss.** The open-sky shower is a
+    /// broadband recording, and at the level it played it was the loudest
+    /// thing in a meadow and most of what the ear took from it was the
+    /// top octave: "too loud and too noisy". Turning it down alone leaves
+    /// a quieter hiss; taking the top off at decode leaves the body of
+    /// the shower and lets the drops (`Soundscape::patter`) be what is
+    /// heard on top. At decode rather than in the mixer, because it is
+    /// one fixed decision about one sound, and a filter per voice would
+    /// be a cost on every frame for a number that never changes.
+    pub soften: f32,
     /// Paths under `assets/sounds`, ASCII only (an APK asset is opened
     /// through a C string -- see `package-android.sh`).
     pub files: &'static [&'static str],
@@ -114,15 +121,23 @@ const CHEST_CLOSE: &[&str] = &["chest/close_1.ogg", "chest/close_2.ogg", "chest/
 const CHEST_OPEN: &[&str] = &["chest/open_1.ogg", "chest/open_2.ogg", "chest/open_3.ogg", "chest/open_4.ogg", "chest/open_5.ogg", "chest/open_6.ogg"];
 const DIG_CERAMIC: &[&str] = &["dig/ceramic_1.ogg", "dig/ceramic_2.ogg", "dig/ceramic_3.ogg", "dig/ceramic_4.ogg", "dig/ceramic_5.ogg"];
 const DIG_CLOTH: &[&str] = &["dig/cloth_1.ogg", "dig/cloth_2.ogg", "dig/cloth_3.ogg", "dig/cloth_4.ogg"];
-const DIG_DIRT: &[&str] = &["dig/dirt_1.ogg", "dig/dirt_2.ogg", "dig/dirt_3.ogg", "dig/dirt_4.ogg"];
 const DIG_GLASS: &[&str] = &["dig/glass_1.ogg", "dig/glass_2.ogg", "dig/glass_3.ogg", "dig/glass_4.ogg", "dig/glass_5.ogg"];
 const DIG_GRASS: &[&str] = &["dig/grass_1.ogg", "dig/grass_2.ogg", "dig/grass_3.ogg", "dig/grass_4.ogg", "dig/grass_5.ogg"];
 const DIG_GRAVEL: &[&str] = &["dig/gravel_1.ogg", "dig/gravel_2.ogg", "dig/gravel_3.ogg", "dig/gravel_4.ogg"];
 const DIG_LIQUID: &[&str] = &["dig/liquid_1.ogg", "dig/liquid_2.ogg", "dig/liquid_3.ogg"];
 const DIG_METAL: &[&str] = &["dig/metal_1.ogg", "dig/metal_2.ogg", "dig/metal_3.ogg", "dig/metal_4.ogg", "dig/metal_5.ogg"];
-const DIG_STONE: &[&str] = &["dig/stone_1.ogg", "dig/stone_2.ogg", "dig/stone_3.ogg", "dig/stone_4.ogg", "dig/stone_5.ogg"];
+const DIG_STONE: &[&str] = &["dig/stone_1.ogg", "dig/stone_2.ogg", "dig/stone_3.ogg", "dig/stone_4.ogg", "dig/stone_5.ogg", "dig/stone_6.ogg"];
+const DIG_DIRT: &[&str] = &["dig/dirt_1.ogg", "dig/dirt_2.ogg", "dig/dirt_3.ogg", "dig/dirt_4.ogg", "dig/dirt_5.ogg", "dig/dirt_6.ogg", "dig/dirt_7.ogg"];
+const DIG_CHOP: &[&str] = &["dig/chop_1.ogg", "dig/chop_2.ogg", "dig/chop_3.ogg", "dig/chop_4.ogg", "dig/chop_5.ogg", "dig/chop_6.ogg"];
+const DIG_SNOW: &[&str] = &["dig/snow_1.ogg", "dig/snow_2.ogg", "dig/snow_3.ogg", "dig/snow_4.ogg", "dig/snow_5.ogg"];
+const BREAK_SNOW: &[&str] = &["break/snow_1.ogg", "break/snow_2.ogg", "break/snow_3.ogg", "break/snow_4.ogg"];
+const DIG_SAND: &[&str] = &["dig/sand_1.ogg", "dig/sand_2.ogg", "dig/sand_3.ogg"];
+const WORLD_STREAM: &[&str] = &["world/stream_1.ogg", "world/stream_2.ogg", "world/stream_3.ogg", "world/stream_4.ogg"];
+const WORLD_SURF: &[&str] = &["world/surf_1.ogg", "world/surf_2.ogg", "world/surf_3.ogg", "world/surf_4.ogg"];
+const WORLD_UNDERWATER: &[&str] = &["world/underwater_1.ogg", "world/underwater_2.ogg", "world/underwater_3.ogg"];
+const PLAYER_WHISTLE: &[&str] = &["player/whistle_1.ogg", "player/whistle_2.ogg", "player/whistle_3.ogg"];
 const DIG_WOOD: &[&str] = &["dig/wood_1.ogg", "dig/wood_2.ogg", "dig/wood_3.ogg", "dig/wood_4.ogg", "dig/wood_5.ogg"];
-const FIRE_IGNITE: &[&str] = &["fire/ignite_1.ogg"];
+const FIRE_IGNITE: &[&str] = &["fire/ignite_1.ogg", "fire/ignite_2.ogg", "fire/ignite_3.ogg", "fire/ignite_4.ogg"];
 const HAND_HIT: &[&str] = &["hand/hit_1.ogg", "hand/hit_2.ogg", "hand/hit_3.ogg", "hand/hit_4.ogg", "hand/hit_5.ogg"];
 const HAND_SWING: &[&str] = &["hand/swing_1.ogg", "hand/swing_2.ogg", "hand/swing_3.ogg", "hand/swing_4.ogg", "hand/swing_5.ogg"];
 const ITEM_CRAFT: &[&str] = &["item/craft_1.ogg", "item/craft_2.ogg", "item/craft_3.ogg", "item/craft_4.ogg"];
@@ -139,12 +154,24 @@ const PLAYER_DEATH: &[&str] = &["player/death_1.ogg", "player/death_2.ogg"];
 const PLAYER_DRINK: &[&str] = &["player/drink_1.ogg", "player/drink_2.ogg", "player/drink_3.ogg"];
 const PLAYER_EAT: &[&str] = &["player/eat_1.ogg", "player/eat_2.ogg", "player/eat_3.ogg", "player/eat_4.ogg", "player/eat_5.ogg", "player/eat_6.ogg", "player/eat_7.ogg"];
 const PLAYER_HURT: &[&str] = &["player/hurt_1.ogg", "player/hurt_2.ogg", "player/hurt_3.ogg", "player/hurt_4.ogg", "player/hurt_5.ogg"];
-const PLAYER_SPLASH: &[&str] = &["player/splash_1.ogg", "player/splash_2.ogg", "player/splash_3.ogg", "player/splash_4.ogg"];
+// Three, not four. The fourth was cut from another pack and was a thin
+// pour rather than a body going in -- half as long, a third as loud, its
+// weight up at 9 kHz where these sit at 4 -- and one fall in four into a
+// lake sounded, in the player's words, like somebody peeing into a toilet.
+// `every_splash_is_a_body_going_in` keeps another one like it out.
+const PLAYER_SPLASH: &[&str] = &["player/splash_1.ogg", "player/splash_2.ogg", "player/splash_3.ogg"];
 const PLAYER_STAKED: &[&str] = &["player/stake_1.ogg", "player/stake_2.ogg", "player/stake_3.ogg", "player/stake_4.ogg", "player/stake_5.ogg"];
 const PLAYER_SWIM: &[&str] = &["player/swim_1.ogg", "player/swim_2.ogg", "player/swim_3.ogg", "player/swim_4.ogg", "player/swim_5.ogg", "player/swim_6.ogg"];
 const PLAYER_WADE: &[&str] = &["player/wade_1.ogg", "player/wade_2.ogg", "player/wade_3.ogg", "player/wade_4.ogg", "player/wade_5.ogg", "player/wade_6.ogg"];
 const STEP_CLOTH: &[&str] = &["step/cloth_1.ogg", "step/cloth_2.ogg", "step/cloth_3.ogg"];
-const STEP_DIRT: &[&str] = &["step/dirt_1.ogg", "step/dirt_2.ogg", "step/dirt_3.ogg", "step/dirt_4.ogg", "step/dirt_5.ogg", "step/dirt_6.ogg"];
+/// Ten, where the other grounds have five or six: the last four were the
+/// dig's until it was given earth that moves (see the `Dig, Dirt` row),
+/// and they are the same pack's footsteps, so they are spent where a heel
+/// on soil is the right noise -- on the ground walked most.
+const STEP_DIRT: &[&str] = &[
+    "step/dirt_1.ogg", "step/dirt_2.ogg", "step/dirt_3.ogg", "step/dirt_4.ogg", "step/dirt_5.ogg",
+    "step/dirt_6.ogg", "step/dirt_7.ogg", "step/dirt_8.ogg", "step/dirt_9.ogg", "step/dirt_10.ogg",
+];
 const STEP_GRASS: &[&str] = &["step/grass_1.ogg", "step/grass_2.ogg", "step/grass_3.ogg", "step/grass_4.ogg", "step/grass_5.ogg"];
 const STEP_GRAVEL: &[&str] = &["step/gravel_1.ogg", "step/gravel_2.ogg", "step/gravel_3.ogg", "step/gravel_4.ogg", "step/gravel_5.ogg", "step/gravel_6.ogg"];
 const STEP_SAND: &[&str] = &["step/sand_1.ogg", "step/sand_2.ogg", "step/sand_3.ogg", "step/sand_4.ogg", "step/sand_5.ogg", "step/sand_6.ogg"];
@@ -156,7 +183,8 @@ const UI_CLICK: &[&str] = &["ui/click_1.ogg", "ui/click_2.ogg", "ui/click_3.ogg"
 const UI_MESSAGE: &[&str] = &["ui/message_1.ogg", "ui/message_2.ogg", "ui/message_3.ogg"];
 const WILD_FROG: &[&str] = &["wild/frog_1.ogg", "wild/frog_2.ogg", "wild/frog_3.ogg", "wild/frog_4.ogg"];
 const WILD_GULL: &[&str] = &["wild/gull_1.ogg", "wild/gull_2.ogg", "wild/gull_3.ogg", "wild/gull_4.ogg"];
-const WORLD_THUNDER: &[&str] = &["world/thunder_1.ogg"];
+const WORLD_THUNDER: &[&str] =
+    &["world/thunder_1.ogg", "world/thunder_2.ogg", "world/thunder_3.ogg", "world/thunder_4.ogg", "world/thunder_5.ogg"];
 const FIRE_CRACKLE: &[&str] = &["fire/crackle_1.ogg", "fire/crackle_2.ogg", "fire/crackle_3.ogg"];
 const WILD_BEES: &[&str] = &["wild/bees_1.ogg", "wild/bees_2.ogg", "wild/bees_3.ogg", "wild/bees_4.ogg"];
 const WILD_WINGS: &[&str] = &["wild/wings_1.ogg", "wild/wings_2.ogg", "wild/wings_3.ogg", "wild/wings_4.ogg", "wild/wings_5.ogg"];
@@ -208,7 +236,7 @@ const WILD_FOWL_IDLE: &[&str] = &["wild/fowl_idle_1.ogg", "wild/fowl_idle_2.ogg"
 const WILD_GULL_DEATH: &[&str] = &["wild/gull_death_1.ogg", "wild/gull_death_2.ogg"];
 const WILD_GULL_HURT: &[&str] = &["wild/gull_hurt_1.ogg", "wild/gull_hurt_2.ogg", "wild/gull_hurt_3.ogg"];
 const WILD_HARE_ALARM: &[&str] = &["wild/hare_alarm_1.ogg", "wild/hare_alarm_2.ogg"];
-const WILD_HARE_DEATH: &[&str] = &["wild/hare_death_1.ogg", "wild/hare_death_2.ogg", "wild/hare_death_3.ogg"];
+const WILD_HARE_DEATH: &[&str] = &["wild/hare_death_1.ogg", "wild/hare_death_2.ogg"];
 const WILD_HARE_HURT: &[&str] = &["wild/hare_hurt_1.ogg", "wild/hare_hurt_2.ogg", "wild/hare_hurt_3.ogg"];
 const WILD_LION_ALARM: &[&str] = &["wild/lion_alarm_1.ogg", "wild/lion_alarm_2.ogg", "wild/lion_alarm_3.ogg"];
 const WILD_LION_DEATH: &[&str] = &["wild/lion_death_1.ogg", "wild/lion_death_2.ogg"];
@@ -231,7 +259,12 @@ const WILD_ZEBRA_IDLE: &[&str] = &["wild/zebra_idle_1.ogg", "wild/zebra_idle_2.o
 const WILD_HORSE_ALARM: &[&str] = &["wild/horse_alarm_1.ogg", "wild/horse_alarm_2.ogg", "wild/horse_alarm_3.ogg"];
 const WILD_HORSE_DEATH: &[&str] = &["wild/horse_death_1.ogg", "wild/horse_death_2.ogg"];
 const WILD_HORSE_HURT: &[&str] = &["wild/horse_hurt_1.ogg", "wild/horse_hurt_2.ogg", "wild/horse_hurt_3.ogg"];
-const WILD_HORSE_IDLE: &[&str] = &["wild/horse_idle_1.ogg", "wild/horse_idle_2.ogg", "wild/horse_idle_3.ogg", "wild/horse_idle_4.ogg"];
+// **Three blows, not four.** The first was cut from the head of its take, and
+// what was there was the recordist's voice reading the slate, not a horse: a
+// man saying "sixty" beside every kept horse, at a different pitch each time
+// (`SOURCES.md`, Freesound 437111). A blow is noise; that cut was voiced at
+// 120 to 210 Hz.
+const WILD_HORSE_IDLE: &[&str] = &["wild/horse_idle_2.ogg", "wild/horse_idle_3.ogg", "wild/horse_idle_4.ogg"];
 const WORLD_CRICKETS: &[&str] = &["world/crickets_1.ogg", "world/crickets_2.ogg", "world/crickets_3.ogg", "world/crickets_4.ogg"];
 const HOOF_WALK: &[&str] = &["step/hoof_walk_1.ogg", "step/hoof_walk_2.ogg", "step/hoof_walk_3.ogg", "step/hoof_walk_4.ogg"];
 const HOOF_TROT: &[&str] = &["step/hoof_trot_1.ogg", "step/hoof_trot_2.ogg", "step/hoof_trot_3.ogg", "step/hoof_trot_4.ogg"];
@@ -245,11 +278,16 @@ const RUSTLE: &[&str] = &[
 
 /// Shorthand for a material row, so the table below reads as a table.
 const fn mat(impact: Impact, material: Material, gain: f32, files: &'static [&'static str]) -> Recording {
-    Recording { sfx: Sfx::Material(impact, material), gain, files }
+    Recording { sfx: Sfx::Material(impact, material), gain, soften: 0.0, files }
 }
 
 const fn one(sfx: Sfx, gain: f32, files: &'static [&'static str]) -> Recording {
-    Recording { sfx, gain, files }
+    Recording { sfx, gain, soften: 0.0, files }
+}
+
+/// A row whose recording is taken through [`Recording::soften`].
+const fn softened(sfx: Sfx, gain: f32, soften: f32, files: &'static [&'static str]) -> Recording {
+    Recording { sfx, gain, soften, files }
 }
 
 use Impact::{Break, Dig, Place, Step};
@@ -263,7 +301,7 @@ use Material as M;
 /// that makes one noise would be variety for its own sake; the call
 /// sites already play them at different gains and pitches.
 ///
-/// **What is not here is in [`SILENT`], with why.**
+/// **Nothing is missing from it**: every sound but the music has a row.
 pub const RECORDINGS: &[Recording] = &[
     // ---- walking on it ----
     // Kenney's concrete for rock: a short, dry heel with no ring.
@@ -281,22 +319,51 @@ pub const RECORDINGS: &[Recording] = &[
     // Nobody walks on an ingot; the light tap is the honest sound of a
     // foot on a metal thing, and the bell-like heavy one was not.
     mat(Step, M::Metal, 0.22, DIG_METAL),
-    mat(Step, M::Glass, 0.25, DIG_GLASS),
+    // **A heel on ice, not ice cracking.** The only `Glass` in the game is
+    // ice, and its blow is now ice splitting under a pick; played at every
+    // stride that would be a pond giving way under each foot, which is a
+    // warning the game does not mean. Ice underfoot is a hard, dry heel --
+    // the rock's.
+    mat(Step, M::Glass, 0.3, STEP_STONE),
     mat(Step, M::Ceramic, 0.25, DIG_CERAMIC),
     mat(Step, M::Cloth, 0.3, STEP_CLOTH),
     mat(Step, M::Liquid, 0.4, PLAYER_WADE),
     // ---- one blow of a swing ----
-    // A pick on rock does ring, briefly. The clips are cut at 0.4 s so
-    // four blows a second do not pile their tails into a drone.
-    mat(Dig, M::Stone, 0.42, DIG_STONE),
-    mat(Dig, M::Dirt, 0.45, DIG_DIRT),
+    // **A pick into a rock face**, a garden pick on stone recorded for the
+    // purpose. It was Kenney's `impactMining`, a mining game's clink --
+    // tidy, bright, and heard by the owner as made rather than recorded.
+    // Cut at 0.4 s so four blows a second do not pile their tails into a
+    // drone, and levelled by their loudest tenth of a second so no one of
+    // the six jumps out of a run of blows.
+    mat(Dig, M::Stone, 0.45, DIG_STONE),
+    // **Earth moving, not a heel coming down.** This was four of Kenney's
+    // RPG footsteps (`footstep02`...): a dull knock with under a tenth of
+    // its energy above 2 kHz, where every recording of soil being moved
+    // puts nearly half or more there -- grains are hiss. Then seven blows
+    // of a spade into a garden, which overshot: up to four fifths of their
+    // energy was above 4 kHz, the steel edge scraping grit, and the
+    // owner heard "скрежет металла, будто копаю лопатой" from a fist. Now
+    // a dirt footstep for the thump with the soil slide's grains over it,
+    // the top above ~3.5 kHz cut when they were made, and the break the
+    // same with a longer fall of soil
+    // (`a_blow_into_earth_is_soil_moving_not_a_knock_and_not_a_spade`).
+    mat(Dig, M::Dirt, 0.55, DIG_DIRT),
     mat(Dig, M::Grass, 0.5, DIG_GRASS),
+    // A blow on timber with anything that is not an axe: a knock. An axe
+    // into a log is its own sound (`Sfx::Chop`), and the knock stays for a
+    // fist on a plank, a pick on a beam, a club on a chest.
     mat(Dig, M::Wood, 0.47, DIG_WOOD),
-    mat(Dig, M::Sand, 0.47, STEP_SAND),
+    // A hand into wet sand, three scoops; the walk across it is the step.
+    mat(Dig, M::Sand, 0.5, DIG_SAND),
     mat(Dig, M::Gravel, 0.45, DIG_GRAVEL),
-    mat(Dig, M::Snow, 0.45, STEP_SNOW),
+    // A shovel into snow. The footsteps it borrowed were a boot pressing
+    // it, which is what walking is and not what digging is.
+    mat(Dig, M::Snow, 0.5, DIG_SNOW),
     mat(Dig, M::Metal, 0.42, DIG_METAL),
-    mat(Dig, M::Glass, 0.42, DIG_GLASS),
+    // **Ice, split.** The only `Glass` in the game is ice, and its blow was
+    // Kenney's light glass -- a wine glass tapped, a pitch. Now ice
+    // cracking under a hit: the same shatter-family sound without the bell.
+    mat(Dig, M::Glass, 0.45, DIG_GLASS),
     mat(Dig, M::Ceramic, 0.47, DIG_CERAMIC),
     mat(Dig, M::Cloth, 0.5, DIG_CLOTH),
     mat(Dig, M::Liquid, 0.4, DIG_LIQUID),
@@ -307,8 +374,11 @@ pub const RECORDINGS: &[Recording] = &[
     mat(Break, M::Wood, 0.75, BREAK_WOOD),
     mat(Break, M::Sand, 0.8, STEP_SAND),
     mat(Break, M::Gravel, 0.8, BREAK_GRAVEL),
-    mat(Break, M::Snow, 0.7, STEP_SNOW),
+    // A shovelful of snow lifted and thrown -- the scoop, not a footfall.
+    mat(Break, M::Snow, 0.7, BREAK_SNOW),
     mat(Break, M::Metal, 0.7, BREAK_METAL),
+    // Ice giving way: two cracks, a hit on a block of it, and the snaps of
+    // a sheet breaking up.
     mat(Break, M::Glass, 0.75, BREAK_GLASS),
     mat(Break, M::Ceramic, 0.75, BREAK_CERAMIC),
     mat(Break, M::Cloth, 0.6, ITEM_DROP),
@@ -318,7 +388,8 @@ pub const RECORDINGS: &[Recording] = &[
     // Kenney's concrete, so building a wall and walking along it are two
     // sounds.
     mat(Place, M::Stone, 0.56, PLACE_STONE),
-    mat(Place, M::Dirt, 0.5, DIG_DIRT),
+    // The same earth, set down: the knock it was is a board's.
+    mat(Place, M::Dirt, 0.5, BREAK_DIRT),
     mat(Place, M::Grass, 0.56, STEP_GRASS),
     mat(Place, M::Wood, 0.5, PLACE_WOOD),
     mat(Place, M::Sand, 0.56, STEP_SAND),
@@ -383,7 +454,20 @@ pub const RECORDINGS: &[Recording] = &[
     // a pitch, sliding, and the player's ear files it with the jingles.
     one(Sfx::ChestOpen, 0.47, CHEST_OPEN),
     one(Sfx::ChestClose, 0.45, CHEST_CLOSE),
+    // **A spark, then the tinder.** One flame alone was the same whoosh at
+    // every fire anybody lit; three more are a strike of flint on steel
+    // with that flame catching an eighth of a second behind it, which is
+    // how a stone-age fire is started and why it is two sounds.
     one(Sfx::Ignite, 0.3, FIRE_IGNITE),
+    // **An axe into a log, recorded as one.** A felling blow was the wood
+    // knock with the axe's head laid under it as a second voice, and the
+    // owner heard the pair as strange: a board tapped with a stone. Six
+    // chops of a large axe and a hatchet into a small log; the head is in
+    // the recording, so nothing is laid under it (`soundscape::blow_sounds`).
+    // Levelled by peak, not energy: a chop is a crack 22-28 dB over its own
+    // average, and two chops that peak alike sound alike. Louder than the
+    // knock for the same reason -- its energy is all in the first 30 ms.
+    one(Sfx::Chop, 0.85, DIG_CHOP),
     // ---- the workshops ----
     // **Half a stroke, not a montage.** Each of these is one gesture --
     // a saw crossing a board once, one blow of a mallet on a chisel, one
@@ -432,6 +516,12 @@ pub const RECORDINGS: &[Recording] = &[
     // A light knock on wood and a book: things a stone-age hand could
     // make, and not a single one of them a beep.
     one(Sfx::Click, 0.33, UI_CLICK),
+    // The game's own interface never plays it; a mod can, by the name
+    // "hover" (`game::sound::NAMES`). The click's knock at a third of its
+    // weight -- a finger resting on the wood rather than tapping it -- so
+    // that every sound the game can name is a recording and none is a
+    // silence somebody has to know about.
+    one(Sfx::Hover, 0.12, UI_CLICK),
     one(Sfx::Back, 0.3, UI_BACK),
     one(Sfx::Message, 0.3, UI_MESSAGE),
     // ---- the world ----
@@ -442,18 +532,30 @@ pub const RECORDINGS: &[Recording] = &[
     // and levelled by energy so the soundscape can lay them end over end
     // (`a_fire_is_a_dense_bed_not_a_string_of_snaps`).
     one(Sfx::FireCrackle, 1.0, FIRE_CRACKLE),
+    // Five, where there was one: the same roll after every flash was a
+    // sample, not weather. A near clap and four rolls of different
+    // distances, each under five seconds and faded out over its last.
     one(Sfx::Thunder, 0.9, WORLD_THUNDER),
     // A steady heavy shower rather than rain on something: a recording of
     // drops on one surface close to the microphone is ticks, which is what
     // the rain was once taken away from.
-    one(Sfx::Rain, 1.0, WORLD_RAIN),
+    //
+    // **Softened above 1.4 kHz** (`Recording::soften`): the shower's top
+    // octave was the hiss the owner called "too noisy", and what is left
+    // is the body of it, with the patter of single drops laid on top by
+    // the soundscape.
+    softened(Sfx::Rain, 0.5, 1400.0, WORLD_RAIN),
     // Rain on a shed roof, with its hiss taken below 5 kHz when it was
     // cut: the same shower heard from under the thing it is hitting, and
-    // quieter, because the old sheltered bed was.
-    one(Sfx::RainSheltered, 0.55, WORLD_RAIN_ROOF),
-    // Single drops. A drop *is* a pitch -- its size decides it -- and is
-    // held to that the way a bubble is.
-    one(Sfx::RainTick, 0.25, WORLD_DRIP),
+    // quieter, because the old sheltered bed was. **No longer quieter**:
+    // at 0.55 a roof was the quietest place to hear rain from, and a roof
+    // in rain is the place it drums. Keep the roof/open ratio, softened like the
+    // open shower, so a shed is now a little louder than the meadow
+    // outside it (`open_rain_is_a_murmur_with_drops_in_it_and_a_roof_is_where_it_drums`).
+    softened(Sfx::RainSheltered, 0.45, 3000.0, WORLD_RAIN_ROOF),
+    // Short impacts cut from the rain itself: a splash into standing
+    // water had a hollow after-note that repeated even on leaves and soil.
+    one(Sfx::RainTick, 0.09, WORLD_DRIP),
     // **The gust is cut from a recording that does not whistle.** The two
     // short CC0 gusts found first scored 0.62 and 0.64 on the note measure
     // (a whistle is a note), and a recipe was kept for years because of
@@ -560,6 +662,25 @@ pub const RECORDINGS: &[Recording] = &[
     // one from wherever in the grass the chorus is, so a repeat is also a
     // move, and never the same piece twice running.
     one(Sfx::Crickets, 0.5, WORLD_CRICKETS),
+    // ---- water that is not the player's own ----
+    // **Beds, like the rain.** A stream close up, a sea breaking on shingle,
+    // and a pond heard from a metre under it, each cut into pieces exactly
+    // `bank::BED_SECONDS` long with equal-power fades and levelled by
+    // energy, so the soundscape can lay them end over end from wherever
+    // the water is (`soundscape::water_bed`). The stream and the shore were
+    // high-passed to take the wind and traffic out from under them; under
+    // water everything above 1.5 kHz was taken away as well, which is what
+    // water does to sound and what makes it read as *under* at once.
+    one(Sfx::Stream, 0.55, WORLD_STREAM),
+    one(Sfx::Surf, 0.6, WORLD_SURF),
+    one(Sfx::Underwater, 0.5, WORLD_UNDERWATER),
+    // **A person whistling to call somebody**, one CC0 recording cut down
+    // to the call and cleaned of its room (`SOURCES.md`, Freesound 320140).
+    // A whistle made by a script was tried first, three times, and an ear
+    // caught it out every time -- noise, a bird, a rasp, plastic -- so it
+    // is a recording, as every other sound is. Three takes, for
+    // `next_variant`.
+    one(Sfx::Whistle, 0.55, PLAYER_WHISTLE),
     // **A piece of each pace, not a clop at a time.** A walk is four beats
     // in an uneven rhythm and a gallop three in a rush and a gap; timing
     // single hoof strikes from a speed would be a metronome of whichever
@@ -577,18 +698,6 @@ pub const RECORDINGS: &[Recording] = &[
     one(Sfx::Hoofs(Gait::Gallop, Footing::Hard), 0.6, HOOF_GALLOP),
 ];
 
-/// The sounds with no recording, and why. Each is silent: nothing is
-/// generated in a recording's place any more.
-///
-/// **Only one, and it is one nothing plays.** Everything the game asks for
-/// is in [`RECORDINGS`] -- `every_sound_the_game_asks_for_is_recorded_and_audible`
-/// in `bank` plays each one.
-pub const SILENT: &[(Sfx, &str)] = &[(
-    Sfx::Hover,
-    "played nowhere: the interface has no hover sound, and a recording for a \
-     sound nothing asks for is download size for nothing",
-)];
-
 /// The bytes of one recording: the file under `assets_dir/sounds` if
 /// there is one, the copy compiled into the game if not.
 ///
@@ -605,29 +714,20 @@ pub fn bytes(assets_dir: &Path, file: &str) -> Option<Cow<'static, [u8]>> {
 }
 
 /// Decodes one Ogg Vorbis file into what the mixer plays: mono, 16-bit,
-/// at the device's rate, scaled by `gain`.
-///
-/// Channels are summed rather than the left one taken, for the reason
-/// `bank::read_wav` gives: two channels in opposite phase would cancel
-/// to nothing, and the files are mono anyway -- this is for the player's
-/// replacement that is not.
-pub fn decode(bytes: &[u8], gain: f32, device_rate: u32) -> Result<Clip, String> {
-    let mut reader = lewton::inside_ogg::OggStreamReader::new(std::io::Cursor::new(bytes))
-        .map_err(|e| e.to_string())?;
-    let channels = reader.ident_hdr.audio_channels.max(1) as usize;
-    let rate = reader.ident_hdr.audio_sample_rate.max(1);
-    let mut samples: Vec<i16> = Vec::new();
-    while let Some(packet) = reader.read_dec_packet_itl().map_err(|e| e.to_string())? {
-        for frame in packet.chunks(channels) {
-            let sum: i32 = frame.iter().map(|s| *s as i32).sum();
-            let mixed = (sum / channels as i32) as f32 * gain;
-            samples.push(mixed.clamp(i16::MIN as f32, i16::MAX as f32) as i16);
-        }
+/// at the device's rate, scaled by a gain -- the engine's, and named here
+/// still because this is where every caller looks for it.
+pub use bad_engine_audio::vorbis::decode;
+
+/// [`decode`] for a row of the table: its gain, and its low-pass if it
+/// has one ([`Recording::soften`]). What the bank, the bench and the
+/// measurements all decode through, so none of them hears a rain the
+/// game does not play.
+pub fn decode_recording(recording: &Recording, bytes: &[u8], device_rate: u32) -> Result<Clip, String> {
+    let mut clip = decode(bytes, recording.gain, device_rate)?;
+    if recording.soften > 0.0 {
+        bad_engine_audio::vorbis::soften(&mut clip, recording.soften);
     }
-    if samples.is_empty() {
-        return Err("no audio in the stream".to_string());
-    }
-    Ok(Clip { samples, sample_rate: rate }.resampled(device_rate))
+    Ok(clip)
 }
 
 /// Which variant plays next, given how many there are, which one played
@@ -657,261 +757,5 @@ pub fn next_variant(count: usize, last: usize, roll: u64) -> usize {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::audio::bank;
-    use std::collections::HashSet;
-    use std::path::PathBuf;
-
-    fn assets() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("assets")
-    }
-
-    fn every_file() -> HashSet<&'static str> {
-        RECORDINGS.iter().flat_map(|r| r.files.iter().copied()).collect()
-    }
-
-    #[test]
-    fn every_sound_is_either_recorded_or_says_why_not() {
-        let mut seen = HashSet::new();
-        for r in RECORDINGS {
-            assert!(!r.files.is_empty(), "{} has a row and no files", r.sfx.file_name());
-            assert!(seen.insert(r.sfx.index()), "{} is recorded twice", r.sfx.file_name());
-        }
-        for (sfx, why) in SILENT {
-            assert!(!why.is_empty());
-            assert!(seen.insert(sfx.index()), "{} is both recorded and listed as silent", sfx.file_name());
-        }
-        for sfx in bank::all() {
-            assert!(
-                seen.contains(&sfx.index()),
-                "{} has neither a recording nor a written reason to be silent",
-                sfx.file_name()
-            );
-        }
-    }
-
-    #[test]
-    fn every_recording_exists_decodes_and_is_short_enough_to_place() {
-        for file in every_file() {
-            let path = assets().join(DIR).join(file);
-            let on_disk = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-            let clip = decode(&on_disk, 1.0, 44_100).unwrap_or_else(|e| panic!("{file}: {e}"));
-            // Positioning is worked out once, when a sound starts (see
-            // `mixer`); a clip much longer than this would be heard from
-            // where something *was*. Thunder, the winds and a wolf's howl
-            // are the long ones, and only the howl is placed -- from far
-            // enough away that a wolf does not cross the stereo field in
-            // five seconds.
-            assert!(clip.seconds() > 0.05, "{file} is a click of nothing");
-            assert!(clip.seconds() < 5.0, "{file} lasts {:.1} s", clip.seconds());
-            assert!(
-                clip.samples.iter().any(|s| s.unsigned_abs() > 3000),
-                "{file} decodes to near-silence"
-            );
-        }
-    }
-
-    #[test]
-    fn no_recording_path_would_be_refused_by_an_apk() {
-        for file in every_file() {
-            assert!(
-                file.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"/_.".contains(&b)),
-                "{file} is not a plain ASCII path, and AAssetManager_open takes a C string"
-            );
-            assert!(file.ends_with(".ogg") && !file.contains(".."), "{file}");
-        }
-    }
-
-    #[test]
-    fn every_recording_is_compiled_in_and_nothing_else_is() {
-        let used = every_file();
-        for file in &used {
-            assert!(crate::embedded::sound(file).is_some(), "{file} is not in embedded::SOUNDS");
-        }
-        for (name, bytes) in crate::embedded::SOUNDS {
-            assert!(used.contains(name), "{name} is embedded and no sound plays it");
-            assert_eq!(&bytes[..4], b"OggS", "{name} is not an Ogg file");
-        }
-    }
-
-    #[test]
-    fn no_file_in_the_sounds_folder_is_forgotten() {
-        // A file copied in and never added to the table is download size
-        // for a sound nobody hears -- and on Android it is packed and
-        // unpacked on every install too.
-        let used = every_file();
-        let root = assets().join(DIR);
-        for dir in std::fs::read_dir(&root).expect("assets/sounds") {
-            let dir = dir.unwrap().path();
-            if !dir.is_dir() {
-                continue;
-            }
-            for file in std::fs::read_dir(&dir).unwrap() {
-                let file = file.unwrap().path();
-                let relative = file.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
-                assert!(used.contains(relative.as_str()), "{relative} is shipped and never played");
-            }
-        }
-    }
-
-    #[test]
-    fn every_recording_says_where_it_came_from() {
-        // The licence is the whole reason these files may be here. A file
-        // without its line in SOURCES.md is a file nobody can vouch for --
-        // and a line in a section whose licence is not CC0 is a file that
-        // may not be here at all. Each `## ` section names one source and
-        // its licence; every shipped file's row has to sit under a section
-        // that says `Licence: CC0 1.0` and gives a page to check it on.
-        let sources = std::fs::read_to_string(assets().join(DIR).join("SOURCES.md")).expect("SOURCES.md");
-        let sections: Vec<&str> = sources.split("\n## ").skip(1).collect();
-        for file in every_file() {
-            let row = format!("| `{file}` |");
-            let section = sections
-                .iter()
-                .find(|section| section.contains(&row))
-                .unwrap_or_else(|| panic!("{file} has no row in SOURCES.md"));
-            let title = section.lines().next().unwrap_or("");
-            assert!(section.contains("- Licence: CC0 1.0"), "{file} is listed under \"{title}\", which does not say CC0");
-            assert!(section.contains("- Page: https://"), "{file} is listed under \"{title}\", which names no page to check");
-        }
-    }
-
-    #[test]
-    fn a_swimming_stroke_has_finished_before_the_next_one_starts() {
-        // Strokes overlapping is the machine gun the old splash effects
-        // were: see `soundscape::SWIM_GAP`.
-        for file in PLAYER_SWIM {
-            let on_disk = std::fs::read(assets().join(DIR).join(file)).unwrap();
-            let clip = decode(&on_disk, 1.0, 44_100).unwrap();
-            assert!(
-                clip.seconds() <= super::super::soundscape::SWIM_GAP.0,
-                "{file} lasts {:.2} s and the next stroke can come {:.2} s after it starts",
-                clip.seconds(),
-                super::super::soundscape::SWIM_GAP.0
-            );
-        }
-    }
-
-    #[test]
-    fn the_crickets_the_hooves_and_the_horse_each_have_room_not_to_repeat() {
-        // The crickets and the hooves are laid end over end for minutes at
-        // a time; a horse's snort is its calm call and its answer to being
-        // walked up to. Four is the least that does not come round again
-        // audibly with `next_variant` never playing one twice running.
-        let four = [
-            Sfx::Crickets,
-            Sfx::Hoofs(Gait::Walk, Footing::Soft),
-            Sfx::Hoofs(Gait::Trot, Footing::Soft),
-            Sfx::Hoofs(Gait::Gallop, Footing::Soft),
-            Sfx::Hoofs(Gait::Walk, Footing::Hard),
-            Sfx::Hoofs(Gait::Trot, Footing::Hard),
-            Sfx::Hoofs(Gait::Gallop, Footing::Hard),
-            Sfx::Animal(Species::Horse, Cry::Idle),
-        ];
-        for sfx in four {
-            let row = RECORDINGS.iter().find(|r| r.sfx == sfx).unwrap_or_else(|| panic!("{sfx:?} has no row"));
-            assert!(row.files.len() >= 4, "{} has {} recordings", sfx.file_name(), row.files.len());
-        }
-        // ...and a whinny, a wound and a death are rarer, and have more than one.
-        for cry in [Cry::Alarm, Cry::Hurt, Cry::Death] {
-            let row = RECORDINGS.iter().find(|r| r.sfx == Sfx::Animal(Species::Horse, cry)).unwrap();
-            assert!(row.files.len() >= 2 && row.files.iter().all(|f| f.starts_with("wild/horse_")));
-        }
-        assert_eq!(WORLD_CRICKETS.len(), 4);
-    }
-
-    #[test]
-    fn wading_swimming_and_the_stakes_each_have_room_not_to_repeat() {
-        // One or two clips a second, for as long as somebody is in the
-        // water: fewer than six and the loop is audible.
-        assert!(PLAYER_SWIM.len() >= 6 && PLAYER_WADE.len() >= 6);
-        assert!(PLAYER_STAKED.len() >= 4);
-        for (sfx, files) in [(Sfx::Swim, PLAYER_SWIM), (Sfx::Wade, PLAYER_WADE), (Sfx::Staked, PLAYER_STAKED)] {
-            let row = RECORDINGS.iter().find(|r| r.sfx == sfx).unwrap_or_else(|| panic!("{sfx:?} has no row"));
-            assert_eq!(row.files, files, "{sfx:?} plays somebody else's recordings");
-        }
-    }
-
-    #[test]
-    fn the_recordings_stay_a_modest_download() {
-        // They are compiled into the executable and packed into the APK;
-        // 3.95 MB today -- half of it the fire, rain, winds and animals that
-        // were recipes until the player asked for recordings of everything,
-        // 0.4 MB of it the workshops and the crumbles, and 0.27 MB the horse
-        // and the crickets, which came in with seven rarely heard fourth
-        // variants dropped to make room (SOURCES.md says which).
-        // A budget rather than a number, so the next recording has room and
-        // the fifty after it do not.
-        let total: usize = crate::embedded::SOUNDS.iter().map(|(_, b)| b.len()).sum();
-        assert!(total < 4 * 1024 * 1024, "the recordings have grown to {total} bytes");
-    }
-
-    #[test]
-    fn the_next_variant_is_never_the_one_just_played() {
-        for count in 2..8usize {
-            for last in 0..count {
-                for roll in 0..200u64 {
-                    let next = next_variant(count, last, roll);
-                    assert!(next < count);
-                    assert_ne!(next, last, "{count} variants played {last} twice");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn every_other_variant_still_gets_its_turn() {
-        // Excluding the last one must not exclude anything else, or five
-        // recordings become four.
-        for count in 2..8usize {
-            for last in 0..count {
-                let reached: HashSet<usize> = (0..64).map(|roll| next_variant(count, last, roll)).collect();
-                assert_eq!(reached.len(), count - 1, "{count} variants after {last}");
-            }
-        }
-        assert_eq!(next_variant(1, 0, 7), 0);
-        assert!(next_variant(4, usize::MAX, 9) < 4);
-    }
-
-    #[test]
-    fn a_decoded_recording_is_what_plays_and_nothing_plays_before_it() {
-        let bank = bank::Bank::new(22_050);
-        assert!(bank.pick(Sfx::Click, &mut crate::audio::clip::Rng::new(1)).is_none(), "something played before anything was decoded");
-        assert_eq!(bank.recorded(), 0);
-        bank.load_recordings(&assets());
-        assert_eq!(bank.recorded(), RECORDINGS.len());
-        assert_eq!(bank.variants(Sfx::Click), UI_CLICK.len());
-        let click = bank.pick(Sfx::Click, &mut crate::audio::clip::Rng::new(1)).unwrap();
-        assert_eq!(click.sample_rate, 22_050, "a recording was not resampled to the device");
-        for (sfx, _) in SILENT {
-            assert_eq!(bank.variants(*sfx), 0, "{} is written down as silent and has something to play", sfx.file_name());
-        }
-    }
-
-    #[test]
-    fn a_missing_folder_falls_back_to_the_compiled_in_copies() {
-        let bank = bank::Bank::new(22_050);
-        bank.load_recordings(Path::new("this folder does not exist"));
-        assert_eq!(bank.recorded(), RECORDINGS.len());
-    }
-
-    #[test]
-    fn a_resource_pack_file_still_beats_a_recording() {
-        let dir = std::env::temp_dir().join(format!("primitive-pack-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join(DIR)).unwrap();
-        let spec = hound::WavSpec { channels: 1, sample_rate: 22_050, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
-        let mut writer = hound::WavWriter::create(dir.join(DIR).join("ui.click.wav"), spec).unwrap();
-        for i in 0..2_000 {
-            writer.write_sample(((i % 50) as i16 - 25) * 400).unwrap();
-        }
-        writer.finalize().unwrap();
-
-        let mut bank = bank::Bank::new(22_050);
-        bank.load_overrides(&dir.join(DIR));
-        bank.load_recordings(&dir);
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(bank.variants(Sfx::Click), 1, "the pack's one click lost to the recordings");
-        assert_eq!(bank.recorded(), RECORDINGS.len() - 1);
-    }
-}
+#[path = "recorded_tests.rs"]
+mod tests;

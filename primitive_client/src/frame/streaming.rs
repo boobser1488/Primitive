@@ -111,8 +111,9 @@ pub fn integrate(
 #[allow(clippy::too_many_arguments)]
 pub fn mesh(
     settings: &ClientSettings,
-    // The world's season, for the flowers (`types::is_in_bloom`).
-    season: primitive_shared::season::Season,
+    // The world's age in days, for the flowers' season
+    // (`types::is_in_bloom`) and the year's pictures (`engine::year`).
+    world_days: f32,
     dt: f32,
     world_ready: bool,
     player: &Player,
@@ -134,6 +135,9 @@ pub fn mesh(
     // budget threaded through as an argument is a budget that can be
     // handed to the wrong phase.
     let mesh_ms = streaming_budget(settings.mesh_budget_ms, dt, world_ready);
+    // `[cpu]`: the sky's tick and the weather, which run between the two
+    // halves of streaming, end here.
+    debug_stats.split(3);
 
     // Which chunks are near enough to deserve their
     // detail back, and which have fallen far enough to
@@ -154,7 +158,16 @@ pub fn mesh(
     // player walked out of the chunk they were standing
     // in. Bumping the version of every coarse chunk is
     // what `restripe_detail_levels` does about it.
-    let vegetation = crate::Vegetation { blades: settings.grass_density, season: Some(season) };
+    // How thick the meadow grows is the world's (`Mesher::meadow`, from
+    // `Welcome::grass`); how far out it is drawn is the player's.
+    let vegetation = crate::Vegetation {
+        blades: mesher.meadow(),
+        reach: settings.grass_reach,
+        season: Some(primitive_shared::season::Season::at(world_days)),
+        // `PRIMITIVE_OPT_SEASONS=0` draws summer's pictures all year: the
+        // "before" of the year's price, in one binary.
+        year: crate::engine::opt::seasons().then(|| crate::engine::year::YearKey::at(world_days)),
+    };
     let lod_key = (
         player_chunk,
         settings.lod_distance_chunks,
@@ -184,6 +197,7 @@ pub fn mesh(
             dirty_set,
         );
     }
+    debug_stats.split(4);
     dispatch_meshing(
         urgent,
         dirty,
@@ -202,6 +216,7 @@ pub fn mesh(
         mesh_ms,
         debug_stats,
     );
+    debug_stats.split(5);
     collect_worker_results(
         mesher,
         graphics,
@@ -219,5 +234,5 @@ pub fn mesh(
         mesh_ms,
         debug_stats,
     );
-
+    debug_stats.split(6);
 }

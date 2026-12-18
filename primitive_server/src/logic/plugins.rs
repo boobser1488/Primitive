@@ -37,6 +37,13 @@
 //! | `on_command(player, command, args)` | unknown `/command` | -- |
 //! | `on_death(player, cause)` | a player's health hits zero | -- |
 //! | `on_tick(tick)` | every server tick | -- |
+//! | `on_join_unverified(player, name)` | somebody is at the door (`net::gate`) | -- |
+//! | `on_form_submit(player, form, button, values)` | a window was sent | -- |
+//! | `on_form_closed(player, form)` | a window was closed unsent | -- |
+//! | `on_password(player, then, ok)` | a password errand is done (`PasswordJob`) | -- |
+//!
+//! A plugin that defines `on_join_unverified` shuts the door by being
+//! there: see `register_door_api` for the functions it lets players in with.
 //!
 //! The cancellable hooks are why this runs *inside* the block-edit path
 //! rather than watching from the side: a protection plugin has to be
@@ -100,6 +107,44 @@ pub enum Value {
     Int(i64),
     Text(String),
     List(Vec<Value>),
+    // What a window's answer carries, besides text and numbers.
+    Bool(bool),
+    Float(f64),
+    /// Nothing: a paragraph's or a button's place in an answer.
+    Unit,
+    /// What was typed into a password box. Reaches a script as a `Secret`,
+    /// which prints as `***` however it is printed -- see [`Secret`].
+    Secret(String),
+}
+
+/// A password, as a script holds it.
+///
+/// **A type of its own, so a script cannot write it down by accident.** A
+/// login plugin is exactly the script that will be debugged by printing
+/// what came back from its window -- `log("" + values)` -- and with a plain
+/// string in that list every player's password would land in the server's
+/// log, which is the file an operator pastes into a chat when asking for
+/// help. A `Secret` prints as `***` in a string, in an array, in a debug
+/// print. What a script *can* do with one is what a login needs: hand it to
+/// `set_player_password` or `check_player_password`, compare two of them
+/// ("type it again"), and ask how long it is.
+///
+/// Rejected: masking the log afterwards, by looking for the password in
+/// every line a plugin writes. It works until the plugin writes the
+/// password reversed, or a character at a time, or into `tell` instead.
+#[derive(Clone, PartialEq)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("***")
+    }
+}
+
+impl std::fmt::Display for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("***")
+    }
 }
 
 impl Value {
@@ -128,6 +173,10 @@ fn to_dynamic(value: Value) -> Dynamic {
         Value::List(items) => {
             Dynamic::from(items.into_iter().map(to_dynamic).collect::<rhai::Array>())
         }
+        Value::Bool(b) => Dynamic::from(b),
+        Value::Float(f) => Dynamic::from(f),
+        Value::Unit => Dynamic::UNIT,
+        Value::Secret(s) => Dynamic::from(Secret(s)),
     }
 }
 
@@ -135,6 +184,13 @@ fn to_dynamic(value: Value) -> Dynamic {
 /// infinite loop gets aborted instead of freezing the server.
 #[cfg(feature = "plugins")]
 const MAX_OPERATIONS: u64 = 200_000;
+
+/// The longest string a script may make, in bytes. See `PluginHost::new`.
+#[cfg(feature = "plugins")]
+const MAX_SCRIPT_STRING_BYTES: usize = 64 * 1024;
+/// The most entries one array or map in a script may hold.
+#[cfg(feature = "plugins")]
+const MAX_SCRIPT_COLLECTION: usize = 4096;
 /// Plugins whose hooks keep failing get disabled rather than spamming
 /// the log forever.
 #[cfg(feature = "plugins")]
@@ -183,6 +239,74 @@ pub enum Effect {
     Teleport { player: PlayerId, x: f32, y: f32, z: f32 },
     /// Turn a block into a falling entity, wherever it is.
     SpawnFallingBlock { x: i32, y: i32, z: i32, block: BlockId },
+    /// Open a window on a player's screen -- in the world or at the door.
+    /// Already checked against `form::check` when the script asked; the
+    /// rate is checked when it is applied, against the player's own slot.
+    OpenForm {
+        player: PlayerId,
+        id: String,
+        title: String,
+        elements: Vec<primitive_shared::form::FormElement>,
+    },
+    UpdateForm {
+        player: PlayerId,
+        id: String,
+        elements: Vec<primitive_shared::form::FormElement>,
+    },
+    CloseForm { player: PlayerId, id: String },
+    /// Let a player at the door into the world. See `net::gate`.
+    MarkVerified { player: PlayerId },
+    /// Too many wrong passwords: the core shows a player at the door out,
+    /// with the wait in the reason. Raised by `check_player_password`
+    /// itself, not by the script -- the count is the core's.
+    ShutOut { player: PlayerId, wait_secs: u32 },
+    /// Dress a player in one of the skins (`protocol::SKINS`). Everybody
+    /// else sees it on the next snapshot.
+    SetSkin { player: PlayerId, skin: u8 },
+    /// Check, set or change a player's password, and answer the plugin in
+    /// `on_password(player, then, ok)`. See [`PasswordJob`].
+    Password { player: PlayerId, job: PasswordJob, then: String },
+}
+
+/// What a script asked the core to do with a password.
+///
+/// **An errand, not a call**, and that is the whole reason this type
+/// exists. `check_player_password` and `set_player_password` used to hash
+/// right there in the script, and a script runs under the one lock all the
+/// plugins share: every argon2 run -- tens of milliseconds, two of them for
+/// a change of password -- was that long in which no block could break, no
+/// chat line be said and nobody join, for every player on the server. A
+/// player answering the change window as fast as it allows could keep the
+/// whole server waiting on their hashes. Now the script hands the password
+/// over and returns at once; the core hashes it after the lock is let go,
+/// in the process-wide queue (`credentials::ARGON2_AT_ONCE`), and calls the
+/// script back with the answer.
+///
+/// Rejected: **one lock per plugin.** It frees the other plugins but not
+/// the login plugin's own hooks, and the login plugin answers every
+/// command a player types.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PasswordJob {
+    Check(Secret),
+    /// A first password at the door, or a new one for somebody in.
+    Set(Secret),
+    /// The old one checked, and only then the new one set: one errand, so
+    /// the new password never has to be kept anywhere in the script while
+    /// the old one is checked.
+    Change { old: Secret, new: Secret },
+}
+
+/// The longest `then` a script may hand a password errand: a word to tell
+/// its answers apart, not a place to keep things.
+pub const MAX_THEN_CHARS: usize = 64;
+
+/// What a script's password functions reach: the table of passwords and
+/// the door. Handed in with the snapshot rather than captured by the
+/// engine, so a host built for a test can run scripts without either.
+#[derive(Clone)]
+pub struct AuthView {
+    pub credentials: std::sync::Arc<crate::logic::credentials::Credentials>,
+    pub gate: std::sync::Arc<crate::net::gate::Gate>,
 }
 
 /// Most blocks a single `fill` may write.
@@ -207,6 +331,25 @@ pub struct HostView {
     /// Blocks the host pre-fetched for this call (the cells around an
     /// edit). A script asking for anything else gets `None`.
     pub blocks: HashMap<(i32, i32, i32), BlockId>,
+    /// Who is at the door, not yet let in: by id and the name they gave.
+    /// Not in `players`, so `player_names` and `player_count` go on
+    /// meaning the people in the world.
+    pub pending: Vec<(PlayerId, String)>,
+    /// The passwords and the door, live. `None` in a test's host.
+    pub auth: Option<AuthView>,
+}
+
+impl HostView {
+    /// The name a player id answers to, in the world or at the door.
+    pub fn name_of(&self, player: PlayerId) -> Option<(String, bool)> {
+        if let Some((_, name)) = self.pending.iter().find(|(id, _)| *id == player) {
+            return Some((name.clone(), true));
+        }
+        self.players
+            .iter()
+            .find(|(id, _, _)| *id == player)
+            .map(|(_, name, _)| (name.clone(), false))
+    }
 }
 
 /// Shared between the host and the script bindings for one hook call.
@@ -243,6 +386,11 @@ impl PluginHost {
         (true, Vec::new())
     }
 
+    /// Whether any running plugin answers this hook. Nothing does, here.
+    pub fn handles(&self, _hook: &str) -> bool {
+        false
+    }
+
     /// One line per loaded plugin, for `/mods`. None, here.
     ///
     /// **The reason this exists in the no-scripting build at all**: the
@@ -261,6 +409,11 @@ impl PluginHost {
     /// screen. Empty here, for the reason `describe` is.
     pub fn catalogue(&self) -> Vec<primitive_shared::protocol::ExtensionInfo> {
         Vec::new()
+    }
+
+    /// Nothing to reload, here; said rather than pretended.
+    pub fn reload(&mut self, name: &str) -> Result<String, String> {
+        Err(format!("there is no plugin '{name}': plugin support is not compiled into this build"))
     }
 }
 
@@ -339,6 +492,21 @@ impl PluginHost {
         // Depth limits keep a malformed script from blowing the stack
         // while parsing.
         engine.set_max_expr_depths(64, 64);
+        // **No running text as a script.** `eval` is the one door from a
+        // string into code, and the strings a plugin handles are mostly a
+        // player's: a chat line, a window's answer, a name. One plugin that
+        // ever handed one to `eval` would run whatever a player typed, with
+        // every function the host gave it. Nothing a plugin does needs it.
+        engine.disable_symbol("eval");
+        // **Sizes, not just steps.** The operation limit counts steps, and
+        // doubling a string twenty-six times is twenty-six steps and sixty-
+        // four megabytes; an array or a map grows the same way. A window's
+        // longest text is three hundred characters and a stored value is a
+        // line of state, so these are far past anything honest and far
+        // short of anything that hurts.
+        engine.set_max_string_size(MAX_SCRIPT_STRING_BYTES);
+        engine.set_max_array_size(MAX_SCRIPT_COLLECTION);
+        engine.set_max_map_size(MAX_SCRIPT_COLLECTION);
 
         register_api(&mut engine, Arc::clone(&state));
 
@@ -400,6 +568,17 @@ impl PluginHost {
         self.plugins.iter().filter(|p| !p.disabled).count()
     }
 
+    /// Whether any running plugin defines this hook.
+    ///
+    /// Asked of `on_join_unverified` to decide whether the door is shut:
+    /// a plugin that will ask newcomers who they are is a server where
+    /// nobody should get in before it has asked. See `net::gate`.
+    pub fn handles(&self, hook: &str) -> bool {
+        self.plugins
+            .iter()
+            .any(|p| !p.disabled && p.ast.iter_functions().any(|f| f.name == hook))
+    }
+
     /// Loads every plugin folder under `dir`. A plugin that fails to
     /// parse is reported and skipped; one bad plugin must not stop the
     /// server or the other plugins from starting.
@@ -427,6 +606,48 @@ impl PluginHost {
             }
         }
         report
+    }
+
+    /// **One plugin's script, compiled again from its file**, its store
+    /// kept and its errors forgiven: what an operator who has just edited
+    /// a script wants, without a restart that would put every player out.
+    ///
+    /// `on_load` is not called again. It is the server's start, and a script
+    /// written to set itself up there has already done so -- into the store
+    /// this keeps. A script that failed to compile is left as it was,
+    /// running the old text, with the error said: a typo saved in an editor
+    /// must not switch off the plugin that keeps a server's door.
+    pub fn reload(&mut self, name: &str) -> Result<String, String> {
+        let Some(index) = self.plugins.iter().position(|p| p.name.eq_ignore_ascii_case(name)) else {
+            return Err(format!("no plugin called '{name}' is loaded"));
+        };
+        let folder = self.plugins[index].path.clone();
+        let (manifest, ast) = self.read(&folder)?;
+        let plugin = &mut self.plugins[index];
+        plugin.ast = ast;
+        plugin.version = manifest.version;
+        plugin.description = manifest.description;
+        plugin.author = manifest.author;
+        plugin.errors = 0;
+        plugin.disabled = !manifest.enabled;
+        Ok(format!("reloaded plugin '{}'{}", plugin.name, if plugin.disabled { " (disabled in its manifest)" } else { "" }))
+    }
+
+    /// A plugin folder's manifest and its script, compiled.
+    fn read(&self, folder: &Path) -> Result<(PluginManifest, AST), String> {
+        let manifest_path = folder.join("plugin.toml");
+        let text = std::fs::read_to_string(&manifest_path)
+            .map_err(|e| format!("can't read {}: {e}", manifest_path.display()))?;
+        let manifest: PluginManifest =
+            toml::from_str(&text).map_err(|e| format!("invalid plugin.toml: {e}"))?;
+        let script_path = folder.join(&manifest.script);
+        let source = std::fs::read_to_string(&script_path)
+            .map_err(|e| format!("can't read {}: {e}", script_path.display()))?;
+        let ast = self
+            .engine
+            .compile(&source)
+            .map_err(|e| format!("script error: {e}"))?;
+        Ok((manifest, ast))
     }
 
     fn load_one(&mut self, folder: &Path) -> Result<String, String> {
@@ -631,6 +852,22 @@ fn register_api(engine: &mut Engine, state: Arc<Mutex<CallState>>) {
             });
     });
 
+    // **The skin is the server's to give** (`protocol::default_skin`), so
+    // a server that wants teams, ranks or a costume for the host says so
+    // here. Taken round the skins there are: a script asking for skin 9 on
+    // a server with eight gets the second, not an error mid-join.
+    let s = Arc::clone(&state);
+    engine.register_fn("set_skin", move |player: i64, skin: i64| {
+        let skins = i64::from(primitive_shared::protocol::SKINS);
+        s.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .effects
+            .push(Effect::SetSkin {
+                player: player as PlayerId,
+                skin: skin.rem_euclid(skins) as u8,
+            });
+    });
+
     let s = Arc::clone(&state);
     engine.register_fn("set_time", move |t: f64| {
         s.lock()
@@ -821,446 +1058,312 @@ fn register_api(engine: &mut Engine, state: Arc<Mutex<CallState>>) {
     engine.register_fn("is_air", |id: i64| -> bool {
         (id as BlockId) == primitive_shared::types::BLOCK_AIR
     });
+
+    register_door_api(engine, state);
 }
 
-#[cfg(all(test, feature = "plugins"))]
-mod extended_api_tests {
-    use super::*;
-    use crate::logic::plugins::tests::host_with;
-
-    fn view() -> HostView {
-        HostView {
-            time_of_day: 0.5,
-            seed: 4242,
-            tick: 99,
-            players: vec![(7, "Shamkhan".to_string(), (1.0, 2.0, 3.0))],
-            blocks: HashMap::new(),
-        }
-    }
-
-    #[test]
-    fn a_plugin_can_move_a_player() {
-        // The canonical plugin -- /home, /spawn, /warp -- was impossible
-        // before this: a script could talk to a player but not move one.
-        let (mut host, _dir) = host_with("fn on_tick(t) { teleport(7, 10.0, 40.0, -5.0); }");
-        let (_, effects) = host.fire("on_tick", vec![Value::Int(1)], &view());
-        match effects.first() {
-            Some(Effect::Teleport { player, x, y, z }) => {
-                assert_eq!(*player, 7);
-                assert_eq!((*x, *y, *z), (10.0, 40.0, -5.0));
-            }
-            other => panic!("expected a teleport, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn fill_writes_a_whole_box_in_one_call() {
-        // A loop of set_block in the script hits the engine's operation
-        // limit long before it has built a wall.
-        let (mut host, _dir) =
-            host_with("fn on_tick(t) { fill(0, 10, 0, 2, 10, 2, block_id(\"stone\")); }");
-        let (_, effects) = host.fire("on_tick", vec![Value::Int(1)], &view());
-        assert_eq!(effects.len(), 9, "3x1x3 should be nine blocks");
-        assert!(effects.iter().all(|e| matches!(e, Effect::SetBlock { .. })));
-    }
-
-    #[test]
-    fn fill_is_bounded_so_a_script_cannot_stall_the_tick_loop() {
-        // The tick loop is where every player's snapshot comes from.
-        let (mut host, _dir) =
-            host_with("fn on_tick(t) { fill(0, 0, 0, 999, 63, 999, 3); }");
-        let (_, effects) = host.fire("on_tick", vec![Value::Int(1)], &view());
-        assert_eq!(effects.len(), MAX_FILL_BLOCKS);
-    }
-
-    #[test]
-    fn fill_reports_how_much_it_actually_did() {
-        // So a script can notice it was truncated rather than assume the
-        // wall is there.
-        let (mut host, _dir) = host_with(
-            "fn on_tick(t) { let n = fill(0, 0, 0, 999, 63, 999, 3); log(\"\" + n); }",
-        );
-        let (_, effects) = host.fire("on_tick", vec![Value::Int(1)], &view());
-        let logged = effects.iter().find_map(|e| match e {
-            Effect::Log { text, .. } => Some(text.clone()),
-            _ => None,
-        });
-        assert_eq!(logged.as_deref(), Some(MAX_FILL_BLOCKS.to_string().as_str()));
-    }
-
-    #[test]
-    fn fill_stays_inside_the_world_vertically() {
-        let (mut host, _dir) =
-            host_with("fn on_tick(t) { fill(0, -50, 0, 0, 500, 0, 3); }");
-        let (_, effects) = host.fire("on_tick", vec![Value::Int(1)], &view());
-        // The world's own height, not the number it used to be: a fill
-        // from -50 to 500 is clamped to the column, and the column was
-        // sixty-four tall when this was written and is `CHUNK_SIZE_Y` now.
-        let height = primitive_shared::types::CHUNK_SIZE_Y as i32;
-        for effect in &effects {
-            if let Effect::SetBlock { y, .. } = effect {
-                assert!((0..height).contains(y), "wrote outside the world at y={y}");
-            }
-        }
-        assert_eq!(effects.len(), height as usize);
-    }
-
-    #[test]
-    fn fill_refuses_a_block_that_does_not_exist() {
-        let (mut host, _dir) = host_with("fn on_tick(t) { fill(0, 0, 0, 4, 0, 4, 9999); }");
-        let (_, effects) = host.fire("on_tick", vec![Value::Int(1)], &view());
-        assert!(effects.is_empty(), "an unknown block reached the world");
-    }
-
-    #[test]
-    fn a_plugin_can_drop_a_block() {
-        let (mut host, _dir) =
-            host_with("fn on_tick(t) { spawn_falling_block(1, 50, 2, block_id(\"sand\")); }");
-        let (_, effects) = host.fire("on_tick", vec![Value::Int(1)], &view());
-        assert!(matches!(
-            effects.first(),
-            Some(Effect::SpawnFallingBlock { .. })
-        ));
-    }
-
-    #[test]
-    fn names_and_ids_round_trip() {
-        // So scripts can say what they mean instead of carrying a table
-        // of magic numbers that changes whenever a block is added.
-        let (mut host, _dir) = host_with(
-            "fn on_tick(t) { log(block_name(block_id(\"cobblestone\"))); }",
-        );
-        let (_, effects) = host.fire("on_tick", vec![Value::Int(1)], &view());
-        let logged = effects.iter().find_map(|e| match e {
-            Effect::Log { text, .. } => Some(text.clone()),
-            _ => None,
-        });
-        assert_eq!(logged.as_deref(), Some("cobblestone"));
-    }
-
-    #[test]
-    fn an_unknown_block_name_is_minus_one_rather_than_a_valid_block() {
-        let (mut host, _dir) =
-            // Not "cheese" any more: the game makes cheese now
-            // (`types::BLOCK_CHEESE`), and the unknown name has to stay
-            // unknown.
-            host_with("fn on_tick(t) { log(\"\" + block_id(\"moon_cheese\")); }");
-        let (_, effects) = host.fire("on_tick", vec![Value::Int(1)], &view());
-        let logged = effects.iter().find_map(|e| match e {
-            Effect::Log { text, .. } => Some(text.clone()),
-            _ => None,
-        });
-        assert_eq!(logged.as_deref(), Some("-1"));
-    }
-
-    #[test]
-    fn a_plugin_can_look_a_player_up_by_name() {
-        let (mut host, _dir) =
-            host_with("fn on_tick(t) { log(\"\" + player_id(\"shamkhan\")); }");
-        let (_, effects) = host.fire("on_tick", vec![Value::Int(1)], &view());
-        let logged = effects.iter().find_map(|e| match e {
-            Effect::Log { text, .. } => Some(text.clone()),
-            _ => None,
-        });
-        assert_eq!(logged.as_deref(), Some("7"), "name lookup should be case-insensitive");
-    }
-
-    #[test]
-    fn an_absent_player_is_minus_one_not_zero() {
-        // 0 is not a valid id, but a script that forgets to check would
-        // silently address player 0 rather than nobody.
-        let (mut host, _dir) =
-            host_with("fn on_tick(t) { log(\"\" + player_id(\"nobody\")); }");
-        let (_, effects) = host.fire("on_tick", vec![Value::Int(1)], &view());
-        let logged = effects.iter().find_map(|e| match e {
-            Effect::Log { text, .. } => Some(text.clone()),
-            _ => None,
-        });
-        assert_eq!(logged.as_deref(), Some("-1"));
-    }
-
-    #[test]
-    fn the_world_seed_and_tick_are_reachable() {
-        // A plugin has no other way to reach either, and both are what
-        // you need to write anything deterministic.
-        let (mut host, _dir) =
-            host_with("fn on_tick(t) { log(\"\" + world_seed() + \"/\" + tick()); }");
-        let (_, effects) = host.fire("on_tick", vec![Value::Int(1)], &view());
-        let logged = effects.iter().find_map(|e| match e {
-            Effect::Log { text, .. } => Some(text.clone()),
-            _ => None,
-        });
-        assert_eq!(logged.as_deref(), Some("4242/99"));
-    }
-
-    #[test]
-    fn block_properties_are_visible_to_scripts() {
-        let (mut host, _dir) = host_with(
-            "fn on_tick(t) { log(\"\" + is_solid(block_id(\"stone\")) + \" \" + is_air(0)); }",
-        );
-        let (_, effects) = host.fire("on_tick", vec![Value::Int(1)], &view());
-        let logged = effects.iter().find_map(|e| match e {
-            Effect::Log { text, .. } => Some(text.clone()),
-            _ => None,
-        });
-        assert_eq!(logged.as_deref(), Some("true true"));
-    }
-}
-
-#[cfg(all(test, feature = "plugins"))]
-mod tests {
-    use super::*;
-
-    pub(super) fn host_with(script: &str) -> (PluginHost, tempdir::TempDir) {
-        let dir = tempdir::TempDir::new();
-        let folder = dir.path().join("test_plugin");
-        std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(
-            folder.join("plugin.toml"),
-            "name = \"test\"\nversion = \"1.0\"\n",
-        )
-        .unwrap();
-        std::fs::write(folder.join("main.rhai"), script).unwrap();
-
-        let mut host = PluginHost::new();
-        let report = host.load_dir(dir.path());
-        assert!(
-            report.iter().any(|line| line.contains("loaded")),
-            "plugin failed to load: {report:?}"
-        );
-        (host, dir)
-    }
-
-    #[test]
-    fn two_plugin_folders_made_at_the_same_moment_are_never_the_same_folder() {
-        // The tests run on parallel threads, and every one of them asks
-        // for a folder the moment it starts. Sixteen at once, released
-        // together, is that moment made on purpose.
-        let barrier = std::sync::Arc::new(std::sync::Barrier::new(16));
-        let makers: Vec<_> = (0..16)
-            .map(|_| {
-                let barrier = std::sync::Arc::clone(&barrier);
-                std::thread::spawn(move || {
-                    barrier.wait();
-                    tempdir::TempDir::new()
-                })
+/// A window's elements, from the maps a script writes them as.
+///
+/// One key names the kind and carries the label, so a window reads in a
+/// script the way it will look:
+///
+/// ```rhai
+/// [ #{ text: "Welcome back." }, #{ password: "Password" }, #{ button: "Enter" } ]
+/// ```
+#[cfg(feature = "plugins")]
+fn elements_from(array: rhai::Array) -> Result<Vec<primitive_shared::form::FormElement>, String> {
+    use primitive_shared::form::{FormElement, InputKind};
+    let text_of = |map: &Map, key: &str| -> Option<String> {
+        map.get(key).and_then(|v| v.clone().into_string().ok())
+    };
+    let number_of = |map: &Map, key: &str| -> Option<f32> {
+        map.get(key).and_then(|v| {
+            v.as_float()
+                .map(|f| f as f32)
+                .or_else(|_| v.as_int().map(|i| i as f32))
+                .ok()
+        })
+    };
+    let mut elements = Vec::new();
+    for (index, item) in array.into_iter().enumerate() {
+        let Some(map) = item.try_cast::<Map>() else {
+            return Err(format!("element {index} is not a map like #{{ button: \"OK\" }}"));
+        };
+        let input = |kind: InputKind, key: &str| -> Option<FormElement> {
+            let label = text_of(&map, key)?;
+            let max = map
+                .get("max")
+                .and_then(|v| v.as_int().ok())
+                .unwrap_or(64)
+                .clamp(1, primitive_shared::form::MAX_INPUT_CHARS as i64) as u16;
+            Some(FormElement::Input {
+                label,
+                kind,
+                value: text_of(&map, "value").unwrap_or_default(),
+                max_chars: max,
             })
-            .collect();
-        let dirs: Vec<tempdir::TempDir> =
-            makers.into_iter().map(|maker| maker.join().unwrap()).collect();
-        let mut paths: Vec<_> = dirs.iter().map(|dir| dir.path().to_path_buf()).collect();
-        paths.sort();
-        paths.dedup();
-        assert_eq!(paths.len(), dirs.len(), "two tests were handed the same folder");
-    }
-
-    /// Minimal temp directory helper -- no dev-dependency needed for
-    /// something this small.
-    mod tempdir {
-        use std::path::{Path, PathBuf};
-        pub struct TempDir(PathBuf);
-        impl TempDir {
-            pub fn new() -> Self {
-                // **A counter as well as the clock.** The name was the
-                // process and the time, and the tests run on parallel
-                // threads that all ask for a folder as they start: two in
-                // the same tick were handed one folder, wrote their
-                // scripts over each other's, and the first to finish
-                // deleted it under the second. It showed up as
-                // `fill_reports_how_much_it_actually_did` logging nothing
-                // and its neighbour failing to find its own `main.rhai`.
-                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-                let base = std::env::temp_dir().join(format!(
-                    "primitive-plugin-test-{}-{:?}-{}",
-                    std::process::id(),
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap()
-                        .as_nanos(),
-                    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                ));
-                std::fs::create_dir_all(&base).unwrap();
-                Self(base)
+        };
+        let element = if let Some(text) = text_of(&map, "text") {
+            FormElement::Text(text)
+        } else if let Some(element) = input(InputKind::Secret, "password") {
+            element
+        } else if let Some(element) = input(InputKind::Number, "number") {
+            element
+        } else if let Some(element) = input(InputKind::Plain, "input") {
+            element
+        } else if let Some(label) = text_of(&map, "button") {
+            FormElement::Button { label }
+        } else if let Some(label) = text_of(&map, "checkbox") {
+            FormElement::Checkbox {
+                label,
+                checked: map.get("checked").and_then(|v| v.as_bool().ok()).unwrap_or(false),
             }
-            pub fn path(&self) -> &Path {
-                &self.0
+        } else if let Some(label) = text_of(&map, "slider") {
+            let min = number_of(&map, "min").unwrap_or(0.0);
+            let max = number_of(&map, "max").unwrap_or(1.0);
+            FormElement::Slider {
+                label,
+                min,
+                max,
+                step: number_of(&map, "step").unwrap_or((max - min) / 10.0),
+                value: number_of(&map, "value").unwrap_or(min),
             }
-        }
-        impl Drop for TempDir {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
+        } else if let Some(label) = text_of(&map, "dropdown") {
+            let options = map
+                .get("options")
+                .and_then(|v| v.clone().try_cast::<rhai::Array>())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|o| o.to_string())
+                .collect();
+            FormElement::Dropdown {
+                label,
+                options,
+                selected: map.get("selected").and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as u16,
             }
-        }
+        } else {
+            return Err(format!(
+                "element {index} names no kind: text, input, number, password, button, checkbox, \
+                 slider or dropdown"
+            ));
+        };
+        elements.push(element);
     }
-
-    #[test]
-    fn a_plugin_can_broadcast_on_join() {
-        let (mut host, _dir) = host_with(
-            r#"fn on_join(player) { broadcast("welcome, player " + player); }"#,
-        );
-        let (allowed, effects) =
-            host.fire("on_join", vec![Value::Int(7)], &HostView::default());
-        assert!(allowed);
-        assert_eq!(
-            effects,
-            vec![Effect::Broadcast("welcome, player 7".to_string())]
-        );
-    }
-
-    #[test]
-    fn returning_false_cancels_the_action() {
-        // This is the whole point of the cancellable hooks: a protection
-        // plugin must be able to refuse an edit before it happens.
-        let (mut host, _dir) = host_with(
-            r#"fn on_block_break(player, x, y, z) { if y < 5 { return false; } return true; }"#,
-        );
-
-        let deep = vec![
-            Value::Int(1),
-            Value::Int(0),
-            Value::Int(3),
-            Value::Int(0),
-        ];
-        let (allowed, _) = host.fire("on_block_break", deep, &HostView::default());
-        assert!(!allowed, "the plugin should have vetoed this break");
-
-        let shallow = vec![
-            Value::Int(1),
-            Value::Int(0),
-            Value::Int(40),
-            Value::Int(0),
-        ];
-        let (allowed, _) = host.fire("on_block_break", shallow, &HostView::default());
-        assert!(allowed);
-    }
-
-    #[test]
-    fn a_missing_hook_is_not_an_error() {
-        let (mut host, _dir) = host_with(r#"fn on_join(player) { }"#);
-        let (allowed, effects) = host.fire("on_tick", vec![Value::Int(1)], &HostView::default());
-        assert!(allowed);
-        assert!(effects.is_empty(), "got unexpected effects: {effects:?}");
-    }
-
-    #[test]
-    fn a_runaway_script_is_stopped_rather_than_hanging_the_server() {
-        let (mut host, _dir) = host_with(r#"fn on_tick(t) { let i = 0; while true { i += 1; } }"#);
-        let (_, effects) = host.fire("on_tick", vec![Value::Int(1)], &HostView::default());
-        assert!(
-            effects.iter().any(|e| matches!(e, Effect::Log { text, .. } if text.contains("failed"))),
-            "the operation limit should have aborted the loop: {effects:?}"
-        );
-    }
-
-    #[test]
-    fn a_persistently_broken_plugin_gets_disabled() {
-        let (mut host, _dir) = host_with(r#"fn on_tick(t) { throw "boom"; }"#);
-        for _ in 0..MAX_ERRORS {
-            host.fire("on_tick", vec![Value::Int(1)], &HostView::default());
-        }
-        assert_eq!(host.active_count(), 0, "should have been disabled by now");
-
-        // And it stops being called at all.
-        let (_, effects) = host.fire("on_tick", vec![Value::Int(1)], &HostView::default());
-        assert!(effects.is_empty());
-    }
-
-    #[test]
-    fn scripts_cannot_place_unknown_blocks() {
-        let (mut host, _dir) = host_with(r#"fn on_tick(t) { set_block(1, 2, 3, 9999); }"#);
-        let (_, effects) = host.fire("on_tick", vec![Value::Int(1)], &HostView::default());
-        assert!(
-            effects.is_empty(),
-            "an invalid block id must be rejected at the boundary: {effects:?}"
-        );
-    }
-
-    #[test]
-    fn a_plugin_keeps_state_between_calls() {
-        let (mut host, _dir) = host_with(
-            r#"
-            fn on_tick(t) {
-                let count = 0;
-                if store.contains("count") { count = parse_int(store.count); }
-                count += 1;
-                store.count = "" + count;
-                if count == 3 { broadcast("third tick"); }
-            }
-            "#,
-        );
-        for _ in 0..3 {
-            let (_, effects) = host.fire("on_tick", vec![Value::Int(1)], &HostView::default());
-            if !effects.is_empty() {
-                assert_eq!(effects, vec![Effect::Broadcast("third tick".to_string())]);
-                return;
-            }
-        }
-        panic!("the store did not persist across calls");
-    }
-
-    #[test]
-    fn a_plugin_can_read_the_world_snapshot() {
-        let (mut host, _dir) = host_with(
-            r#"fn on_tick(t) { broadcast("block is " + block_name(get_block(1, 2, 3))); }"#,
-        );
-        let mut view = HostView::default();
-        view.blocks
-            .insert((1, 2, 3), primitive_shared::types::BLOCK_STONE);
-        let (_, effects) = host.fire("on_tick", vec![Value::Int(1)], &view);
-        assert_eq!(effects, vec![Effect::Broadcast("block is stone".to_string())]);
-    }
-
-    #[test]
-    fn a_broken_plugin_does_not_stop_the_others_loading() {
-        let dir = tempdir::TempDir::new();
-        for (name, script) in [("aaa_broken", "fn on_join( {"), ("zzz_good", "fn on_join(p) { }")] {
-            let folder = dir.path().join(name);
-            std::fs::create_dir_all(&folder).unwrap();
-            std::fs::write(
-                folder.join("plugin.toml"),
-                format!("name = \"{name}\"\n"),
-            )
-            .unwrap();
-            std::fs::write(folder.join("main.rhai"), script).unwrap();
-        }
-
-        let mut host = PluginHost::new();
-        let report = host.load_dir(dir.path());
-        assert!(report.iter().any(|l| l.contains("failed")), "{report:?}");
-        assert_eq!(host.active_count(), 1, "the good plugin should still load");
-    }
-
-    #[test]
-    fn a_disabled_plugin_is_skipped() {
-        let dir = tempdir::TempDir::new();
-        let folder = dir.path().join("off");
-        std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(
-            folder.join("plugin.toml"),
-            "name = \"off\"\nenabled = false\n",
-        )
-        .unwrap();
-        std::fs::write(folder.join("main.rhai"), "fn on_join(p) { }").unwrap();
-
-        let mut host = PluginHost::new();
-        host.load_dir(dir.path());
-        assert_eq!(host.active_count(), 0);
-    }
-
-    #[test]
-    fn plugins_load_in_a_deterministic_order() {
-        // Load order decides which plugin sees an event first, so it
-        // must not depend on the filesystem's whim.
-        let dir = tempdir::TempDir::new();
-        for name in ["ccc", "aaa", "bbb"] {
-            let folder = dir.path().join(name);
-            std::fs::create_dir_all(&folder).unwrap();
-            std::fs::write(folder.join("plugin.toml"), format!("name = \"{name}\"\n")).unwrap();
-            std::fs::write(folder.join("main.rhai"), "fn on_join(p) { }").unwrap();
-        }
-        let mut host = PluginHost::new();
-        host.load_dir(dir.path());
-        let names: Vec<&str> = host.plugins().iter().map(|p| p.name.as_str()).collect();
-        assert_eq!(names, vec!["aaa", "bbb", "ccc"]);
-    }
+    Ok(elements)
 }
+
+/// The window and the door: what a login plugin is made of.
+///
+/// Two kinds of function here, and the split is deliberate. **Windows and
+/// letting somebody in are effects** -- data, applied after the script
+/// returns, like every other action. **Passwords are answered on the
+/// spot**, because a script that asks "is this the password" needs the
+/// answer to decide what to do next, in the same call. They are answered
+/// by the core's own table (`credentials`), so the plugin never holds a
+/// hash and never decides how one is made.
+#[cfg(feature = "plugins")]
+fn register_door_api(engine: &mut Engine, state: Arc<Mutex<CallState>>) {
+    engine
+        .register_type_with_name::<Secret>("Secret")
+        .register_fn("to_string", |_: &mut Secret| "***".to_string())
+        .register_fn("to_debug", |_: &mut Secret| "***".to_string())
+        .register_fn("len", |s: &mut Secret| s.0.chars().count() as i64)
+        .register_fn("is_empty", |s: &mut Secret| s.0.is_empty())
+        .register_fn("==", |a: Secret, b: Secret| a.0 == b.0)
+        .register_fn("!=", |a: Secret, b: Secret| a.0 != b.0);
+
+    let s = Arc::clone(&state);
+    engine.register_fn(
+        "open_form",
+        move |player: i64, id: &str, title: &str, elements: rhai::Array| -> bool {
+            let mut guard = s.lock().unwrap_or_else(|e| e.into_inner());
+            let checked = elements_from(elements).and_then(|elements| {
+                primitive_shared::form::check(id, title, &elements)
+                    .map(|()| elements)
+                    .map_err(|e| e.to_string())
+            });
+            match checked {
+                Ok(elements) => {
+                    guard.effects.push(Effect::OpenForm {
+                        player: player as PlayerId,
+                        id: id.to_string(),
+                        title: title.to_string(),
+                        elements,
+                    });
+                    true
+                }
+                Err(problem) => {
+                    let plugin = guard.plugin.clone();
+                    guard.effects.push(Effect::Log {
+                        plugin,
+                        text: format!("open_form({id:?}) refused: {problem}"),
+                    });
+                    false
+                }
+            }
+        },
+    );
+
+    let s = Arc::clone(&state);
+    engine.register_fn(
+        "update_form",
+        move |player: i64, id: &str, elements: rhai::Array| -> bool {
+            let mut guard = s.lock().unwrap_or_else(|e| e.into_inner());
+            let checked = elements_from(elements).and_then(|elements| {
+                primitive_shared::form::check(id, "-", &elements)
+                    .map(|()| elements)
+                    .map_err(|e| e.to_string())
+            });
+            match checked {
+                Ok(elements) => {
+                    guard.effects.push(Effect::UpdateForm {
+                        player: player as PlayerId,
+                        id: id.to_string(),
+                        elements,
+                    });
+                    true
+                }
+                Err(problem) => {
+                    let plugin = guard.plugin.clone();
+                    guard.effects.push(Effect::Log {
+                        plugin,
+                        text: format!("update_form({id:?}) refused: {problem}"),
+                    });
+                    false
+                }
+            }
+        },
+    );
+
+    let s = Arc::clone(&state);
+    engine.register_fn("close_form", move |player: i64, id: &str| {
+        s.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .effects
+            .push(Effect::CloseForm {
+                player: player as PlayerId,
+                id: id.to_string(),
+            });
+    });
+
+    let s = Arc::clone(&state);
+    engine.register_fn("mark_verified", move |player: i64| {
+        s.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .effects
+            .push(Effect::MarkVerified { player: player as PlayerId });
+    });
+
+    // Who `player` is and the live table, read out of the snapshot and the
+    // lock let go before anything slow happens.
+    fn lookup(state: &Arc<Mutex<CallState>>, player: i64) -> Option<(String, bool, AuthView)> {
+        let guard = state.lock().unwrap_or_else(|e| e.into_inner());
+        let auth = guard.view.auth.clone()?;
+        let (name, at_door) = guard.view.name_of(player as PlayerId)?;
+        Some((name, at_door, auth))
+    }
+    fn log(state: &Arc<Mutex<CallState>>, text: String) {
+        let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+        let plugin = guard.plugin.clone();
+        guard.effects.push(Effect::Log { plugin, text });
+    }
+
+    let s = Arc::clone(&state);
+    engine.register_fn("has_player_password", move |player: i64| -> bool {
+        lookup(&s, player).is_some_and(|(name, _, auth)| auth.credentials.has_password(&name))
+    });
+
+    // **The password errands** ([`PasswordJob`]): the script hands the
+    // password over and gets its answer later, in `on_password(player,
+    // then, ok)`, because hashing here would hash under the lock every
+    // plugin shares. What may be done -- nobody at the door overwrites a
+    // password, nobody claims an operator's name -- is decided by the core
+    // when it runs the errand (`password_jobs`), not here, so a script
+    // with its checks backwards still cannot get round it.
+    fn ask(state: &Arc<Mutex<CallState>>, player: i64, job: PasswordJob, then: &str) {
+        let then: String = then.chars().take(MAX_THEN_CHARS).collect();
+        state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .effects
+            .push(Effect::Password { player: player as PlayerId, job, then });
+    }
+    let s = Arc::clone(&state);
+    engine.register_fn("check_player_password", move |player: i64, password: Secret, then: &str| {
+        ask(&s, player, PasswordJob::Check(password), then)
+    });
+    let s = Arc::clone(&state);
+    engine.register_fn("check_player_password", move |player: i64, password: &str, then: &str| {
+        ask(&s, player, PasswordJob::Check(Secret(password.to_string())), then)
+    });
+    let s = Arc::clone(&state);
+    engine.register_fn("set_player_password", move |player: i64, password: Secret, then: &str| {
+        ask(&s, player, PasswordJob::Set(password), then)
+    });
+    let s = Arc::clone(&state);
+    engine.register_fn("set_player_password", move |player: i64, password: &str, then: &str| {
+        ask(&s, player, PasswordJob::Set(Secret(password.to_string())), then)
+    });
+    let s = Arc::clone(&state);
+    engine.register_fn(
+        "change_player_password",
+        move |player: i64, old: Secret, new: Secret, then: &str| {
+            ask(&s, player, PasswordJob::Change { old, new }, then)
+        },
+    );
+    let s = Arc::clone(&state);
+    engine.register_fn(
+        "change_player_password",
+        move |player: i64, old: &str, new: &str, then: &str| {
+            let (old, new) = (Secret(old.to_string()), Secret(new.to_string()));
+            ask(&s, player, PasswordJob::Change { old, new }, then)
+        },
+    );
+    // The answers as they used to be, straight back: refused, and the
+    // refusal says where the answer went. A login plugin written for them
+    // then lets nobody in and says why, rather than letting everybody in
+    // or failing somewhere nobody looks.
+    for name in ["check_player_password", "set_player_password"] {
+        let s = Arc::clone(&state);
+        let refuse = move || -> bool {
+            log(
+                &s,
+                format!(
+                    "{name}(player, password) answers later now: call {name}(player, password, then) \
+                     and read the answer in on_password(player, then, ok)"
+                ),
+            );
+            false
+        };
+        let secret = refuse.clone();
+        engine.register_fn(name, move |_: i64, _: Secret| -> bool { secret() });
+        engine.register_fn(name, move |_: i64, _: &str| -> bool { refuse() });
+    }
+
+    let s = Arc::clone(&state);
+    engine.register_fn("forget_devices", move |player: i64| -> i64 {
+        lookup(&s, player).map_or(0, |(name, _, auth)| auth.credentials.forget_devices(&name) as i64)
+    });
+
+    let s = Arc::clone(&state);
+    engine.register_fn("device_count", move |player: i64| -> i64 {
+        lookup(&s, player).map_or(0, |(name, _, auth)| auth.credentials.device_count(&name) as i64)
+    });
+
+    let s = Arc::clone(&state);
+    engine.register_fn("is_verified", move |player: i64| -> bool {
+        lookup(&s, player).is_some_and(|(_, at_door, _)| !at_door)
+    });
+}
+
+#[cfg(all(test, feature = "plugins"))]
+#[path = "plugins_extended_api_tests.rs"]
+mod extended_api_tests;
+
+#[cfg(all(test, feature = "plugins"))]
+#[path = "plugins_door_api_tests.rs"]
+mod door_api_tests;
+
+#[cfg(all(test, feature = "plugins"))]
+#[path = "plugins_tests.rs"]
+pub(crate) mod tests;

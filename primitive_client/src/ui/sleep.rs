@@ -67,9 +67,9 @@ fn lines(sleep: &Sleep) -> Vec<(Msg, [f32; 4])> {
     }
     let mut lines = Vec::new();
     if sleep.waiting() {
-        lines.push((Msg::SleepWaiting, widgets::TEXT));
+        lines.push((Msg::SleepWaiting, widgets::ink::text()));
     }
-    lines.push((Msg::SleepGetUp, widgets::TEXT_DIM));
+    lines.push((Msg::SleepGetUp, widgets::ink::faded()));
     lines
 }
 

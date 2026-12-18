@@ -37,6 +37,12 @@
 //!   crown sheds, a conifer does not (`sheds`), autumn sheds on a still day
 //!   and summer only in a storm, and the colour is the tree's -- a birch wood
 //!   in autumn is yellow in the air before the player has looked up.
+//!   **And each tree on its own day** (`engine::year`): a crown that has
+//!   turned lets a few go, one that is thinning lets them go in streams, a
+//!   bare one or one in bud has none to give -- so the leaves in the air
+//!   come from the trees whose crowns are going, and a leaf is the colour of
+//!   the picture its crown is wearing (`FaceLayers::tone`), not a colour
+//!   written down here a second time.
 //!
 //! Rejected: leaves as blocks that pile up. A drift of leaves the server had
 //! to store, stream and melt is a chunk edit for every gust -- the price of a
@@ -53,6 +59,7 @@ use crate::engine::critters::quad;
 use crate::engine::mesh::pack_light;
 use crate::engine::particles::ParticleVertex;
 use crate::engine::texture::{FaceLayers, EXTRA_SNOW};
+use crate::engine::year::{self, Turn};
 use crate::logic::chunk_manager::ChunkManager;
 
 /// The most streaks of moving air alive at once. Each is one long thin quad.
@@ -151,6 +158,13 @@ pub struct Air<'a> {
     pub world_time: f32,
     /// Raining or snowing: wet ground raises no dust.
     pub wet: bool,
+    /// The pictures, for the colour a leaf takes from its crown's
+    /// (`FaceLayers::tone`). `None` falls back to the colours in
+    /// `leaf_colour`, which is what a test without an atlas gets.
+    pub layers: Option<&'a crate::engine::texture::FaceLayers>,
+    /// The generator, for whether a place has a winter to drop leaves for
+    /// at all (`year::has_winter`). `None` -- a test's flat world -- has one.
+    pub worldgen: Option<&'a primitive_shared::worldgen::WorldGen>,
 }
 
 /// The pool.
@@ -300,7 +314,16 @@ impl Breeze {
         let cell = |at: Vec3| air.chunks.block_at(at.x.floor() as i32, at.y.floor() as i32, at.z.floor() as i32);
         let down = cell(next.as_vec3());
         if down.is_some_and(|b| types::is_collidable(b) || types::is_liquid(b)) {
-            if leaf.velocity.y < 0.0 && next.y.floor() < leaf.position.y.floor() {
+            // **Down on what is under it, not on what is beside it.** A leaf
+            // falling past a trunk's corner meets the trunk's cell on a
+            // diagonal step; landing it then put it on the top of a cell
+            // it was not over, lying on the air beside the trunk. Only the
+            // cell straight under where it is now is a floor; anything else
+            // it met is a wall it slides down.
+            let under = cell(glam::DVec3::new(leaf.position.x, next.y, leaf.position.z).as_vec3());
+            let floor = under.is_some_and(|b| types::is_collidable(b) || types::is_liquid(b));
+            if floor && leaf.velocity.y < 0.0 && next.y.floor() < leaf.position.y.floor() {
+                let down = under;
                 // Down on the top of whatever it met, and it lies there.
                 leaf.position.y = next.y.floor() + if down.is_some_and(types::is_liquid) { 0.9 } else { 1.02 };
                 leaf.landed = true;
@@ -423,10 +446,16 @@ impl Breeze {
             while air.chunks.block_at(x, bottom - 1, z).is_some_and(sheds) {
                 bottom -= 1;
             }
-            if !air.chunks.block_at(x, bottom - 1, z).is_some_and(types::is_air) || self.random() >= chance {
+            if !air.chunks.block_at(x, bottom - 1, z).is_some_and(types::is_air) {
                 return;
             }
-            let colour = self.leaf_colour(block, season);
+            // **This tree's day** (`engine::year`): the season's chance, and
+            // then what this crown has left to give.
+            let turn = crown_turn_at(air, x, y, z, block);
+            if self.random() >= chance * crown_share(turn, season) {
+                return;
+            }
+            let colour = self.crown_colour(air, block, turn, season);
             let at = Vec3::new(x as f32 + self.random(), bottom as f32 - 0.1, z as f32 + self.random());
             let life = self.between(9.0, 14.0);
             let phase = self.between(0.0, 6.0);
@@ -444,6 +473,31 @@ impl Breeze {
         }
     }
 
+    /// The colour of the picture the crown is wearing -- an autumn leaf from
+    /// a thinning crown is the autumn picture's, not the twigs' -- a shade
+    /// apart leaf to leaf; or, without an atlas, `leaf_colour`'s.
+    fn crown_colour(&mut self, air: &Air<'_>, block: BlockId, turn: Option<Turn>, season: Season) -> [f32; 3] {
+        let leaves = match turn {
+            Some(Turn::Thin) => Some(Turn::Autumn),
+            other => other,
+        };
+        let tone = air.layers.and_then(|layers| {
+            let summer = layers.layer_for_face(block, 0);
+            let worn = match leaves {
+                Some(turn) => layers.turned(summer, turn).unwrap_or(summer),
+                None => summer,
+            };
+            layers.tone(worn)
+        });
+        match tone {
+            Some(rgb) => {
+                let tone = self.between(0.85, 1.12);
+                rgb.map(|c| c * tone)
+            }
+            None => self.leaf_colour(block, season),
+        }
+    }
+
     /// The tree's own colour in this season, a shade apart leaf to leaf.
     fn leaf_colour(&mut self, block: BlockId, season: Season) -> [f32; 3] {
         let autumn = season == Season::Autumn;
@@ -453,11 +507,14 @@ impl Breeze {
             (types::BLOCK_BIRCH_LEAVES, true) => [0.86, 0.70, 0.20],
             (types::BLOCK_MAPLE_LEAVES, true) if pick < 0.6 => [0.80, 0.26, 0.10],
             (types::BLOCK_MAPLE_LEAVES, true) => [0.90, 0.52, 0.12],
+            // A turanga wood in autumn is gold from end to end.
+            (types::BLOCK_POPLAR_LEAVES, true) => [0.90, 0.72, 0.18],
             (_, true) if pick < 0.4 => [0.62, 0.42, 0.14],
             (_, true) if pick < 0.75 => [0.74, 0.58, 0.18],
             (_, true) => [0.48, 0.32, 0.13],
             (types::BLOCK_BIRCH_LEAVES, false) => [0.46, 0.60, 0.22],
             (types::BLOCK_WILLOW_LEAVES, false) => [0.44, 0.56, 0.26],
+            (types::BLOCK_POPLAR_LEAVES, false) => [0.50, 0.58, 0.42],
             (_, false) => [0.33, 0.50, 0.18],
         };
         [base[0] * tone, base[1] * tone, base[2] * tone]
@@ -544,7 +601,40 @@ pub fn sheds(block: BlockId) -> bool {
             | types::BLOCK_APPLE_LEAVES
             | types::BLOCK_APPLE_LEAVES_FRUIT
             | types::BLOCK_ACACIA_LEAVES
+            | types::BLOCK_POPLAR_LEAVES
     )
+}
+
+/// **What a crown is wearing today** (`engine::year`): its tree's turn, or
+/// `None` for a crown in full leaf -- and for one that never turns (an acacia,
+/// a palm), and one in a country with no winter.
+fn crown_turn_at(air: &Air<'_>, x: i32, y: i32, z: i32, block: BlockId) -> Option<Turn> {
+    if !year::deciduous(block) {
+        return None;
+    }
+    if let Some(world) = air.worldgen {
+        let (warmth, _) = world.climate_at(x, y, z);
+        let swing = primitive_shared::season::seasonal_swing(world.latitude_degrees(z));
+        if !year::has_winter(warmth, swing) {
+            return None;
+        }
+    }
+    let trunks = air.chunks.trunks_near(types::ChunkPos::from_world(x as f32, z as f32));
+    year::crown_turn(year::YearKey::at(air.world_time).day(), year::column_phase(x, z, &trunks))
+}
+
+/// **How much of the season's chance one crown takes**, by what it is
+/// wearing: a crown that has turned gives its share, one that is thinning
+/// gives twice it -- that is what thinning is -- and a bare one or one only
+/// in bud has nothing to give. A crown still green in autumn lets a leaf go
+/// now and then, a quarter as often.
+fn crown_share(turn: Option<Turn>, season: Season) -> f32 {
+    match (turn, season) {
+        (Some(Turn::Bare | Turn::Bud), _) => 0.0,
+        (Some(Turn::Thin), _) => 2.0,
+        (None, Season::Autumn) => 0.25,
+        _ => 1.0,
+    }
 }
 
 /// The chance a crown found by a look lets a leaf go, by season and wind.
@@ -578,160 +668,5 @@ fn solid(chunks: &ChunkManager, at: Vec3) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use primitive_shared::types::{Chunk, ChunkPos, BLOCK_AIR, BLOCK_GRASS, BLOCK_STONE, CHUNK_VOLUME};
-
-    /// Grass at y = 10 over stone, nine chunks, with some cells written over
-    /// it, and its light worked out.
-    fn world(cells: &[((i32, i32, i32), BlockId)]) -> (ChunkManager, LightMap) {
-        let mut chunks = ChunkManager::new(4);
-        for cx in -1..=1 {
-            for cz in -1..=1 {
-                let mut blocks = vec![BLOCK_AIR; CHUNK_VOLUME];
-                for lz in 0..16usize {
-                    for lx in 0..16usize {
-                        for y in 0..10 {
-                            blocks[Chunk::index(lx, y, lz)] = BLOCK_STONE;
-                        }
-                        blocks[Chunk::index(lx, 10, lz)] = BLOCK_GRASS;
-                    }
-                }
-                chunks.insert(Chunk { pos: ChunkPos::new(cx, cz), blocks });
-            }
-        }
-        for &((x, y, z), block) in cells {
-            let pos = ChunkPos::new(x.div_euclid(16), z.div_euclid(16));
-            let mut chunk = chunks.get(pos).unwrap().clone();
-            chunk.set(x.rem_euclid(16) as usize, y as usize, z.rem_euclid(16) as usize, block);
-            chunks.insert(chunk);
-        }
-        let mut light = LightMap::new();
-        for cx in -1..=1 {
-            for cz in -1..=1 {
-                light.load_chunk(&chunks, ChunkPos::new(cx, cz));
-            }
-        }
-        (chunks, light)
-    }
-
-    fn summer() -> f32 {
-        primitive_shared::season::MIDSUMMER_WORLD_TIME + 0.5
-    }
-
-    fn autumn() -> f32 {
-        summer() + primitive_shared::season::SEASON_DAYS
-    }
-
-    /// Runs the pool for some seconds and hands back the most of each kind
-    /// seen at once.
-    fn most(chunks: &ChunkManager, light: &LightMap, player: Vec3, strength: f32, time: f32, seconds: f32) -> [usize; 3] {
-        let mut breeze = Breeze::new();
-        let mut most = [0; 3];
-        for _ in 0..(seconds * 30.0) as usize {
-            let air = Air { chunks, light, player, wind: Wind { toward: 0.6, strength }, world_time: time, wet: false };
-            breeze.update(&air, 1.0 / 30.0);
-            for (slot, kind) in [Kind::Streak, Kind::Dust, Kind::Leaf].into_iter().enumerate() {
-                most[slot] = most[slot].max(breeze.count(kind));
-            }
-            assert!(breeze.count(Kind::Streak) <= MAX_STREAKS);
-            assert!(breeze.count(Kind::Dust) <= MAX_DUST);
-            assert!(breeze.count(Kind::Leaf) <= MAX_LEAVES);
-        }
-        most
-    }
-
-    #[test]
-    fn the_air_is_drawn_only_in_a_strong_wind_and_only_under_open_sky() {
-        let (open, light) = world(&[]);
-        let field = Vec3::new(8.0, 11.0, 8.0);
-        let [streaks, dust, _] = most(&open, &light, field, 0.3, summer(), 10.0);
-        assert_eq!(streaks + dust, 0, "moving air drawn in a breeze");
-        let [streaks, dust, _] = most(&open, &light, field, 0.95, summer(), 10.0);
-        assert!(streaks > 0 && dust > 0, "a gale over an open field drew {streaks} streaks and {dust} specks");
-
-        // A cave: a hollow in the stone under the meadow, sealed.
-        let mut hollow = Vec::new();
-        for x in 2..14 {
-            for z in 2..14 {
-                for y in 4..7 {
-                    hollow.push(((x, y, z), BLOCK_AIR));
-                }
-            }
-        }
-        let (cave, light) = world(&hollow);
-        let [streaks, dust, _] = most(&cave, &light, Vec3::new(8.0, 4.0, 8.0), 0.95, summer(), 10.0);
-        assert_eq!(streaks + dust, 0, "wind drawn in a sealed cave");
-
-        // A hut: stone walls and a roof over the player, a doorway open.
-        let mut hut = Vec::new();
-        for x in 4..=12 {
-            for z in 4..=12 {
-                hut.push(((x, 15, z), BLOCK_STONE));
-                let wall = x == 4 || x == 12 || z == 4 || z == 12;
-                let door = z == 4 && x == 8;
-                if wall && !door {
-                    for y in 11..15 {
-                        hut.push(((x, y, z), BLOCK_STONE));
-                    }
-                }
-            }
-        }
-        let (indoors, light) = world(&hut);
-        let [streaks, dust, _] = most(&indoors, &light, Vec3::new(8.5, 11.0, 9.5), 0.95, summer(), 10.0);
-        assert_eq!(streaks + dust, 0, "wind drawn inside a hut");
-    }
-
-    /// A crown of `leaves` from y = 14 to 16 over a trunk, a few columns
-    /// round the player.
-    fn grove(leaves: BlockId) -> Vec<((i32, i32, i32), BlockId)> {
-        let mut cells = Vec::new();
-        for (tx, tz) in [(4, 4), (12, 5), (5, 13), (13, 12)] {
-            for y in 11..14 {
-                cells.push(((tx, y, tz), types::BLOCK_LOG));
-            }
-            for dx in -2..=2 {
-                for dz in -2..=2 {
-                    for y in 14..17 {
-                        cells.push(((tx + dx, y, tz + dz), leaves));
-                    }
-                }
-            }
-        }
-        cells
-    }
-
-    #[test]
-    fn leaves_fall_only_from_broadleaf_crowns_and_lie_where_they_land() {
-        let player = Vec3::new(8.5, 11.0, 8.5);
-        let (oaks, light) = world(&grove(types::BLOCK_LEAVES));
-        let mut breeze = Breeze::new();
-        let mut landed = 0;
-        for _ in 0..(40.0 * 30.0) as usize {
-            let air = Air { chunks: &oaks, light: &light, player, wind: Wind { toward: 0.6, strength: 0.7 }, world_time: autumn(), wet: false };
-            breeze.update(&air, 1.0 / 30.0);
-            for leaf in breeze.live.iter().filter(|m| m.kind == Kind::Leaf && m.landed) {
-                landed += 1;
-                let under = oaks.block_at(leaf.position.x.floor() as i32, (leaf.position.y - 0.5).floor() as i32, leaf.position.z.floor() as i32);
-                assert!(under.is_some_and(|b| types::is_collidable(b) || types::is_liquid(b)), "a leaf lies on air at {:?}", leaf.position);
-            }
-        }
-        assert!(landed > 0, "no leaf came down in an oak wood in an autumn wind");
-
-        for conifer in [types::BLOCK_PINE_NEEDLES, types::BLOCK_FIR_NEEDLES, types::BLOCK_PALM_FRONDS] {
-            let (wood, light) = world(&grove(conifer));
-            let [_, _, leaves] = most(&wood, &light, player, 0.95, autumn(), 30.0);
-            assert_eq!(leaves, 0, "leaves fell from a crown of block {conifer}");
-        }
-        let [_, _, leaves] = most(&oaks, &light, player, 0.2, summer(), 30.0);
-        assert_eq!(leaves, 0, "green leaves torn off an oak by a summer breeze");
-    }
-
-    #[test]
-    fn the_air_and_the_leaves_never_outnumber_their_caps() {
-        let (oaks, light) = world(&grove(types::BLOCK_MAPLE_LEAVES));
-        // `most` asserts the caps every frame.
-        let [streaks, dust, leaves] = most(&oaks, &light, Vec3::new(8.5, 11.0, 8.5), 1.0, autumn(), 60.0);
-        assert!(streaks > 0 && dust > 0 && leaves > 0, "{streaks} {dust} {leaves}: the gale in a maple wood drew nothing to cap");
-    }
-}
+#[path = "breeze_tests.rs"]
+mod tests;

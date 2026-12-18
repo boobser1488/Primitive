@@ -45,6 +45,9 @@ use primitive_shared::types::{block_name, ChunkPos};
 pub fn gather(
     now: Instant,
     settings: &ClientSettings,
+    // Whether the F3 panel may be drawn (`PRIMITIVE_DEBUG_PANEL`): the one
+    // reader of the page that wants it every frame.
+    debug_panel_allowed: bool,
     window: &dyn platform::Window,
     graphics: &GraphicsState,
     player: &Player,
@@ -125,7 +128,19 @@ pub fn gather(
     if title_due {
         *counted_bytes = (chunks.heap_bytes(), light.heap_bytes());
     }
-    let info = (title_due || debug_stats.console_enabled).then(|| FrameInfo {
+    // **Built for a reader, and the console line is a reader once a
+    // second.** It was built every frame the stats were on -- which is
+    // every benchmark -- for a line printed once a second and a panel
+    // that `PRIMITIVE_DEBUG_PANEL=0` keeps off the screen. The page asks
+    // the biome generator, the weather's climate and the clock for a
+    // string each time, and the benchmark charged the game for it: 0.019
+    // ms a frame against 0.007 (`[cpu]`'s `readout`, GTX 1050 Ti machine).
+    // The panel, when it is drawn, still has it every frame.
+    let wanted = title_due
+        || debug_stats.console_due(now)
+        || (debug_stats.console_enabled && debug_panel_allowed)
+        || crate::engine::opt::readout_every_frame();
+    let info = wanted.then(|| FrameInfo {
         position: player.position.as_vec3(),
         chunk: ChunkManager::chunk_for_world_pos(
             player.position.x,
@@ -149,7 +164,7 @@ pub fn gather(
         // at a lower one, and the number a frame time
         // has to be read against is the one in force.
         msaa: graphics.sample_count(),
-        sky_scale: settings.sky_scale,
+        sky_scale: settings.sky_scale.max(1),
         // The mode in force, not the setting that asked
         // for it: on Android those are routinely
         // different, and the difference is the whole
@@ -180,6 +195,7 @@ pub fn gather(
         lighting_jobs: mesher.lighting_in_flight(),
         remote_players: remote_players.len(),
         entities: entities.len(),
+        prints: entities.tracks.len(),
         clock: sky.clock_string(),
         season: primitive_shared::season::Season::at(sky.world_days()).name(),
         sun_intensity: sky.sun_intensity(),
@@ -210,6 +226,8 @@ pub fn gather(
         solid_indices_in_view: graphics.solid_indices_in_view_last_frame,
         cutout_indices: graphics.cutout_indices_last_frame,
         chunks_culled: graphics.chunks_culled_last_frame,
+        section_walks: (graphics.section_walks, graphics.section_walk_ms),
+        shadow_pictures: graphics.shadow_pictures,
         // What the mesher actually built, counted here
         // because `chunk_lod` is where the answer is: one
         // `Detail` per loaded chunk, holding the level it
@@ -230,7 +248,7 @@ pub fn gather(
     });
     if let Some(info) = info.as_ref() {
         if title_due {
-            window.set_title(&debug_stats.title(info));
+            window.set_title(debug_stats.title());
             *last_title_update = now;
             *menu_title_set = false;
         }

@@ -30,7 +30,7 @@ use crate::settings;
 use crate::ui;
 use crate::ui::debug::DebugStats;
 use crate::ui::menu::Menu;
-use crate::ui::menu::{Action, Screen};
+use crate::ui::menu::{self, Action, Screen};
 use crate::logic::chunk_manager::ChunkManager;
 use crate::net::remote_players::RemotePlayers;
 use primitive_shared::lighting::LightMap;
@@ -138,9 +138,36 @@ pub fn touch_to_event(
                 == ui::journal::Outcome::Closed
             {
                 audio.play(audio::Sfx::Click);
-                grab_cursor(window, input);
+                // Back to the pack, for a visit that began there. See
+                // `journal::back_from_the_journal`.
+                if !ui::journal::back_from_the_journal(journal, inventory_screen) {
+                    grab_cursor(window, input);
+                }
             }
             send_journal_command(journal, net, debug_stats);
+            return None;
+        }
+        // **The hide takes the finger whole**, for the map's reason: a
+        // stroke is a drag, and `Pointer` would make it a scroll or
+        // nothing. Down lays the knife on, moving draws it, up lifts it;
+        // the two buttons answer the finger landing on them. See
+        // `ui::scrape_screen`.
+        if station_screen.is_working() && net.is_some() && !paused && !death.is_open() {
+            let at = widgets::cursor_to_ui((x as f64, y as f64), (graphics.size.width, graphics.size.height), 1.0);
+            let layout = widgets::Layout::for_screen(graphics.aspect(), graphics.ui_scale());
+            let at = layout.hit(at, station_screen.grow_by(layout));
+            match station_screen.work_touch(id, phase, at) {
+                Some(station_screen::Intent::Close) => {
+                    audio.play(audio::Sfx::Back);
+                    close_station(station_screen, net, debug_stats);
+                }
+                Some(intent) => {
+                    if let Some(net) = net {
+                        send_station_intent(intent, station_screen, net, debug_stats, audio);
+                    }
+                }
+                None => {}
+            }
             return None;
         }
         // A pointer that is wherever the finger is. Placed
@@ -185,6 +212,14 @@ pub fn touch_to_event(
         {
             return None;
         }
+        // **The globe from orbit takes the finger whole too**, for the
+        // same reason: it is dragged and pinched, and a tap on it is
+        // decided by whether the finger travelled -- which `Pointer` would
+        // swallow. A finger that lands on the panel beside it is not
+        // taken, and presses its buttons the ordinary way.
+        if net.is_none() && menu.orbit_touch(id, phase, at) {
+            return None;
+        }
         // **What the finger turned out to mean.** A press
         // used to be sent through as a mouse button the
         // instant it landed, which decided the question
@@ -218,7 +253,6 @@ pub fn touch_to_event(
             net.is_none() || paused,
             widgets::Layout::for_screen(graphics.aspect(), graphics.ui_scale()),
             menu,
-            death,
             chest_screen,
             station_screen,
             inventory_screen,
@@ -239,21 +273,14 @@ pub fn touch_to_event(
         // is, because a finger lands in the grown picture
         // and the rectangles are authored in the small one.
         if chat.is_typing() && matches!(gesture, platform::touch::Gesture::Tapped(_)) {
-            let grown = widgets::Layout::for_screen(
-                graphics.aspect(),
-                graphics.ui_scale(),
-            )
-            .fit_from_corner(chat::EXTENT);
-            // The lift comes off first, because it went on
-            // last: the widget was grown and then pushed up
-            // the glass, so a finger has to come down the
-            // glass and then be shrunk. Doing it the other
-            // way round misses by the lift times the scale,
-            // which on a phone is most of a button.
-            let lifted = (
-                at.0,
-                at.1 - chat::keyboard_lift(touch_controls, true, grown),
-            );
+            let (grown, shift) = chat::placement(graphics.aspect(), graphics.ui_scale(), touch_controls, true);
+            // The shift comes off first, because it went on
+            // last: the widget was grown and then moved on
+            // the glass, so a finger has to be moved back and
+            // then be shrunk. Doing it the other way round
+            // misses by the shift times the scale, which on a
+            // phone is most of a button.
+            let lifted = (at.0 - shift.0, at.1 - shift.1);
             let authored = widgets::unscale_about(
                 lifted,
                 widgets::anchor::BOTTOM_LEFT(graphics.aspect()),
@@ -267,6 +294,10 @@ pub fn touch_to_event(
                 Some(chat::Tap::Leave) => {
                     close_chat(chat, window, input, paused);
                 }
+                // The log's own buttons on a phone, a few rows
+                // at a time. See `chat::log_frame`.
+                Some(chat::Tap::Older) => chat.scroll_by(chat::TAP_STEP),
+                Some(chat::Tap::Newer) => chat.scroll_by(-chat::TAP_STEP),
                 // ...and a tap on the line itself puts the
                 // caret in it, which is the first thing
                 // anybody tries on text they can see.
@@ -370,70 +401,21 @@ pub fn touch_to_event(
             }
         }
         let mut return_event = None;
-        // **The bar first, and only where it is drawn.**
-        //
-        // A phone has no number row and no wheel, so the
-        // hotbar was the one part of the HUD a thumb could
-        // see and not use: the only way to change what you
-        // were holding was to open the pack and drag. It is
-        // checked before the thumb controls because it sits
-        // over them in the drawing -- and what is drawn on
-        // top has to be what is pressed, or the interface
-        // is lying about which thing the finger is on.
-        //
-        // **Four gestures, not a tap.** The bar answers for
-        // the number row, the wheel, `E` and `Q` -- seven
-        // controls a phone has nowhere to put, all of which
-        // point at the ten squares already on screen. What
-        // tells them apart is what the finger does; see
-        // `hotbar::Gestures`.
-        {
-            let point = widgets::cursor_to_ui(
-                (x as f64, y as f64),
-                (graphics.size.width, graphics.size.height),
-                1.0,
-            );
-            // Back through the growth the HUD was drawn
-            // with. See `widgets::unscale_about`: the bar
-            // is authored at one size and grown about the
-            // bottom of the screen, so a finger lands in
-            // the grown picture and has to be asked about
-            // in the authored one.
-            let authored = widgets::unscale_about(
-                point,
-                widgets::anchor::BOTTOM(graphics.aspect()),
-                graphics.ui_scale(),
-            );
-            // The same count the bar is drawn with, from
-            // the same constant, so the hit-test cannot be
-            // asking about a bar of a different width.
-            let slot = hotbar::slot_at(
-                authored.0,
-                authored.1,
-                crate::logic::inventory::HOTBAR_SLOTS,
-            );
-            // Whether this finger is the bar's, asked
-            // *before* the gesture is fed in: a lift is the
-            // event that ends the bar's ownership, and
-            // asking afterwards would let the lift fall
-            // through to the controls underneath.
-            let claimed = slot.is_some() || bar_gestures.owns(id);
-            let touched = bar_gestures.handle(
-                phase,
-                id,
-                slot,
-                authored,
-                Instant::now(),
-            );
-            if let Some(event) =
-                hotbar_gesture_event(touched, input, keybinds)
-            {
-                return_event = Some(event);
-            } else if claimed {
-                // The bar has the finger and made nothing of
-                // it yet; nothing else may also have it.
-                return None;
-            }
+        // The bar first, because it is drawn over the thumb
+        // controls -- see `offer_to_the_bar` for why, and for
+        // which fingers are the bar's.
+        if let Some(touched) = offer_to_the_bar(
+            bar_gestures,
+            id,
+            phase,
+            (x, y),
+            (graphics.size.width, graphics.size.height),
+            graphics.ui_scale(),
+            Instant::now(),
+        ) {
+            // `None` from the bar is "it has the finger and made
+            // nothing of it yet": nothing else may also have it.
+            return_event = Some(hotbar_gesture_event(touched, input, keybinds)?);
         }
         if let Some(event) = return_event {
             event
@@ -473,12 +455,50 @@ pub fn touch_to_event(
             platform::touch::Hit::Released(slot) => (slot, false),
             platform::touch::Hit::Nothing => return None,
         };
-        match touch_layout.buttons[slot].emits {
+        glass_button_event(touch_layout.placement(slot).emits, pressed, touch, input, keybinds)?
+        }
+        }
+    };
+    Some(event)
+}
+
+/// What a thumb landing on (or lifting off) a button on the glass sends
+/// down the game's one event path.
+///
+/// **A function of its own so a scenario can press a button the way the
+/// frame does**: the RECIPES button is a key, and the only way a test can
+/// prove a press of it opens the book is to be handed the very event the
+/// frame would have been handed, not a copy of what somebody thinks it is.
+pub fn glass_button_event(
+    emits: settings::Emits,
+    pressed: bool,
+    touch: &platform::touch::Touch,
+    input: &mut ui::input::InputState,
+    keybinds: &ui::keybinds::Keybinds,
+) -> Option<platform::Event> {
+    Some(match emits {
             // The wheel is about the glass rather than about
             // the game: it has already opened or closed
             // itself inside `touch`, and there is nothing
             // downstream to tell. See `settings::Emits::More`.
             settings::Emits::More => return None,
+            // **The shield and the act button are levels read off the glass
+            // itself**, not keys or clicks: the shield and the bow by the
+            // arms (`frame::arms::Thumbs`), the careful dig with mining
+            // (`Touch::is_uprooting`). They have nothing to send down this
+            // path.
+            settings::Emits::Guard => return None,
+            // The crouch is the rein key on foot, whatever key that is
+            // (`settings::Emits::Crouch`): both edges, as a key's.
+            settings::Emits::Crouch => platform::Event::Keyboard {
+                key: Some(keybinds.key(keybinds::Action::Rein)?),
+                text: platform::Text::default(),
+                pressed,
+                repeat: false,
+            },
+            // ...except as the rein and the bags, which are the rein key:
+            // see `act_on_the_glass`.
+            settings::Emits::Act => return act_on_the_glass(pressed, touch, input, keybinds),
             settings::Emits::Mine => platform::Event::MouseButton {
                 button: MouseButton::Left,
                 pressed,
@@ -498,11 +518,183 @@ pub fn touch_to_event(
                 pressed,
                 repeat: false,
             },
+            // **The player's own button: whatever key its binding has
+            // now**, both edges, down this same arm's door -- so a held
+            // binding is held for as long as the thumb is and a toggled
+            // one toggles, by the rules `on_key` already keeps for the
+            // keyboard (`settings::Emits::Bound` says what was rejected).
+            // An unbound binding sends nothing, which is what being
+            // unbound means on a keyboard too.
+            settings::Emits::Bound(action) => platform::Event::Keyboard {
+                key: Some(keybinds.key(action)?),
+                text: platform::Text::default(),
+                pressed,
+                repeat: false,
+            },
+    })
+}
+
+/// **The bar first, and only where it is drawn**: offers one touch to the
+/// hotbar, and answers what the bar made of it if the finger is the bar's,
+/// or `None` if it belongs to the controls underneath.
+///
+/// A phone has no number row and no wheel, so the hotbar was the one part
+/// of the HUD a thumb could see and not use. It is asked before the thumb
+/// controls because it sits over them in the drawing -- and what is drawn
+/// on top has to be what is pressed, or the interface is lying about which
+/// thing the finger is on. **Four gestures, not a tap**: the bar answers
+/// for the number row, the wheel, `E` and `Q`; see `hotbar::Gestures`.
+///
+/// A function of its own so the routing can be played by a test exactly as
+/// the frame plays it -- the bug it carried was in the seam between the bar
+/// and the controls, which neither of their own tests could see.
+pub fn offer_to_the_bar(
+    bar: &mut hotbar::Gestures,
+    id: platform::TouchId,
+    phase: platform::TouchPhase,
+    at: (f32, f32),
+    size: (u32, u32),
+    ui_scale: f32,
+    now: Instant,
+) -> Option<hotbar::Touched> {
+    let point = widgets::cursor_to_ui((at.0 as f64, at.1 as f64), size, 1.0);
+    let aspect = size.0.max(1) as f32 / size.1.max(1) as f32;
+    // Back through the growth the HUD was drawn with. See
+    // `widgets::unscale_about`: the bar is authored at one size and grown
+    // about the bottom of the screen, so a finger lands in the grown
+    // picture and has to be asked about in the authored one.
+    let authored = widgets::unscale_about(
+        point,
+        widgets::anchor::BOTTOM(aspect),
+        crate::ui::hud::belt_growth(aspect, ui_scale, true),
+    );
+    // The same count the bar is drawn with, from the same constant, so the
+    // hit-test cannot be asking about a bar of a different width.
+    let slot = hotbar::slot_at(authored.0, authored.1, crate::logic::inventory::HOTBAR_SLOTS);
+    // Asked *before* the gesture is fed in: a lift is the event that ends
+    // the bar's ownership, and asking afterwards would let the lift fall
+    // through to the controls underneath.
+    let claimed = bar.claims(phase, id, slot);
+    let touched = bar.handle(phase, id, slot, authored, now);
+    claimed.then_some(touched)
+}
+
+/// Who holds the fingers, restated once a frame from who owns the glass.
+///
+/// A finger is routed by what is on screen *at the moment of each event*,
+/// so a finger that goes down under one owner and comes up under the other
+/// is never heard leaving by the one that took it. Each owner is therefore
+/// emptied for as long as the other has the glass -- said as a fact, not
+/// as a repair: while a screen is up no button in the world is held, and
+/// while the world is up no finger is on a screen.
+///
+/// **The second half is new, and its absence was a tap that did nothing.**
+/// Only the world's side used to be emptied (the thumb that opens the pack
+/// has its lift delivered to the pack, and the controls kept the button
+/// held for ever). The pointer was not: a finger resting on the pack while
+/// another one's tap shut it came up in the world, and the pointer kept it.
+/// The next screen's first tap then landed beside a finger that was not
+/// there -- and, if the stale one had wandered, the pointer took every
+/// newcomer for a palm and refused all of them.
+pub fn settle_the_glass(
+    world_owns: bool,
+    touch: &mut platform::touch::Touch,
+    pointer: &mut platform::touch::Pointer,
+    bar: &mut hotbar::Gestures,
+) {
+    if world_owns {
+        pointer.release();
+    } else {
+        touch.release_all();
+        // The bar's finger goes with the rest. A hold that matured while
+        // the player was in their inventory would feed them out of a slot
+        // they are no longer looking at.
+        bar.release_all();
+    }
+}
+
+/// **The use button's state, for what reads it as a level** -- the rod
+/// (`logic::fishing::Hold`) and the bow on a desktop (`frame::arms`).
+///
+/// **On glass a press is a tap and nothing else** (`InputState::glass`): a
+/// tap in the look area arrives as a press with no release at all
+/// (`touch::Touch::take_place`). It used to set `using` like a mouse's press,
+/// and nothing ever cleared it -- so after a phone's first tap the button was
+/// held for the rest of the session: the rod threw once and then never saw
+/// another press (no strike, no second cast), and a fish on the line was
+/// reeled without a let-up until it broke the line.
+pub fn use_button(input: &mut input::InputState, pressed: bool, in_the_world: bool, glass: bool) {
+    input.glass = glass;
+    if glass {
+        input.using = false;
+        input.use_tapped |= pressed && in_the_world;
+    } else {
+        input.using = pressed && in_the_world;
+    }
+}
+
+/// **The act button as the rein or the bags** (`touch::ActOnGlass::Rein`,
+/// `ActOnGlass::Bags`): the rein key, down for as long as the thumb is --
+/// and as PICK UP, the pick-up key for one frame.
+///
+/// The key is put down here, on the press, and not sent as a key event:
+/// `Hit::Released` for the act button comes after the role is already
+/// forgotten (`Touch::act_now`), so the lift is the frame's to notice
+/// (`thumb_off_the_rein`), which also catches the thumb a screen opening
+/// takes away. As the bags, the press is the right click as well: on a
+/// keyboard the bags open to the rein key held *and* a click
+/// (`interact::right_click_on_an_animal`), and a phone has one thumb free
+/// for both.
+pub fn act_on_the_glass(
+    pressed: bool,
+    touch: &platform::touch::Touch,
+    input: &mut input::InputState,
+    keybinds: &keybinds::Keybinds,
+) -> Option<platform::Event> {
+    use platform::touch::ActOnGlass;
+    let role = touch.act_now();
+    // **PICK UP is the pick-up key, tapped**: down on the press and let up
+    // at the frame's end (`InputState::let_up`), so the hands see the key
+    // go down once (`frame::hands`, `action_pressed`) and take what the
+    // crosshair is on through the key's own path. Not a right click, which
+    // is what a tap in the look area already is: the click asks the fire
+    // first (`interact::right_click_on_a_thing_lying`), and a button that
+    // says PICK UP and lights the sticks under the crosshair is a lie.
+    if pressed && role == ActOnGlass::PickUp {
+        let key = keybinds.key(keybinds::Action::PickUp)?;
+        input.set_key(key, true);
+        input.let_up = Some(key);
+        return None;
+    }
+    // **CLEAVER is the modifier and the click at once** (`ActOnGlass::Cleaver`):
+    // the sprint key down for the frame and a right click, which is what the
+    // cleaver's gesture at a table is on a keyboard
+    // (`interact::right_click_on_the_world`). Let up at the frame's end, as
+    // PICK UP's key is, so the body does not sprint off from the table.
+    if pressed && role == ActOnGlass::Cleaver {
+        let key = keybinds.key(keybinds::Action::Sprint)?;
+        input.set_key(key, true);
+        input.let_up = Some(key);
+        return Some(platform::Event::MouseButton { button: MouseButton::Right, pressed: true });
+    }
+    if !pressed || !matches!(role, ActOnGlass::Rein | ActOnGlass::Bags) {
+        return None;
+    }
+    let key = keybinds.key(keybinds::Action::Rein)?;
+    input.set_key(key, true);
+    input.rein_thumb = true;
+    (role == ActOnGlass::Bags).then_some(platform::Event::MouseButton { button: MouseButton::Right, pressed: true })
+}
+
+/// Lets the rein key up once no thumb holds the act button as the rein: see
+/// `act_on_the_glass`. Once a frame, after the glass has had its touches.
+pub fn thumb_off_the_rein(touch: &platform::touch::Touch, input: &mut input::InputState, keybinds: &keybinds::Keybinds) {
+    if input.rein_thumb && !touch.is_reining() {
+        if let Some(key) = keybinds.key(keybinds::Action::Rein) {
+            input.set_key(key, false);
         }
-        }
-        }
-    };
-    Some(event)
+        input.rein_thumb = false;
+    }
 }
 
 /// **A key, and what it is allowed to mean.**
@@ -535,10 +727,10 @@ pub fn on_key(
     held_shift: &mut bool,
     held_ctrl: &mut bool,
     hud_hidden: &mut bool,
-    fog_enabled: &mut bool,
     input: &mut input::InputState,
     menu: &mut Menu,
     chat: &mut chat::Chat,
+    console: &mut crate::console::Console,
     journal: &mut ui::journal::Journal,
     death: &mut death::DeathScreen,
     chest_screen: &mut chest_screen::ChestScreen,
@@ -615,6 +807,32 @@ pub fn on_key(
         // method has no opinion about any of that.
         let ime_holds_the_field =
             menu.accepts_text() && window.ime_owns_text();
+        // Some keyboard layouts deliver printable text alongside a physical
+        // shortcut. Handle it before the letter replaces the selection.
+        if *held_ctrl && menu.accepts_text() {
+            match key {
+                Some(KeyCode::KeyA | KeyCode::KeyC | KeyCode::KeyX | KeyCode::KeyV) if ime_holds_the_field => return None,
+                Some(KeyCode::KeyA) => return menu.key(menu::Key::SelectAll),
+                Some(KeyCode::KeyC | KeyCode::KeyX) => {
+                    if let Some(text) = menu.selected_text() {
+                        platform::clipboard::set_text(text);
+                        if key == Some(KeyCode::KeyX) {
+                            menu.key(menu::Key::Delete { word: false });
+                        }
+                    }
+                    return None;
+                }
+                Some(KeyCode::KeyV) => {
+                    if let Some(text) = platform::clipboard::text() {
+                        for c in text.chars() {
+                            menu.type_char(c);
+                        }
+                    }
+                    return None;
+                }
+                _ => {}
+            }
+        }
         // Text first: a character typed into a field must
         // not also be read as a shortcut.
         if keys_may_type_into_the_field(
@@ -664,6 +882,53 @@ pub fn on_key(
         return None;
     }
 
+    // **The developer console, before the chat box and every screen**: its
+    // key opens it over whatever is up (it is a developer's, and a
+    // developer is looking at the screen that is up), and while it is open
+    // it has the keyboard the way the chat box has it. Its key is answered
+    // whole, so the backquote or the ё it types never reaches a line --
+    // see Console::key. Only over a world: the menu has the settings
+    // screen, and its forms read the keyboard their own way above.
+    let ime_owns = window.ime_owns_text();
+    match console.key(
+        settings.dev_console,
+        key,
+        text,
+        pressed,
+        repeat,
+        *held_shift,
+        *held_ctrl,
+        ime_owns,
+        Instant::now(),
+    ) {
+        crate::console::Keyed::Passed => {}
+        crate::console::Keyed::Taken => return None,
+        crate::console::Keyed::Opened => {
+            // One thing typed into at a time: the chat box gives way.
+            if chat.is_typing() {
+                chat.close();
+            }
+            window.set_ime_visible(true);
+            release_cursor(window, input);
+            input.release_all();
+            return None;
+        }
+        crate::console::Keyed::Closed => {
+            window.set_ime_visible(false);
+            // The cursor goes back to the world only if nothing else that
+            // holds it is up.
+            if !*paused
+                && !inventory_screen.open
+                && !chest_screen.is_open()
+                && !station_screen.is_open()
+                && !journal.is_open()
+                && !death.is_open()
+            {
+                grab_cursor(window, input);
+            }
+            return None;
+        }
+    }
     // The chat box owns the keyboard while it is open:
     // every letter is text, not a shortcut, or walking
     // keys would move the player as they type.
@@ -677,7 +942,7 @@ pub fn on_key(
         // mirror and a key that also made them would
         // make them twice.
         let ime_holds_the_line = window.ime_owns_text();
-        if !ime_holds_the_line {
+        if !ime_holds_the_line && !(*held_ctrl && matches!(key, Some(KeyCode::KeyA | KeyCode::KeyC | KeyCode::KeyX | KeyCode::KeyV))) {
             for c in text.chars() {
                 chat.type_char(c);
             }
@@ -745,6 +1010,40 @@ pub fn on_key(
                     extend: *held_shift,
                 }),
                 KeyCode::KeyA if *held_ctrl => chat.edit(chat::Edit::SelectAll),
+                // The clipboard, through the platform's (see
+                // `platform::clipboard`). The letter typed
+                // with Ctrl down arrives as no text at all
+                // (`winit_backend::keystroke_text`), so the C
+                // is not also typed into the line.
+                // Paste is held back while an input method
+                // owns the line, for the reason the editing
+                // keys are: its copy is the one it would be
+                // pasted into.
+                KeyCode::KeyC if *held_ctrl => {
+                    if let Some(text) = chat.copied() {
+                        platform::clipboard::set_text(&text);
+                    }
+                }
+                KeyCode::KeyX if *held_ctrl => {
+                    if let Some(text) = chat.cut() {
+                        platform::clipboard::set_text(&text);
+                    }
+                }
+                KeyCode::KeyV if *held_ctrl && !ime_holds_the_line => {
+                    if let Some(text) = platform::clipboard::text() {
+                        chat.paste(&text);
+                    }
+                }
+                // A name or a command finished; again for the
+                // next one, Shift for the one before. Tab is
+                // otherwise the HUD's key, which a player
+                // typing has no use for.
+                KeyCode::Tab if !ime_holds_the_line => chat.complete(*held_shift),
+                // The log a page at a time. The arrows are the
+                // sent lines (below), so the page keys are the
+                // keyboard's only way through a long log.
+                KeyCode::PageUp => chat.page(true),
+                KeyCode::PageDown => chat.page(false),
                 // Up and down are the sent lines, not
                 // the log: the log is scrolled with the
                 // wheel, and a player holding a
@@ -775,10 +1074,24 @@ pub fn on_key(
         match key {
             Some(KeyCode::Escape) => {
                 journal.close();
-                grab_cursor(window, input);
+                if !ui::journal::back_from_the_journal(journal, inventory_screen) {
+                    grab_cursor(window, input);
+                }
             }
             Some(KeyCode::Tab) => journal.switch_tab(),
-            Some(KeyCode::Backspace) if journal.takes_text() => journal.backspace(),
+            Some(KeyCode::KeyC | KeyCode::KeyX) if *held_ctrl && journal.takes_text() => {
+                if let Some(selected) = journal.selected_text() {
+                    platform::clipboard::set_text(selected);
+                    if key == Some(KeyCode::KeyX) { journal.edit_search(menu::Key::Delete { word: false }); }
+                }
+            }
+            Some(KeyCode::KeyV) if *held_ctrl && journal.takes_text() => {
+                if let Some(value) = platform::clipboard::text() {
+                    for c in value.chars() { journal.type_char(c); }
+                }
+            }
+            Some(code) if journal.takes_text() && menu_key(code, None, false, *held_shift, *held_ctrl)
+                .is_some_and(|edit| journal.edit_search(edit)) => {}
             _ => {
                 let mut typed = false;
                 if journal.takes_text() {
@@ -787,15 +1100,12 @@ pub fn on_key(
                         typed = true;
                     }
                 }
-                let tab = match action {
-                    Some(keybinds::Action::Map) => Some(ui::journal::Tab::Map),
-                    Some(keybinds::Action::Recipes) => Some(ui::journal::Tab::Recipes),
-                    Some(keybinds::Action::Give) => Some(ui::journal::Tab::Give),
-                    _ => None,
-                };
+                let tab = action.and_then(ui::journal::Tab::opened_by);
                 if let (false, Some(tab)) = (typed, tab) {
                     ask_if_operator(net);
-                    if !journal.toggle(tab) {
+                    if !journal.toggle(tab)
+                        && !ui::journal::back_from_the_journal(journal, inventory_screen)
+                    {
                         grab_cursor(window, input);
                     }
                 }
@@ -804,6 +1114,24 @@ pub fn on_key(
         return None;
     }
 
+    // **A key bound in the console** (ind f5 "view 8"): its press is the
+    // bind's and not also the world's, or a bound letter would walk the
+    // player as well. Its release goes on to the world either way -- a held
+    // key's -alias is the console's, and the world still has to hear a
+    // key it may have seen go down before it was bound. Not while a screen
+    // has the keyboard: a bind is for playing.
+    if let Some(code) = key {
+        if settings.dev_console
+            && !inventory_screen.open
+            && !chest_screen.is_open()
+            && !station_screen.is_open()
+            && !death.is_open()
+            && console.key_bound(code, pressed, repeat)
+            && pressed
+        {
+            return None;
+        }
+    }
     if let Some(code) = key {
         if is_pressed {
             // Escape is deliberately not rebindable: it
@@ -816,6 +1144,34 @@ pub fn on_key(
                 .into_iter()
                 .find(|a| binds.key(*a) == Some(code));
             match (code, action) {
+                // **The making page's keys**, before
+                // anything they are also bound to: the
+                // arrows walk the grid, Page Up and Page
+                // Down turn its section, Enter makes the
+                // recipe on the card. Only on that page,
+                // where none of them meant anything (see
+                // `InventoryScreen::navigate`).
+                (code, _)
+                    if inventory_screen.open
+                        && !*paused
+                        && inventory_screen.tab() == inventory_screen::Tab::Make
+                        && making_key(code).is_some() =>
+                {
+                    let intent = making_key(code).and_then(|nav| inventory_screen.navigate(nav, inventory));
+                    match (intent, net) {
+                        (Some(inventory_screen::Intent::Craft { index, times }), Some(net)) => {
+                            audio.play(
+                                primitive_shared::crafting::RECIPES
+                                    .get(index)
+                                    .and_then(|recipe| audio::bank::workshop_of(recipe.station))
+                                    .unwrap_or(audio::Sfx::Craft),
+                            );
+                            net.send(ClientMessage::Craft { index: index as u16, times });
+                            debug_stats.network_messages_out_this_second += 1;
+                        }
+                        _ => audio.play(audio::Sfx::Click),
+                    }
+                }
                 // Enter opens the chat box. Not
                 // rebindable, for the same reason
                 // Escape is not: it is the way out of
@@ -842,6 +1198,38 @@ pub fn on_key(
                     // is asked for one. Nothing on a
                     // desktop, where it is already
                     // there.
+                    window.set_ime_visible(true);
+                    release_cursor(window, input);
+                    input.release_all();
+                }
+                // T opens it too, and the command key opens it
+                // with the slash already typed -- see
+                // `keybinds::Action::Chat`. On the same terms
+                // as Enter, so neither can open the box over a
+                // screen that holds the cursor. The letter that
+                // opened it is not typed into it: the box opens
+                // after this event's text has been read.
+                (_, Some(keybinds::Action::Chat | keybinds::Action::Command))
+                    if net.is_some()
+                        && !*paused
+                        && !inventory_screen.open
+                        && !chest_screen.is_open()
+                        && !station_screen.is_open()
+                        && !death.is_open()
+                        && !repeat =>
+                {
+                    chat.open(Instant::now());
+                    if action == Some(keybinds::Action::Command) {
+                        // Put there, not typed: on a Russian layout
+                        // the key under `/` types a full stop.
+                        chat.type_char('/');
+                        // ...and handed to an input method that owns
+                        // the line, or the phone's copy would start
+                        // without it.
+                        if window.ime_owns_text() {
+                            window.set_ime_text(chat.typed_text());
+                        }
+                    }
                     window.set_ime_visible(true);
                     release_cursor(window, input);
                     input.release_all();
@@ -930,14 +1318,26 @@ pub fn on_key(
                     input.release_all();
                 }
                 (_, Some(keybinds::Action::ToggleStats)) => {
+                    // The panel's position lines are an operator's;
+                    // whether this player is one is the server's to
+                    // say, and `/op` can change it mid-session.
+                    ask_if_operator(net);
                     debug_stats.toggle_console()
                 }
                 (_, Some(keybinds::Action::ToggleHud)) => *hud_hidden = !*hud_hidden,
-                (_, Some(keybinds::Action::Respawn))
-                    if death.is_open() =>
-                {
-                    if let Some(net) = net {
-                        net.send(ClientMessage::Respawn);
+                // **Any key continues** -- the screen has
+                // one thing on it to do (`ui::death`). Escape
+                // is not "any key": it was matched above and
+                // opens the pause menu, which is the way out
+                // of the world now that the screen has no
+                // LEAVE. Refused until the screen is armed, so
+                // the key held when the blow landed is not
+                // read as the answer, and refused on repeat.
+                _ if death.is_open() => {
+                    if death.takes_input() && !repeat {
+                        if let Some(net) = net {
+                            net.send(ClientMessage::Respawn);
+                        }
                     }
                 }
                 // ...and on the ground the same key lets go:
@@ -949,32 +1349,6 @@ pub fn on_key(
                 {
                     if let Some(net) = net {
                         net.send(ClientMessage::Respawn);
-                    }
-                }
-                // The death screen's buttons, from the
-                // keyboard. Every other screen in the
-                // game can be driven without the mouse,
-                // and the one that arrives uninvited is
-                // the worst one to make an exception of.
-                (KeyCode::ArrowUp, _) if death.is_open() => {
-                    death.move_focus(-1)
-                }
-                (KeyCode::ArrowDown, _) if death.is_open() => {
-                    death.move_focus(1)
-                }
-                (KeyCode::Enter | KeyCode::NumpadEnter, _)
-                    if death.is_open() =>
-                {
-                    match death.focused() {
-                        Some(death::Choice::Respawn) => {
-                            if let Some(net) = net {
-                                net.send(ClientMessage::Respawn);
-                            }
-                        }
-                        Some(death::Choice::LeaveWorld) => {
-                            return Some(Action::LeaveWorld);
-                        }
-                        None => {}
                     }
                 }
                 // **Dead hands hold nothing.** See
@@ -990,16 +1364,18 @@ pub fn on_key(
                         | keybinds::Action::Give,
                     ),
                 ) if !chest_screen.is_open() && !station_screen.is_open() => {
-                    let tab = match action {
-                        Some(keybinds::Action::Map) => ui::journal::Tab::Map,
-                        Some(keybinds::Action::Give) => ui::journal::Tab::Give,
-                        _ => ui::journal::Tab::Recipes,
-                    };
-                    // One screen at a time, for the reason
-                    // the pack gives below.
-                    inventory_screen.close();
+                    let tab = action.and_then(ui::journal::Tab::opened_by).unwrap_or(ui::journal::Tab::Recipes);
                     chat.close();
                     ask_if_operator(net);
+                    // **From the pack, the way its RECIPES and
+                    // MAP go**: the pack shuts for the page and
+                    // comes back when the page is put away
+                    // (`journal::open_from_the_pack`). A page
+                    // this player does not have leaves the pack
+                    // where it was -- it used to shut it anyway
+                    // and open nothing, which left a loose
+                    // mouse over the world.
+                    //
                     // Only a journal that actually opened
                     // takes the mouse. The give key of a
                     // player who is not an operator is
@@ -1008,7 +1384,12 @@ pub fn on_key(
                     // dead with no screen to show for it
                     // -- the player saw the mouse come
                     // loose "for a window" that never came.
-                    if journal.toggle(tab) {
+                    let opened = if inventory_screen.open {
+                        ui::journal::open_from_the_pack(journal, inventory_screen, tab)
+                    } else {
+                        journal.toggle(tab)
+                    };
+                    if opened {
                         release_cursor(window, input);
                         input.release_all();
                     }
@@ -1050,10 +1431,23 @@ pub fn on_key(
                         hand,
                     );
                 }
+                // **In the world the drop key is held, not
+                // pressed**: a stone in the hand is charged
+                // for as long as it is down and thrown when it
+                // comes up, and a tap is the drop it always
+                // was. The arms read it as a level, as they
+                // read the bow (`logic::arms::Arms::step`), so
+                // here it is only a key going down.
+                (_, Some(keybinds::Action::Drop))
+                    if !inventory_screen.open
+                        && !chest_screen.is_open()
+                        && !station_screen.is_open() =>
+                {
+                    input.set_key(code, true);
+                }
                 (_, Some(keybinds::Action::Drop)) => {
                     // The hovered slot while a screen
-                    // is open, the selected one
-                    // otherwise. Sprint modifier for the
+                    // is open. Sprint modifier for the
                     // whole stack.
                     let slot = if inventory_screen.open {
                         inventory_screen.hovered_slot()
@@ -1079,29 +1473,9 @@ pub fn on_key(
                                 keybinds::Action::Sprint,
                             ),
                         });
-                        audio.play(audio::Sfx::Drop);
-                        // ...and what it was. `Sfx::Drop`
-                        // is the throw -- a hand opening,
-                        // the same every time -- and
-                        // what the player is actually
-                        // listening for is the thing
-                        // hitting the ground. An ingot
-                        // and a handful of berries left
-                        // the hand identically before
-                        // this, which made throwing
-                        // something away feel like
-                        // pressing a key rather than
-                        // like putting it down.
-                        if let Some(thrown) = inventory.block_in(slot) {
-                            audio.play_flat(
-                                audio::Sfx::Material(
-                                    audio::bank::Impact::Place,
-                                    audio::bank::Material::of(thrown),
-                                ),
-                                0.5,
-                                1.0,
-                            );
-                        }
+                        // ...and what it was, landing: see
+                        // `frame::arms::dropped`.
+                        crate::frame::arms::dropped(audio, inventory.block_in(slot));
                         debug_stats.network_messages_out_this_second += 1;
                     }
                 }
@@ -1138,16 +1512,6 @@ pub fn on_key(
                     window.set_fullscreen(settings.fullscreen);
                     *settings_dirty = true;
                 }
-                (_, Some(keybinds::Action::ToggleFog)) => {
-                    // Change the setting, not a separate
-                    // flag. They used to be two truths:
-                    // pressing F turned fog off, and the
-                    // next tweak of any setting at all
-                    // silently turned it back on.
-                    settings.fog_enabled = !settings.fog_enabled;
-                    *fog_enabled = settings.fog_enabled;
-                    *settings_dirty = true;
-                }
                 // **A number over a slot swaps it with that
                 // square of the bar**, in the pack and at
                 // an open container alike: "сделай
@@ -1176,11 +1540,29 @@ pub fn on_key(
     None
 }
 
+/// What a key means on the pack's making page, if anything
+/// (`inventory_screen::Nav`). Fixed keys rather than bindings: they are the
+/// keys every grid on every system walks with, and none of them is bound
+/// to anything a player does while the pack is open.
+fn making_key(code: KeyCode) -> Option<inventory_screen::Nav> {
+    use inventory_screen::Nav;
+    Some(match code {
+        KeyCode::ArrowLeft => Nav::Left,
+        KeyCode::ArrowRight => Nav::Right,
+        KeyCode::ArrowUp => Nav::Up,
+        KeyCode::ArrowDown => Nav::Down,
+        KeyCode::PageUp => Nav::PrevSection,
+        KeyCode::PageDown => Nav::NextSection,
+        KeyCode::Enter | KeyCode::NumpadEnter => Nav::Make,
+        _ => return None,
+    })
+}
+
 /// **Where a wheel notch goes, which depends on what is on screen.**
 ///
 /// A list if there is one, the chat log if the box is up, the map or the
-/// recipe book in the journal, the recipe column in the pack -- and only
-/// what is left reaches the hotbar. The bar is last on purpose: with a
+/// recipe book in the journal, the making page's grid in the pack -- and
+/// only what is left reaches the hotbar. The bar is last on purpose: with a
 /// screen open its selection is not on screen, so scrolling moved it
 /// invisibly and the player found out later, having placed the wrong
 /// block.
@@ -1201,6 +1583,7 @@ pub fn on_wheel(
     chat: &mut chat::Chat,
     journal: &mut ui::journal::Journal,
     inventory_screen: &mut inventory_screen::InventoryScreen,
+    inventory: &Inventory,
 ) {
     // Wheel away from the player moves *up* the bar, so
     // "forward" through the slots is the wheel coming
@@ -1232,16 +1615,47 @@ pub fn on_wheel(
         return;
     }
     // With the inventory open the wheel belongs to the
-    // recipe list, which is longer than the window on
+    // making page's grid, which is longer than the window on
     // it. It must *not* reach the hotbar there: the
     // bar's selection is not on screen, so scrolling
     // moved it invisibly and the player found out later,
     // having placed the wrong block.
+    // By the lines it was given and against the list the pack offers
+    // (`InventoryScreen::wheel_recipes`): the sign alone, against the whole
+    // table, ran the list off its end.
     if inventory_screen.open {
-        inventory_screen.scroll_recipes(if forward { 1 } else { -1 });
+        inventory_screen.wheel_recipes(lines, inventory);
         return;
     }
     input.cycle_hotbar(forward);
+}
+
+/// **A mouse button came up**, and the two screens a release means
+/// anything to.
+///
+/// Everywhere else a click is decided when the button goes down. The
+/// arrangement editor puts a control down when it is let go, and the
+/// journal's map stops following the mouse when it is let go.
+///
+/// **The map's half of this was dead code, and that was the map that
+/// would not let go.** `on_mouse_button` returned on every release, a
+/// few lines above the journal's arm -- which was written with a
+/// `pressed` / `else { journal.release() }` of its own and so read as
+/// handled. Nothing ever reached the `else`. So the first press on the
+/// map started a drag that no button-up ended, and from then on every
+/// movement of a free mouse with no button held slid the land about:
+/// "как fps-камера без захвата мыши", in the owner's words -- the view
+/// going wherever the hand went, with the cursor drifting across a map
+/// it had never grabbed. Out of `on_mouse_button` so that
+/// `a_released_button_lets_go_of_the_map` can play exactly the code the
+/// frame plays, which a forty-argument function with a GPU in it cannot.
+pub fn on_mouse_release(button: MouseButton, menu: &mut Menu, journal: &mut ui::journal::Journal) {
+    if button == MouseButton::Left {
+        menu.release_control();
+        // Whether or not the journal is still open: one shut by a key
+        // in the middle of a drag must not reopen holding the mouse.
+        journal.release();
+    }
 }
 
 /// **A mouse button, and who has the screen.**
@@ -1317,14 +1731,14 @@ pub fn on_mouse_button(
     // is, for `breaking`'s reason: a button released over a
     // menu must not leave the rod winding for ever.
     if button == MouseButton::Right {
-        input.using = pressed
-            && input.mouse_grabbed
+        let in_the_world = input.mouse_grabbed
             && !paused
             && !inventory_screen.open
             && !chest_screen.is_open()
             && !station_screen.is_open()
             && !journal.is_open()
             && !chat.is_typing();
+        use_button(input, pressed, in_the_world, touch_controls);
     }
     // Clicking while typing is a misclick, not a swing:
     // the cursor is loose because the chat box has it.
@@ -1336,21 +1750,11 @@ pub fn on_mouse_button(
     // path above, which is where that arithmetic is
     // explained.
     if chat.is_typing() {
+        if button == MouseButton::Left { chat.selecting = false; }
         if button == MouseButton::Left && pressed {
             if let Some(at) = last_cursor {
-                let grown = widgets::Layout::for_screen(
-                    graphics.aspect(),
-                    graphics.ui_scale(),
-                )
-                .fit_from_corner(chat::EXTENT);
-                let lifted = (
-                    at.0,
-                    at.1 - chat::keyboard_lift(
-                        touch_controls,
-                        true,
-                        grown,
-                    ),
-                );
+                let (grown, shift) = chat::placement(graphics.aspect(), graphics.ui_scale(), touch_controls, true);
+                let lifted = (at.0 - shift.0, at.1 - shift.1);
                 let authored = widgets::unscale_about(
                     lifted,
                     widgets::anchor::BOTTOM_LEFT(graphics.aspect()),
@@ -1361,63 +1765,53 @@ pub fn on_mouse_button(
                 {
                     if !window.ime_owns_text() {
                         chat.place_caret(caret);
+                        chat.selecting = true;
                     }
                 }
             }
         }
         return None;
     }
-    // **A release matters on exactly one screen.** The
-    // arrangement editor is the only place in the menus
-    // where a press and a release are different events:
-    // everywhere else a click is decided when the button
-    // goes down. Letting go is how a control is put
-    // down, so it cannot be dropped here with the rest.
     if !pressed {
+        // The knife comes off the hide with the button.
         if button == MouseButton::Left {
-            menu.release_control();
+            station_screen.release();
         }
+        on_mouse_release(button, menu, journal);
         return None;
     }
     // The death screen takes the click before anything
     // else does. A dead player has nothing else to
     // click on, and the world behind is not theirs to
     // touch until they are back in it.
+    //
+    // **Any button, anywhere** -- and a tap on a phone
+    // arrives here as one -- once the screen is armed
+    // (`DeathScreen::takes_input`): the click of the
+    // swing that was going on when the player died is
+    // not the answer to a screen they have not seen.
     if death.is_open() && net.is_some() && !paused {
-        if button == MouseButton::Left {
-            match death.click() {
-                Some(death::Choice::Respawn) => {
-                    if let Some(net) = net {
-                        net.send(ClientMessage::Respawn);
-                    }
-                }
-                // Straight through the pause menu's own
-                // path, so leaving from here saves and
-                // tears down exactly as leaving from
-                // there does.
-                Some(death::Choice::LeaveWorld) => {
-                    return Some(Action::LeaveWorld);
-                }
-                None => {}
+        if death.takes_input() {
+            if let Some(net) = net {
+                net.send(ClientMessage::Respawn);
             }
         }
         return None;
     }
     // The journal has the cursor while it is open, so it
     // has the click: a button, a row, or the start of a
-    // drag across the map.
+    // drag across the map. Only ever a press here -- the
+    // release that ends the drag is `on_mouse_release`'s.
     if journal.is_open() && net.is_some() && !paused {
         if button == MouseButton::Left {
-            if pressed {
-                let mark = player_mark(player.position.as_vec3(), camera.yaw);
-                if journal.press(graphics.aspect(), mark) == ui::journal::Outcome::Closed {
-                    audio.play(audio::Sfx::Click);
+            let mark = player_mark(player.position.as_vec3(), camera.yaw);
+            if journal.press(graphics.aspect(), mark) == ui::journal::Outcome::Closed {
+                audio.play(audio::Sfx::Click);
+                if !ui::journal::back_from_the_journal(journal, inventory_screen) {
                     grab_cursor(window, input);
                 }
-                send_journal_command(journal, net, debug_stats);
-            } else {
-                journal.release();
             }
+            send_journal_command(journal, net, debug_stats);
         }
         return None;
     }
@@ -1538,6 +1932,18 @@ pub fn on_mouse_button(
                 grab_cursor(window, input);
                 return None;
             }
+            // ...and so is turning to the book or the map, for the
+            // same reason: a way to the recipes that stopped working
+            // when the connection dropped would be a strange thing for
+            // a page that needs no server to be read. The cursor stays
+            // loose; the journal has it now.
+            if let Some(inventory_screen::Intent::Journal(tab)) = intent {
+                ask_if_operator(net);
+                if ui::journal::open_from_the_pack(journal, inventory_screen, tab) {
+                    audio.play(audio::Sfx::Click);
+                }
+                return None;
+            }
             if let (Some(intent), Some(net)) = (intent, net) {
                 use inventory_screen::Intent;
                 // Three sounds for a dozen gestures, and
@@ -1603,6 +2009,16 @@ pub fn on_mouse_button(
                     Intent::EmptyJug(slot) => {
                         ClientMessage::EmptyJug { slot: slot as u8 }
                     }
+                    Intent::SealJug { from, jug } => ClientMessage::SealJug {
+                        from: from as u8,
+                        jug: jug as u8,
+                    },
+                    Intent::Dye { paste, garment } => ClientMessage::Dye { paste: paste as u8, garment: garment as u8 },
+                    Intent::BreakSeal(slot) => ClientMessage::BreakSeal { slot: slot as u8 },
+                    Intent::Butcher { carcass, blade } => ClientMessage::ButcherInPack {
+                        carcass: carcass as u8,
+                        blade: blade as u8,
+                    },
                     Intent::Treat { slot, part } => ClientMessage::TreatInjury {
                         slot: slot as u8,
                         part: part.index() as u8,
@@ -1615,8 +2031,8 @@ pub fn on_mouse_button(
                     // connection was unwrapped: closing
                     // a screen is not something to tell
                     // a server about.
-                    Intent::Close => unreachable!(
-                        "closing the pack is handled before the server is asked"
+                    Intent::Close | Intent::Journal(_) => unreachable!(
+                        "closing the pack and leaving it for the journal are handled before the server is asked"
                     ),
                 });
                 debug_stats.network_messages_out_this_second += 1;
@@ -1760,6 +2176,14 @@ pub fn on_mouse_button(
         // one place so the order can be checked by a
         // test rather than read down the page. See
         // `UseGesture`.
+        // **A thing in the crosshair is picked up** before the ground under
+        // it is used: see `interact::right_click_on_a_thing_lying`.
+        if let Some(net) = net {
+            let held = inventory.block_in(input.hotbar_slot);
+            if crate::frame::interact::right_click_on_a_thing_lying(held, net, camera, chunks, entities, debug_stats) {
+                return None;
+            }
+        }
         // **A raft takes the click before anything behind it**:
         // the timber is in front of the lake, and a rower
         // reaching for the sail is not reaching for a drink.
@@ -1780,53 +2204,21 @@ pub fn on_mouse_button(
             }
         }
         let held = inventory.block_in(input.hotbar_slot);
-        // **A horse takes a click with nothing to tend it in
-        // hand**: a leg up, or -- with the rein key held --
-        // a hand into its saddlebags. Whether it will have
-        // you is the server's (`ClientMessage::Mount`), and a
-        // wild horse says so; feed, a saddle or the bags in
-        // hand go on to the tending below instead.
-        if let Some(net) = net {
-            let tending = held.is_some_and(primitive_shared::husbandry::is_tending_tool);
-            let aimed = entities.aimed_at(camera.position, camera.forward(), INTERACT_RANGE);
-            if let Some((horse, distance)) = aimed.filter(|_| !tending && entities.horseback.is_none()) {
-                if entities.species_of(horse) == Some(primitive_shared::animals::Species::Horse)
-                    && physics::raycast_block(chunks, camera.position, camera.forward(), distance).is_none()
-                {
-                    let bags = input.action_down(&settings.keybinds, keybinds::Action::Rein);
-                    net.send(if bags {
-                        ClientMessage::OpenBags { horse }
-                    } else {
-                        ClientMessage::Mount { horse }
-                    });
-                    debug_stats.network_messages_out_this_second += 1;
-                    return None;
-                }
-            }
-        }
-        // **An animal takes the click next, with something to
-        // tend it with in hand** -- feed, a knife, a bowl
-        // (`husbandry::is_tending_tool`) -- and nothing else
-        // does: a player walking planks past a sheep is
-        // building, not asking it anything. What the click
-        // does is the server's (`ClientMessage::TendAnimal`).
-        if let (Some(held), Some(net)) = (held, net) {
-            if primitive_shared::husbandry::is_tending_tool(held) {
-                if let Some((animal, distance)) =
-                    entities.aimed_at(camera.position, camera.forward(), INTERACT_RANGE)
-                {
-                    let is_animal = primitive_shared::protocol::entity_source(animal)
-                        == Some(primitive_shared::protocol::EntitySource::Animal);
-                    if is_animal
-                        && physics::raycast_block(chunks, camera.position, camera.forward(), distance)
-                            .is_none()
-                    {
-                        net.send(ClientMessage::TendAnimal { animal });
-                        debug_stats.network_messages_out_this_second += 1;
-                        return None;
-                    }
-                }
-            }
+        // A horse, then any animal, before the block behind it: see
+        // `interact::right_click_on_an_animal`, which the scenarios
+        // play too.
+        if crate::frame::interact::right_click_on_an_animal(
+            held,
+            entities.horseback.is_some(),
+            settings,
+            net,
+            camera,
+            input,
+            chunks,
+            entities,
+            debug_stats,
+        ) {
+            return None;
         }
         // **A map in the hand opens the map**, whatever is
         // in front of it: it is a sheet of hide, there is
@@ -1890,3 +2282,7 @@ pub fn on_mouse_button(
 
     None
 }
+
+#[cfg(test)]
+#[path = "events_tests.rs"]
+mod tests;

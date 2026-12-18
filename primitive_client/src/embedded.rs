@@ -34,7 +34,7 @@
 pub const BLOCKS_TOML: &str =
     include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/blocks.toml"));
 
-/// The font sheet: one 6x9 cell per character, in `font::ORDER`.
+/// The font sheet: one 16x16 cell per character, in `font::ORDER`.
 ///
 /// Its own constant rather than a row of `TEXTURES`, because it is not a
 /// texture -- nothing samples it, no block names it, and it does not
@@ -44,6 +44,16 @@ pub const FONT_SHEET: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../assets/fonts/primitive.png"
 ));
+
+/// The paper the map is drawn on and the sheet of marks it is drawn with
+/// (`ui::map_sketch`, drawn by `tools/textures/draw_map_sheets.py`).
+///
+/// Their own constants for the font sheet's reason: neither is a block
+/// texture, and both are 256 texels square where every layer of the atlas
+/// is sixteen. They go into the map's own array (`engine::map_paper`), and
+/// the paper is also read on the processor, where the tiles are drawn.
+pub const MAP_PAPER: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/map/paper.png"));
+pub const MAP_INK: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/map/ink.png"));
 
 /// Every texture, by the filename `blocks.toml` refers to it by.
 ///
@@ -55,8 +65,10 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     ("effects/break.3.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/effects/break.3.png"))),
     ("effects/break.4.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/effects/break.4.png"))),
     ("terrain/cobblestone.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/cobblestone.png"))),
-    ("plants/cactus.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/cactus.png"))),
-    ("plants/cactus_top.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/cactus_top.png"))),
+    ("plants/opuntia_pad.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/opuntia_pad.png"))),
+    ("plants/opuntia_flower.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/opuntia_flower.png"))),
+    ("plants/opuntia_fruit.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/opuntia_fruit.png"))),
+    ("plants/opuntia_pad_item.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/opuntia_pad_item.png"))),
     ("plants/grass_mesh.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/grass_mesh.png"))),
     ("plants/stick.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/stick.png"))),
     ("plants/worm.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/worm.png"))),
@@ -65,6 +77,8 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     ("plants/fishing_fly.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/fishing_fly.png"))),
     ("plants/fiber.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/fiber.png"))),
     ("plants/moss_patch.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/moss_patch.png"))),
+    ("plants/moss_patch_2.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/moss_patch_2.png"))),
+    ("plants/moss_patch_3.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/moss_patch_3.png"))),
     ("plants/stake.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/stake.png"))),
     ("plants/prop_item.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/prop_item.png"))),
     ("plants/stake_item.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/stake_item.png"))),
@@ -100,6 +114,7 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     ("plants/leaf_handful.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/leaf_handful.png"))),
     ("plants/leaf_litter.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/leaf_litter.png"))),
     ("plants/pit_cover.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/pit_cover.png"))),
+    ("plants/lapnik.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/lapnik.png"))),
     ("plants/straw.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/straw.png"))),
     ("plants/hay.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/hay.png"))),
     ("plants/haystack.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/haystack.png"))),
@@ -114,6 +129,7 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     ("plants/birch_leaves.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/birch_leaves.png"))),
     // ---- savanna ---- the acacia's plate and the termite mound.
     ("plants/acacia_leaves.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/acacia_leaves.png"))),
+    ("plants/poplar_leaves.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/poplar_leaves.png"))),
     ("terrain/termite_mound.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/termite_mound.png"))),
     ("plants/maple_leaves.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/maple_leaves.png"))),
     ("terrain/sandy_soil.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/sandy_soil.png"))),
@@ -124,6 +140,7 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     ("terrain/birch_planks.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/birch_planks.png"))),
     ("terrain/log_side.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/log_side.png"))),
     ("terrain/log_top.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/log_top.png"))),
+    ("terrain/stripped_log_side.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/stripped_log_side.png"))),
     ("terrain/planks.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/planks.png"))),
     ("terrain/pebble.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/pebble.png"))),
     ("tools/flint.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/tools/flint.png"))),
@@ -173,6 +190,10 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     ("tools/torch.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/tools/torch.png"))),
     ("tools/torch_lit.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/tools/torch_lit.png"))),
     ("tools/torch_spent.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/tools/torch_spent.png"))),
+    ("tools/torch_wad.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/tools/torch_wad.png"))),
+    ("tools/torch_wad_resin.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/tools/torch_wad_resin.png"))),
+    ("tools/torch_wad_lit.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/tools/torch_wad_lit.png"))),
+    ("tools/torch_wad_spent.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/tools/torch_wad_spent.png"))),
     ("tools/stone_axe.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/tools/stone_axe.png"))),
     ("tools/stone_pickaxe.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/tools/stone_pickaxe.png"))),
     // 1.5: four plants, four things you eat, the fire's three faces,
@@ -183,10 +204,21 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     ("plants/berry_bush.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/berry_bush.png"))),
     ("plants/bare_bush.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/bare_bush.png"))),
     ("food/mushroom.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/mushroom.png"))),
+    ("plants/mushroom.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/mushroom.png"))),
     ("plants/reeds.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/reeds.png"))),
     ("plants/flower.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/flower.png"))),
     ("food/berries.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/berries.png"))),
     ("food/raw_meat.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/raw_meat.png"))),
+    ("food/hare_meat.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/hare_meat.png"))),
+    ("food/fowl_meat.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/fowl_meat.png"))),
+    ("food/bear_meat.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/bear_meat.png"))),
+    ("food/wolf_meat.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/wolf_meat.png"))),
+    ("food/carcass_hare.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/carcass_hare.png"))),
+    ("food/carcass_fowl.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/carcass_fowl.png"))),
+    ("food/carcass_fox.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/carcass_fox.png"))),
+    ("food/carcass_hare_skinned.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/carcass_hare_skinned.png"))),
+    ("food/carcass_fowl_plucked.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/carcass_fowl_plucked.png"))),
+    ("food/carcass_fox_skinned.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/carcass_fox_skinned.png"))),
     ("food/flesh.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/flesh.png"))),
     ("food/cooked_meat.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/cooked_meat.png"))),
     ("food/dried_meat.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/dried_meat.png"))),
@@ -196,6 +228,10 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     ("food/dried_fish.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/dried_fish.png"))),
     ("food/dried_salted_meat.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/dried_salted_meat.png"))),
     ("food/dried_salted_fish.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/dried_salted_fish.png"))),
+    ("food/smoked_meat.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/smoked_meat.png"))),
+    ("food/smoked_fish.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/smoked_fish.png"))),
+    ("food/smoked_salted_meat.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/smoked_salted_meat.png"))),
+    ("food/smoked_salted_fish.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/smoked_salted_fish.png"))),
     ("hide/stretched_hide.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/hide/stretched_hide.png"))),
     ("hide/stretched_leather.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/hide/stretched_leather.png"))),
     ("food/hide.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/hide.png"))),
@@ -210,6 +246,28 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     ("tools/bronze_axe.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/tools/bronze_axe.png"))),
     ("tools/bronze_pickaxe.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/tools/bronze_pickaxe.png"))),
     ("tools/iron_knife.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/tools/iron_knife.png"))),
+    ("tools/knife_blades.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/tools/knife_blades.png"))),
+    ("arms/bow_stave.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/arms/bow_stave.png"))),
+    ("metal/copper_metal.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/metal/copper_metal.png"))),
+    ("metal/tin_metal.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/metal/tin_metal.png"))),
+    ("metal/bronze_metal.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/metal/bronze_metal.png"))),
+    ("metal/iron_metal.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/metal/iron_metal.png"))),
+    ("metal/steel_metal.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/metal/steel_metal.png"))),
+    ("furniture/butcher_top_blood1.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/furniture/butcher_top_blood1.png"))),
+    ("furniture/butcher_top_blood2.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/furniture/butcher_top_blood2.png"))),
+    ("furniture/butcher_top_blood3.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/furniture/butcher_top_blood3.png"))),
+    ("tracks/bare.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/tracks/bare.png"))),
+    ("tracks/bare_normal.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/tracks/bare_normal.png"))),
+    ("tracks/shod.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/tracks/shod.png"))),
+    ("tracks/shod_normal.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/tracks/shod_normal.png"))),
+    ("tracks/hoof.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/tracks/hoof.png"))),
+    ("tracks/hoof_normal.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/tracks/hoof_normal.png"))),
+    ("tracks/cloven.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/tracks/cloven.png"))),
+    ("tracks/cloven_normal.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/tracks/cloven_normal.png"))),
+    ("tracks/paw.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/tracks/paw.png"))),
+    ("tracks/paw_normal.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/tracks/paw_normal.png"))),
+    ("tracks/claw.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/tracks/claw.png"))),
+    ("tracks/claw_normal.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/tracks/claw_normal.png"))),
     ("tools/iron_axe.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/tools/iron_axe.png"))),
     ("tools/iron_pickaxe.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/tools/iron_pickaxe.png"))),
     ("tools/copper_axe_head.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/tools/copper_axe_head.png"))),
@@ -284,11 +342,51 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     ("animals/boar.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/animals/boar.png"))),
     ("animals/wolf.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/animals/wolf.png"))),
     ("animals/sheep.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/animals/sheep.png"))),
-    // The player's skin. Not a block face and not an animal sheet: it
-    // is sampled by the actor pass out of a texture of its own, which is
-    // why it costs none of the block array's 256 layers. See
-    // `renderer::player_skin`.
-    ("players/player.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/player.png"))),
+    // The players' skins and the garments worn over them. Not block faces
+    // and not animal sheets: they are sampled by the actor pass out of an
+    // array of their own, which is why they cost none of the block array's
+    // layers. See `renderer::player_skin`; drawn by `tools/textures/skins.py`.
+    ("players/skin_0.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/skin_0.png"))),
+    ("players/skin_1.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/skin_1.png"))),
+    ("players/skin_2.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/skin_2.png"))),
+    ("players/skin_3.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/skin_3.png"))),
+    ("players/skin_4.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/skin_4.png"))),
+    ("players/skin_5.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/skin_5.png"))),
+    ("players/skin_6.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/skin_6.png"))),
+    ("players/skin_7.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/skin_7.png"))),
+    // A sheet a material (`player_model::GARMENT_FILES`), drawn by
+    // `tools/textures/draw_garments.py`.
+    ("players/garments/leather.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/garments/leather.png"))),
+    ("players/garments/wool.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/garments/wool.png"))),
+    ("players/garments/cloth.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/garments/cloth.png"))),
+    ("players/garments/fur.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/garments/fur.png"))),
+    ("players/garments/bronze.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/garments/bronze.png"))),
+    ("players/garments/iron.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/garments/iron.png"))),
+    ("players/garments/quilted.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/garments/quilted.png"))),
+    ("players/garments/tarred.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/garments/tarred.png"))),
+    ("players/garments/rawhide.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/garments/rawhide.png"))),
+    ("players/garments/straw.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/garments/straw.png"))),
+    // ...and the dyed sheets (`dye`, `draw_dyed_garments.py`).
+    ("players/garments/wool_ochre.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/garments/wool_ochre.png"))),
+    ("players/garments/wool_black.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/garments/wool_black.png"))),
+    ("players/garments/wool_blue.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/garments/wool_blue.png"))),
+    ("players/garments/wool_yellow.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/garments/wool_yellow.png"))),
+    ("players/garments/wool_brown.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/garments/wool_brown.png"))),
+    ("players/garments/wool_red.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/garments/wool_red.png"))),
+    ("players/garments/cloth_ochre.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/garments/cloth_ochre.png"))),
+    ("players/garments/cloth_black.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/garments/cloth_black.png"))),
+    ("players/garments/cloth_blue.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/garments/cloth_blue.png"))),
+    ("players/garments/cloth_yellow.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/garments/cloth_yellow.png"))),
+    ("players/garments/cloth_brown.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/garments/cloth_brown.png"))),
+    ("players/garments/cloth_red.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/garments/cloth_red.png"))),
+    ("players/bare_0.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/bare_0.png"))),
+    ("players/bare_1.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/bare_1.png"))),
+    ("players/bare_2.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/bare_2.png"))),
+    ("players/bare_3.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/bare_3.png"))),
+    ("players/bare_4.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/bare_4.png"))),
+    ("players/bare_5.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/bare_5.png"))),
+    ("players/bare_6.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/bare_6.png"))),
+    ("players/bare_7.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/bare_7.png"))),
     // The wolf: a pelt, an eye, its flip, the coarse weave and a paw.
     // The rest of every head: a face, a muzzle, a nose and an ear each.
     ("effects/rain.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/effects/rain.png"))),
@@ -301,6 +399,12 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     ("hide/wool_block.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/hide/wool_block.png"))),
     ("terrain/drying_rack.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/drying_rack.png"))),
     ("plants/roots.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/roots.png"))),
+    ("plants/wild_carrot.png", include_bytes!("../../assets/textures/plants/wild_carrot.png")),
+    ("plants/wild_turnip.png", include_bytes!("../../assets/textures/plants/wild_turnip.png")),
+    ("plants/wild_onion.png", include_bytes!("../../assets/textures/plants/wild_onion.png")),
+    ("food/carrot.png", include_bytes!("../../assets/textures/food/carrot.png")),
+    ("food/turnip.png", include_bytes!("../../assets/textures/food/turnip.png")),
+    ("food/onion.png", include_bytes!("../../assets/textures/food/onion.png")),
     ("plants/toadstool.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/toadstool.png"))),
     // The tinder bracket, which grows on a fallen trunk in the woods
     // that have no grass to make a torch wad out of.
@@ -334,6 +438,8 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     ("worn/tunic.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/worn/tunic.png"))),
     ("worn/leggings.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/worn/leggings.png"))),
     ("worn/boots.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/worn/boots.png"))),
+    ("worn/cloak.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/worn/cloak.png"))),
+    ("worn/mittens.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/worn/mittens.png"))),
     // Three rocks, peat, and what a carcass is made of.
     ("terrain/sandstone.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/sandstone.png"))),
     ("terrain/limestone.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/limestone.png"))),
@@ -401,6 +507,7 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     ("plants/kelp.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/kelp.png"))),
     ("plants/kelp_top.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/kelp_top.png"))),
     ("plants/seagrass.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/seagrass.png"))),
+    ("plants/dried_seagrass.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/dried_seagrass.png"))),
     ("plants/sea_fan.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/sea_fan.png"))),
     ("plants/staghorn_coral.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/staghorn_coral.png"))),
     ("terrain/brain_coral.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/brain_coral.png"))),
@@ -437,6 +544,21 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     ("plants/tumbleweed.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/tumbleweed.png"))),
     ("plants/lichen.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/lichen.png"))),
     ("plants/heather.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/heather.png"))),
+    ("plants/high_grass_top.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/high_grass_top.png"))),
+    ("plants/high_grass.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/high_grass.png"))),
+    ("plants/fern_frond.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/fern_frond.png"))),
+    ("plants/hop_bine.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/hop_bine.png"))),
+    ("plants/hop_tip.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/hop_tip.png"))),
+    ("plants/wormwood.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/wormwood.png"))),
+    ("plants/camelthorn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/camelthorn.png"))),
+    ("plants/horsetail.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/horsetail.png"))),
+    ("plants/cloudberry.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/cloudberry.png"))),
+    ("plants/cloudberry_leaves.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/cloudberry_leaves.png"))),
+    ("food/cloudberries.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/cloudberries.png"))),
+    ("food/prickly_pear.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/prickly_pear.png"))),
+    ("food/roasted_pad.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/roasted_pad.png"))),
+    ("terrain/cactus_wood_side.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/cactus_wood_side.png"))),
+    ("terrain/cactus_wood_top.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/cactus_wood_top.png"))),
     ("plants/rosehip_bush.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/rosehip_bush.png"))),
     ("food/rosehips.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/rosehips.png"))),
     ("plants/yarrow.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/yarrow.png"))),
@@ -448,6 +570,9 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     ("plants/flower_leaves.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/flower_leaves.png"))),
     ("plants/turf_blades.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/turf_blades.png"))),
     ("plants/turf_blades_dry.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/turf_blades_dry.png"))),
+    ("terrain/mown_turf_top.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/mown_turf_top.png"))),
+    ("plants/root_clod.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/root_clod.png"))),
+    ("pottery/potted_plant.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/pottery/potted_plant.png"))),
     ("food/raw_fish.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/raw_fish.png"))),
     ("food/cooked_fish.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/cooked_fish.png"))),
     ("animals/fish.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/animals/fish.png"))),
@@ -466,6 +591,20 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     ("animals/frog.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/animals/frog.png"))),
     ("food/frog.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/frog.png"))),
     ("terrain/beaver_dam.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/beaver_dam.png"))),
+    ("animals/squirrel.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/animals/squirrel.png"))),
+    ("animals/turtle.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/animals/turtle.png"))),
+    ("animals/grass_snake.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/animals/grass_snake.png"))),
+    ("animals/adder.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/animals/adder.png"))),
+    ("animals/sand_viper.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/animals/sand_viper.png"))),
+    ("animals/cobra.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/animals/cobra.png"))),
+    ("animals/python.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/animals/python.png"))),
+    ("animals/rat_snake.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/animals/rat_snake.png"))),
+    ("animals/ostrich.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/animals/ostrich.png"))),
+    ("food/nuts.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/nuts.png"))),
+    ("hide/turtle_shell.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/hide/turtle_shell.png"))),
+    ("food/ostrich_egg.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/ostrich_egg.png"))),
+    ("terrain/squirrel_cache.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/squirrel_cache.png"))),
+    ("terrain/ostrich_nest.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/ostrich_nest.png"))),
     ("terrain/mussel_rock.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/mussel_rock.png"))),
     ("terrain/mussel_bed.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/mussel_bed.png"))),
     ("terrain/starfish.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/starfish.png"))),
@@ -482,6 +621,21 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     ("metal/slag.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/metal/slag.png"))),
     ("metal/steel_ingot.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/metal/steel_ingot.png"))),
     ("metal/stream_tin.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/metal/stream_tin.png"))),
+    ("metal/malachite.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/metal/malachite.png"))),
+    ("rocks/gossan.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/rocks/gossan.png"))),
+    ("rocks/gossan_green.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/rocks/gossan_green.png"))),
+    ("metal/coal_ore_limestone.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/metal/coal_ore_limestone.png"))),
+    ("metal/coal_ore_sandstone.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/metal/coal_ore_sandstone.png"))),
+    ("metal/coal_ore_shale.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/metal/coal_ore_shale.png"))),
+    ("metal/copper_ore_granite.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/metal/copper_ore_granite.png"))),
+    ("metal/copper_ore_limestone.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/metal/copper_ore_limestone.png"))),
+    ("metal/copper_ore_volcanic.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/metal/copper_ore_volcanic.png"))),
+    ("metal/tin_ore_granite.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/metal/tin_ore_granite.png"))),
+    ("metal/iron_ore_granite.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/metal/iron_ore_granite.png"))),
+    ("metal/iron_ore_limestone.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/metal/iron_ore_limestone.png"))),
+    ("metal/iron_ore_sandstone.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/metal/iron_ore_sandstone.png"))),
+    ("metal/iron_ore_shale.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/metal/iron_ore_shale.png"))),
+    ("metal/iron_ore_volcanic.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/metal/iron_ore_volcanic.png"))),
     ("plants/wild_hive.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/wild_hive.png"))),
     ("food/honey.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/honey.png"))),
     ("food/beeswax.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/beeswax.png"))),
@@ -498,7 +652,51 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     ("food/curd.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/curd.png"))),
     ("food/cheese.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/cheese.png"))),
     ("food/jug_must.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/jug_must.png"))),
+    // The dairy and the bilberry's fruit. See `jug_milk` in `blocks.toml`.
+    ("food/jug_milk.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/jug_milk.png"))),
+    ("food/rennet.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/rennet.png"))),
+    ("food/bilberries.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/bilberries.png"))),
+    ("food/barrel_milk.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/barrel_milk.png"))),
+    ("food/barrel_curd.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/barrel_curd.png"))),
+    ("food/barrel_whey.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/barrel_whey.png"))),
     ("food/jug_mead.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/jug_mead.png"))),
+    ("cache/bundle_side.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/cache/bundle_side.png"))),
+    ("cache/bundle_top.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/cache/bundle_top.png"))),
+    ("cache/bundle_cord.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/cache/bundle_cord.png"))),
+    ("cache/bundle_item.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/cache/bundle_item.png"))),
+    ("cache/pot_lid.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/cache/pot_lid.png"))),
+    ("cache/pot_item.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/cache/pot_item.png"))),
+    // The mortar and its pastes (`mortar`, `dye`).
+    ("furniture/mortar_item.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/furniture/mortar_item.png"))),
+    ("food/paste_ochre.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/paste_ochre.png"))),
+    ("food/paste_black.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/paste_black.png"))),
+    ("food/paste_blue.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/paste_blue.png"))),
+    ("food/paste_yellow.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/paste_yellow.png"))),
+    ("food/paste_brown.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/paste_brown.png"))),
+    ("food/paste_red.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/paste_red.png"))),
+    ("food/paste_herb.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/paste_herb.png"))),
+    ("food/dye_ochre.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/dye_ochre.png"))),
+    ("food/dye_black.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/dye_black.png"))),
+    ("food/dye_blue.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/dye_blue.png"))),
+    ("food/dye_yellow.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/dye_yellow.png"))),
+    ("food/dye_brown.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/dye_brown.png"))),
+    ("food/dye_red.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/dye_red.png"))),
+    // The churn and what it makes (`churn`).
+    ("furniture/churn_item.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/furniture/churn_item.png"))),
+    ("food/butter.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/butter.png"))),
+    ("food/butter_cut.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/butter_cut.png"))),
+    ("food/bowl_buttermilk.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/bowl_buttermilk.png"))),
+    // The spit's roast and its icon (`spit`).
+    ("food/roast_browned.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/roast_browned.png"))),
+    ("food/roast_done.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/roast_done.png"))),
+    ("food/roast_charred.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/roast_charred.png"))),
+    ("furniture/spit_item.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/furniture/spit_item.png"))),
+    ("pottery/jug_sealed_wax.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/pottery/jug_sealed_wax.png"))),
+    ("pottery/jug_sealed_resin.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/pottery/jug_sealed_resin.png"))),
+    ("pottery/jug_sealed_clay.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/pottery/jug_sealed_clay.png"))),
+    ("pottery/shell_sealed_wax.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/pottery/shell_sealed_wax.png"))),
+    ("pottery/shell_sealed_resin.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/pottery/shell_sealed_resin.png"))),
+    ("pottery/shell_sealed_clay.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/pottery/shell_sealed_clay.png"))),
     ("food/pemmican.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/pemmican.png"))),
     ("plants/birch_bark.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/birch_bark.png"))),
     ("food/tar.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/tar.png"))),
@@ -523,6 +721,8 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     ("fire/charred_planks.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/fire/charred_planks.png"))),
     ("fire/burning_log_side.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/fire/burning_log_side.png"))),
     ("fire/burning_planks.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/fire/burning_planks.png"))),
+    ("fire/burning_leaves.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/fire/burning_leaves.png"))),
+    ("fire/burning_grass.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/fire/burning_grass.png"))),
     ("plants/resin.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/resin.png"))),
     ("tools/standing_torch.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/tools/standing_torch.png"))),
     // What a death leaves: the body, and the bones two days later. See
@@ -558,6 +758,8 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     ("rocks/dolomite_gravel.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/rocks/dolomite_gravel.png"))),
     ("rocks/dolomite_sand.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/rocks/dolomite_sand.png"))),
     ("rocks/marble.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/rocks/marble.png"))),
+    ("rocks/calcite.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/rocks/calcite.png"))),
+    ("rocks/travertine.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/rocks/travertine.png"))),
     ("rocks/marble_cobble.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/rocks/marble_cobble.png"))),
     ("rocks/marble_gravel.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/rocks/marble_gravel.png"))),
     ("rocks/marble_sand.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/rocks/marble_sand.png"))),
@@ -612,6 +814,12 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     ("terrain/pegged_pine_planks.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/pegged_pine_planks.png"))),
     ("terrain/willow_log_top.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/willow_log_top.png"))),
     ("terrain/willow_log_side.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/willow_log_side.png"))),
+    ("terrain/hollow_log_inside.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/hollow_log_inside.png"))),
+    ("terrain/hollow_log_end.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/hollow_log_end.png"))),
+    ("hide/bone_grain.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/hide/bone_grain.png"))),
+    ("terrain/hollow_log_end_birch.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/hollow_log_end_birch.png"))),
+    ("terrain/hollow_log_end_fir.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/hollow_log_end_fir.png"))),
+    ("terrain/hollow_log_end_willow.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/hollow_log_end_willow.png"))),
     ("plants/willow_leaves.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/willow_leaves.png"))),
     ("terrain/willow_planks.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/willow_planks.png"))),
     ("terrain/pegged_willow_planks.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/pegged_willow_planks.png"))),
@@ -690,11 +898,14 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     ("furniture/mason_block_item.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/furniture/mason_block_item.png"))),
     ("furniture/potters_wheel_item.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/furniture/potters_wheel_item.png"))),
     ("furniture/leather_bench_item.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/furniture/leather_bench_item.png"))),
-    ("furniture/stall_item.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/furniture/stall_item.png"))),
     ("furniture/sawhorse_item.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/furniture/sawhorse_item.png"))),
     ("furniture/lean_to_item.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/furniture/lean_to_item.png"))),
     ("furniture/honing_stone_item.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/furniture/honing_stone_item.png"))),
     ("furniture/anvil_item.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/furniture/anvil_item.png"))),
+    ("furniture/butcher_top.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/furniture/butcher_top.png"))),
+    ("furniture/butcher_table_item.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/furniture/butcher_table_item.png"))),
+    ("tools/bronze_cleaver.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/tools/bronze_cleaver.png"))),
+    ("furniture/anvil.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/furniture/anvil.png"))),
     ("furniture/bronze.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/furniture/bronze.png"))),
     ("roof/tiles.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/roof/tiles.png"))),
     ("roof/thatch.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/roof/thatch.png"))),
@@ -712,27 +923,191 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     ("furniture/chair_item.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/furniture/chair_item.png"))),
     ("furniture/table_item.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/furniture/table_item.png"))),
     ("furniture/bed_item.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/furniture/bed_item.png"))),
-    // The interface's own skin, in `ui::widgets::Piece` order. It is
-    // drawn out of the same array the world is (`hotbar.wgsl`), so it is
-    // a texture like any other -- what makes it its own run is that no
-    // block names it and the order is the lookup. See `EXTRA_UI_SKIN`.
-    ("ui/panel.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/panel.png"))),
-    ("ui/tray.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/tray.png"))),
-    ("ui/well.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/well.png"))),
-    ("ui/slot.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/slot.png"))),
-    ("ui/slot_hover.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/slot_hover.png"))),
-    ("ui/slot_selected.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/slot_selected.png"))),
-    ("ui/slot_blocked.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/slot_blocked.png"))),
-    ("ui/button.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/button.png"))),
-    ("ui/button_hover.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/button_hover.png"))),
-    ("ui/button_down.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/button_down.png"))),
-    ("ui/tab_on.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/tab_on.png"))),
-    ("ui/tab_off.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/tab_off.png"))),
-    ("ui/track.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/track.png"))),
-    ("ui/grip.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/grip.png"))),
-    ("ui/rule.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/rule.png"))),
-    ("ui/rail_on.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/rail_on.png"))),
-    ("ui/rail_off.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/rail_off.png"))),
+    // The interface's own marks, in `ui::widgets::Piece` order. Drawn
+    // out of the same array the world is (`hotbar.wgsl`); what makes them
+    // a run of their own is that no block names them and the order is
+    // the lookup. See `EXTRA_UI_SKIN`.
+    ("ui/stomach.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/stomach.png"))),
+    ("ui/app_icon.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/app_icon.png"))),
+    ("ui/stamina.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/stamina.png"))),
+    ("ui/air.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/air.png"))),
+    ("ui/rest.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/rest.png"))),
+    ("ui/warmth.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/warmth.png"))),
+    ("ui/book_left.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/book_left.png"))),
+    ("ui/book_right.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/book_right.png"))),
+    ("ui/book_open.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/book_open.png"))),
+    ("ui/drop.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/drop.png"))),
+    ("ui/heart.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/heart.png"))),
+    ("ui/tab_body.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/tab_body.png"))),
+    ("ui/tab_bundle.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/tab_bundle.png"))),
+    ("ui/tab_rucksack.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/tab_rucksack.png"))),
+    ("ui/tab_path.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/tab_path.png"))),
+    // The arms: bows, arrows and their heads in five materials, the three
+    // shields and the club. See `primitive_shared::arms`.
+    ("arms/flint_arrow.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/arms/flint_arrow.png"))),
+    ("arms/bone_arrow.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/arms/bone_arrow.png"))),
+    ("arms/copper_arrow.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/arms/copper_arrow.png"))),
+    ("arms/bronze_arrow.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/arms/bronze_arrow.png"))),
+    ("arms/iron_arrow.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/arms/iron_arrow.png"))),
+    ("arms/flint_arrowhead.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/arms/flint_arrowhead.png"))),
+    ("arms/bone_arrowhead.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/arms/bone_arrowhead.png"))),
+    ("arms/copper_arrowhead.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/arms/copper_arrowhead.png"))),
+    ("arms/bronze_arrowhead.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/arms/bronze_arrowhead.png"))),
+    ("arms/iron_arrowhead.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/arms/iron_arrowhead.png"))),
+    ("arms/bow.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/arms/bow.png"))),
+    ("arms/composite_bow.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/arms/composite_bow.png"))),
+    ("arms/wooden_shield.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/arms/wooden_shield.png"))),
+    ("arms/hide_shield.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/arms/hide_shield.png"))),
+    ("arms/bound_shield.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/arms/bound_shield.png"))),
+    ("arms/club.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/arms/club.png"))),
+    // The ground moving and the dry summer: torn turf and cracked earth.
+    // See `types::BLOCK_CRACKED_TURF`.
+    ("terrain/cracked_turf_top.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/cracked_turf_top.png"))),
+    ("terrain/cracked_earth.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/cracked_earth.png"))),
+    // **The year's pictures** (`engine::year`), each beside the summer
+    // picture it turns from; drawn by `tools/textures/draw_seasons.py`.
+    ("seasons/terrain/grass_top.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/terrain/grass_top.autumn.png"))),
+    ("seasons/terrain/grass_top.winter.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/terrain/grass_top.winter.png"))),
+    ("seasons/terrain/grass_side.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/terrain/grass_side.autumn.png"))),
+    ("seasons/terrain/grass_side.winter.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/terrain/grass_side.winter.png"))),
+    ("seasons/terrain/grass_edge.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/terrain/grass_edge.autumn.png"))),
+    ("seasons/terrain/grass_edge.winter.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/terrain/grass_edge.winter.png"))),
+    ("seasons/terrain/mown_turf_top.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/terrain/mown_turf_top.autumn.png"))),
+    ("seasons/terrain/mown_turf_top.winter.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/terrain/mown_turf_top.winter.png"))),
+    ("seasons/plants/turf_blades.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/turf_blades.autumn.png"))),
+    ("seasons/plants/turf_blades.winter.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/turf_blades.winter.png"))),
+    ("seasons/plants/grass_mesh.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/grass_mesh.autumn.png"))),
+    ("seasons/plants/grass_mesh.winter.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/grass_mesh.winter.png"))),
+    ("seasons/plants/high_grass.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/high_grass.autumn.png"))),
+    ("seasons/plants/high_grass.winter.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/high_grass.winter.png"))),
+    ("seasons/plants/high_grass_top.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/high_grass_top.autumn.png"))),
+    ("seasons/plants/high_grass_top.winter.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/high_grass_top.winter.png"))),
+    ("seasons/plants/fern.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/fern.autumn.png"))),
+    ("seasons/plants/fern.winter.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/fern.winter.png"))),
+    ("seasons/plants/fern_frond.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/fern_frond.autumn.png"))),
+    ("seasons/plants/fern_frond.winter.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/fern_frond.winter.png"))),
+    ("seasons/plants/bracken.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/bracken.autumn.png"))),
+    ("seasons/plants/bracken.winter.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/bracken.winter.png"))),
+    ("seasons/plants/flower_leaves.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/flower_leaves.autumn.png"))),
+    ("seasons/plants/flower_leaves.winter.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/flower_leaves.winter.png"))),
+    ("seasons/plants/flower.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/flower.autumn.png"))),
+    ("seasons/plants/flower.winter.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/flower.winter.png"))),
+    ("seasons/plants/poppy.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/poppy.autumn.png"))),
+    ("seasons/plants/poppy.winter.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/poppy.winter.png"))),
+    ("seasons/plants/cornflower.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/cornflower.autumn.png"))),
+    ("seasons/plants/cornflower.winter.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/cornflower.winter.png"))),
+    ("seasons/plants/bluebell.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/bluebell.autumn.png"))),
+    ("seasons/plants/bluebell.winter.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/bluebell.winter.png"))),
+    ("seasons/plants/buttercup.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/buttercup.autumn.png"))),
+    ("seasons/plants/buttercup.winter.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/buttercup.winter.png"))),
+    ("seasons/plants/yarrow.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/yarrow.autumn.png"))),
+    ("seasons/plants/yarrow.winter.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/yarrow.winter.png"))),
+    ("seasons/plants/thistle.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/thistle.autumn.png"))),
+    ("seasons/plants/thistle.winter.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/thistle.winter.png"))),
+    ("seasons/plants/plantain.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/plantain.autumn.png"))),
+    ("seasons/plants/plantain.winter.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/plantain.winter.png"))),
+    ("seasons/plants/nettle.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/nettle.autumn.png"))),
+    ("seasons/plants/nettle.winter.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/nettle.winter.png"))),
+    ("seasons/plants/nettle_top.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/nettle_top.autumn.png"))),
+    ("seasons/plants/nettle_top.winter.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/nettle_top.winter.png"))),
+    ("seasons/plants/fireweed.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/fireweed.autumn.png"))),
+    ("seasons/plants/fireweed.winter.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/fireweed.winter.png"))),
+    ("seasons/plants/fireweed_top.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/fireweed_top.autumn.png"))),
+    ("seasons/plants/fireweed_top.winter.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/fireweed_top.winter.png"))),
+    ("seasons/plants/timothy.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/timothy.autumn.png"))),
+    ("seasons/plants/timothy.winter.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/timothy.winter.png"))),
+    ("seasons/plants/bluegrass.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/bluegrass.autumn.png"))),
+    ("seasons/plants/bluegrass.winter.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/bluegrass.winter.png"))),
+    ("seasons/plants/horsetail.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/horsetail.autumn.png"))),
+    ("seasons/plants/horsetail.winter.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/horsetail.winter.png"))),
+    ("seasons/plants/strawberry.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/strawberry.autumn.png"))),
+    ("seasons/plants/strawberry.winter.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/strawberry.winter.png"))),
+    ("seasons/plants/strawberry_bare.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/strawberry_bare.autumn.png"))),
+    ("seasons/plants/strawberry_bare.winter.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/strawberry_bare.winter.png"))),
+    ("seasons/plants/cloudberry.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/cloudberry.autumn.png"))),
+    ("seasons/plants/cloudberry.winter.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/cloudberry.winter.png"))),
+    ("seasons/plants/cloudberry_leaves.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/cloudberry_leaves.autumn.png"))),
+    ("seasons/plants/cloudberry_leaves.winter.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/cloudberry_leaves.winter.png"))),
+    ("seasons/plants/bilberry.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/bilberry.autumn.png"))),
+    ("seasons/plants/bilberry.winter.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/bilberry.winter.png"))),
+    ("seasons/plants/bilberry_bare.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/bilberry_bare.autumn.png"))),
+    ("seasons/plants/bilberry_bare.winter.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/bilberry_bare.winter.png"))),
+    ("seasons/plants/berry_bush.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/berry_bush.autumn.png"))),
+    ("seasons/plants/berry_bush.winter.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/berry_bush.winter.png"))),
+    ("seasons/plants/bare_bush.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/bare_bush.autumn.png"))),
+    ("seasons/plants/bare_bush.winter.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/bare_bush.winter.png"))),
+    ("seasons/plants/rosehip_bush.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/rosehip_bush.autumn.png"))),
+    ("seasons/plants/rosehip_bush.winter.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/rosehip_bush.winter.png"))),
+    ("seasons/plants/reeds.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/reeds.autumn.png"))),
+    ("seasons/plants/reeds.winter.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/reeds.winter.png"))),
+    ("seasons/plants/cattail_top.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/cattail_top.autumn.png"))),
+    ("seasons/plants/cattail_top.winter.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/cattail_top.winter.png"))),
+    ("seasons/plants/leaves.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/leaves.autumn.png"))),
+    ("seasons/plants/leaves.thin.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/leaves.thin.png"))),
+    ("seasons/plants/leaves.bare.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/leaves.bare.png"))),
+    ("seasons/plants/leaves.bud.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/leaves.bud.png"))),
+    ("seasons/plants/leaves.young.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/leaves.young.png"))),
+    ("seasons/plants/birch_leaves.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/birch_leaves.autumn.png"))),
+    ("seasons/plants/birch_leaves.thin.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/birch_leaves.thin.png"))),
+    ("seasons/plants/birch_leaves.bare.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/birch_leaves.bare.png"))),
+    ("seasons/plants/birch_leaves.bud.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/birch_leaves.bud.png"))),
+    ("seasons/plants/birch_leaves.young.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/birch_leaves.young.png"))),
+    ("seasons/plants/maple_leaves.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/maple_leaves.autumn.png"))),
+    ("seasons/plants/maple_leaves.thin.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/maple_leaves.thin.png"))),
+    ("seasons/plants/maple_leaves.bare.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/maple_leaves.bare.png"))),
+    ("seasons/plants/maple_leaves.bud.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/maple_leaves.bud.png"))),
+    ("seasons/plants/maple_leaves.young.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/maple_leaves.young.png"))),
+    ("seasons/plants/willow_leaves.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/willow_leaves.autumn.png"))),
+    ("seasons/plants/poplar_leaves.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/poplar_leaves.autumn.png"))),
+    ("seasons/plants/willow_leaves.thin.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/willow_leaves.thin.png"))),
+    ("seasons/plants/poplar_leaves.thin.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/poplar_leaves.thin.png"))),
+    ("seasons/plants/willow_leaves.bare.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/willow_leaves.bare.png"))),
+    ("seasons/plants/poplar_leaves.bare.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/poplar_leaves.bare.png"))),
+    ("seasons/plants/willow_leaves.bud.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/willow_leaves.bud.png"))),
+    ("seasons/plants/poplar_leaves.bud.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/poplar_leaves.bud.png"))),
+    ("seasons/plants/willow_leaves.young.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/willow_leaves.young.png"))),
+    ("seasons/plants/poplar_leaves.young.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/poplar_leaves.young.png"))),
+    ("seasons/plants/bush_leaves.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/bush_leaves.autumn.png"))),
+    ("seasons/plants/bush_leaves.thin.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/bush_leaves.thin.png"))),
+    ("seasons/plants/bush_leaves.bare.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/bush_leaves.bare.png"))),
+    ("seasons/plants/bush_leaves.bud.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/bush_leaves.bud.png"))),
+    ("seasons/plants/bush_leaves.young.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/bush_leaves.young.png"))),
+    ("seasons/plants/apple_leaves.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/apple_leaves.autumn.png"))),
+    ("seasons/plants/apple_leaves.thin.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/apple_leaves.thin.png"))),
+    ("seasons/plants/apple_leaves.bare.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/apple_leaves.bare.png"))),
+    ("seasons/plants/apple_leaves.bud.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/apple_leaves.bud.png"))),
+    ("seasons/plants/apple_leaves.young.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/apple_leaves.young.png"))),
+    ("seasons/plants/fir_needles.snow.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/fir_needles.snow.png"))),
+    ("seasons/plants/pine_needles.snow.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/pine_needles.snow.png"))),
+    ("seasons/terrain/grass_top.litter_oak.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/terrain/grass_top.litter_oak.png"))),
+    ("seasons/terrain/grass_top.litter_birch.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/terrain/grass_top.litter_birch.png"))),
+    ("seasons/terrain/grass_top.litter_maple.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/terrain/grass_top.litter_maple.png"))),
+    ("seasons/terrain/grass_top.litter_willow.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/terrain/grass_top.litter_willow.png"))),
+    ("seasons/plants/apple_leaves.twigs_bare.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/apple_leaves.twigs_bare.png"))),
+    ("seasons/plants/apple_leaves.twigs_bud.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/apple_leaves.twigs_bud.png"))),
+    ("seasons/plants/apple_leaves.twigs_thin.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/apple_leaves.twigs_thin.png"))),
+    ("seasons/plants/birch_leaves.twigs_bare.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/birch_leaves.twigs_bare.png"))),
+    ("seasons/plants/birch_leaves.twigs_bud.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/birch_leaves.twigs_bud.png"))),
+    ("seasons/plants/birch_leaves.twigs_thin.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/birch_leaves.twigs_thin.png"))),
+    ("seasons/plants/bush_leaves.twigs_bare.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/bush_leaves.twigs_bare.png"))),
+    ("seasons/plants/bush_leaves.twigs_bud.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/bush_leaves.twigs_bud.png"))),
+    ("seasons/plants/bush_leaves.twigs_thin.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/bush_leaves.twigs_thin.png"))),
+    ("seasons/plants/leaves.twigs_bare.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/leaves.twigs_bare.png"))),
+    ("seasons/plants/leaves.twigs_bud.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/leaves.twigs_bud.png"))),
+    ("seasons/plants/leaves.twigs_thin.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/leaves.twigs_thin.png"))),
+    ("seasons/plants/maple_leaves.twigs_bare.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/maple_leaves.twigs_bare.png"))),
+    ("seasons/plants/maple_leaves.twigs_bud.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/maple_leaves.twigs_bud.png"))),
+    ("seasons/plants/maple_leaves.twigs_thin.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/maple_leaves.twigs_thin.png"))),
+    ("seasons/plants/willow_leaves.twigs_bare.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/willow_leaves.twigs_bare.png"))),
+    ("seasons/plants/poplar_leaves.twigs_bare.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/poplar_leaves.twigs_bare.png"))),
+    ("seasons/plants/willow_leaves.twigs_bud.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/willow_leaves.twigs_bud.png"))),
+    ("seasons/plants/poplar_leaves.twigs_bud.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/poplar_leaves.twigs_bud.png"))),
+    ("seasons/plants/willow_leaves.twigs_thin.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/willow_leaves.twigs_thin.png"))),
+    ("seasons/plants/poplar_leaves.twigs_thin.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/plants/poplar_leaves.twigs_thin.png"))),
+    ("seasons/terrain/dry_turf_edge.snowed.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/terrain/dry_turf_edge.snowed.png"))),
+    ("seasons/terrain/dry_turf_side.snowed.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/terrain/dry_turf_side.snowed.png"))),
+    ("seasons/terrain/grass_edge.snowed.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/terrain/grass_edge.snowed.png"))),
+    ("seasons/terrain/grass_side.snowed.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/terrain/grass_side.snowed.png"))),
 ];
 
 /// The built-in copy of one texture, if there is one.
@@ -776,6 +1151,51 @@ pub const MODELS: &[(&str, &str)] = &[
     ("animals/beaver.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/animals/beaver.bbmodel"))),
     ("animals/duck.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/animals/duck.bbmodel"))),
     ("animals/frog.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/animals/frog.bbmodel"))),
+    ("animals/squirrel.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/animals/squirrel.bbmodel"))),
+    ("animals/turtle.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/animals/turtle.bbmodel"))),
+    ("animals/grass_snake.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/animals/grass_snake.bbmodel"))),
+    ("animals/adder.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/animals/adder.bbmodel"))),
+    ("animals/sand_viper.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/animals/sand_viper.bbmodel"))),
+    ("animals/cobra.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/animals/cobra.bbmodel"))),
+    ("animals/python.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/animals/python.bbmodel"))),
+    ("animals/rat_snake.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/animals/rat_snake.bbmodel"))),
+    ("animals/ostrich.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/animals/ostrich.bbmodel"))),
+    ("animals/horse_stallion.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/animals/horse_stallion.bbmodel"))),
+    ("animals/horse_tack.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/animals/horse_tack.bbmodel"))),
+    ("skeletons/adder.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/skeletons/adder.bbmodel"))),
+    ("skeletons/antelope.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/skeletons/antelope.bbmodel"))),
+    ("skeletons/bear.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/skeletons/bear.bbmodel"))),
+    ("skeletons/beaver.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/skeletons/beaver.bbmodel"))),
+    ("skeletons/boar.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/skeletons/boar.bbmodel"))),
+    ("skeletons/cobra.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/skeletons/cobra.bbmodel"))),
+    ("skeletons/cod.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/skeletons/cod.bbmodel"))),
+    ("skeletons/crab.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/skeletons/crab.bbmodel"))),
+    ("skeletons/deer.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/skeletons/deer.bbmodel"))),
+    ("skeletons/duck.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/skeletons/duck.bbmodel"))),
+    ("skeletons/elk.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/skeletons/elk.bbmodel"))),
+    ("skeletons/fish.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/skeletons/fish.bbmodel"))),
+    ("skeletons/fowl.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/skeletons/fowl.bbmodel"))),
+    ("skeletons/fox.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/skeletons/fox.bbmodel"))),
+    ("skeletons/frog.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/skeletons/frog.bbmodel"))),
+    ("skeletons/grass_snake.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/skeletons/grass_snake.bbmodel"))),
+    ("skeletons/gull.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/skeletons/gull.bbmodel"))),
+    ("skeletons/hare.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/skeletons/hare.bbmodel"))),
+    ("skeletons/herring.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/skeletons/herring.bbmodel"))),
+    ("skeletons/horse.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/skeletons/horse.bbmodel"))),
+    ("skeletons/lion.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/skeletons/lion.bbmodel"))),
+    ("skeletons/monkey.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/skeletons/monkey.bbmodel"))),
+    ("skeletons/ostrich.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/skeletons/ostrich.bbmodel"))),
+    ("skeletons/pike.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/skeletons/pike.bbmodel"))),
+    ("skeletons/python.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/skeletons/python.bbmodel"))),
+    ("skeletons/rat.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/skeletons/rat.bbmodel"))),
+    ("skeletons/rat_snake.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/skeletons/rat_snake.bbmodel"))),
+    ("skeletons/sand_viper.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/skeletons/sand_viper.bbmodel"))),
+    ("skeletons/sheep.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/skeletons/sheep.bbmodel"))),
+    ("skeletons/squirrel.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/skeletons/squirrel.bbmodel"))),
+    ("skeletons/trout.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/skeletons/trout.bbmodel"))),
+    ("skeletons/turtle.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/skeletons/turtle.bbmodel"))),
+    ("skeletons/wolf.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/skeletons/wolf.bbmodel"))),
+    ("skeletons/zebra.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/skeletons/zebra.bbmodel"))),
     ("furniture/bed_foot.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/furniture/bed_foot.bbmodel"))),
     ("furniture/chest.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/furniture/chest.bbmodel"))),
     ("furniture/bed_head.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/furniture/bed_head.bbmodel"))),
@@ -792,13 +1212,80 @@ pub const MODELS: &[(&str, &str)] = &[
     ("misc/stake_wall.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/misc/stake_wall.bbmodel"))),
     ("workstations/anvil.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/workstations/anvil.bbmodel"))),
     ("workstations/leather_bench.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/workstations/leather_bench.bbmodel"))),
-    ("furniture/stall.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/furniture/stall.bbmodel"))),
     ("workstations/sawhorse.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/workstations/sawhorse.bbmodel"))),
     ("workstations/honing_stone.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/workstations/honing_stone.bbmodel"))),
+    ("workstations/butcher_table.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/workstations/butcher_table.bbmodel"))),
     ("workstations/mason_block.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/workstations/mason_block.bbmodel"))),
     ("workstations/potters_wheel.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/workstations/potters_wheel.bbmodel"))),
     ("workstations/workbench.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/workstations/workbench.bbmodel"))),
+    ("workstations/kiln.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/workstations/kiln.bbmodel"))),
+    ("workstations/bloomery.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/workstations/bloomery.bbmodel"))),
+    ("items/apple.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/apple.bbmodel"))),
+    ("items/bone_arrow.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/bone_arrow.bbmodel"))),
+    ("items/bone_spear.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/bone_spear.bbmodel"))),
+    ("items/bow.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/bow.bbmodel"))),
+    ("items/bowl.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/bowl.bbmodel"))),
+    ("items/bowl_milk.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/bowl_milk.bbmodel"))),
+    ("items/bread.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/bread.bbmodel"))),
+    ("items/bronze_arrow.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/bronze_arrow.bbmodel"))),
+    ("items/bronze_axe.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/bronze_axe.bbmodel"))),
+    ("items/bronze_chisel.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/bronze_chisel.bbmodel"))),
+    ("items/bronze_hammer.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/bronze_hammer.bbmodel"))),
+    ("items/bronze_ingot.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/bronze_ingot.bbmodel"))),
+    ("items/bronze_knife.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/bronze_knife.bbmodel"))),
+    ("items/bronze_pickaxe.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/bronze_pickaxe.bbmodel"))),
+    ("items/bronze_saw.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/bronze_saw.bbmodel"))),
+    ("items/bronze_spear.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/bronze_spear.bbmodel"))),
+    ("items/club.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/club.bbmodel"))),
+    ("items/composite_bow.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/composite_bow.bbmodel"))),
+    ("items/cooked_fish.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/cooked_fish.bbmodel"))),
+    ("items/cooked_meat.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/cooked_meat.bbmodel"))),
+    ("items/copper_arrow.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/copper_arrow.bbmodel"))),
+    ("items/copper_axe.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/copper_axe.bbmodel"))),
+    ("items/copper_hoe.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/copper_hoe.bbmodel"))),
+    ("items/copper_ingot.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/copper_ingot.bbmodel"))),
+    ("items/copper_knife.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/copper_knife.bbmodel"))),
+    ("items/copper_pickaxe.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/copper_pickaxe.bbmodel"))),
+    ("items/copper_saw.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/copper_saw.bbmodel"))),
+    ("items/copper_shovel.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/copper_shovel.bbmodel"))),
+    ("items/copper_spear.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/copper_spear.bbmodel"))),
+    ("items/cord.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/cord.bbmodel"))),
+    ("items/fishing_rod.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/fishing_rod.bbmodel"))),
+    ("items/flint.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/flint.bbmodel"))),
+    ("items/flint_arrow.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/flint_arrow.bbmodel"))),
+    ("items/flint_chisel.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/flint_chisel.bbmodel"))),
+    ("items/flint_knife.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/flint_knife.bbmodel"))),
+    ("items/flint_spear.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/flint_spear.bbmodel"))),
+    ("items/hoe.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/hoe.bbmodel"))),
+    ("items/iron_arrow.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/iron_arrow.bbmodel"))),
+    ("items/iron_axe.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/iron_axe.bbmodel"))),
+    ("items/iron_hammer.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/iron_hammer.bbmodel"))),
+    ("items/iron_ingot.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/iron_ingot.bbmodel"))),
+    ("items/iron_knife.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/iron_knife.bbmodel"))),
+    ("items/iron_pickaxe.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/iron_pickaxe.bbmodel"))),
+    ("items/iron_saw.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/iron_saw.bbmodel"))),
+    ("items/iron_spear.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/iron_spear.bbmodel"))),
+    ("items/jug.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/jug.bbmodel"))),
+    ("items/jug_water.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/jug_water.bbmodel"))),
+    ("items/jug_milk.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/jug_milk.bbmodel"))),
+    ("items/jug_mead.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/jug_mead.bbmodel"))),
+    ("items/jug_must.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/jug_must.bbmodel"))),
+    ("items/raw_fish.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/raw_fish.bbmodel"))),
+    ("items/raw_meat.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/raw_meat.bbmodel"))),
+    ("items/steel_ingot.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/steel_ingot.bbmodel"))),
+    ("items/stew.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/stew.bbmodel"))),
+    ("items/stick.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/stick.bbmodel"))),
+    ("items/stone_axe.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/stone_axe.bbmodel"))),
+    ("items/stone_hammer.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/stone_hammer.bbmodel"))),
+    ("items/stone_pickaxe.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/stone_pickaxe.bbmodel"))),
+    ("items/tin_ingot.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/tin_ingot.bbmodel"))),
+    ("items/vessel.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/vessel.bbmodel"))),
+    ("items/wedged_axe.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/wedged_axe.bbmodel"))),
+    ("items/wedged_pickaxe.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/wedged_pickaxe.bbmodel"))),
+    ("items/worked_stick.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/worked_stick.bbmodel"))),
+    ("player.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/player.bbmodel"))),
 ];
+
 
 /// The built-in copy of one model, if there is one.
 pub fn model(path: &str) -> Option<&'static str> {
@@ -897,10 +1384,10 @@ pub static SOUNDS: &[(&str, &[u8])] = &[
     ("dig/cloth_2.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/dig/cloth_2.ogg"))),
     ("dig/cloth_3.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/dig/cloth_3.ogg"))),
     ("dig/cloth_4.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/dig/cloth_4.ogg"))),
-    ("dig/dirt_1.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/dig/dirt_1.ogg"))),
-    ("dig/dirt_2.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/dig/dirt_2.ogg"))),
-    ("dig/dirt_3.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/dig/dirt_3.ogg"))),
-    ("dig/dirt_4.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/dig/dirt_4.ogg"))),
+    ("step/dirt_7.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/step/dirt_7.ogg"))),
+    ("step/dirt_8.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/step/dirt_8.ogg"))),
+    ("step/dirt_9.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/step/dirt_9.ogg"))),
+    ("step/dirt_10.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/step/dirt_10.ogg"))),
     ("dig/glass_1.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/dig/glass_1.ogg"))),
     ("dig/glass_2.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/dig/glass_2.ogg"))),
     ("dig/glass_3.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/dig/glass_3.ogg"))),
@@ -1011,7 +1498,6 @@ pub static SOUNDS: &[(&str, &[u8])] = &[
     ("player/splash_1.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/player/splash_1.ogg"))),
     ("player/splash_2.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/player/splash_2.ogg"))),
     ("player/splash_3.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/player/splash_3.ogg"))),
-    ("player/splash_4.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/player/splash_4.ogg"))),
     ("player/stake_1.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/player/stake_1.ogg"))),
     ("player/stake_2.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/player/stake_2.ogg"))),
     ("player/stake_3.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/player/stake_3.ogg"))),
@@ -1197,7 +1683,6 @@ pub static SOUNDS: &[(&str, &[u8])] = &[
     ("wild/hare_alarm_2.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/wild/hare_alarm_2.ogg"))),
     ("wild/hare_death_1.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/wild/hare_death_1.ogg"))),
     ("wild/hare_death_2.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/wild/hare_death_2.ogg"))),
-    ("wild/hare_death_3.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/wild/hare_death_3.ogg"))),
     ("wild/hare_hurt_1.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/wild/hare_hurt_1.ogg"))),
     ("wild/hare_hurt_2.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/wild/hare_hurt_2.ogg"))),
     ("wild/hare_hurt_3.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/wild/hare_hurt_3.ogg"))),
@@ -1209,7 +1694,6 @@ pub static SOUNDS: &[(&str, &[u8])] = &[
     ("wild/horse_hurt_1.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/wild/horse_hurt_1.ogg"))),
     ("wild/horse_hurt_2.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/wild/horse_hurt_2.ogg"))),
     ("wild/horse_hurt_3.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/wild/horse_hurt_3.ogg"))),
-    ("wild/horse_idle_1.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/wild/horse_idle_1.ogg"))),
     ("wild/horse_idle_2.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/wild/horse_idle_2.ogg"))),
     ("wild/horse_idle_3.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/wild/horse_idle_3.ogg"))),
     ("wild/horse_idle_4.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/wild/horse_idle_4.ogg"))),
@@ -1321,6 +1805,53 @@ pub static SOUNDS: &[(&str, &[u8])] = &[
     ("world/wind_leaves_2.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/world/wind_leaves_2.ogg"))),
     ("world/wind_leaves_3.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/world/wind_leaves_3.ogg"))),
     ("world/wind_leaves_4.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/world/wind_leaves_4.ogg"))),
+    ("dig/stone_6.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/dig/stone_6.ogg"))),
+    ("dig/dirt_1.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/dig/dirt_1.ogg"))),
+    ("dig/dirt_2.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/dig/dirt_2.ogg"))),
+    ("dig/dirt_3.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/dig/dirt_3.ogg"))),
+    ("dig/dirt_4.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/dig/dirt_4.ogg"))),
+    ("dig/dirt_5.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/dig/dirt_5.ogg"))),
+    ("dig/dirt_6.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/dig/dirt_6.ogg"))),
+    ("dig/dirt_7.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/dig/dirt_7.ogg"))),
+    ("dig/chop_1.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/dig/chop_1.ogg"))),
+    ("dig/chop_2.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/dig/chop_2.ogg"))),
+    ("dig/chop_3.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/dig/chop_3.ogg"))),
+    ("dig/chop_4.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/dig/chop_4.ogg"))),
+    ("dig/chop_5.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/dig/chop_5.ogg"))),
+    ("dig/chop_6.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/dig/chop_6.ogg"))),
+    ("dig/snow_1.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/dig/snow_1.ogg"))),
+    ("dig/snow_2.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/dig/snow_2.ogg"))),
+    ("dig/snow_3.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/dig/snow_3.ogg"))),
+    ("dig/snow_4.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/dig/snow_4.ogg"))),
+    ("dig/snow_5.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/dig/snow_5.ogg"))),
+    ("break/snow_1.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/break/snow_1.ogg"))),
+    ("break/snow_2.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/break/snow_2.ogg"))),
+    ("break/snow_3.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/break/snow_3.ogg"))),
+    ("break/snow_4.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/break/snow_4.ogg"))),
+    ("dig/sand_1.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/dig/sand_1.ogg"))),
+    ("dig/sand_2.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/dig/sand_2.ogg"))),
+    ("dig/sand_3.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/dig/sand_3.ogg"))),
+    ("world/thunder_2.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/world/thunder_2.ogg"))),
+    ("world/thunder_3.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/world/thunder_3.ogg"))),
+    ("world/thunder_4.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/world/thunder_4.ogg"))),
+    ("world/thunder_5.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/world/thunder_5.ogg"))),
+    ("fire/ignite_2.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/fire/ignite_2.ogg"))),
+    ("fire/ignite_3.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/fire/ignite_3.ogg"))),
+    ("fire/ignite_4.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/fire/ignite_4.ogg"))),
+    ("world/stream_1.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/world/stream_1.ogg"))),
+    ("world/stream_2.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/world/stream_2.ogg"))),
+    ("world/stream_3.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/world/stream_3.ogg"))),
+    ("world/stream_4.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/world/stream_4.ogg"))),
+    ("world/surf_1.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/world/surf_1.ogg"))),
+    ("world/surf_2.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/world/surf_2.ogg"))),
+    ("world/surf_3.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/world/surf_3.ogg"))),
+    ("world/surf_4.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/world/surf_4.ogg"))),
+    ("world/underwater_1.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/world/underwater_1.ogg"))),
+    ("player/whistle_1.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/player/whistle_1.ogg"))),
+    ("player/whistle_2.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/player/whistle_2.ogg"))),
+    ("player/whistle_3.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/player/whistle_3.ogg"))),
+    ("world/underwater_2.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/world/underwater_2.ogg"))),
+    ("world/underwater_3.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/world/underwater_3.ogg"))),
 ];
 
 /// The built-in copy of one recording, if there is one.
@@ -1329,95 +1860,5 @@ pub fn sound(path: &str) -> Option<&'static [u8]> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_texture_blocks_toml_names_is_embedded() {
-        // The two lists are maintained by hand, and the failure mode of
-        // them disagreeing is a game that runs with a checkerboard where
-        // a block should be -- which is easy to ship without noticing.
-        for line in BLOCKS_TOML.lines() {
-            for piece in line.split('"') {
-                // Made at load, not embedded: see `engine::pebble_art`.
-                if !piece.ends_with(".png") || crate::engine::pebble_art::is_generated(piece) {
-                    continue;
-                }
-                assert!(
-                    texture(piece).is_some(),
-                    "blocks.toml refers to {piece:?}, which is not embedded"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn the_window_icon_is_embedded_too() {
-        // It is not in blocks.toml -- it is not a block -- so nothing
-        // else would catch it going missing.
-        assert!(texture(crate::engine::texture::ICON_FILE).is_some());
-    }
-
-    #[test]
-    fn nothing_embedded_is_empty() {
-        for (name, bytes) in TEXTURES {
-            assert!(!bytes.is_empty(), "{name} is empty");
-            assert_eq!(&bytes[1..4], b"PNG", "{name} is not a PNG");
-        }
-    }
-
-    #[test]
-    fn no_picture_is_shipped_in_a_lazily_written_png() {
-        // **The pictures were being shipped a third bigger than they
-        // needed to be, in three places at once.** A PNG written by an
-        // image editor at its default settings is deflated at a middling
-        // level with whatever row filter the writer felt like, and 140
-        // of the 188 files here were written that way: 370 KB where the
-        // same pixels come to 240. That is 130 KB of every download and
-        // of every APK, and it buys nothing at all -- the decoded image
-        // is identical, byte for byte.
-        //
-        // The cloud field alone was 278 KB of it, which is the shape of
-        // the problem: one 512x512 picture in a game whose other 187
-        // are sixteen texels square. See `engine::texture::CloudTexture`
-        // for why it is that size.
-        //
-        // Measured against a re-encode at full effort rather than
-        // against a fixed number of bytes, because the question is "was
-        // this written carelessly", not "is this file small" -- a
-        // texture with more in it is allowed to be bigger. The margin
-        // is generous: `image`'s encoder is not the best one that
-        // exists, and the shipped set currently comes out 2% *under*
-        // what it would produce.
-        use image::codecs::png::{CompressionType, FilterType, PngEncoder};
-        use image::ImageEncoder;
-        let (mut have, mut best) = (0usize, 0usize);
-        let (mut worst, mut worst_name) = (0.0f32, "");
-        for (name, bytes) in TEXTURES {
-            let img = image::load_from_memory(bytes).expect("an embedded png").to_rgba8();
-            let mut out = Vec::new();
-            PngEncoder::new_with_quality(&mut out, CompressionType::Best, FilterType::Adaptive)
-                .write_image(&img, img.width(), img.height(), image::ColorType::Rgba8)
-                .expect("re-encoding a picture that just decoded");
-            have += bytes.len();
-            best += out.len();
-            let ratio = bytes.len() as f32 / out.len() as f32;
-            if ratio > worst {
-                worst = ratio;
-                worst_name = name;
-            }
-        }
-        assert!(
-            have as f32 <= best as f32 * 1.10,
-            "the pictures come to {have} bytes where a re-encode gives {best};              the worst is {worst_name} at {worst:.2}x. Run them through an              optimiser -- the pixels do not change and the download does",
-        );
-    }
-
-    #[test]
-    fn the_whole_lot_stays_small_enough_to_be_worth_embedding() {
-        // The argument for doing this at all is that it is negligible.
-        // If it stops being negligible, the argument stops holding.
-        let total: usize = TEXTURES.iter().map(|(_, b)| b.len()).sum();
-        assert!(total < 512 * 1024, "embedded assets have grown to {total} bytes");
-    }
-}
+#[path = "embedded_tests.rs"]
+mod tests;

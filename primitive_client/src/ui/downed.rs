@@ -2,7 +2,8 @@
 //!
 //! **Three things, in the order a player needs them**: that something has
 //! changed (the eye drops to the ground and the edges go red), how long is
-//! left (the number, and a pulse that quickens as it runs down), and what to
+//! left (the number, and a red that closes in as it runs down -- steadily,
+//! never beating: see [`Red`]), and what to
 //! do about it (what put you here, and what gets you up). The last is the
 //! one that matters and the one this screen exists for -- a clock with no
 //! instruction under it is a countdown to a death screen, and the point of
@@ -36,9 +37,102 @@ const EDGE_RED: [f32; 4] = [0.55, 0.02, 0.02, 0.85];
 /// runs out -- the world going away is the clock the eye reads first.
 const DIM_FRESH: f32 = 0.12;
 const DIM_SPENT: f32 = 0.45;
-/// A heartbeat, from a resting one to a racing one as the clock runs out.
-const PULSE_HZ_FRESH: f32 = 1.0;
-const PULSE_HZ_SPENT: f32 = 2.4;
+/// How strong the red at the edges is with the whole clock left, and with
+/// none: it closes in as the clock runs, and never beats.
+const EDGE_FRESH: f32 = 0.7;
+const EDGE_SPENT: f32 = 1.0;
+/// How long the red takes to come in and to go, as the time constant of an
+/// exponential ease: about two thirds of the way in that time, all of it in
+/// four. Slower out than in, because going down is a blow and getting up is
+/// a relief.
+const RED_IN_SECONDS: f32 = 0.25;
+const RED_OUT_SECONDS: f32 = 0.6;
+
+/// **The red as it is on the screen**, eased frame by frame toward what the
+/// body says, and held through a death.
+///
+/// "когда стекаешь кровью и при смерти экран моргает красным". Three things
+/// blinked, and each one was a decision that was right on paper:
+///
+/// * **A heartbeat.** The edges swelled and fell once a beat, from once a
+///   second to two and a half as the clock ran down -- `cos³`, a flare and
+///   a long floor. On a screen that is a strobe at 1-2.4 Hz, for as long as
+///   the player is down, and it is the one thing a crawling player cannot
+///   look away from. The urgency is kept, as a red that closes in steadily
+///   with the clock ([`EDGE_FRESH`] to [`EDGE_SPENT`]) and a world that dims.
+/// * **The death cut the red off in one frame.** `ServerMessage::Died`
+///   clears the clock, and the red and the dim went with it the frame before
+///   the death screen's black came in -- the bright world for a frame
+///   between the red and the black. Now a dead body *holds* what it had, and
+///   the black closes over it.
+/// * **The vignette followed every health reading.** It is drawn from the
+///   bar (`renderer::vignette`), and a body that is bleeding and healing at
+///   once has a bar that ticks down and up. Eased here, a tick is a drift.
+///
+/// Rejected: *a slower, gentler pulse.* Any beat is a light that goes on and
+/// off at the edge of the eye, and the clock already says how long is left
+/// in figures. Rejected too: *easing in the renderer*, which has no clock and
+/// no idea a death is a reason to hold.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Red {
+    /// How much of the red and the dim is on the screen, 0..1.
+    pub shown: f32,
+    /// How far the clock had run, 0..1, eased like the rest: the dim and the
+    /// edge are drawn from it, and a server reading that moves the clock
+    /// must not move them in one frame.
+    pub spent: f32,
+    /// The vignette's darkness (`renderer::vignette`), 0..1, eased.
+    pub hurt: f32,
+    /// Where `shown` was heading, the last frame: so the interface knows
+    /// whether it is still moving on time alone.
+    target: f32,
+}
+
+impl Red {
+    /// One frame of `dt` seconds. `down` is the body on the ground, `dead`
+    /// whether the death screen is up, and `hurt` the vignette the health
+    /// bar asks for this frame.
+    pub fn step(&mut self, down: Option<Down>, dead: bool, hurt: f32, dt: f32) {
+        let dt = if dt.is_finite() { dt.clamp(0.0, 0.1) } else { 0.0 };
+        let hurt = if hurt.is_finite() { hurt.clamp(0.0, 1.0) } else { 0.0 };
+        // Dead holds everything where it was: the black closes over it.
+        if dead {
+            self.target = self.shown;
+            return;
+        }
+        self.target = if down.is_some() { 1.0 } else { 0.0 };
+        self.shown = ease(self.shown, self.target, dt);
+        if let Some(down) = down {
+            self.spent = ease(self.spent, 1.0 - down.fraction_left(), dt);
+        }
+        self.hurt = ease(self.hurt, hurt, dt);
+    }
+
+    /// Is the red still on its way somewhere, with no event behind it?
+    pub fn is_moving(&self) -> bool {
+        self.shown != self.target
+    }
+
+    /// The red wholly in, for a body down with `spent` of its clock gone:
+    /// what a screen that has been down a while settles on.
+    #[cfg(test)]
+    pub fn settled(spent: f32) -> Red {
+        Red { shown: 1.0, spent, hurt: 1.0, target: 1.0 }
+    }
+}
+
+/// `shown` moved toward `target` by one frame of an exponential ease --
+/// never past it, so a run of frames toward one target is monotonic -- and
+/// put on it once it is too close to see.
+fn ease(shown: f32, target: f32, dt: f32) -> f32 {
+    let seconds = if target > shown { RED_IN_SECONDS } else { RED_OUT_SECONDS };
+    let next = shown + (target - shown) * (1.0 - (-dt / seconds).exp());
+    if (next - target).abs() < 1e-3 {
+        target
+    } else {
+        next
+    }
+}
 
 const TITLE_SCALE: f32 = 1.25;
 const CLOCK_SCALE: f32 = 2.0;
@@ -48,34 +142,34 @@ const TITLE_TOP: f32 = 0.46;
 const FIRST_LINE_TOP: f32 = 0.35;
 const LINE_GAP: f32 = 0.03;
 
-/// The red and its lines, appended to the overlay. Nothing at all while the
-/// body is on its feet.
+/// The red and its lines, appended to the overlay. The red is drawn at
+/// `red`, eased ([`Red`]); the words only while the body is on the ground.
+/// Nothing at all once the red has gone.
+#[allow(clippy::too_many_arguments)]
 pub fn build_into(
     font: FontAtlas,
     down: Option<Down>,
+    red: Red,
     language: Language,
     aspect: f32,
     ui_scale: f32,
-    now: std::time::Instant,
     out: &mut Vec<HotbarVertex>,
 ) {
-    let Some(down) = down else {
+    let shown = if red.shown.is_finite() { red.shown.clamp(0.0, 1.0) } else { 0.0 };
+    if shown <= 0.0 {
         return;
-    };
-    let spent = 1.0 - down.fraction_left();
+    }
+    let spent = red.spent.clamp(0.0, 1.0);
     let mut p = Painter::onto(font, std::mem::take(out));
-    p.scrim([0.08, 0.0, 0.0, DIM_FRESH + (DIM_SPENT - DIM_FRESH) * spent]);
-
-    static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    let since = now.saturating_duration_since(*EPOCH.get_or_init(|| now)).as_secs_f32();
-    let hz = PULSE_HZ_FRESH + (PULSE_HZ_SPENT - PULSE_HZ_FRESH) * spent;
-    // A beat is a quick swell and a slow fall, not a sine: `powf` keeps the
-    // red near its floor for most of the cycle and lets it flare once.
-    let beat = (0.5 + 0.5 * (since * hz * std::f32::consts::TAU).cos()).powf(3.0);
-    let strength = 0.55 + 0.45 * beat;
+    p.scrim([0.08, 0.0, 0.0, (DIM_FRESH + (DIM_SPENT - DIM_FRESH) * spent) * shown]);
+    let strength = (EDGE_FRESH + (EDGE_SPENT - EDGE_FRESH) * spent) * shown;
     for (x0, y0, x1, y1, alpha) in rings(aspect) {
         p.quad(Rect::new(x0, y0, x1, y1), [EDGE_RED[0], EDGE_RED[1], EDGE_RED[2], EDGE_RED[3] * alpha * strength]);
     }
+    let Some(down) = down else {
+        *out = p.into_vertices();
+        return;
+    };
 
     let text_from = p.vertices.len();
     let seconds = down.left.max(0.0).ceil() as i32;
@@ -85,7 +179,7 @@ pub fn build_into(
         p.text(text, -width / 2.0, top, scale, colour);
     };
     centred(&mut p, &clock, CLOCK_TOP, CLOCK_SCALE, [1.0, 0.35, 0.30, 1.0]);
-    centred(&mut p, language.text(Msg::DownedTitle), TITLE_TOP, TITLE_SCALE, widgets::TEXT);
+    centred(&mut p, language.text(Msg::DownedTitle), TITLE_TOP, TITLE_SCALE, widgets::ink::text());
     for (index, (msg, colour)) in lines(down).into_iter().enumerate() {
         let top = FIRST_LINE_TOP - index as f32 * (widgets::cell_height(LINE_SCALE) + LINE_GAP);
         centred(&mut p, language.text(msg), top, LINE_SCALE, colour);
@@ -241,140 +335,15 @@ fn lines(down: Down) -> Vec<(Msg, [f32; 4])> {
         Rescue::Air => Msg::SavedByAir,
     };
     vec![
-        (cause, widgets::TEXT_DIM),
-        (saves, widgets::TEXT),
+        (cause, widgets::ink::faded()),
+        (saves, widgets::ink::text()),
         // **No give-up on a phone.** The key is the respawn key, which a
         // phone has not got until the death screen gives it a button; what a
         // phone is told instead is the one thing still true there.
-        (by_input(Msg::DownedGiveUp, Msg::DownedGiveUpTouch), widgets::TEXT_DIM),
+        (by_input(Msg::DownedGiveUp, Msg::DownedGiveUpTouch), widgets::ink::faded()),
     ]
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn drawn(down: Option<Down>) -> Vec<HotbarVertex> {
-        let mut out = Vec::new();
-        build_into(FontAtlas::for_test(), down, Language::English, 16.0 / 9.0, 1.5, std::time::Instant::now(), &mut out);
-        out
-    }
-
-    #[test]
-    fn a_player_on_their_feet_sees_no_red_and_one_on_the_ground_is_told_what_gets_them_up() {
-        assert!(drawn(None).is_empty(), "a standing player's screen went red");
-        let down = Down::new(Cause::Hunger).unwrap();
-        let red = drawn(Some(down));
-        let quads = 1 + RINGS * 4;
-        assert!(red.len() > quads * 6, "the red said nothing: {} vertices", red.len());
-        let said: Vec<Msg> = lines(down).into_iter().map(|(msg, _)| msg).collect();
-        assert!(said.contains(&Msg::DownedHunger) && said.contains(&Msg::SavedByFood), "{said:?}");
-    }
-
-    #[test]
-    fn every_cause_that_downs_a_body_names_itself_and_its_rescue() {
-        for cause in Cause::ALL {
-            let Some(down) = Down::new(cause) else { continue };
-            let said = lines(down);
-            assert_eq!(said.len(), 3, "{cause:?}");
-            assert_ne!(said[0].0, said[1].0);
-        }
-    }
-
-    #[test]
-    fn the_red_stays_at_the_edges_and_leaves_the_crosshair_clear() {
-        let aspect = 16.0 / 9.0;
-        let reach = RINGS as f32 * RING_DEPTH;
-        for (x0, y0, x1, y1, _) in rings(aspect) {
-            // Every quad is within `reach` of one edge or another.
-            let near_edge = y0 >= 1.0 - reach - 1e-4
-                || y1 <= -1.0 + reach + 1e-4
-                || x1 <= -aspect + reach + 1e-4
-                || x0 >= aspect - reach - 1e-4;
-            assert!(near_edge, "a band of red reached ({x0}, {y0})..({x1}, {y1})");
-        }
-        assert!(reach < 0.5, "the red reaches half way to the crosshair");
-    }
-
-    #[test]
-    fn on_a_phone_the_give_up_button_is_pressed_where_it_is_drawn() {
-        use crate::platform::TouchPhase;
-        let aspect = 20.0 / 9.0;
-        for ui_scale in [1.0, 1.5] {
-            let drawn_rect = widgets::as_a_phone(|| {
-                let mut out = Vec::new();
-                let down = Down::new(Cause::Wound).unwrap();
-                build_into(FontAtlas::for_test(), Some(down), Language::Russian, aspect, ui_scale, std::time::Instant::now(), &mut out);
-                // Where the drawing put the button's corners, found by
-                // growing its authored rect the way the drawing does.
-                let r = give_up_rect(ui_scale);
-                let (x0, y0) = (r.x0 * ui_scale, r.y0 * ui_scale);
-                let (x1, y1) = (r.x1 * ui_scale, r.y1 * ui_scale);
-                let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
-                assert!(
-                    out.iter().any(|v| near(v.position[0], x0) && near(v.position[1], y0))
-                        && out.iter().any(|v| near(v.position[0], x1) && near(v.position[1], y1)),
-                    "no button drawn where give_up_rect says at scale {ui_scale}"
-                );
-                Rect::new(x0, y0, x1, y1)
-            });
-            assert!(
-                drawn_rect.height() >= widgets::FINGER_SIDE - 1e-4,
-                "the give-up button is {} tall on glass, under a finger",
-                drawn_rect.height()
-            );
-            // A finger in the middle of the drawn button, taken back the
-            // way the frame loop takes it back.
-            let finger = (drawn_rect.centre_x(), drawn_rect.centre_y());
-            let authored = widgets::unscale_about(finger, widgets::anchor::CENTRE(aspect), ui_scale);
-            let mut button = GiveUpButton::default();
-            assert_eq!(button.handle(7, TouchPhase::Started, authored, true, ui_scale), GiveUpTap::Held);
-            assert_eq!(button.handle(7, TouchPhase::Ended, authored, true, ui_scale), GiveUpTap::GiveUp);
-
-            // Just outside it, nothing: the look area keeps the finger.
-            let outside = widgets::unscale_about(
-                (drawn_rect.x1 + 0.02, drawn_rect.centre_y()),
-                widgets::anchor::CENTRE(aspect),
-                ui_scale,
-            );
-            assert_eq!(button.handle(8, TouchPhase::Started, outside, true, ui_scale), GiveUpTap::Ignored);
-        }
-    }
-
-    #[test]
-    fn a_thumb_that_lands_on_give_up_and_drags_away_has_not_given_up() {
-        use crate::platform::TouchPhase;
-        let on = {
-            let r = give_up_rect(1.5);
-            (r.centre_x(), r.centre_y())
-        };
-        let mut button = GiveUpButton::default();
-        assert_eq!(button.handle(1, TouchPhase::Started, on, true, 1.5), GiveUpTap::Held);
-        assert_eq!(button.handle(1, TouchPhase::Moved, (1.2, -0.5), true, 1.5), GiveUpTap::Held);
-        assert_eq!(button.handle(1, TouchPhase::Ended, (1.2, -0.5), true, 1.5), GiveUpTap::Held);
-        // ...and a player on their feet has no button at all.
-        assert_eq!(button.handle(2, TouchPhase::Started, on, false, 1.5), GiveUpTap::Ignored);
-    }
-
-    #[test]
-    fn a_desktop_draws_no_give_up_button_because_it_has_the_key() {
-        let down = Down::new(Cause::Wound).unwrap();
-        let count = |touch| {
-            widgets::with_touch(touch, || {
-                let mut out = Vec::new();
-                build_into(FontAtlas::for_test(), Some(down), Language::English, 16.0 / 9.0, 1.0, std::time::Instant::now(), &mut out);
-                out.len()
-            })
-        };
-        assert!(count(true) > count(false), "the phone's button was not drawn");
-    }
-
-    #[test]
-    fn the_world_dims_further_as_the_clock_runs_down() {
-        let mut down = Down::new(Cause::Wound).unwrap();
-        let fresh = drawn(Some(down))[0].tint[3];
-        down.tick(down.of * 0.9);
-        let spent = drawn(Some(down))[0].tint[3];
-        assert!(spent > fresh, "the dim was {fresh} fresh and {spent} nearly spent");
-    }
-}
+#[path = "downed_tests.rs"]
+mod tests;

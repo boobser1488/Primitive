@@ -35,11 +35,12 @@ use serde::{Deserialize, Serialize};
 use primitive_shared::protocol::BlockChange;
 use primitive_shared::types::{block_kind, BlockId, BLOCK_STANDING_TORCH_LIT, BLOCK_STANDING_TORCH_OUT};
 use primitive_shared::weather::{Precipitation, Weather};
+use primitive_shared::drought::fire_factor;
 use primitive_shared::wildfire::{
-    self as rules, alight, burn_seconds_of, catch_threshold, ceiling_over, charred, damp_factor, draught, fuel,
-    is_blazing, leaves_ash, licked, licks_as_a_hearth, seasoning, smoke_room, smoke_target, soot, with_soot, Fuel,
-    Room, BLAZE_HEAT,
-    COOLING_PER_SECOND, FLASH_SECONDS, HEARTH_HEAT, MAX_BURNING, MAX_CATCHES_PER_STEP, MAX_WARM_CELLS,
+    self as rules, alight, blaze_heat, burn_seconds_of, burnt, catch_threshold, ceiling_over, damp_factor, draught,
+    fallen_on, fuel, fuel_at, is_blazing, risen_to, licked, licks_as_a_hearth, seasoning, smoke_room, smoke_target, soot, with_soot, Fuel,
+    Room,
+    COOLING_PER_SECOND, HEARTH_HEAT, MAX_BURNING, MAX_CATCHES_PER_STEP, MAX_WARM_CELLS,
     NEAR_PLAYER, SMOKE_CLEAR_PER_SECOND, SMOKE_RISE_PER_SECOND, SMOKE_STEP_SECONDS, SOOT_STAGES,
     SMOULDER_SMOKE, SOOT_STAGE_SECONDS, STEP_SECONDS, TORCH_SECONDS,
 };
@@ -78,6 +79,36 @@ pub struct Stepped {
     pub changes: Vec<BlockChange>,
     /// News for whoever is near each place.
     pub news: Vec<(Cell, &'static str)>,
+    /// **Pieces of a tree that burnt through** and are air now
+    /// (`wildfire::burnt`): what held up whatever stands on them. The
+    /// server fells from each (`fell_tree`), so a limb whose twig burnt
+    /// from under it comes down rather than standing on nothing -- the
+    /// felling is the server's and needs its world, which this file never
+    /// holds, so the cells are handed out and not acted on here.
+    pub burnt_through: Vec<Cell>,
+    /// **A tree's wood that has finished burning** -- charred where it
+    /// stood, or burnt through -- for the server to ask whether the whole
+    /// tree is out now (`felling::burnt_tree`): the moment a burnt tree
+    /// snaps or goes over. Handed out for `burnt_through`'s reason.
+    pub wood_out: Vec<Cell>,
+}
+
+/// **Takes down the leaves round `around` that nothing holds any more**
+/// (`wildfire::unsupported_leaves`), and says what it changed.
+///
+/// Asked after anything near a crown burns away -- a leaf, a twig -- by the
+/// spread here, and again by the server after a burnt tree has been felled,
+/// whose fall takes the wood the leaves were holding on by.
+pub fn drop_unsupported_leaves(world: &dyn BlockWorld, around: Cell) -> Vec<BlockChange> {
+    let look = |x, y, z| world.block(x, y, z);
+    let fallen = primitive_shared::wildfire::unsupported_leaves(look, around, primitive_shared::wildfire::LEAF_HOLD_REACH);
+    fallen
+        .into_iter()
+        .map(|at| {
+            world.set(at.0, at.1, at.2, primitive_shared::types::BLOCK_AIR);
+            change(at, primitive_shared::types::BLOCK_AIR)
+        })
+        .collect()
 }
 
 /// Everything alight that is not a hearth, and the smoke of the hearths.
@@ -85,9 +116,6 @@ pub struct Stepped {
 pub struct Wildfire {
     /// Burning blocks -> seconds left.
     burning: HashMap<Cell, f32>,
-    /// Cells a leaf or a fleece has just flashed out of -> seconds they stay
-    /// hot.
-    flashes: HashMap<Cell, f32>,
     /// Fuel that flames are licking -> heat gathered so far.
     warm: HashMap<Cell, f32>,
     /// Warm cells already told about, so a wall starting to smoke is said
@@ -109,9 +137,16 @@ pub struct Wildfire {
     /// Seconds towards the next spread step, and the next look at smoke.
     spread_clock: f32,
     smoke_clock: f32,
+    melt_clock: f32,
     dirty: bool,
     /// Hearths burning green or wet fuel. See `set_smouldering`.
     smouldering: HashSet<Cell>,
+    /// The burnt trees already settled -- snapped, felled or left standing
+    /// (`felling::burnt_tree`) -- by the cell of their foot, so a snag is cut
+    /// once and not again a piece shorter every time something beside it
+    /// goes out. **Not saved**: what was decided is on the blocks, and a
+    /// settled tree is char, which never burns again to be asked about.
+    settled: HashSet<Cell>,
     /// The world's age in days, for the season's dryness
     /// (`wildfire::seasoning`). Zero until the tick loop says otherwise,
     /// which is the spring a world opens in -- so a `Wildfire` nobody has
@@ -236,6 +271,14 @@ impl Wildfire {
         true
     }
 
+    /// A torch put on a wall alight, with what its wad had left in the hand
+    /// (`types::BLOCK_WALL_TORCH`): set before the cell is adopted, so the
+    /// clock it gets is the torch's own and not a whole wad.
+    pub fn light_torch(&mut self, at: Cell, seconds: f32) {
+        self.torches.insert(at, seconds.max(0.05));
+        self.dirty = true;
+    }
+
     /// Scores the trunk at `at` for resin, if it is not still healing from
     /// the last time; says whether it bled.
     pub fn score_trunk(&mut self, at: Cell, heals_in: f32) -> bool {
@@ -249,6 +292,12 @@ impl Wildfire {
     /// Seconds of resin left in the torch at `at`.
     pub fn torch_seconds_left(&self, at: Cell) -> Option<f32> {
         self.torches.get(&at).copied()
+    }
+
+    /// Takes the burnt tree standing on `foot` as settled; says whether it
+    /// was not yet. See `settled`.
+    pub fn settle(&mut self, foot: Cell) -> bool {
+        self.settled.insert(foot)
     }
 
     /// Seconds a burning block has left.
@@ -288,9 +337,10 @@ impl Wildfire {
         for at in burnt_down {
             self.torches.remove(&at);
             self.dirty = true;
-            if world.block(at.0, at.1, at.2).map(block_kind) == Some(BLOCK_STANDING_TORCH_LIT) {
-                world.set(at.0, at.1, at.2, BLOCK_STANDING_TORCH_OUT);
-                out.changes.push(change(at, BLOCK_STANDING_TORCH_OUT));
+            // A pole's top, or a torch on a wall (`wildfire::burns_down`).
+            if let Some(out_block) = world.block(at.0, at.1, at.2).and_then(primitive_shared::wildfire::burns_down) {
+                world.set(at.0, at.1, at.2, out_block);
+                out.changes.push(change(at, out_block));
             }
         }
 
@@ -306,7 +356,70 @@ impl Wildfire {
             self.smoke_clock = 0.0;
             self.fill_rooms(world, hearths, players, seconds, &mut out);
         }
+        self.melt_clock += dt;
+        if self.melt_clock >= rules::MELT_STEP_SECONDS {
+            self.melt_clock = 0.0;
+            self.melt_snow(world, hearths, players, &mut out);
+        }
         out
+    }
+
+    /// **Snow beside a fire melts**, a quarter of a block a step: a cover or
+    /// a layer within `wildfire::MELT_REACH` of a lit hearth -- any hearth,
+    /// a kiln's walls are hot too -- or of anything alight.
+    ///
+    /// Here and not in `logic::snowfall`, because that pass reads only the
+    /// climate and the season and knows nothing of fires; this file is the
+    /// one that has every flame near a player in hand once a second. The
+    /// snowfall may lay a cover beside a campfire again in a storm, and this
+    /// takes it off within a step: a column is visited by the snowfall every
+    /// couple of minutes, so the ring round a fire stays clear.
+    ///
+    /// Only what a snowfall lays (`dig::is_snow_layer`, the cover). Not a
+    /// whole block of snow: that is a peak's or a player's, and an igloo
+    /// with a fire in it is a thing somebody built on purpose -- the reason
+    /// the thaw leaves whole blocks alone too.
+    fn melt_snow(&mut self, world: &dyn BlockWorld, hearths: &[Cell], players: &[(f32, f32, f32)], out: &mut Stepped) {
+        let flames: Vec<Cell> = hearths
+            .iter()
+            .copied()
+            .filter(|&at| world.block(at.0, at.1, at.2).is_some_and(primitive_shared::types::is_burning))
+            .chain(self.burning.keys().copied())
+            .filter(|&at| near_anyone(at, players))
+            .collect();
+        // One step off a cell however many fires reach it: two
+        // campfires side by side do not melt the snow between them twice
+        // as fast, they just both see it go.
+        let mut done: HashSet<Cell> = HashSet::new();
+        let reach = rules::MELT_REACH;
+        for at in flames {
+            for dy in -rules::MELT_BELOW..=1 {
+                for dx in -reach..=reach {
+                    for dz in -reach..=reach {
+                        let cell = (at.0 + dx, at.1 + dy, at.2 + dz);
+                        let Some(block) = world.block(cell.0, cell.1, cell.2) else {
+                            continue;
+                        };
+                        // The thaw's own steps (`dig::thinner_snow`), so a
+                        // fire and a spring cannot disagree about what is
+                        // left -- two of them a step, the quarter of a block
+                        // a fire always took before the snow came in eighths:
+                        // the heat of a campfire did not halve because the
+                        // drift learned to count finer.
+                        let Some(now) = primitive_shared::dig::thinner_snow(block)
+                            .map(|once| primitive_shared::dig::thinner_snow(once).unwrap_or(once))
+                        else {
+                            continue;
+                        };
+                        if !done.insert(cell) {
+                            continue;
+                        }
+                        world.set(cell.0, cell.1, cell.2, now);
+                        out.changes.push(change(cell, now));
+                    }
+                }
+            }
+        }
     }
 
     /// The `CellMechanic` contract: cells that changed, a budget of them a
@@ -329,10 +442,10 @@ impl Wildfire {
                 }
                 _ => {}
             }
-            let lit_top = block_kind(block) == BLOCK_STANDING_TORCH_LIT;
+            let lit_top = primitive_shared::wildfire::burns_down(block).is_some();
             match (lit_top, self.torches.contains_key(&at)) {
                 (true, false) => {
-                    self.torches.insert(at, TORCH_SECONDS);
+                    self.torches.insert(at, primitive_shared::wildfire::whole_wad_seconds(block));
                     self.dirty = true;
                 }
                 (false, true) => {
@@ -359,37 +472,37 @@ impl Wildfire {
         seconds: f32,
         out: &mut Stepped,
     ) {
-        // The flashes cool first, so one that runs out this step gives no
-        // heat in it.
-        self.flashes.retain(|_, left| {
-            *left -= seconds;
-            *left > 0.0
-        });
-
-        // Every flame near anybody, with how hot it is.
-        let mut flames: Vec<(Cell, f32)> = Vec::new();
+        // Every flame near anybody, with how hot it is, and whether it is a
+        // block alight -- which drops what burns (`wildfire::fallen_on`) --
+        // or a hearth, which does not burn its floor.
+        let mut flames: Vec<(Cell, f32, bool)> = Vec::new();
         for &at in hearths {
             if near_anyone(at, players) && world.block(at.0, at.1, at.2).is_some_and(licks_as_a_hearth) {
-                flames.push((at, HEARTH_HEAT));
+                flames.push((at, HEARTH_HEAT, false));
             }
         }
-        for &at in self.burning.keys().chain(self.flashes.keys()) {
+        for &at in self.burning.keys() {
             if near_anyone(at, players) {
-                flames.push((at, BLAZE_HEAT));
+                let heat = world.block(at.0, at.1, at.2).map_or(0.0, blaze_heat);
+                flames.push((at, heat, true));
             }
         }
 
         // Heat into what they lick.
+        let look = |x, y, z| world.block(x, y, z);
         let mut licked_now: HashSet<Cell> = HashSet::new();
-        for &(at, heat) in &flames {
+        for &(at, heat, drops) in &flames {
             let open_above = world
                 .block(at.0, at.1 + 1, at.2)
                 .is_some_and(|block| !primitive_shared::types::is_collidable(block));
-            for (cell, rising) in licked(at, open_above) {
-                let Some(block) = world.block(cell.0, cell.1, cell.2) else {
-                    continue;
-                };
-                if fuel(block).is_none() || self.burning.contains_key(&cell) {
+            let fallen = drops.then(|| fallen_on(look, at)).flatten();
+            let risen = drops.then(|| risen_to(look, at)).flatten();
+            let reached = licked(at, open_above)
+                .map(|(cell, rising)| (cell, draught((cell.0 - at.0, cell.2 - at.2), rising, self.wind)))
+                .chain(fallen)
+                .chain(risen);
+            for (cell, share) in reached {
+                if fuel_at(look, cell, !drops).is_none() || self.burning.contains_key(&cell) {
                     continue;
                 }
                 // Wet fuel gathers nothing: see the module note on the rain.
@@ -399,8 +512,7 @@ impl Wildfire {
                 if !self.warm.contains_key(&cell) && self.warm.len() >= MAX_WARM_CELLS {
                     continue;
                 }
-                let gain = heat * draught((cell.0 - at.0, cell.2 - at.2), rising, self.wind) * seconds;
-                *self.warm.entry(cell).or_insert(0.0) += gain;
+                *self.warm.entry(cell).or_insert(0.0) += heat * share * seconds;
                 licked_now.insert(cell);
             }
         }
@@ -428,61 +540,66 @@ impl Wildfire {
         // times what a dry one in August does, and that is the whole of
         // the difference between a fire that gets loose and one that does
         // not.
+        //
+        // ...and **by a drought** (`drought::fire_factor`), a third multiply
+        // on the same number: the grass of a drought summer catches from what
+        // would only have scorched it in an ordinary August. Asked of the
+        // cell, because a drought is the place's.
         let dryness = seasoning(self.world_days);
+        let mut worst_drought: f32 = 0.0;
         let mut ready: Vec<(Cell, Fuel, f32)> = self
             .warm
             .iter()
             .filter_map(|(&cell, &heat)| {
                 let block = world.block(cell.0, cell.1, cell.2)?;
-                let kind = fuel(block)?;
-                Some((cell, kind, heat / (catch_threshold(kind, cell) * dryness * damp_factor(block))))
+                let kind = fuel_at(look, cell, false)?;
+                let drought = world.drought(cell.0, cell.1, cell.2);
+                worst_drought = worst_drought.max(drought);
+                let threshold = catch_threshold(kind, cell) * dryness * damp_factor(block) * fire_factor(drought);
+                Some((cell, kind, heat / threshold))
             })
             .collect();
         ready.sort_by(|a, b| b.2.total_cmp(&a.2).then(a.0.cmp(&b.0)));
+        // **And it runs faster**: the cap on what catches in a second grows
+        // with the worst drought the fire is in, so a grass fire in a drought
+        // crosses a meadow in half the time and a firebreak cut in front of
+        // it is the one thing that stops it.
+        let most_catches = MAX_CATCHES_PER_STEP + (MAX_CATCHES_PER_STEP as f32 * worst_drought.clamp(0.0, 1.0)) as usize;
         let mut caught = 0;
         for (cell, kind, share) in ready {
             if share < 1.0 {
                 // Half way there is smoke off the boards: the warning a
-                // player gets while there is time to move the fire.
-                if share >= 0.5 && self.warned.insert(cell) {
+                // player gets while there is time to move the fire. Timber
+                // only (`Fuel::is_timber`): a crown or a tuft is a few
+                // seconds from catching, and a wood full of them was a chat
+                // full of warnings.
+                if share >= 0.5 && kind.is_timber() && self.warned.insert(cell) {
                     out.news.push((cell, "the wood beside the fire is smoking: it will catch"));
                 }
                 continue;
             }
-            if caught >= MAX_CATCHES_PER_STEP || self.burning.len() >= MAX_BURNING {
+            if caught >= most_catches || self.burning.len() >= MAX_BURNING {
                 break;
             }
             let Some(block) = world.block(cell.0, cell.1, cell.2) else {
                 continue;
             };
-            let Some(mut now) = alight(block) else {
-                continue;
+            // The meadow's blades are the open cell over the turf, which
+            // `alight` cannot be asked about: it is air.
+            let now = match kind {
+                Fuel::Turf => primitive_shared::types::BLOCK_BURNING_GRASS,
+                _ => match alight(block) {
+                    Some(now) => now,
+                    None => continue,
+                },
             };
-            // **A burnt tuft leaves its ash where it stood** (`leaves_ash`)
-            // -- on the ground and nowhere else, because ash is a cover
-            // and one in mid-air would be a grey square hanging in a tree.
-            // The cell stays hot either way (`flashes`), so the fire runs
-            // on across the meadow and what it leaves behind it is the
-            // grey the player follows home.
-            if leaves_ash(kind)
-                && world
-                    .block(cell.0, cell.1 - 1, cell.2)
-                    .is_some_and(primitive_shared::types::is_collidable)
-            {
-                now = primitive_shared::types::BLOCK_ASH;
-            }
             world.set(cell.0, cell.1, cell.2, now);
             out.changes.push(change(cell, now));
             self.warm.remove(&cell);
             self.warned.remove(&cell);
-            match kind.burn_seconds() {
-                Some(burn) => {
-                    self.burning.insert(cell, burn);
-                    out.news.push((cell, "the wood has caught fire"));
-                }
-                None => {
-                    self.flashes.insert(cell, FLASH_SECONDS);
-                }
+            self.burning.insert(cell, kind.burn_seconds());
+            if kind.is_timber() {
+                out.news.push((cell, "the wood has caught fire"));
             }
             self.dirty = true;
             caught += 1;
@@ -513,9 +630,45 @@ impl Wildfire {
             if !is_blazing(block) {
                 continue;
             }
-            if let Some(char) = charred(block) {
-                world.set(cell.0, cell.1, cell.2, char);
-                out.changes.push(change(cell, char));
+            // **A burnt tuft leaves its ash where it stood** (`burnt`) -- on
+            // the ground and nowhere else, because ash is a cover and one in
+            // mid-air would be a grey square hanging in a tree. It is the
+            // grey a player follows home across a burnt meadow.
+            let on_ground = world
+                .block(cell.0, cell.1 - 1, cell.2)
+                .is_some_and(primitive_shared::types::is_collidable);
+            if let Some(left) = burnt(block, on_ground) {
+                world.set(cell.0, cell.1, cell.2, left);
+                out.changes.push(change(cell, left));
+                // **What burnt away may have been holding something**: a
+                // twig its leaves and whatever grows on past it, a leaf the
+                // leaves it joined to a limb. The leaves are looked at
+                // here; the wood is the server's to fell.
+                // **A tree's wood that is out** -- a piece charred or burnt
+                // through, or a trunk's log charred -- is handed out, and the
+                // server asks whether its tree is out with it.
+                if primitive_shared::types::is_branch(block) || block_kind(block) == primitive_shared::types::BLOCK_BURNING_LOG {
+                    out.wood_out.push(cell);
+                }
+                if primitive_shared::types::is_air(left) {
+                    if primitive_shared::types::is_branch(block) {
+                        out.burnt_through.push(cell);
+                    }
+                    if primitive_shared::types::is_branch(block) || block_kind(block) == primitive_shared::types::BLOCK_BURNING_LEAVES {
+                        out.changes.extend(drop_unsupported_leaves(world, cell));
+                    }
+                }
+            }
+            // **...and the turf under burnt grass is scorched**, the bolt's
+            // own rule (`lightning::scorched`): a burnt meadow is bare earth
+            // under its ash, and the blades the client draws on turf are
+            // gone with the turf rather than standing green through the ash.
+            if primitive_shared::wildfire::flames_in_its_cell(block) {
+                let under = (cell.0, cell.1 - 1, cell.2);
+                if let Some(bare) = world.block(under.0, under.1, under.2).and_then(primitive_shared::lightning::scorched) {
+                    world.set(under.0, under.1, under.2, bare);
+                    out.changes.push(change(under, bare));
+                }
             }
         }
     }
@@ -622,9 +775,7 @@ impl Wildfire {
         })
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         let final_path = Self::save_path(dir);
-        let tmp_path = final_path.with_extension("bin.tmp");
-        std::fs::write(&tmp_path, &bytes)?;
-        std::fs::rename(&tmp_path, &final_path)?;
+        crate::stores::put(&final_path, &bytes)?;
         self.dirty = false;
         Ok(count)
     }
@@ -659,336 +810,5 @@ impl Wildfire {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::logic::falling::tests::TestWorld;
-    use primitive_shared::types::{
-        oriented, Axis, BLOCK_AIR, BLOCK_BURNING_PLANKS, BLOCK_CAMPFIRE_LIT, BLOCK_CHARRED_LOG,
-        BLOCK_CHARRED_PLANKS, BLOCK_COBBLESTONE, BLOCK_LEAVES, BLOCK_LOG, BLOCK_PLANKS, BLOCK_STONE,
-    };
-
-    const FIRE: Cell = (0, 10, 0);
-    const PLAYER: [(f32, f32, f32); 1] = [(3.0, 10.0, 3.0)];
-
-    /// A stone floor under a campfire.
-    fn camp() -> TestWorld {
-        let world = TestWorld::default();
-        for x in -8..=8 {
-            for z in -8..=8 {
-                world.put(x, 9, z, BLOCK_STONE);
-            }
-        }
-        world.put(FIRE.0, FIRE.1, FIRE.2, BLOCK_CAMPFIRE_LIT);
-        world
-    }
-
-    /// Runs the mechanic for `seconds` at twenty ticks a second.
-    fn run(wildfire: &mut Wildfire, world: &TestWorld, hearths: &[Cell], players: &[(f32, f32, f32)], seconds: f32) -> Stepped {
-        let mut all = Stepped::default();
-        for _ in 0..(seconds * 20.0) as usize {
-            let stepped = wildfire.step(world, hearths, players, 0.05, 64);
-            all.changes.extend(stepped.changes);
-            all.news.extend(stepped.news);
-        }
-        all
-    }
-
-    #[test]
-    fn boards_beside_a_campfire_smoke_first_catch_in_about_a_minute_and_burn_to_char() {
-        let world = camp();
-        let boards = (1, 10, 0);
-        world.put(boards.0, boards.1, boards.2, BLOCK_PLANKS);
-        let mut wildfire = Wildfire::new();
-
-        let early = run(&mut wildfire, &world, &[FIRE], &PLAYER, 30.0);
-        assert_eq!(world.get(boards.0, boards.1, boards.2), BLOCK_PLANKS, "boards caught in half a minute");
-
-        let later = run(&mut wildfire, &world, &[FIRE], &PLAYER, 50.0);
-        assert_eq!(world.get(boards.0, boards.1, boards.2), BLOCK_BURNING_PLANKS, "boards had not caught after eighty seconds");
-        let smoking = early.news.iter().chain(&later.news).position(|(at, text)| *at == boards && text.contains("smoking"));
-        let caught = later.news.iter().position(|(at, text)| *at == boards && text.contains("caught"));
-        assert!(smoking.is_some() && caught.is_some(), "the boards caught without smoking first");
-
-        run(&mut wildfire, &world, &[FIRE], &PLAYER, rules::BOARDS_BURN_SECONDS + 2.0);
-        assert_eq!(world.get(boards.0, boards.1, boards.2), BLOCK_CHARRED_PLANKS, "the boards did not burn to char");
-        assert_eq!(wildfire.burning(), 0);
-    }
-
-    #[test]
-    fn a_fire_in_dry_grass_runs_downwind_and_leaves_ash_behind_it() {
-        use primitive_shared::types::{BLOCK_ASH, BLOCK_DRY_GRASS};
-        // A meadow round a campfire, in a wind out of the west.
-        let world = camp();
-        for x in -4..=4 {
-            for z in -4..=4 {
-                if (x, z) != (0, 0) {
-                    world.put(x, 10, z, BLOCK_DRY_GRASS);
-                }
-            }
-        }
-        let mut wildfire = Wildfire::new();
-        wildfire.set_weather(primitive_shared::weather::Weather::Clear, (1.0, 0.0));
-        // High summer: the season the fire is a hazard in.
-        wildfire.set_calendar(primitive_shared::season::MIDSUMMER_WORLD_TIME);
-        run(&mut wildfire, &world, &[FIRE], &PLAYER, 8.0);
-
-        // Seconds, not minutes: a tuft beside a fire in August is the
-        // fastest thing in the fuel table, and what it leaves is ash.
-        assert_eq!(world.get(1, 10, 0), BLOCK_ASH, "the tuft beside the fire did not burn");
-        let burnt = |ahead: bool| {
-            (1..=4)
-                .filter(|&d| {
-                    let x = if ahead { d } else { -d };
-                    world.get(x, 10, 0) == BLOCK_ASH
-                })
-                .count()
-        };
-        assert!(
-            burnt(true) > burnt(false),
-            "the fire ran upwind as fast as down: {} ahead, {} behind",
-            burnt(true),
-            burnt(false)
-        );
-
-        // ...and it keeps going: left alone, the meadow burns out to the
-        // edge of what the fire can reach, which is what makes a grass
-        // fire a thing a player runs from rather than stamps on.
-        run(&mut wildfire, &world, &[FIRE], &PLAYER, 60.0);
-        let left = (-4..=4)
-            .flat_map(|x| (-4..=4).map(move |z| (x, z)))
-            .filter(|&(x, z)| world.get(x, 10, z) == BLOCK_DRY_GRASS)
-            .count();
-        assert!(left < 40, "{left} tufts of eighty survived the fire");
-        assert_eq!(world.get(4, 10, 0), BLOCK_ASH, "the fire did not cross the meadow downwind");
-    }
-
-    #[test]
-    fn a_storm_over_the_desert_does_not_put_the_fire_out() {
-        use primitive_shared::weather::Weather;
-        // The same burning roof, twice, under the same storm: once in a
-        // meadow, where the rain reaches it, and once in hot dry country,
-        // where the storm is a dust storm and there is no sky to wait
-        // for. See `rained_on`.
-        let quenched = |climate: Option<(f32, f32)>| {
-            let world = camp();
-            let open = (0, 12, 0);
-            world.put(open.0, open.1, open.2, BLOCK_BURNING_PLANKS);
-            world.set_climate(climate);
-            let mut wildfire = Wildfire::new();
-            wildfire.on_block_changed(open.0, open.1, open.2);
-            wildfire.set_weather(Weather::Storm, (0.0, 0.0));
-            run(&mut wildfire, &world, &[], &PLAYER, 3.0);
-            world.get(open.0, open.1, open.2) == BLOCK_CHARRED_PLANKS
-        };
-        assert!(quenched(None), "the rain did not put out a fire in a world with no climate");
-        assert!(quenched(Some((0.5, 0.8))), "the rain did not reach a fire in a marsh");
-        assert!(!quenched(Some((0.95, 0.1))), "a dust storm put a fire out in the desert");
-    }
-
-    #[test]
-    fn a_fire_moved_in_time_did_nothing() {
-        let world = camp();
-        let boards = (1, 10, 0);
-        world.put(boards.0, boards.1, boards.2, BLOCK_PLANKS);
-        let mut wildfire = Wildfire::new();
-        run(&mut wildfire, &world, &[FIRE], &PLAYER, 30.0);
-        // Put out: no hearth any more.
-        world.put(FIRE.0, FIRE.1, FIRE.2, BLOCK_AIR);
-        run(&mut wildfire, &world, &[], &PLAYER, 120.0);
-        assert_eq!(world.get(boards.0, boards.1, boards.2), BLOCK_PLANKS);
-        assert!(wildfire.warm.is_empty(), "the boards never cooled");
-    }
-
-    #[test]
-    fn nothing_happens_where_nobody_is() {
-        let world = camp();
-        world.put(1, 10, 0, BLOCK_PLANKS);
-        let mut wildfire = Wildfire::new();
-        let far = [(500.0, 10.0, 500.0)];
-        run(&mut wildfire, &world, &[FIRE], &far, 300.0);
-        assert_eq!(world.get(1, 10, 0), BLOCK_PLANKS, "a fire nobody was near spread");
-    }
-
-    #[test]
-    fn a_burning_log_wall_spreads_but_never_more_than_the_cap_at_once() {
-        // A long wall of logs lit at one end: it spreads along, a step at a
-        // time, and the number alight never passes the cap however long it
-        // runs.
-        let world = camp();
-        for x in 1..=40 {
-            for y in 10..=12 {
-                world.put(x, y, 0, oriented(BLOCK_LOG, Axis::X));
-            }
-        }
-        let mut wildfire = Wildfire::new();
-        let players = [(20.0, 10.0, 3.0)];
-        let mut most_caught_in_a_step = 0;
-        for _ in 0..600 * 20 {
-            let stepped = wildfire.step(&world, &[FIRE], &players, 0.05, 64);
-            let caught = stepped
-                .changes
-                .iter()
-                .filter(|c| is_blazing(c.block_id))
-                .count();
-            most_caught_in_a_step = most_caught_in_a_step.max(caught);
-            assert!(wildfire.burning() <= MAX_BURNING);
-        }
-        assert!(most_caught_in_a_step <= MAX_CATCHES_PER_STEP, "{most_caught_in_a_step} caught in one step");
-        let charred = (1..=40).filter(|&x| block_kind(world.get(x, 10, 0)) == BLOCK_CHARRED_LOG).count();
-        assert!(charred > 3, "a burning log wall did not spread along itself ({charred} charred)");
-    }
-
-    #[test]
-    fn rain_puts_out_a_burning_roof_and_leaves_one_under_cover_burning() {
-        let world = camp();
-        let open = (5, 10, 5);
-        let covered = (-5, 10, -5);
-        world.put(covered.0, covered.1 + 3, covered.2, BLOCK_COBBLESTONE);
-        for at in [open, covered] {
-            world.put(at.0, at.1, at.2, BLOCK_BURNING_PLANKS);
-        }
-        let mut wildfire = Wildfire::new();
-        wildfire.on_block_changed(open.0, open.1, open.2);
-        wildfire.on_block_changed(covered.0, covered.1, covered.2);
-        wildfire.set_weather(Weather::Rain, (0.0, 0.0));
-        run(&mut wildfire, &world, &[], &[(0.0, 10.0, 0.0)], 3.0);
-        assert_eq!(world.get(open.0, open.1, open.2), BLOCK_CHARRED_PLANKS, "the rain did not put out an open fire");
-        assert_eq!(world.get(covered.0, covered.1, covered.2), BLOCK_BURNING_PLANKS, "the rain reached under a roof");
-    }
-
-    #[test]
-    fn a_canopy_over_a_campfire_goes_up_fast_and_leaves_air() {
-        let world = camp();
-        let leaf = (0, 11, 0);
-        world.put(leaf.0, leaf.1, leaf.2, BLOCK_LEAVES);
-        let mut wildfire = Wildfire::new();
-        run(&mut wildfire, &world, &[FIRE], &PLAYER, 12.0);
-        assert_eq!(world.get(leaf.0, leaf.1, leaf.2), BLOCK_AIR, "a leaf over a campfire survived twelve seconds");
-    }
-
-    #[test]
-    fn the_wind_brings_the_downwind_wall_down_first() {
-        let world = camp();
-        let (downwind, upwind) = ((1, 10, 0), (-1, 10, 0));
-        world.put(downwind.0, downwind.1, downwind.2, BLOCK_PLANKS);
-        world.put(upwind.0, upwind.1, upwind.2, BLOCK_PLANKS);
-        let mut wildfire = Wildfire::new();
-        wildfire.set_weather(Weather::Clear, (0.8, 0.0));
-        run(&mut wildfire, &world, &[FIRE], &PLAYER, 40.0);
-        assert_eq!(world.get(downwind.0, downwind.1, downwind.2), BLOCK_BURNING_PLANKS, "downwind had not caught in a strong wind");
-        assert_eq!(world.get(upwind.0, upwind.1, upwind.2), BLOCK_PLANKS, "upwind caught as fast as downwind");
-    }
-
-    /// A shut cobble hut round the fire: walls at 2, roof at 13.
-    fn hut(world: &TestWorld, door: bool) {
-        for x in -2i32..=2 {
-            for z in -2i32..=2 {
-                world.put(x, 13, z, BLOCK_COBBLESTONE);
-                for y in 10..13 {
-                    if (x.abs() == 2 || z.abs() == 2) && !(door && x == 2 && z == 0 && y <= 11) {
-                        world.put(x, y, z, BLOCK_COBBLESTONE);
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_shut_hut_fills_with_smoke_and_opening_the_door_thins_it_and_a_roof_hole_more() {
-        let world = camp();
-        hut(&world, false);
-        let mut wildfire = Wildfire::new();
-        let head = (1, 11, 1);
-        run(&mut wildfire, &world, &[FIRE], &PLAYER, 120.0);
-        let thick = wildfire.smoke_at(head);
-        assert!(thick >= rules::SMOKE_CHOKES, "two minutes in a shut hut with a fire and the smoke is only {thick}");
-
-        // A doorway lets some out and the room is still smoky: a house with a
-        // way in is still a house with a fire in it.
-        world.put(2, 10, 0, BLOCK_AIR);
-        world.put(2, 11, 0, BLOCK_AIR);
-        run(&mut wildfire, &world, &[FIRE], &PLAYER, 60.0);
-        let doorway = wildfire.smoke_at(head);
-        assert!(doorway < thick, "an open door let no smoke out: {doorway} against {thick}");
-        assert!(doorway > 0.2, "an open door cleared the smoke out of a house altogether: {doorway}");
-
-        // ...and a hole in the roof over the fire takes it down further.
-        world.put(0, 13, 0, BLOCK_AIR);
-        run(&mut wildfire, &world, &[FIRE], &PLAYER, 60.0);
-        let holed = wildfire.smoke_at(head);
-        assert!(holed < doorway, "a smoke hole did nothing a doorway had not: {holed} against {doorway}");
-    }
-
-    /// **Green or wet fuel smokes harder** (`SMOULDER_SMOKE`), which the room
-    /// and the soot learn from the fire map (`set_smouldering`): the same hut
-    /// fills twice as fast, and its ceiling blackens in half the time.
-    #[test]
-    fn green_wood_fills_a_hut_with_smoke_faster_and_soots_its_ceiling_sooner() {
-        let burn = |smouldering: bool, seconds: f32| {
-            let world = camp();
-            hut(&world, true);
-            let mut wildfire = Wildfire::new();
-            if smouldering {
-                wildfire.set_smouldering(vec![FIRE]);
-            }
-            run(&mut wildfire, &world, &[FIRE], &PLAYER, seconds);
-            (wildfire.smoke_at((1, 11, 1)), soot(world.get(0, 13, 0)))
-        };
-        let (dry, _) = burn(false, 30.0);
-        let (green, _) = burn(true, 30.0);
-        assert!(green > dry * 1.5, "green wood smoked no harder than dry: {green} against {dry}");
-        let early = SOOT_STAGE_SECONDS * 0.5 + 10.0;
-        assert_eq!(burn(false, early).1, 0, "dry wood sooted the ceiling early");
-        assert_eq!(burn(true, early).1, 1, "green wood sooted the ceiling no sooner than dry");
-    }
-
-    #[test]
-    fn the_ceiling_over_a_hearth_blackens_a_stage_at_a_time() {
-        let world = camp();
-        hut(&world, true);
-        let mut wildfire = Wildfire::new();
-        run(&mut wildfire, &world, &[FIRE], &PLAYER, SOOT_STAGE_SECONDS - 10.0);
-        assert_eq!(soot(world.get(0, 13, 0)), 0, "the ceiling sooted before its time");
-        run(&mut wildfire, &world, &[FIRE], &PLAYER, 20.0);
-        assert_eq!(soot(world.get(0, 13, 0)), 1);
-        assert_eq!(block_kind(world.get(0, 13, 0)), BLOCK_COBBLESTONE);
-        assert_eq!(soot(world.get(1, 13, 0)), 0, "soot spread across the roof rather than over the fire");
-    }
-
-    #[test]
-    fn a_standing_torch_burns_out_and_resin_lights_it_again() {
-        let world = camp();
-        let top = (3, 11, 3);
-        world.put(3, 10, 3, primitive_shared::types::BLOCK_STANDING_TORCH);
-        world.put(top.0, top.1, top.2, BLOCK_STANDING_TORCH_LIT);
-        let mut wildfire = Wildfire::new();
-        wildfire.on_block_changed(top.0, top.1, top.2);
-        // In the rain the whole time: resin does not care.
-        wildfire.set_weather(Weather::Storm, (0.0, 0.0));
-        run(&mut wildfire, &world, &[], &PLAYER, TORCH_SECONDS - 5.0);
-        assert_eq!(world.get(top.0, top.1, top.2), BLOCK_STANDING_TORCH_LIT, "the rain or the clock put the torch out early");
-        run(&mut wildfire, &world, &[], &PLAYER, 10.0);
-        assert_eq!(world.get(top.0, top.1, top.2), BLOCK_STANDING_TORCH_OUT);
-        assert!(wildfire.rewad_torch(&world, top));
-        assert_eq!(world.get(top.0, top.1, top.2), BLOCK_STANDING_TORCH_LIT);
-        assert!(!wildfire.rewad_torch(&world, top), "a lit torch took more resin");
-    }
-
-    #[test]
-    fn what_is_alight_survives_a_restart() {
-        let dir = std::env::temp_dir().join(format!("primitive-wildfire-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let world = camp();
-        world.put(4, 10, 4, BLOCK_BURNING_PLANKS);
-        let mut wildfire = Wildfire::new();
-        wildfire.on_block_changed(4, 10, 4);
-        run(&mut wildfire, &world, &[], &PLAYER, 10.0);
-        let left = wildfire.burn_seconds_left((4, 10, 4)).unwrap();
-        assert!(wildfire.is_dirty());
-        assert_eq!(wildfire.save(&dir).unwrap(), 1);
-        let mut back = Wildfire::new();
-        assert_eq!(back.load(&dir).unwrap(), 1);
-        assert_eq!(back.burn_seconds_left((4, 10, 4)), Some(left));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+#[path = "wildfire_tests.rs"]
+mod tests;

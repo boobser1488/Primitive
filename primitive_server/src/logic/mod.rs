@@ -3,7 +3,7 @@
 //! | module      | what it decides                                      |
 //! |-------------|------------------------------------------------------|
 //! | `world`     | what block is where, generation, saving and loading   |
-//! | `chunkgen`  | the queue and thread pool that terrain is made on     |
+//! | `chunkgen`  | the queue and thread pool that terrain is made on (Bad Engine's, over this world) |
 //! | `climate`   | how cold it is where a particular player is standing  |
 //! | `shelters`  | which room a player is in, and the warmth it holds    |
 //! | `drying`    | hides on racks, and the weather they cure in          |
@@ -19,11 +19,15 @@
 //! | `anticheat` | whether a client's claimed movement is possible       |
 //! | `commands`  | the console and chat commands                         |
 //! | `rot`       | food going off, in packs, chests and on the ground    |
+//! | `garden`    | the mow's handful, a plant dug up whole, a pot fed    |
 //! | `carrion`   | a kill nobody butchered, going the same way           |
 //! | `pits`      | pit kilns and charcoal pits: contents and the hour    |
 //! | `wildfire`  | wood catching from a fire, smoke in a room, soot, torches |
 //! | `profiles`  | what a player had when they last left                 |
 //! | `vermin`    | rats: where a player lives, and what gets into the stores |
+//! | `upheaval`  | slopes that slide, roofs that sag, quakes: the warnings and the events |
+//! | `drought`   | the dry summer on the ground: turf yellowing, earth cracking, water going down |
+//! | `tracks`    | the prints in snow, sand, mud and earth: who left them, and who is sent them |
 //! | `plugins`   | scripted hooks into all of the above                  |
 //! | `mods`      | native libraries, and the stable API they talk to     |
 //!
@@ -38,6 +42,9 @@ pub mod animals;
 #[cfg(feature = "mods")]
 pub(crate) mod api_impl;
 pub mod anticheat;
+pub mod arrows;
+pub mod butchery;
+pub mod caches;
 pub mod carrion;
 pub mod chunkgen;
 pub mod climate;
@@ -48,29 +55,44 @@ pub mod peat;
 pub mod walls;
 pub mod containers;
 pub mod falling;
+pub mod thin_ice;
 pub mod felling;
+pub mod fight;
 pub mod fire;
 pub mod fishing;
+pub mod garden;
 pub mod growth;
+pub mod icicles;
 pub mod items;
+pub mod credentials;
+pub mod password_jobs;
 pub mod lightning;
 #[cfg(feature = "mods")]
 #[cfg(feature = "mods")]
 pub mod mods;
+pub mod mortars;
+pub mod spits;
 pub mod pits;
 pub mod plugins;
 pub mod profiles;
 pub mod rafts;
 pub mod horses;
-pub mod rng;
+// **The dice every mechanic here rolls**, Bad Engine's since step 10a: the
+// stream knows nothing of the server, so it went to the core both halves
+// link. Re-exported under the old name, so `crate::rng::Rng` and
+// `logic::rng::Rng` are where they were.
+pub use bad_engine_core::rng;
 pub mod shelters;
-pub mod stalls;
 pub mod rot;
+pub mod seals;
 pub mod simulation;
 pub mod smelting;
 pub mod snowfall;
 pub mod survival;
+pub mod tracks;
 pub mod tumbleweeds;
+pub mod upheaval;
+pub mod drought;
 
 /// The top of the ground in a column near a height, and what it is, for a
 /// tumbleweed breaking loose (`tumbleweeds::loose_ball`): the highest block a

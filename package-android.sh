@@ -36,6 +36,15 @@
 #   ./package-android.sh --debug         # faster build, unoptimised
 #   ./package-android.sh --debuggable    # release, but `adb run-as` works
 #   ./package-android.sh --install       # ...and push it to a device
+#   ./package-android.sh --unbranded     # the build with no name on it
+#
+# `--unbranded` is the game as "Voxel Game", with no authors in it (see
+# `primitive_client/src/brand.rs`): `--features unbranded`, built into
+# `target-unbranded` so the normal build's cache is not thrown away, a
+# manifest whose label is "Voxel Game" and whose package is
+# `com.voxelgame.game`, a signing key of its own, and
+# `dist/voxel-game-<version>-android-arm64.apk`. See the block where the
+# manifest is written for what deliberately still says primitive.
 #
 set -euo pipefail
 
@@ -45,11 +54,13 @@ PROFILE="release"
 CARGO_PROFILE_FLAG="--release"
 INSTALL=0
 DEBUGGABLE=0
+UNBRANDED=0
 for arg in "$@"; do
     case "$arg" in
         --debug) PROFILE="debug"; CARGO_PROFILE_FLAG="" ;;
         --debuggable) DEBUGGABLE=1 ;;
         --install) INSTALL=1 ;;
+        --unbranded) UNBRANDED=1 ;;
         *) echo "unknown option: $arg" >&2; exit 2 ;;
     esac
 done
@@ -152,9 +163,46 @@ TARGET="aarch64-linux-android"
 ABI="arm64-v8a"
 STAGE="target/android-package"
 OUT="dist/primitive-$VERSION-android-arm64.apk"
+# What the package is called on the phone, and who it says signed it.
+PACKAGE="com.primitive.game"
+LABEL="Primitive"
+KEYSTORE="android-debug.keystore"
+KEY_NAME="Primitive Debug"
+FEATURES=""
+if [ "$UNBRANDED" = "1" ]; then
+    # Its own target directory, as `package.ps1 -Unbranded` does: the same
+    # crates with one feature more would otherwise rebuild the whole game
+    # into `target`, and the normal build would then rebuild it all back.
+    export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target-unbranded}"
+    STAGE="target-unbranded/android-package"
+    OUT="dist/voxel-game-$VERSION-android-arm64.apk"
+    # **A package of its own, so both can be on one phone** -- and so
+    # installing one over the other is refused as a different app rather
+    # than failing as a different signature, which invites the uninstall
+    # that takes the player's worlds with it.
+    PACKAGE="com.voxelgame.game"
+    LABEL="Voxel Game"
+    # A key of its own too, because a certificate's name is readable by
+    # anyone with `apksigner verify --print-certs`. Kept beside the other
+    # and for the same reason (see where it is made): it is the identity
+    # of the install.
+    KEYSTORE="android-debug-unbranded.keystore"
+    KEY_NAME="Voxel Game Debug"
+    FEATURES="--features unbranded"
+    echo "=== building UNBRANDED: $LABEL, $PACKAGE ==="
+fi
 
 echo "=== building the game for $TARGET ($PROFILE) ==="
-cargo build -p primitive_client --lib --target "$TARGET" $CARGO_PROFILE_FLAG
+# Unquoted on purpose, as `$DEBUG_FLAG` below: empty is no argument.
+#
+# **`cargo rustc --crate-type cdylib`, not `cargo build`.** The client's
+# manifest asks only for an rlib, because a `cdylib` in it was a second
+# whole-game LTO in every desktop release for a DLL nothing loads (see
+# `primitive_client/Cargo.toml`). This is the one build that wants the
+# shared library, so it is the one that says so; `cargo build` here would
+# finish cleanly and leave no `libprimitive.so` behind.
+# shellcheck disable=SC2086
+cargo rustc -p primitive_client --lib --crate-type cdylib --target "$TARGET" $CARGO_PROFILE_FLAG $FEATURES
 
 SO="${CARGO_TARGET_DIR:-target}/$TARGET/$PROFILE/libprimitive.so"
 [ -f "$SO" ] || { echo "cargo did not produce $SO" >&2; exit 1; }
@@ -228,7 +276,8 @@ echo '# nothing to unpack: every asset is compiled into libprimitive.so' > "$STA
 
 # The launcher icon, scaled up from the game's own texture by the game
 # itself -- see `--export-icon`.
-cargo run -q -p primitive_client --bin primitive_client -- \
+# shellcheck disable=SC2086
+cargo run -q -p primitive_client --bin primitive_client $FEATURES -- \
     --export-icon "$STAGE/res/mipmap/ic_launcher.png" 192
 
 # --- building the APK --------------------------------------------------
@@ -253,6 +302,36 @@ UNSIGNED="$STAGE/unsigned.apk"
 # only symptom is every asset missing at once -- on Windows only, so a
 # build made on Linux would have looked fine.
 "$AAPT2" compile --dir "$STAGE/res" -o "$STAGE/res.zip"
+
+# The manifest, written for this build rather than read from the repository.
+#
+# The normal build's is `android/AndroidManifest.xml` exactly as checked
+# in. The unbranded one changes two things in it and nothing else: the
+# name under the icon and on the recents card (`android:label`, on the
+# application and on the activity alike), and the package -- the app's
+# identity on the device, which the system's own app settings show to
+# anyone who looks.
+#
+# **Not changed, deliberately: the activity's class.** It stays
+# `com.primitive.game.PrimitiveActivity`, written out in full in the
+# manifest, so it resolves whatever `package` says: a manifest's package is
+# the application's id, not the Java package its classes live in. Nothing
+# in the game finds its directory by package name either -- the data
+# directory is `AndroidApp::internal_data_path`, whatever the system gave
+# this package. Renaming the class would mean a second copy of the Java
+# and of the native half's JNI names, for a string no player is shown; the
+# same goes for `libprimitive.so`, which `android.app.lib_name` names.
+MANIFEST="$STAGE/AndroidManifest.xml"
+sed -e "s/package=\"com\.primitive\.game\"/package=\"$PACKAGE\"/" \
+    -e "s/android:label=\"Primitive\"/android:label=\"$LABEL\"/" \
+    android/AndroidManifest.xml > "$MANIFEST"
+# Both substitutions checked rather than trusted: a manifest edited so that
+# a pattern no longer matches would otherwise ship the old name quietly.
+if ! grep -q "package=\"$PACKAGE\"" "$MANIFEST" \
+    || [ "$(grep -c "android:label=\"$LABEL\"" "$MANIFEST")" != "2" ]; then
+    echo "the manifest was not rewritten for $LABEL -- has android/AndroidManifest.xml changed shape?" >&2
+    exit 1
+fi
 # `--debug-mode` on a debug build, and never on a release one.
 #
 # It sets `android:debuggable` in the packaged manifest, which is what
@@ -283,7 +362,7 @@ fi
     -o "$UNSIGNED" \
     $DEBUG_FLAG \
     -I "$PLATFORM_JAR" \
-    --manifest android/AndroidManifest.xml \
+    --manifest "$MANIFEST" \
     --min-sdk-version "$API" \
     --target-sdk-version "$TARGET_SDK" \
     "$STAGE/res.zip"
@@ -438,7 +517,6 @@ jar --update --file "$UNSIGNED" --no-manifest -C "$STAGE" "assets"
 #
 # Not committed either -- see `.gitignore`. A key in a repository is a
 # key everyone has.
-KEYSTORE="android-debug.keystore"
 if [ ! -f "$KEYSTORE" ]; then
     echo "=== making a debug signing key ==="
     keytool -genkeypair -v \
@@ -446,7 +524,7 @@ if [ ! -f "$KEYSTORE" ]; then
         -storepass android -keypass android \
         -alias androiddebugkey \
         -keyalg RSA -keysize 2048 -validity 10000 \
-        -dname "CN=Primitive Debug, OU=, O=, L=, S=, C=" >/dev/null
+        -dname "CN=$KEY_NAME, OU=, O=, L=, S=, C=" >/dev/null
 fi
 
 "$APKSIGNER" sign \
@@ -476,5 +554,5 @@ if [ "$INSTALL" = "1" ]; then
     # exist", which reads like a broken install rather than a stale
     # command line. The same trap CLAUDE.md records from the move off
     # NativeActivity.
-    adb shell am start -n com.primitive.game/com.primitive.game.PrimitiveActivity
+    adb shell am start -n "$PACKAGE/com.primitive.game.PrimitiveActivity"
 fi

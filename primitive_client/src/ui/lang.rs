@@ -126,6 +126,19 @@ impl Language {
         Self::ALL[(((at + delta) % count + count) % count) as usize]
     }
 
+    /// Which way this language spells an invented place name. See
+    /// `primitive_shared::placenames`, which cannot know the interface's
+    /// own type.
+    pub fn tongue(self) -> primitive_shared::placenames::Tongue {
+        use primitive_shared::placenames::Tongue;
+        match self {
+            Language::English => Tongue::English,
+            Language::SimpleEnglish => Tongue::Simple,
+            Language::Russian => Tongue::Russian,
+            Language::Polish => Tongue::Polish,
+        }
+    }
+
     /// What this language calls `msg`.
     pub fn text(self, msg: Msg) -> &'static str {
         let row = STRINGS
@@ -239,6 +252,53 @@ pub enum Msg {
     /// The button beside the seed box that rolls one into it now, so the
     /// player sees the number before the world is made from it.
     RollSeed,
+    // The view from orbit: `ui::orbit`.
+    OrbitTitle,
+    OrbitHint,
+    OrbitHintTouch,
+    OrbitForming,
+    OrbitNaming,
+    OrbitLand,
+    OrbitSkip,
+    OrbitPickLand,
+    OrbitAtSea,
+    OrbitIsland,
+    OrbitFreezing,
+    OrbitCold,
+    OrbitMild,
+    OrbitWarm,
+    OrbitHot,
+    OrbitParched,
+    OrbitDry,
+    OrbitSomeRain,
+    OrbitWet,
+    OrbitSoaked,
+    OrbitNorth,
+    OrbitSouth,
+    OrbitOnEquator,
+    OrbitWalkUnderHour,
+    OrbitWalkFrom,
+    OrbitHour,
+    OrbitHours,
+    OrbitDay,
+    OrbitDays,
+    OrbitNearby,
+    OrbitNearSea,
+    OrbitNearMountains,
+    OrbitNearForest,
+    OrbitNearDesert,
+    OrbitNearIce,
+    OrbitNearMarsh,
+    OrbitNearGrass,
+    /// How high the ground of the mark stands, in metres over the sea.
+    OrbitHeight,
+    /// The setting of how the planet is drawn from orbit, and its four
+    /// values (`orbit::PlanetStyle`).
+    PlanetStyle,
+    PlanetPixels,
+    PlanetGlobe,
+    PlanetHexes,
+    PlanetChart,
     WorldFormHelp,
     /// The same hint for a screen with no keyboard on it.
     WorldFormHelpTouch,
@@ -262,10 +322,11 @@ pub enum Msg {
     SeasonSummer,
     SeasonAutumn,
     SeasonWinter,
-    /// The two things a world list has always been missing.
-    Rename,
+    /// The two things a world list has always been missing -- the second
+    /// is the world's SETTINGS now (`Msg::Settings`), which began as a
+    /// rename and grew three switches.
     CopyWorld,
-    RenameThisWorld,
+    WorldSettings,
     /// What a copy is called: the original's name and this after it.
     CopySuffix,
     WorldsHelpWithRename,
@@ -293,6 +354,12 @@ pub enum Msg {
     Address,
     Add,
     Connecting,
+    // The making of a new world, a line a stage (`worldgen::making`).
+    MakingLanding,
+    MakingSeam,
+    MakingRivers,
+    MakingSpawn,
+    MakingChunks,
     NoServersYet,
     Edit,
     ServersHelp,
@@ -310,7 +377,9 @@ pub enum Msg {
     LanguageRow,
     RenderDistance,
     FieldOfView,
-    Fog,
+    /// The switch for the player's own body under the eye
+    /// (`ClientSettings::first_person_body`).
+    FirstPersonBody,
     MouseSensitivity,
     /// The same row, on a device that turns the view with a thumb.
     LookSensitivity,
@@ -347,6 +416,10 @@ pub enum Msg {
     /// every other game's graphics menu reads.
     SkyQuality,
     QualityHigh,
+    /// The lighting step HIGH's row sets (`lighting::Quality::Vivid`): a
+    /// word for how it looks, since it is neither more nor less than the
+    /// steps either side of it.
+    QualityVivid,
     QualityMedium,
     QualityLow,
     TransparentLeaves,
@@ -359,6 +432,8 @@ pub enum Msg {
     ShadowsSoft,
     /// How far the sun's shadows reach, and the unit it is shown in.
     ShadowDistance,
+    /// The settings row for how fine the sun's shadow picture is.
+    ShadowResolution,
     Blocks,
     /// Which plants cast the sun's shadow, and its two steps past OFF. See
     /// `shadow::PlantShadows`.
@@ -404,6 +479,21 @@ pub enum Msg {
     /// Pick up the next control in order.
     Done,
     SettingsHelp,
+    /// The settings screen's pages (`menu::SettingsTab`). The last page is
+    /// `Controls`, which already had its word.
+    TabGame,
+    TabGraphics,
+    TabLight,
+    TabDetail,
+    TabSound,
+    /// The row on the controls page that leads to the key bindings, and
+    /// the one that leads to the thumb controls on a phone.
+    KeyBindingsRow,
+    ArrangeControlsRow,
+    /// The button on such a row.
+    OpenPage,
+    /// The help line under the settings on a desktop, saying the pages turn.
+    SettingsTabsHelp,
     // ---- controls ----
     PressAKey,
     ResetToDefaults,
@@ -418,7 +508,6 @@ pub enum Msg {
     Sprint,
     Rein,
     DropItem,
-    ToggleFog,
     ToggleStats,
     ToggleHud,
     Fullscreen,
@@ -429,6 +518,27 @@ pub enum Msg {
     // ---- in play ----
     Inventory,
     Crafting,
+    /// The making column when the pack holds the makings of nothing.
+    NothingToMake,
+    /// The card's two buttons: make one, and make as many as the pack allows.
+    Make,
+    MakeAll,
+    /// The making page's sections (`craft_menu::Section`). **Seven letters
+    /// or so in every language**: nine of them share the pack's width, a
+    /// word under a picture, and a long one is written smaller than a phone
+    /// may draw (`widgets::MIN_CAP_DP`). Hence ОРУДИЯ and not ИНСТРУМЕНТЫ,
+    /// СЫРЬЁ and not МАТЕРИАЛЫ.
+    SectionAll,
+    SectionTools,
+    SectionWeapons,
+    SectionFire,
+    SectionBuilding,
+    SectionFood,
+    SectionClothing,
+    SectionHealing,
+    SectionMaterials,
+    /// The grid of a section with nothing in it the player knows.
+    NothingInSection,
     /// Heading over the four equipment squares on the pack screen.
     ///
     /// **Four letters or fewer in every language**, because the column
@@ -474,6 +584,8 @@ pub enum Msg {
     WeatherStorm,
     /// The key hints for the two gestures 1.5 added.
     Eat,
+    /// The pick-up key's row on the controls screen (`keybinds::Action::PickUp`).
+    PickUp,
     UseBlock,
     Need,
     No,
@@ -490,6 +602,9 @@ pub enum Msg {
     ThumbJump,
     ThumbPack,
     ThumbMap,
+    /// The recipe book's button on the glass (`settings::TouchLayout`'s
+    /// last spot), always there: the phone's B.
+    ThumbRecipes,
     Speed,
     // ---- chest screen ----
     Chest,
@@ -536,6 +651,13 @@ pub enum Msg {
     SlotFeet,
     /// The fifth square: what is slung over the shoulders.
     SlotBack,
+    /// Mittens' square.
+    SlotHands,
+    /// A cloak's square: over whatever the chest has on.
+    SlotShoulders,
+    /// Before the clothing under the outer layer, in a worn square's note:
+    /// "under it: linen shirt".
+    WornUnder,
     // ---- the pack screen's tabs ----
     //
     // Short on purpose. They stand in a rail down the left of the panel,
@@ -564,6 +686,68 @@ pub enum Msg {
     // explain the page when there is nothing to report. The values
     // beside them are numbers and percentages, which need no
     // translation; these are the words.
+    // ---- states in words (`ui::words`) ----
+    //
+    // What the health page, the HUD's health well, the pack's load line and
+    // a recipe's odds say instead of a number, unless the player asked for
+    // the numbers (`ClientSettings::detailed_numbers`).
+    StateWhole,
+    StateHurt,
+    StateBadlyHurt,
+    StateDying,
+    StateFed,
+    StateHungry,
+    StateStarving,
+    StateWatered,
+    StateThirsty,
+    StateParched,
+    StateDehydrated,
+    StateBreathEasy,
+    StateWinded,
+    StateSpent,
+    StateRested,
+    StateTired,
+    StateWornOut,
+    StateComfortable,
+    StateChilly,
+    StateShivering,
+    StateFreezing,
+    StateHot,
+    StateOverheated,
+    StateDry,
+    StateDamp,
+    StateSoaked,
+    StateClean,
+    StateDirty,
+    StateFilthy,
+    StateVaried,
+    StatePlain,
+    StateMeagre,
+    StateRecoverySlow,
+    StateRecoveryUsual,
+    StateRecoveryQuick,
+    Load,
+    LoadLight,
+    LoadHeavy,
+    LoadVeryHeavy,
+    LoadStaggering,
+    LoadImmovable,
+    ChanceReliable,
+    ChanceLuck,
+    ChanceUnlikely,
+    DetailedNumbers,
+    /// "Цензура наготы": bodies in a loincloth, or as they are
+    /// (`ClientSettings::censor_nudity`).
+    CensorNudity,
+    /// The dot in the middle of the view (`ClientSettings::centre_dot`).
+    CentreDot,
+    /// How see-through the on-glass buttons are
+    /// (`ClientSettings::button_opacity`): read as transparency, 0% solid.
+    ButtonOpacity,
+    /// The line under a torch in the pack: which wad it has. See
+    /// `types::TARRED`.
+    TorchFibre,
+    TorchTarred,
     VitalHealth,
     VitalHunger,
     VitalThirst,
@@ -636,6 +820,28 @@ pub enum Msg {
     /// The badge on a shut chat log: how many things people said while
     /// nobody was reading. See `chat::Chat::unread`.
     ChatUnread,
+    /// The controls screen's names for the two keys that open the chat
+    /// box: empty, and with a `/` in it. See `keybinds::Action::Chat`.
+    OpenChat,
+    OpenCommand,
+    /// The whistle's row on the controls screen (`keybinds::Action::Whistle`).
+    Whistle,
+    /// The settings row for the clock in front of each chat line. See
+    /// `ClientSettings::chat_timestamps`.
+    ChatTimestamps,
+    /// The settings row for the text window beside the game. See
+    /// `ClientSettings::console`.
+    Console,
+    /// The settings row that lets the developer console open (`ClientSettings::dev_console`):
+    /// a desktop's only, see `console::available`.
+    DevConsole,
+    /// The developer console's title, over its log.
+    DevConsoleTitle,
+    /// The developer console's keys, beside its title. The commands
+    /// themselves stay English, as a console's do in every game.
+    DevConsoleKeys,
+    /// What an empty chat box says, on a keyboard: the keys it answers.
+    ChatKeysHint,
     // ---- what an empty field is for ----
     //
     // A placeholder rather than a label alone, because a well with
@@ -646,6 +852,12 @@ pub enum Msg {
     ServerNamePlaceholder,
     AddressPlaceholder,
     UsernamePlaceholder,
+    /// The first launch's question, over the one box it asks for.
+    WhatAreYouCalled,
+    /// The line under it: what the name is for, and where it changes.
+    NameScreenNote,
+    NameScreenHelp,
+    NameScreenHelpTouch,
     // ---- what the strips over the hotbar are ----
     //
     // Printed once, on the pause screen, beside the same marks the
@@ -660,6 +872,16 @@ pub enum Msg {
     GaugeHealth,
     GaugeStamina,
     GaugeFood,
+    // ---- what is wrong, as a row on the HUD ----
+    //
+    // The states the HUD's column shows above its meters, a word each on a
+    // plate of their own colour (`hud::GaugeRow`). Short, because they
+    // share the row with a mark and, for the load, the kilograms: a word a
+    // row has to hold in all four languages at once.
+    HudWounded,
+    HudBleeding,
+    HudFracture,
+    HudOverloaded,
     // ---- the heat ----
     //
     // Said once, when the warmth gauge crosses a line, and not again
@@ -734,6 +956,23 @@ pub enum Msg {
     // Said in place of setting a thing down where the server would refuse
     // it (`set_down_cell`): the side of a block, water, a drift.
     SetDownWhere,
+    /// A swing that the tier in the hand cannot finish, said instead of a
+    /// swing that silently never starts (`mining::why_it_will_not_break`):
+    /// a standing tree, and rock by the pick it wants.
+    TreeNeedsWedgedAxe,
+    RockNeedsPick,
+    RockNeedsWedgedPick,
+    RockNeedsCopperPick,
+    RockNeedsBronzePick,
+    NeedsBetterTool,
+    /// A hoe at ground it does not till, or at turf with something over it
+    /// (`lib::tends`, the server's `use_block`).
+    HoeWantsSoil,
+    HoeWantsOpenSky,
+    /// A seed at anything but a furrow, and a plant at ground it cannot
+    /// root in (`try_place_block`).
+    SowInAFurrow,
+    WillNotGrowThere,
     /// The rack of two by two refused a skin: it is the larder now, and the
     /// hide frame is where a skin goes (`ServerMessage::RackRefused`).
     LarderRefusesSkins,
@@ -761,10 +1000,16 @@ pub enum Msg {
     RecipesEmpty,
     RecipesNoMatch,
     RecipesHelp,
+    /// `RecipesHelp` for a player with no map: Tab has no map to turn to.
+    RecipesHelpAlone,
     RecipesHelpTouch,
     /// The journal's way out on a phone, said in its header. See
     /// `journal::Header`.
     JournalCloseTouch,
+    /// ...and the same way out when the visit began in the pack, which is
+    /// where it goes (`journal::back_from_the_journal`). "Close" would be
+    /// a promise the tap does not keep: the pack comes back.
+    JournalBackTouch,
     // ---- the give menu ----
     //
     // The names of the things it lists are *not* here, for the reason
@@ -846,8 +1091,15 @@ pub enum Msg {
     LadderWants,
     /// Said once, at the foot, for a player who has climbed all seven.
     LadderDone,
-    /// How the fire rung's firepit is laid: `ladder_screen::how_to_lay`.
+    /// How the fire rung's firepit is laid: `ladder_screen::how_to`.
     LadderLayFirepit,
+    /// ...and the three metal rungs, where the players who wrote in got
+    /// stuck: what to look for, where, and with what. See
+    /// `ladder_screen::how_to`, which says what each clause is checked
+    /// against.
+    LadderHowCopper,
+    LadderHowBronze,
+    LadderHowIron,
     AgeBareHands,
     AgeFlint,
     AgeFire,
@@ -873,6 +1125,15 @@ pub enum Msg {
     StepStone,
     StepFibre,
     StepFlake,
+    /// Where the recipe book is, said over the belt once the stone line has
+    /// gone and until the book has been opened (`ui::hints::first_minutes`).
+    /// `{key}` is the recipe key as bound; the touch twin names the button.
+    StepRecipes,
+    StepRecipesTouch,
+    /// A hoe in the hand for the first time this session: what it does and
+    /// the gesture that does it (`ui::hints::HandHint::Till`).
+    HoeHow,
+    HoeHowTouch,
     // ---- the path page, in the pack ----
     //
     // The tab is `LadderTab`, which is the word it already had. What is
@@ -940,6 +1201,30 @@ pub enum Msg {
     RunFair,
     RunRuined,
 
+    // ---- scraping a hide (`ui::scrape_screen`) ----
+    //
+    // The heading, the line under the hide -- how far the work has got and
+    // how torn it is, in words -- the skin's suppleness, and what it came to.
+    ScrapeTitle,
+    ScrapeHowTo,
+    ScrapeHowToTouch,
+    ScrapeRough,
+    ScrapeHalf,
+    ScrapeMostly,
+    ScrapeClean,
+    ScrapeOneHole,
+    ScrapeTorn,
+    ScrapeNearScrap,
+    ScrapeScrap,
+    ScrapeSupple,
+    ScrapeDrying,
+    ScrapeStiffening,
+    ScrapeStiff,
+    ScrapeJudging,
+    ScrapeKnocked,
+    ScrapeUntouched,
+    ScrapeCuresInto,
+    ScrapeRuined,
     // ---- how well a thing was made ----
     //
     // The four words under an item in the pack (`quality::Band`). Here
@@ -989,30 +1274,6 @@ pub enum Msg {
     NorthRight,
     NorthBehind,
     NorthLeft,
-    // ---- the barter stall ----
-    //
-    // Its heading, the three places on its screen, its two verbs, the two
-    // footer lines -- one for the owner and one for everybody else, because
-    // the two are doing different things at the same counter -- and a line
-    // for each of the server's refusals (`stall::Refusal`).
-    Stall,
-    StallPrices,
-    StallYourPrices,
-    StallStock,
-    StallTakings,
-    StallTrade,
-    StallClear,
-    StallLeft,
-    StallHintOwner,
-    StallHintBuyer,
-    StallNotYours,
-    StallNoOffer,
-    StallOfferChanged,
-    StallSoldOut,
-    StallCannotPay,
-    StallNoRoom,
-    StallTillFull,
-    StallBadOffer,
     // ---- the sawhorse and the honing stone ----
     //
     // The two new stations' headings. Their jobs are names, like the anvil's.
@@ -1046,6 +1307,12 @@ pub enum Msg {
     FireShadowsOne,
     FireShadowsFew,
     FireShadowsAll,
+    /// The sun in the eye and its three steps past OFF. See
+    /// `engine::sun_fx::SunEffects`.
+    SunEffects,
+    SunGlare,
+    SunFlare,
+    SunRays,
     /// The row that sets every graphics row at once, and its six readings.
     /// See `settings::Preset`.
     GraphicsPreset,
@@ -1055,9 +1322,14 @@ pub enum Msg {
     PresetMedium,
     PresetHigh,
     PresetUltra,
-    /// The meadow's thickness and its three steps past OFF. See
-    /// `engine::meadow::Density`.
+    /// The meadow's thickness and its three steps past OFF, on the
+    /// new-world form. See `primitive_shared::meadow::Density`.
     GrassDensity,
+    /// How far out the meadow is drawn, on the graphics page. See
+    /// `engine::meadow::Reach`.
+    GrassReach,
+    /// The line under the new-world form for the meadow's row.
+    GrassDensityHelp,
     GrassSparse,
     GrassThick,
     GrassLush,
@@ -1066,6 +1338,26 @@ pub enum Msg {
     WindSway,
     WindGentle,
     WindFull,
+    /// The air shimmering over hot ground and over a fire. See
+    /// `engine::haze`.
+    HeatHaze,
+    /// What a water surface reflects, and its three steps past OFF. See
+    /// `engine::water::Reflections`.
+    WaterReflections,
+    WaterReflectSky,
+    WaterReflectScreen,
+    WaterReflectFull,
+    /// How sharp the mirrored world is, and its three steps. See
+    /// `engine::reflection::MirrorResolution`.
+    ReflectionResolution,
+    MirrorQuarter,
+    MirrorHalf,
+    MirrorFull,
+    /// Whether ice and worked metal mirror the world, and what the row says
+    /// while the water's step copies no screen for it to mirror. See
+    /// `engine::shine`.
+    BlockShine,
+    BlockShineNeedsScreen,
     // ---- fishing, read off the float ----
     /// A strike while the float only trembled: the fish was nosing the
     /// bait and has gone, and the cast with it (`fishing::Bite`).
@@ -1079,6 +1371,199 @@ pub enum Msg {
     FishingCaughtSmall,
     /// ...and a big one's.
     FishingCaughtBig,
+    // ---- the garden (`garden`) ----
+    /// Under a pot carried with its plant: how fed its earth is, after the
+    /// plant's name. Plain, fed, rich, and burnt with too much.
+    PotEarthPlain,
+    PotEarthFed,
+    PotEarthRich,
+    PotEarthBurnt,
+    /// The careful dig's button on the glass. See `settings::Emits::Uproot`.
+    ThumbUproot,
+    // ---- the arms: the shield and the bow ----
+    /// The controls screen's name for the shield key.
+    Guard,
+    /// The controls screen's name for the free-look key.
+    FreeLook,
+    /// The act button on the glass as the throw: something throwable in the
+    /// hand and nothing else at hand. See `platform::touch::ActOnGlass::Throw`.
+    ThumbThrow,
+    /// The shield's button on the glass.
+    ThumbGuard,
+    /// The bow's button on the glass.
+    ThumbDraw,
+    /// The rein's button on the glass, in the saddle. See
+    /// `platform::touch::ActOnGlass::Rein`.
+    ThumbRein,
+    /// **The chat button held long enough to whistle** (`touch::WHISTLE_HOLD`):
+    /// what the button says while the thumb is still on it, so a player who
+    /// meant to chat lets go in time and one who meant to whistle knows it
+    /// went.
+    ThumbWhistle,
+    /// The crouch's button on the glass (`settings::Emits::Crouch`).
+    ThumbCrouch,
+    // ---- the player's own buttons on the glass (`settings::Emits::Bound`) ----
+    // Short names for the bindings whose controls-screen name is a line
+    // rather than a word; see `keybinds::Action::short_label`.
+    KeyForward,
+    KeyBack,
+    KeyLeft,
+    KeyRight,
+    KeyDrop,
+    KeyRespawn,
+    KeyStats,
+    KeyFullscreen,
+    KeyHud,
+    KeyLook,
+    KeyCommand,
+    /// The arrangement screen's button that adds one of the player's own.
+    AddThumbButton,
+    /// ...and the one that takes the chosen one off the glass.
+    RemoveThumbButton,
+    /// The title of the list a new button's binding is chosen from.
+    PickThumbKey,
+    /// The line under that list.
+    PickThumbKeyHelp,
+    /// Said when there is nowhere on the glass a new button would not be
+    /// on top of another.
+    NoRoomForButton,
+    /// Said under the arrangement while one of the player's own is chosen.
+    ChosenThumbButton,
+    /// ...and while one of the shipped ones is: it can be resized, not removed.
+    ChosenShippedButton,
+    /// The arrangement screen's two buttons that size the chosen button.
+    ThumbSmaller,
+    ThumbBigger,
+    /// The gauges' panel as a block on the arrangement screen.
+    GaugesBlock,
+    /// The saddlebags' button on the glass, at a horse wearing them.
+    ThumbBags,
+    /// The act button on the glass with the crosshair on a thing lying on
+    /// the ground or an arrow in a tree. See
+    /// `platform::touch::ActOnGlass::PickUp`.
+    ThumbPickUp,
+    /// The act button on the glass at a butcher's table the cleaver goes
+    /// into or comes out of. See `platform::touch::ActOnGlass::Cleaver`.
+    ThumbCleaver,
+    /// The act button on the glass at something worked by holding the use
+    /// button: a mortar, a churn. See `platform::touch::ActOnGlass::Work`.
+    ThumbWork,
+    /// **The line under the crosshair on a thing a hand can take**: `{key}`
+    /// is the pick-up key's name as the controls screen prints it. See
+    /// `hud::pick_up_hint`.
+    PickUpHint,
+    /// **How a rider gets down**, said once a ride when the banner is free:
+    /// `{key}` is the rein key's name, or the rein button's on a phone. The
+    /// owner could not find the way off a horse; a key nobody is told about
+    /// is a key that does not exist.
+    HowToGetDown,
+    /// **A python has the player in its coils** (`ServerMessage::Held`):
+    /// what is happening, the two ways out, and how far along the way out
+    /// they are -- `{pct}`, a whole number of per cent. Said again while the
+    /// hold lasts. The hold used to say nothing at all but the anticheat's
+    /// "moved back", in English, four times a second.
+    HeldByPython,
+    /// ...and it has let go.
+    PythonLetGo,
+    /// A bow drawn with no arrow in the pack.
+    NoArrows,
+    /// The act button with no role yet -- the layout editor, where the one
+    /// button stands for both. See `settings::Emits::Act`.
+    ThumbAct,
+    // ---- the planets: the size of the world, and the curve of it ----
+    /// The new-world form's scale row on a planet of each size. See
+    /// `worldgen::PlanetSize`.
+    PlanetSmall,
+    PlanetMedium,
+    PlanetLarge,
+    PlanetEarth,
+    /// ...and the line under it: how long the walk round the equator is,
+    /// held to the size by `every_planet_says_how_long_the_walk_round_it_is`.
+    PlanetSmallHelp,
+    PlanetMediumHelp,
+    PlanetLargeHelp,
+    PlanetEarthHelp,
+    /// Under a planet's size in the `Globe` edition only (`menu::globe_help`).
+    PlanetGlobeHelp,
+    /// The landforms on the plane, which their old line called a planet.
+    ScaleEndless,
+    ScaleEndlessHelp,
+    /// The settings row for the horizon's curve, and its two steps past
+    /// OFF. See `engine::curvature::Curvature`.
+    Curvature,
+    CurvatureAsIs,
+    CurvatureStrong,
+    /// The finger's bar under a sealed jug: break the seal.
+    Unseal,
+    // ---- the ground moving on its own (`upheaval::Frequency`) ----
+    /// The new-world form's sixth row, and its three settings.
+    GroundMoves,
+    GroundStill,
+    GroundRare,
+    GroundLifelike,
+    GroundStillHelp,
+    GroundRareHelp,
+    GroundLifelikeHelp,
+    // ---- «команды и тестирование», a world's switch (`World::commands`) ----
+    /// Its label, on the new-world form and on the world's own settings.
+    CommandsAndTesting,
+    /// ...and the one word of it, where a phone gives the label of the
+    /// second half of a row a third of a half (`build_world_form`): the
+    /// whole name was cut to «КОМАНДЫ И Т..» there in every language.
+    CommandsShort,
+    /// The grass row's one word, for the same place.
+    GrassShort,
+    /// The line under the form, switched on and switched off.
+    CommandsOnHelp,
+    CommandsOffHelp,
+    /// The world's two pages it can go without (`journal::Pages`), and the
+    /// line under each, on and off.
+    RecipeBook,
+    GivePage,
+    /// The pause screen's entry that opens a world inside the game to the
+    /// network, and what it says once it is open, before the address.
+    OpenToNetwork,
+    OpenAt,
+    /// The notice once it is open, before the address, and when it could
+    /// not be, before the reason.
+    OpenNotice,
+    OpenFailed,
+    RecipeBookOnHelp,
+    RecipeBookOffHelp,
+    GivePageOnHelp,
+    GivePageOffHelp,
+    // ---- the door: the sealed connection, passwords, a server's windows ----
+    /// The band under a server window's title, before the server's name:
+    /// this window is the server's and not the game's. See
+    /// `ui::server_form`.
+    ServerWindowBadge,
+    /// The server password box on the add/edit server form.
+    ServerPassword,
+    ServerPasswordHint,
+    /// The screen that asks for it, and what it says.
+    AskServerPassword,
+    ServerAsksPassword,
+    ServerPasswordWrong,
+    /// Its two ways in: once, or kept in `keyring.toml`.
+    EnterOnce,
+    EnterAndRemember,
+    /// The screen shown when a server's key is not the one remembered.
+    KeyChangedTitle,
+    KeyChangedWhy,
+    KeyWas,
+    KeyNow,
+    TrustNewKey,
+    /// Why the server sent the player away at its door.
+    NotVerified,
+    TooManyAttempts,
+    /// The door's word when the native Rust mods on the two ends differ;
+    /// the server's own list of which follows it (`rustmod::compare`).
+    ModsDiffer,
+    // ---- how a player looks (`player_model::SKINS`) ----
+    /// The settings row and the screen where the skin is chosen.
+    Appearance,
+    /// Each skin's name, in `SKINS` order.
+    Skin(u8),
 }
 
 /// One line of interface text, in every language at once.
@@ -1123,26 +1608,26 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::Settings,     en: "SETTINGS",     simple: "SETTINGS",   ru: "НАСТРОЙКИ", pl: "USTAWIENIA" },
     Line { msg: Msg::Credits,      en: "CREDITS",      simple: "WHO MADE IT", ru: "АВТОРЫ", pl: "AUTORZY" },
     Line { msg: Msg::Quit,         en: "QUIT",         simple: "LEAVE",      ru: "ВЫХОД", pl: "WYJŚCIE" },
-    Line { msg: Msg::Subtitle,     en: "a voxel world", simple: "a world of blocks", ru: "воксельный мир", pl: "świat wokseli" },
+    Line { msg: Msg::Subtitle,     en: "a voxel world", simple: "a world of blocks", ru: "мир из блоков", pl: "świat z klocków" },
 
     Line { msg: Msg::Worlds,       en: "WORLDS",       simple: "YOUR WORLDS", ru: "МИРЫ", pl: "ŚWIATY" },
     Line { msg: Msg::NoWorldsYet,  en: "no worlds yet -- press NEW", simple: "no worlds yet -- press NEW", ru: "миров пока нет -- нажмите СОЗДАТЬ", pl: "brak światów -- naciśnij NOWY" },
     Line { msg: Msg::Play,         en: "PLAY",         simple: "PLAY",       ru: "ИГРАТЬ", pl: "GRAJ" },
     Line { msg: Msg::New,          en: "NEW",          simple: "MAKE ONE",   ru: "СОЗДАТЬ", pl: "NOWY" },
-    Line { msg: Msg::Delete,       en: "DELETE",       simple: "THROW AWAY", ru: "УДАЛИТЬ", pl: "USUŃ" },
+    Line { msg: Msg::Delete,       en: "DELETE",       simple: "REMOVE", ru: "УДАЛИТЬ", pl: "USUŃ" },
     Line { msg: Msg::Back,         en: "BACK",         simple: "GO BACK",    ru: "НАЗАД", pl: "WSTECZ" },
-    Line { msg: Msg::WorldsHelp,   en: "up/down select   enter play   N new   del remove", simple: "up/down choose   enter play   N make one   del throw away", ru: "вверх/вниз выбрать   ввод играть   N создать   del удалить", pl: "góra/dół wybór   enter graj   N nowy   del usuń" },
+    Line { msg: Msg::WorldsHelp,   en: "up/down select   enter play   N new   del remove", simple: "up/down choose   enter play   N make one   del remove", ru: "вверх/вниз выбрать   ввод играть   N создать   del удалить", pl: "góra/dół wybór   enter graj   N nowy   del usuń" },
     Line { msg: Msg::NewWorld,     en: "NEW WORLD",    simple: "A NEW WORLD", ru: "НОВЫЙ МИР", pl: "NOWY ŚWIAT" },
     Line { msg: Msg::Seed,         en: "SEED",         simple: "WORLD NUMBER", ru: "СИД", pl: "ZIARNO" },
     Line { msg: Msg::Name,         en: "NAME",         simple: "NAME",       ru: "ИМЯ", pl: "NAZWA" },
     Line { msg: Msg::Create,       en: "CREATE",       simple: "MAKE IT",    ru: "СОЗДАТЬ", pl: "UTWÓRZ" },
-    Line { msg: Msg::Cancel,       en: "CANCEL",       simple: "NEVER MIND", ru: "ОТМЕНА", pl: "ANULUJ" },
-    Line { msg: Msg::DeleteThisWorld, en: "DELETE THIS WORLD?", simple: "THROW THIS WORLD AWAY?", ru: "УДАЛИТЬ ЭТОТ МИР?", pl: "USUNĄĆ TEN ŚWIAT?" },
+    Line { msg: Msg::Cancel,       en: "CANCEL",       simple: "CANCEL", ru: "ОТМЕНА", pl: "ANULUJ" },
+    Line { msg: Msg::DeleteThisWorld, en: "DELETE THIS WORLD?", simple: "REMOVE THIS WORLD?", ru: "УДАЛИТЬ ЭТОТ МИР?", pl: "USUNĄĆ TEN ŚWIAT?" },
     Line { msg: Msg::WorldType,    en: "WORLD TYPE",   simple: "WORLD TYPE", ru: "ТИП МИРА", pl: "TYP ŚWIATA" },
     Line { msg: Msg::PresetNormal, en: "NORMAL",       simple: "THE USUAL ONE", ru: "ОБЫЧНЫЙ", pl: "ZWYKŁY" },
     Line { msg: Msg::PresetTest,   en: "TEST",         simple: "A WORLD TO TRY THINGS IN", ru: "ТЕСТОВЫЙ", pl: "TESTOWY" },
     Line { msg: Msg::PresetNormalHelp, en: "oceans, mountains, rivers and caves -- the game", simple: "seas, hills, rivers and caves -- the real game", ru: "океаны, горы, реки и пещеры -- обычная игра", pl: "oceany, góry, rzeki i jaskinie -- zwykła gra" },
-    Line { msg: Msg::PresetTestHelp, en: "a flat field with one of everything already built on it", simple: "flat ground with one of everything already made", ru: "ровное поле, где всего уже построено по одному", pl: "płaskie pole, na którym wszystko już stoi" },
+    Line { msg: Msg::PresetTestHelp, en: "a flat field with one of everything already built on it", simple: "flat ground with one of everything already made", ru: "ровное поле, где уже стоит всё по одной штуке", pl: "płaskie pole, na którym stoi już wszystkiego po jednym" },
     // **A place, not a property of the world.** The row used to say
     // "climate", which was true about living there and silent about what
     // the choice now is: one seed is one planet, and this picks the corner
@@ -1151,7 +1636,7 @@ pub const STRINGS: &[Line] = &[
     // worlds.
     Line { msg: Msg::Climate,      en: "WHERE YOU WAKE", simple: "WHERE ON EARTH YOU START", ru: "ГДЕ ПРОСНЁТЕСЬ", pl: "GDZIE SIĘ OBUDZISZ" },
     Line { msg: Msg::ZoneTropics,  en: "TROPICS",      simple: "HOT AND WET", ru: "ТРОПИКИ", pl: "TROPIKI" },
-    Line { msg: Msg::ZoneDryBelt,  en: "DRY BELT",     simple: "HOT AND DRY", ru: "СУХОЙ ПОЯС", pl: "PAS SUCHY" },
+    Line { msg: Msg::ZoneDryBelt,  en: "DRY BELT",     simple: "HOT AND DRY", ru: "СУХОЙ ПОЯС", pl: "SUCHY PAS" },
     Line { msg: Msg::ZoneTemperate, en: "TEMPERATE",   simple: "MILD", ru: "УМЕРЕННЫЙ", pl: "UMIARKOWANY" },
     Line { msg: Msg::ZoneNorth,    en: "NORTH",        simple: "COLD", ru: "СЕВЕР", pl: "PÓŁNOC" },
     Line { msg: Msg::ZoneTropicsHelp, en: "8 degrees north: savanna, warm swamps, palms, hardly a winter", simple: "near the middle of the Earth: grass, swamps, palm trees, no real winter", ru: "8 градусов: саванна, тёплые болота, пальмы, зимы почти нет", pl: "8 stopni: sawanna, ciepłe bagna, palmy, prawie bez zimy" },
@@ -1163,9 +1648,9 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::Bloomery,     en: "BLOOMERY",     simple: "IRON FURNACE", ru: "ДОМНИЦА", pl: "DYMARKA" },
     Line { msg: Msg::HearthInputs, en: "GOES IN",     simple: "PUT THINGS HERE", ru: "ЧТО КЛАСТЬ", pl: "SKŁADNIKI" },
     Line { msg: Msg::HearthFuel,   en: "FUEL",        simple: "WOOD OR COAL", ru: "ТОПЛИВО", pl: "PALIWO" },
-    Line { msg: Msg::HearthOutput, en: "COMES OUT",   simple: "TAKE THINGS HERE", ru: "ЧТО ВЫШЛО", pl: "WYNIK" },
+    Line { msg: Msg::HearthOutput, en: "COMES OUT",   simple: "TAKE THINGS HERE", ru: "ГОТОВОЕ", pl: "WYNIK" },
     Line { msg: Msg::HearthUnlit,  en: "not burning -- strike it with flint", simple: "no fire -- hit it with flint", ru: "не горит -- подожгите кремнём", pl: "nie pali się -- skrzesz ogień krzemieniem" },
-    Line { msg: Msg::HearthIdle,   en: "burning, nothing to do", simple: "burning, nothing to make", ru: "горит, работы нет", pl: "pali się, nic do roboty" },
+    Line { msg: Msg::HearthIdle,   en: "burning, nothing to do", simple: "burning, nothing to make", ru: "горит, но работы нет", pl: "pali się, nic do roboty" },
     Line { msg: Msg::HearthWorking, en: "working",    simple: "making something", ru: "работает", pl: "pracuje" },
     Line { msg: Msg::HearthAsh,    en: "ASH",         simple: "ASH",          ru: "ЗОЛА", pl: "POPIÓŁ" },
     Line { msg: Msg::HearthHeat,   en: "HEAT",        simple: "HOW HOT",      ru: "ЖАР", pl: "ŻAR" },
@@ -1174,13 +1659,13 @@ pub const STRINGS: &[Line] = &[
     // rather than having to agree with a verb it is glued to.
     Line { msg: Msg::HearthTooCool, en: "not hot enough, needs:", simple: "too cold, needs:", ru: "мало жара, нужен:", pl: "za słaby żar, trzeba:" },
     Line { msg: Msg::HearthRained, en: "rain is cooling it -- roof it over", simple: "rain is putting it out", ru: "дождь студит огонь -- нужна крыша", pl: "deszcz studzi ogień -- trzeba dachu" },
-    Line { msg: Msg::HearthCharring, en: "burning the food -- take it out", simple: "the food is burning -- take it", ru: "еда горит -- заберите", pl: "jedzenie się pali -- zabierz" },
+    Line { msg: Msg::HearthCharring, en: "burning the food -- take it out", simple: "the food is burning -- take it out", ru: "еда подгорает -- достаньте её", pl: "jedzenie się przypala -- wyjmij je" },
     Line { msg: Msg::HearthCooling, en: "gone out, still hot", simple: "fire is out, still hot", ru: "погас, ещё горячий", pl: "zgasł, jeszcze gorący" },
     Line { msg: Msg::GlowCold,     en: "cold",        simple: "cold",         ru: "остыл", pl: "wygasły" },
     Line { msg: Msg::GlowWarm,     en: "warm",        simple: "warm",         ru: "тёплый", pl: "ciepły" },
     Line { msg: Msg::GlowHot,      en: "hot",         simple: "hot",          ru: "горячий", pl: "gorący" },
     Line { msg: Msg::GlowVeryHot,  en: "very hot",    simple: "very hot",     ru: "очень горячий", pl: "bardzo gorący" },
-    Line { msg: Msg::GlowFaintRed, en: "faint red",   simple: "dull red",     ru: "слабо-красный", pl: "bladoczerwony" },
+    Line { msg: Msg::GlowFaintRed, en: "faint red",   simple: "dull red",     ru: "тускло-красный", pl: "bladoczerwony" },
     Line { msg: Msg::GlowDarkRed,  en: "dark red",    simple: "dark red",     ru: "тёмно-красный", pl: "ciemnoczerwony" },
     Line { msg: Msg::GlowBrightRed, en: "bright red", simple: "red",          ru: "ярко-красный", pl: "jasnoczerwony" },
     Line { msg: Msg::GlowOrange,   en: "orange",      simple: "orange",       ru: "оранжевый", pl: "pomarańczowy" },
@@ -1205,14 +1690,63 @@ pub const STRINGS: &[Line] = &[
     // beside it.
     Line { msg: Msg::RackWet,      en: "rain has stopped it -- put it under cover", simple: "rain stopped it -- move it inside", ru: "дождь остановил сушку -- уберите под навес", pl: "deszcz wstrzymał suszenie -- schowaj pod dach" },
     Line { msg: Msg::RackFrozen,   en: "too cold -- a fire beside it would help", simple: "too cold -- light a fire next to it", ru: "слишком холодно -- поможет костёр рядом", pl: "za zimno -- pomoże ognisko obok" },
-    Line { msg: Msg::RackEmpty,    en: "nothing on the frame", simple: "nothing on it", ru: "на раме пусто", pl: "rama pusta" },
+    Line { msg: Msg::RackEmpty,    en: "nothing on the frame", simple: "nothing on it", ru: "на раме пусто", pl: "na ramie nic nie ma" },
     Line { msg: Msg::RackFull,     en: "the tray is full", simple: "no room for more leather", ru: "лоток полон", pl: "taca pełna" },
     Line { msg: Msg::MinutesLeft,  en: "min left",     simple: "min to go",  ru: "мин осталось", pl: "min zostało" },
-    Line { msg: Msg::SeedHelp,     en: "the seed decides the terrain -- leave it empty for a new one", simple: "this number shapes the land -- leave it empty for a surprise", ru: "сид задаёт рельеф -- оставьте пустым, и будет новый", pl: "ziarno decyduje o terenie -- puste da nowy świat" },
+    Line { msg: Msg::SeedHelp,     en: "the seed decides the terrain -- leave it empty for a new one", simple: "this number shapes the land -- leave it empty for a surprise", ru: "сид задаёт рельеф -- оставьте пустым, и он будет случайным", pl: "ziarno decyduje o terenie -- puste da nowy świat" },
     Line { msg: Msg::SeedRandom,   en: "random",       simple: "any",          ru: "случайное",    pl: "losowe" },
+    // The view from orbit. The walk is reckoned in `orbit::from_the_equator`
+    // from the planet's own size; "{}" is the number.
+    Line { msg: Msg::OrbitTitle,   en: "WHERE TO LAND", simple: "PICK WHERE TO START", ru: "ГДЕ ВЫСАДИТЬСЯ", pl: "GDZIE WYLĄDOWAĆ" },
+    Line { msg: Msg::OrbitHint,    en: "drag to turn the planet   wheel to come closer   click the land", simple: "drag to turn   wheel to look closer   click on land", ru: "тяните, чтобы повернуть   колесо приближает   щёлкните по суше", pl: "przeciągnij, by obrócić   kółko przybliża   kliknij ląd" },
+    Line { msg: Msg::OrbitHintTouch, en: "drag to turn   pinch to come closer   tap the land", simple: "drag to turn   pinch to look closer   tap on land", ru: "проведите, чтобы повернуть   щипок приближает   коснитесь суши", pl: "przesuń, by obrócić   uszczypnij, by przybliżyć   dotknij lądu" },
+    Line { msg: Msg::OrbitForming, en: "the planet is forming... {}%", simple: "making the planet... {}%", ru: "планета складывается... {}%", pl: "planeta się tworzy... {}%" },
+    Line { msg: Msg::OrbitNaming,  en: "naming the lands...", simple: "giving the lands names...", ru: "земли получают имена...", pl: "lądy dostają nazwy..." },
+    Line { msg: Msg::OrbitLand,    en: "LAND HERE",     simple: "START HERE",   ru: "ВЫСАДИТЬСЯ",  pl: "WYLĄDUJ TU" },
+    Line { msg: Msg::OrbitSkip,    en: "ANYWHERE",      simple: "YOU PICK",     ru: "КУДА УГОДНО", pl: "GDZIEKOLWIEK" },
+    Line { msg: Msg::OrbitPickLand, en: "pick a place on the land", simple: "touch the land to pick a place", ru: "выберите место на суше", pl: "wybierz miejsce na lądzie" },
+    Line { msg: Msg::OrbitAtSea,   en: "that is open sea: pick land", simple: "that is the sea: pick land", ru: "там открытое море: выберите сушу", pl: "tam jest otwarte morze: wybierz ląd" },
+    Line { msg: Msg::OrbitIsland,  en: "an island",     simple: "a small island", ru: "остров",    pl: "wyspa" },
+    Line { msg: Msg::OrbitFreezing, en: "freezing",     simple: "very cold",    ru: "мороз",       pl: "mróz" },
+    Line { msg: Msg::OrbitCold,    en: "cold",          simple: "cold",         ru: "холодно",     pl: "zimno" },
+    Line { msg: Msg::OrbitMild,    en: "mild",          simple: "not hot, not cold", ru: "умеренно", pl: "umiarkowanie" },
+    Line { msg: Msg::OrbitWarm,    en: "warm",          simple: "warm",         ru: "тепло",       pl: "ciepło" },
+    Line { msg: Msg::OrbitHot,     en: "hot",           simple: "hot",          ru: "жарко",       pl: "gorąco" },
+    Line { msg: Msg::OrbitParched, en: "almost no rain", simple: "almost no rain", ru: "дождей почти нет", pl: "prawie bez deszczu" },
+    Line { msg: Msg::OrbitDry,     en: "dry",           simple: "little rain",  ru: "сухо",        pl: "sucho" },
+    Line { msg: Msg::OrbitSomeRain, en: "some rain",    simple: "some rain",    ru: "дожди бывают", pl: "trochę deszczu" },
+    Line { msg: Msg::OrbitWet,     en: "wet",           simple: "a lot of rain", ru: "сыро",       pl: "wilgotno" },
+    Line { msg: Msg::OrbitSoaked,  en: "rain most days", simple: "rain most days", ru: "дождь почти каждый день", pl: "deszcz prawie codziennie" },
+    Line { msg: Msg::OrbitNorth,   en: "{}° north of the equator", simple: "{}° north of the middle line", ru: "{}° к северу от экватора", pl: "{}° na północ od równika" },
+    Line { msg: Msg::OrbitSouth,   en: "{}° south of the equator", simple: "{}° south of the middle line", ru: "{}° к югу от экватора", pl: "{}° na południe od równika" },
+    Line { msg: Msg::OrbitOnEquator, en: "on the equator", simple: "on the middle line", ru: "на экваторе", pl: "na równiku" },
+    Line { msg: Msg::OrbitWalkUnderHour, en: "under an hour", simple: "less than an hour", ru: "меньше часа", pl: "niecała godzina" },
+    Line { msg: Msg::OrbitWalkFrom, en: "that is {} on foot", simple: "that is {} walking", ru: "это {} пешком", pl: "to {} pieszo" },
+    Line { msg: Msg::OrbitHour,    en: "hour",          simple: "hour",         ru: "час",         pl: "godzina" },
+    Line { msg: Msg::OrbitHours,   en: "hours",         simple: "hours",        ru: "часа",        pl: "godziny" },
+    Line { msg: Msg::OrbitDay,     en: "day",           simple: "day",          ru: "день",        pl: "dzień" },
+    Line { msg: Msg::OrbitDays,    en: "days",          simple: "days",         ru: "дня",         pl: "dni" },
+    // What the overview has round the mark, a day's walk out: true of the
+    // overview's cells, which is all the panel claims (`orbit::nearby`).
+    Line { msg: Msg::OrbitNearby,  en: "within a day's walk:", simple: "a day's walk away:", ru: "в дне пути:", pl: "dzień drogi stąd:" },
+    Line { msg: Msg::OrbitNearSea, en: "the sea",       simple: "the sea",      ru: "море",        pl: "morze" },
+    Line { msg: Msg::OrbitNearMountains, en: "mountains", simple: "mountains",  ru: "горы",        pl: "góry" },
+    Line { msg: Msg::OrbitNearForest, en: "forest",     simple: "trees",        ru: "лес",         pl: "las" },
+    Line { msg: Msg::OrbitNearDesert, en: "desert",     simple: "sand desert",  ru: "пустыня",     pl: "pustynia" },
+    Line { msg: Msg::OrbitNearIce, en: "ice and snow",  simple: "ice and snow", ru: "лёд и снег",  pl: "lód i śnieg" },
+    Line { msg: Msg::OrbitNearMarsh, en: "marshes",     simple: "wet ground",   ru: "болота",      pl: "bagna" },
+    Line { msg: Msg::OrbitNearGrass, en: "open grassland", simple: "open grass", ru: "травяные равнины", pl: "trawiaste równiny" },
+    Line { msg: Msg::OrbitHeight,  en: "{} m above the sea", simple: "{} m higher than the sea", ru: "{} м над морем", pl: "{} m n.p.m." },
+    // How the planet is drawn from orbit: a row of the GAME page and a
+    // button on the orbit itself (`orbit::PlanetStyle`).
+    Line { msg: Msg::PlanetStyle,  en: "PLANET VIEW",   simple: "HOW THE PLANET LOOKS", ru: "ВИД ПЛАНЕТЫ", pl: "WIDOK PLANETY" },
+    Line { msg: Msg::PlanetPixels, en: "PIXELS",        simple: "SQUARES",      ru: "ПИКСЕЛИ",     pl: "PIKSELE" },
+    Line { msg: Msg::PlanetGlobe,  en: "GLOBE",         simple: "ROUND",        ru: "ГЛОБУС",      pl: "GLOBUS" },
+    Line { msg: Msg::PlanetHexes,  en: "HEXES",         simple: "HONEYCOMB",    ru: "СОТЫ",        pl: "PLASTER MIODU" },
+    Line { msg: Msg::PlanetChart,  en: "OLD MAP",       simple: "OLD MAP",      ru: "СТАРАЯ КАРТА", pl: "STARA MAPA" },
     Line { msg: Msg::RollSeed,     en: "ROLL",         simple: "PICK",         ru: "НАУГАД",       pl: "LOSUJ" },
     Line { msg: Msg::WorldFormHelp, en: "tab switches field   enter creates   esc cancels", simple: "tab moves   enter makes it   esc goes back", ru: "tab переключает поле   ввод создаёт   esc отменяет", pl: "tab zmienia pole   enter tworzy   esc anuluje" },
-    Line { msg: Msg::NeverPlayed,  en: "never played",  simple: "never played", ru: "не играли", pl: "nigdy nie grano" },
+    Line { msg: Msg::NeverPlayed,  en: "never played",  simple: "never played", ru: "ещё не играли", pl: "nigdy nie grano" },
     Line { msg: Msg::JustNow,      en: "just now",      simple: "just now",  ru: "только что", pl: "przed chwilą" },
     Line { msg: Msg::MinutesAgo,   en: "min ago",       simple: "min ago",   ru: "мин назад", pl: "min temu" },
     Line { msg: Msg::HoursAgo,     en: "h ago",         simple: "h ago",     ru: "ч назад", pl: "godz. temu" },
@@ -1225,24 +1759,23 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::SeasonSummer, en: "summer",        simple: "summer",    ru: "лето", pl: "lato" },
     Line { msg: Msg::SeasonAutumn, en: "autumn",        simple: "autumn",    ru: "осень", pl: "jesień" },
     Line { msg: Msg::SeasonWinter, en: "winter",        simple: "winter",    ru: "зима", pl: "zima" },
-    Line { msg: Msg::Rename,       en: "RENAME",        simple: "CALL IT SOMETHING ELSE", ru: "ПЕРЕИМЕНОВАТЬ", pl: "ZMIEŃ NAZWĘ" },
     Line { msg: Msg::CopyWorld,    en: "COPY",          simple: "MAKE A SPARE", ru: "КОПИЯ", pl: "KOPIA" },
-    Line { msg: Msg::RenameThisWorld, en: "RENAME THIS WORLD", simple: "CALL THIS WORLD SOMETHING ELSE", ru: "ПЕРЕИМЕНОВАТЬ МИР", pl: "ZMIEŃ NAZWĘ ŚWIATA" },
+    Line { msg: Msg::WorldSettings, en: "WORLD SETTINGS", simple: "THIS WORLD'S SETTINGS", ru: "НАСТРОЙКИ МИРА", pl: "USTAWIENIA ŚWIATA" },
     // A space in front, because it is stuck on the end of a name.
     Line { msg: Msg::CopySuffix,   en: " (copy)",       simple: " (spare)",  ru: " (копия)", pl: " (kopia)" },
-    Line { msg: Msg::WorldsHelpWithRename, en: "enter play   N new   R rename   C copy   del remove", simple: "enter play   N make one   R rename   C spare   del throw away", ru: "ввод играть   N создать   R переименовать   C копия   del удалить", pl: "enter graj   N nowy   R nazwa   C kopia   del usuń" },
-    Line { msg: Msg::WorldScale,   en: "HOW BIG THE WORLD IS", simple: "HOW BIG THE WORLD IS", ru: "РАЗМАХ МИРА", pl: "ROZMACH ŚWIATA" },
+    Line { msg: Msg::WorldsHelpWithRename, en: "enter play   N new   R settings   C copy   del remove", simple: "enter play   N make one   R settings   C spare   del remove", ru: "ввод играть   N создать   R настройки   C копия   del удалить", pl: "enter graj   N nowy   R ustawienia   C kopia   del usuń" },
+    Line { msg: Msg::WorldScale,   en: "HOW BIG THE WORLD IS", simple: "HOW BIG THE WORLD IS", ru: "РАЗМЕР МИРА", pl: "WIELKOŚĆ ŚWIATA" },
     Line { msg: Msg::ScaleLandforms, en: "A PLANET",    simple: "A WHOLE PLANET", ru: "ПЛАНЕТА", pl: "PLANETA" },
     Line { msg: Msg::ScaleEarth,   en: "A PLANET, NO HILL COUNTRY", simple: "A PLANET, FLATTER", ru: "ПЛАНЕТА БЕЗ ХОЛМОВ", pl: "PLANETA BEZ WZGÓRZ" },
     Line { msg: Msg::ScaleRegional, en: "AN ARCHIPELAGO", simple: "SMALL ISLANDS", ru: "АРХИПЕЛАГ", pl: "ARCHIPELAG" },
     Line { msg: Msg::ScaleLandformsHelp, en: "oceans and continents at the Earth's size: hill country, steppe, rivers that reach the sea", simple: "as big as the real Earth: hills, open grass, rivers that run to the sea", ru: "океаны и материки земного размера: холмы, степь, реки до самого моря", pl: "oceany i kontynenty wielkości Ziemi: wzgórza, step, rzeki do morza" },
     Line { msg: Msg::ScaleEarthHelp, en: "the same planet as it was drawn before the hill country -- for a world begun then", simple: "the same big world, the way it looked before the hills were added", ru: "та же планета, как её рисовали до холмов -- для мира, начатого тогда", pl: "ta sama planeta sprzed wzgórz -- dla świata zaczętego wtedy" },
-    Line { msg: Msg::ScaleRegionalHelp, en: "islands a kilometre across and weather that turns over every seven: everything is a walk away", simple: "small islands close together: everything is a short walk", ru: "острова в километр и погода, меняющаяся каждые семь: всё в пешей доступности", pl: "wyspy po kilometrze, pogoda co siedem: wszystko na piechotę" },
+    Line { msg: Msg::ScaleRegionalHelp, en: "islands a kilometre across and weather that turns over every seven: everything is a walk away", simple: "small islands close together: everything is a short walk", ru: "острова в километр и погода, меняющаяся каждые семь: до всего рукой подать", pl: "wyspy po kilometrze, pogoda co siedem: wszędzie dojdziesz pieszo" },
     Line { msg: Msg::NameHelp,     en: "what this world will be called in the list", simple: "what to call it in the list", ru: "как этот мир будет называться в списке", pl: "jak ten świat będzie się nazywał na liście" },
-    Line { msg: Msg::RenameFormHelp, en: "enter renames   esc cancels", simple: "enter renames   esc goes back", ru: "ввод переименовать   esc отмена", pl: "enter zmienia nazwę   esc anuluje" },
-    Line { msg: Msg::RenameFormHelpTouch, en: "tap RENAME, or tap beside the panel to go back", simple: "tap RENAME, or tap outside to go back", ru: "коснитесь ПЕРЕИМЕНОВАТЬ или рядом с панелью, чтобы выйти", pl: "dotknij ZMIEŃ NAZWĘ lub obok panelu, by wyjść" },
+    Line { msg: Msg::RenameFormHelp, en: "enter saves   esc cancels", simple: "enter keeps it   esc goes back", ru: "ввод сохраняет   esc отменяет", pl: "enter zapisuje   esc anuluje" },
+    Line { msg: Msg::RenameFormHelpTouch, en: "tap SAVE, or tap beside the panel to go back", simple: "tap KEEP IT, or tap outside to go back", ru: "коснитесь СОХРАНИТЬ или рядом с панелью, чтобы выйти", pl: "dotknij ZAPISZ lub obok panelu, by wyjść" },
 
-    Line { msg: Msg::CannotBeUndone, en: "this cannot be undone", simple: "there is no way back", ru: "это нельзя отменить", pl: "tego nie można cofnąć" },
+    Line { msg: Msg::CannotBeUndone, en: "this cannot be undone", simple: "you cannot undo this", ru: "это нельзя отменить", pl: "tego nie można cofnąć" },
     Line { msg: Msg::ConfirmHelp,  en: "Y confirms   N or esc cancels", simple: "Y means yes   N or esc means no", ru: "Y подтвердить   N или esc отменить", pl: "Y potwierdza   N lub esc anuluje" },
 
     Line { msg: Msg::Servers,      en: "SERVERS",      simple: "OTHER PEOPLE'S GAMES", ru: "СЕРВЕРЫ", pl: "SERWERY" },
@@ -1250,9 +1783,14 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::Address,      en: "ADDRESS",      simple: "WHERE IT IS", ru: "АДРЕС", pl: "ADRES" },
     Line { msg: Msg::Add,          en: "ADD",          simple: "ADD ONE",    ru: "ДОБАВИТЬ", pl: "DODAJ" },
     Line { msg: Msg::Connecting,   en: "CONNECTING",   simple: "JOINING",    ru: "ПОДКЛЮЧЕНИЕ", pl: "ŁĄCZENIE" },
+    Line { msg: Msg::MakingLanding, en: "Choosing where on the planet", simple: "Picking a place on the planet", ru: "Выбираем место на планете", pl: "Wybieramy miejsce na planecie" },
+    Line { msg: Msg::MakingSeam,    en: "Laying the seam under the sea", simple: "Finding where the world joins, under the sea", ru: "Прокладываем шов под морем", pl: "Układamy szew pod morzem" },
+    Line { msg: Msg::MakingRivers,  en: "The planet's rivers", simple: "Making the big rivers", ru: "Реки планеты", pl: "Rzeki planety" },
+    Line { msg: Msg::MakingSpawn,   en: "Looking for a place to land", simple: "Finding dry ground to wake up on", ru: "Ищем место высадки", pl: "Szukamy miejsca lądowania" },
+    Line { msg: Msg::MakingChunks,  en: "The first chunks", simple: "The ground around you", ru: "Первые чанки", pl: "Pierwsze chunki" },
     Line { msg: Msg::NoServersYet, en: "no servers yet -- press ADD", simple: "no servers yet -- press ADD ONE", ru: "серверов пока нет -- нажмите ДОБАВИТЬ", pl: "brak serwerów -- naciśnij DODAJ" },
     Line { msg: Msg::Edit,         en: "EDIT",         simple: "CHANGE",     ru: "ИЗМЕНИТЬ", pl: "EDYTUJ" },
-    Line { msg: Msg::ServersHelp,  en: "up/down select   enter play   A add   E edit   del remove", simple: "up/down choose   enter play   A add one   E change   del throw away", ru: "вверх/вниз выбрать   ввод играть   A добавить   E изменить   del удалить", pl: "góra/dół wybór   enter graj   A dodaj   E edytuj   del usuń" },
+    Line { msg: Msg::ServersHelp,  en: "up/down select   enter play   A add   E edit   del remove", simple: "up/down choose   enter play   A add one   E change   del remove", ru: "вверх/вниз выбрать   ввод играть   A добавить   E изменить   del удалить", pl: "góra/dół wybór   enter graj   A dodaj   E edytuj   del usuń" },
     Line { msg: Msg::EditServer,   en: "EDIT SERVER",  simple: "CHANGE A SERVER", ru: "ИЗМЕНИТЬ СЕРВЕР", pl: "EDYTUJ SERWER" },
     Line { msg: Msg::AddServer,    en: "ADD SERVER",   simple: "ADD A SERVER", ru: "НОВЫЙ СЕРВЕР", pl: "DODAJ SERWER" },
     Line { msg: Msg::AddressHelp,  en: "host:port  --  the port defaults to 7878", simple: "name:number  --  the number is 7878 if left out", ru: "хост:порт  --  порт по умолчанию 7878", pl: "host:port  --  domyślny port to 7878" },
@@ -1260,12 +1798,12 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::ServerFormHelp, en: "tab switches field   enter saves   esc cancels", simple: "tab moves   enter keeps it   esc goes back", ru: "tab переключает поле   ввод сохраняет   esc отменяет", pl: "tab zmienia pole   enter zapisuje   esc anuluje" },
     Line { msg: Msg::CannotConnect, en: "CANNOT CONNECT", simple: "CANNOT JOIN", ru: "НЕТ СОЕДИНЕНИЯ", pl: "BRAK POŁĄCZENIA" },
     Line { msg: Msg::Retry,        en: "RETRY",        simple: "TRY AGAIN",  ru: "ПОВТОРИТЬ", pl: "PONÓW" },
-    Line { msg: Msg::AddressRequired, en: "an address is required", simple: "it needs an address", ru: "нужно указать адрес", pl: "adres jest wymagany" },
+    Line { msg: Msg::AddressRequired, en: "please enter an address", simple: "type in an address first", ru: "укажите адрес сервера", pl: "wpisz adres serwera" },
 
     Line { msg: Msg::LanguageRow,  en: "LANGUAGE",     simple: "LANGUAGE",   ru: "ЯЗЫК", pl: "JĘZYK" },
     Line { msg: Msg::RenderDistance, en: "RENDER DISTANCE", simple: "HOW FAR YOU CAN SEE", ru: "ДАЛЬНОСТЬ ПРОРИСОВКИ", pl: "ZASIĘG WIDZENIA" },
     Line { msg: Msg::FieldOfView,  en: "FIELD OF VIEW", simple: "HOW WIDE THE VIEW IS", ru: "ПОЛЕ ЗРЕНИЯ", pl: "POLE WIDZENIA" },
-    Line { msg: Msg::Fog,          en: "FOG",          simple: "HAZE IN THE DISTANCE", ru: "ТУМАН", pl: "MGŁA" },
+    Line { msg: Msg::FirstPersonBody, en: "BODY IN FIRST PERSON", simple: "SEE YOUR OWN BODY", ru: "ТЕЛО ОТ ПЕРВОГО ЛИЦА", pl: "CIAŁO Z PIERWSZEJ OSOBY" },
     Line { msg: Msg::MouseSensitivity, en: "MOUSE SENSITIVITY", simple: "HOW FAST THE VIEW TURNS", ru: "ЧУВСТВИТЕЛЬНОСТЬ МЫШИ", pl: "CZUŁOŚĆ MYSZY" },
     // The same row on a device with no mouse in it. A separate line
     // rather than a word swapped in, because three languages each want
@@ -1285,6 +1823,7 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::Anisotropy,   en: "ANISOTROPIC FILTERING", simple: "SHARPER GROUND TEXTURES", ru: "АНИЗОТРОПНАЯ ФИЛЬТРАЦИЯ", pl: "FILTROWANIE ANIZOTROPOWE" },
     Line { msg: Msg::SkyQuality,   en: "SKY QUALITY",  simple: "HOW SHARP THE SKY IS", ru: "КАЧЕСТВО НЕБА", pl: "JAKOŚĆ NIEBA" },
     Line { msg: Msg::QualityHigh,  en: "HIGH",         simple: "BEST",      ru: "ВЫСОКОЕ", pl: "WYSOKA" },
+    Line { msg: Msg::QualityVivid, en: "VIVID",        simple: "RICH COLOUR", ru: "ЖИВОЕ", pl: "ŻYWA" },
     Line { msg: Msg::QualityMedium, en: "MEDIUM",      simple: "MIDDLE",    ru: "СРЕДНЕЕ", pl: "ŚREDNIA" },
     Line { msg: Msg::QualityLow,   en: "LOW",          simple: "FASTEST",   ru: "НИЗКОЕ", pl: "NISKA" },
     Line { msg: Msg::TransparentLeaves, en: "TRANSPARENT LEAVES", simple: "SEE-THROUGH LEAVES", ru: "ПРОЗРАЧНАЯ ЛИСТВА", pl: "PRZEZROCZYSTE LIŚCIE" },
@@ -1293,6 +1832,7 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::ShadowsHard, en: "SHARP",  simple: "SHARP EDGES", ru: "РЕЗКИЕ", pl: "OSTRE" },
     Line { msg: Msg::ShadowsSoft, en: "SOFT",   simple: "SOFT EDGES",  ru: "МЯГКИЕ", pl: "MIĘKKIE" },
     Line { msg: Msg::ShadowDistance, en: "SHADOW DISTANCE", simple: "HOW FAR SHADOWS REACH", ru: "ДАЛЬНОСТЬ ТЕНЕЙ", pl: "ZASIĘG CIENI" },
+    Line { msg: Msg::ShadowResolution, en: "SHADOW RESOLUTION", simple: "HOW SHARP SHADOWS ARE", ru: "РАЗРЕШЕНИЕ ТЕНЕЙ", pl: "ROZDZIELCZOŚĆ CIENI" },
     Line { msg: Msg::Blocks,      en: "blocks", simple: "blocks",      ru: "блоков", pl: "bloków" },
     Line { msg: Msg::PlantShadows, en: "PLANT SHADOWS", simple: "SHADOWS FROM PLANTS", ru: "ТЕНИ РАСТЕНИЙ", pl: "CIENIE ROŚLIN" },
     Line { msg: Msg::PlantShadowsTrees, en: "TREES", simple: "ONLY TREES", ru: "ДЕРЕВЬЯ", pl: "DRZEWA" },
@@ -1307,8 +1847,8 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::LodCoarse,   en: "HEAVY",              simple: "A LOT",              ru: "СИЛЬНОЕ",         pl: "MOCNE" },
     Line { msg: Msg::Cloudiness,   en: "CLOUD COVER",  simple: "HOW CLOUDY IT IS", ru: "ОБЛАЧНОСТЬ", pl: "ZACHMURZENIE" },
     Line { msg: Msg::MenuBackground, en: "MENU BACKGROUND", simple: "PICTURE BEHIND MENUS", ru: "ФОН МЕНЮ", pl: "TŁO MENU" },
-    Line { msg: Msg::MenuBackgroundScene, en: "BACKGROUND SCENE", simple: "WHAT IS BEHIND THEM", ru: "МЕСТО ФОНА", pl: "SCENA TŁA" },
-    Line { msg: Msg::SceneRandom,  en: "RANDOM",       simple: "ANY",        ru: "СЛУЧАЙНОЕ", pl: "LOSOWA" },
+    Line { msg: Msg::MenuBackgroundScene, en: "BACKGROUND SCENE", simple: "WHAT IS BEHIND THEM", ru: "ВИД НА ФОНЕ", pl: "SCENA TŁA" },
+    Line { msg: Msg::SceneRandom,  en: "RANDOM",       simple: "ANY",        ru: "СЛУЧАЙНЫЙ", pl: "LOSOWA" },
     Line { msg: Msg::SceneShore,   en: "SHORE",        simple: "THE SEA",    ru: "БЕРЕГ", pl: "BRZEG" },
     Line { msg: Msg::SceneForest,  en: "FOREST",       simple: "TREES",      ru: "ЛЕС", pl: "LAS" },
     Line { msg: Msg::ScenePlains,  en: "PLAINS",       simple: "OPEN FIELD", ru: "РАВНИНА", pl: "RÓWNINA" },
@@ -1323,9 +1863,18 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::Controls,     en: "CONTROLS",     simple: "KEYS",       ru: "УПРАВЛЕНИЕ", pl: "STEROWANIE" },
     Line { msg: Msg::ArrangeControls, en: "BUTTONS",  simple: "BUTTONS",    ru: "КНОПКИ",     pl: "PRZYCISKI" },
     Line { msg: Msg::ResetControls, en: "RESET",      simple: "RESET",      ru: "СБРОС",      pl: "RESET" },
-    Line { msg: Msg::DragToArrange, en: "drag a control where your thumb wants it", simple: "drag a button where you want it", ru: "перетащите кнопку туда, где её ждёт большой палец", pl: "przeciągnij przycisk tam, gdzie chce go kciuk" },
+    Line { msg: Msg::DragToArrange, en: "drag a control where your thumb wants it", simple: "drag a button where you want it", ru: "перетащите кнопку туда, где удобно большому пальцу", pl: "przeciągnij przycisk tam, gdzie wygodnie kciukowi" },
     Line { msg: Msg::Done,         en: "DONE",         simple: "DONE",       ru: "ГОТОВО", pl: "GOTOWE" },
     Line { msg: Msg::SettingsHelp, en: "changes apply at once and are saved when you leave", simple: "changes happen right away and are kept when you leave", ru: "изменения применяются сразу и сохраняются при выходе", pl: "zmiany działają od razu i zapisują się przy wyjściu" },
+    Line { msg: Msg::TabGame,      en: "GAME",         simple: "GAME",       ru: "ИГРА",     pl: "GRA" },
+    Line { msg: Msg::TabGraphics,  en: "GRAPHICS",     simple: "PICTURE",    ru: "ГРАФИКА",  pl: "GRAFIKA" },
+    Line { msg: Msg::TabLight,     en: "LIGHT",        simple: "LIGHT",      ru: "СВЕТ",     pl: "ŚWIATŁO" },
+    Line { msg: Msg::TabDetail,    en: "DETAIL",       simple: "DETAIL",     ru: "ДЕТАЛИ",   pl: "SZCZEGÓŁY" },
+    Line { msg: Msg::TabSound,     en: "SOUND",        simple: "SOUND",      ru: "ЗВУК",     pl: "DŹWIĘK" },
+    Line { msg: Msg::KeyBindingsRow, en: "KEY BINDINGS", simple: "KEYS",     ru: "КЛАВИШИ",  pl: "KLAWISZE" },
+    Line { msg: Msg::ArrangeControlsRow, en: "BUTTONS ON THE SCREEN", simple: "BUTTONS ON THE SCREEN", ru: "КНОПКИ НА ЭКРАНЕ", pl: "PRZYCISKI NA EKRANIE" },
+    Line { msg: Msg::OpenPage,     en: "OPEN",         simple: "OPEN",       ru: "ОТКРЫТЬ",  pl: "OTWÓRZ" },
+    Line { msg: Msg::SettingsTabsHelp, en: "left and right turn the pages; changes apply at once", simple: "left and right change the page; changes happen right away", ru: "влево и вправо листают вкладки; изменения применяются сразу", pl: "w lewo i w prawo zmienia karty; zmiany działają od razu" },
 
     Line { msg: Msg::PressAKey,    en: "PRESS A KEY",  simple: "PRESS A KEY", ru: "НАЖМИТЕ...", pl: "NACIŚNIJ..." },
     Line { msg: Msg::ResetToDefaults, en: "RESET TO DEFAULTS", simple: "PUT KEYS BACK", ru: "СБРОСИТЬ КЛАВИШИ", pl: "PRZYWRÓĆ DOMYŚLNE" },
@@ -1338,9 +1887,13 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::StrafeRight,  en: "STRAFE RIGHT", simple: "STEP RIGHT", ru: "ШАГ ВПРАВО", pl: "KROK W PRAWO" },
     Line { msg: Msg::Jump,         en: "JUMP",         simple: "JUMP",       ru: "ПРЫЖОК", pl: "SKOK" },
     Line { msg: Msg::Sprint,       en: "SPRINT",       simple: "RUN",        ru: "БЕГ", pl: "SPRINT" },
-    Line { msg: Msg::Rein,         en: "WALK / GET OFF", simple: "HORSE SLOW / GET DOWN", ru: "ШАГОМ / СПЕШИТЬСЯ", pl: "STĘPA / ZSIĄDŹ" },
-    Line { msg: Msg::DropItem,     en: "DROP ITEM",    simple: "THROW OUT",  ru: "ВЫБРОСИТЬ", pl: "WYRZUĆ" },
-    Line { msg: Msg::ToggleFog,    en: "TOGGLE FOG",   simple: "HAZE ON/OFF", ru: "ТУМАН ВКЛ/ВЫКЛ", pl: "MGŁA WŁ/WYŁ" },
+    // **The crouch first, the horse after**: on foot the key crouches, and
+    // most of a game is on foot (`keybinds::Action::Rein`).
+    Line { msg: Msg::Rein,         en: "CROUCH / HORSE: WALK, OFF", simple: "BEND DOWN / HORSE SLOW, GET DOWN", ru: "ПРИСЕСТЬ / ЛОШАДЬ: ШАГОМ, СПЕШИТЬСЯ", pl: "KUCNIJ / KOŃ: STĘPA, ZSIĄDŹ" },
+    // **The drop key is the throw too, held** (`logic::arms::Arms::step`):
+    // a tap lets it fall, a hold throws it further the longer it is held.
+    // There was a THROW row of its own, on F, until the two were one key.
+    Line { msg: Msg::DropItem,     en: "DROP / HOLD: THROW", simple: "DROP IT / HOLD TO THROW", ru: "ВЫБРОСИТЬ / ДЕРЖАТЬ: МЕТНУТЬ", pl: "WYRZUĆ / TRZYMAJ: RZUĆ" },
     Line { msg: Msg::ToggleStats,  en: "TOGGLE STATS", simple: "NUMBERS ON/OFF", ru: "СТАТИСТИКА", pl: "STATYSTYKI" },
     Line { msg: Msg::ToggleHud,    en: "HIDE INTERFACE", simple: "HIDE THE SCREEN ITEMS", ru: "СКРЫТЬ ИНТЕРФЕЙС", pl: "UKRYJ INTERFEJS" },
     Line { msg: Msg::Fullscreen,   en: "FULLSCREEN",   simple: "WHOLE SCREEN", ru: "ПОЛНЫЙ ЭКРАН", pl: "PEŁNY EKRAN" },
@@ -1355,6 +1908,22 @@ pub const STRINGS: &[Line] = &[
     // same word, and the tab looked like the page it was already on.
     Line { msg: Msg::Inventory,    en: "INVENTORY",    simple: "WHAT YOU CARRY", ru: "ИНВЕНТАРЬ", pl: "EKWIPUNEK" },
     Line { msg: Msg::Crafting,     en: "CRAFTING",     simple: "MAKING THINGS", ru: "СОЗДАНИЕ", pl: "WYTWARZANIE" },
+    Line { msg: Msg::NothingToMake, en: "nothing can be made from what you carry", simple: "you cannot make anything yet", ru: "из того, что при себе, ничего не сделать", pl: "z tego, co masz, nic nie zrobisz" },
+    Line { msg: Msg::Make,         en: "MAKE",         simple: "MAKE",       ru: "СДЕЛАТЬ",   pl: "ZRÓB" },
+    Line { msg: Msg::MakeAll,      en: "MAKE ALL",     simple: "MAKE ALL",   ru: "ВСЁ",       pl: "WSZYSTKO" },
+    // `ВСЕ`, all of them, and not `ВСЁ`: that is the MAKE ALL button's word,
+    // on the same page, and a tab and a button saying one word would be read
+    // as one thing.
+    Line { msg: Msg::SectionAll,       en: "ALL",      simple: "ALL",      ru: "ВСЕ",     pl: "WSZYSTKO" },
+    Line { msg: Msg::SectionTools,     en: "TOOLS",    simple: "TOOLS",    ru: "ОРУДИЯ",  pl: "SPRZĘT" },
+    Line { msg: Msg::SectionWeapons,   en: "WEAPONS",  simple: "WEAPONS",  ru: "ОРУЖИЕ",  pl: "BROŃ" },
+    Line { msg: Msg::SectionFire,      en: "FIRE",     simple: "FIRE",     ru: "ОГОНЬ",   pl: "OGIEŃ" },
+    Line { msg: Msg::SectionBuilding,  en: "BUILD",    simple: "BUILDING", ru: "СТРОЙКА", pl: "BUDOWA" },
+    Line { msg: Msg::SectionFood,      en: "FOOD",     simple: "FOOD",     ru: "ЕДА",     pl: "JEDZENIE" },
+    Line { msg: Msg::SectionClothing,  en: "CLOTHES",  simple: "CLOTHES",  ru: "ОДЕЖДА",  pl: "UBRANIA" },
+    Line { msg: Msg::SectionHealing,   en: "HEALING",  simple: "HEALING",  ru: "ЛЕЧЕНИЕ", pl: "LECZENIE" },
+    Line { msg: Msg::SectionMaterials, en: "MATERIAL", simple: "MATERIAL", ru: "СЫРЬЁ",   pl: "SUROWCE" },
+    Line { msg: Msg::NothingInSection, en: "nothing here you know how to make yet", simple: "nothing here yet", ru: "здесь пока нечего сделать", pl: "tu jeszcze nic nie zrobisz" },
     // Short in every language: the column is one slot wide. **Not `ТЕЛО`**,
     // which it was: `ТЕЛО` is what the game calls a dead player's body
     // (`Msg::Corpse`) and what the body tab is called (`Msg::TabHealth`),
@@ -1367,7 +1936,7 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::YouDied,      en: "YOU DIED",     simple: "YOU DIED",   ru: "ВЫ ПОГИБЛИ", pl: "ZGINĄŁEŚ" },
     Line { msg: Msg::LeaveWorld,   en: "LEAVE WORLD",  simple: "LEAVE THE WORLD", ru: "ПОКИНУТЬ МИР", pl: "OPUŚĆ ŚWIAT" },
     Line { msg: Msg::QuitToMenu,   en: "QUIT TO MENU", simple: "BACK TO MENU", ru: "ВЫЙТИ В МЕНЮ", pl: "WYJDŹ DO MENU" },
-    Line { msg: Msg::DeathHelp,    en: "R RESPAWN    ESC MENU", simple: "R START AGAIN    ESC MENU", ru: "R ВОЗРОДИТЬСЯ    ESC МЕНЮ", pl: "R ODRODŹ SIĘ    ESC MENU" },
+    Line { msg: Msg::DeathHelp,    en: "PRESS ANY KEY TO CONTINUE", simple: "PRESS ANY KEY TO GO ON", ru: "НАЖМИТЕ ЛЮБУЮ КНОПКУ, ЧТОБЫ ПРОДОЛЖИТЬ", pl: "NACIŚNIJ DOWOLNY KLAWISZ, ABY KONTYNUOWAĆ" },
 
     // No `BELT`. The pack screen dropped the word first -- "the strip is
     // the whole label", see `inventory_screen::build_into` -- and the
@@ -1380,15 +1949,16 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::NeedKiln,     en: "needs a kiln", simple: "needs a kiln", ru: "нужен горн", pl: "potrzebny piec" },
     Line { msg: Msg::NeedBloomery, en: "needs a bloomery", simple: "needs a bloomery", ru: "нужна домница", pl: "potrzebna dymarka" },
     Line { msg: Msg::NeedBench, en: "needs a workbench", simple: "needs a work table", ru: "нужен верстак", pl: "potrzebny warsztat" },
-    Line { msg: Msg::NeedMason, en: "needs a mason's block", simple: "needs a stone work block", ru: "нужна колода каменотёса", pl: "potrzebny kamieniarski blok" },
+    Line { msg: Msg::NeedMason, en: "needs a mason's block", simple: "needs a stone work block", ru: "нужна колода каменотёса", pl: "potrzebny blok kamieniarski" },
     Line { msg: Msg::NeedWheel, en: "needs a potter's wheel", simple: "needs a clay wheel", ru: "нужен гончарный круг", pl: "potrzebne koło garncarskie" },
     Line { msg: Msg::NeedLeatherBench, en: "needs a leather bench", simple: "needs a leather table", ru: "нужен кожевенный стол", pl: "potrzebny stół rymarski" },
     Line { msg: Msg::Nourishment,  en: "FED",          simple: "FOOD",       ru: "СЫТОСТЬ", pl: "SYTOŚĆ" },
     Line { msg: Msg::WeatherLabel, en: "SKY",          simple: "SKY",        ru: "НЕБО", pl: "NIEBO" },
-    Line { msg: Msg::WeatherClear, en: "clear",        simple: "clear",      ru: "ясно", pl: "czysto" },
+    Line { msg: Msg::WeatherClear, en: "clear",        simple: "clear",      ru: "ясно", pl: "pogodnie" },
     Line { msg: Msg::WeatherRain,  en: "rain",         simple: "rain",       ru: "дождь", pl: "deszcz" },
     Line { msg: Msg::WeatherStorm, en: "storm",        simple: "storm",      ru: "гроза", pl: "burza" },
     Line { msg: Msg::Eat,          en: "EAT",          simple: "EAT",        ru: "СЪЕСТЬ", pl: "ZJEDZ" },
+    Line { msg: Msg::PickUp,       en: "PICK UP",      simple: "PICK UP",    ru: "ПОДНЯТЬ", pl: "PODNIEŚ" },
     Line { msg: Msg::UseBlock,     en: "USE",          simple: "USE",        ru: "ИСПОЛЬЗОВАТЬ", pl: "UŻYJ" },
     Line { msg: Msg::Need,         en: "need",         simple: "need",       ru: "нужно", pl: "potrzeba" },
     Line { msg: Msg::No,           en: "no",           simple: "no",         ru: "нет", pl: "nie" },
@@ -1408,8 +1978,32 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::ThumbMenu,    en: "MENU",         simple: "MENU",       ru: "МЕНЮ", pl: "MENU" },
     Line { msg: Msg::ThumbChat,    en: "CHAT",         simple: "TALK",       ru: "ЧАТ", pl: "CZAT" },
     Line { msg: Msg::ThumbJump,    en: "JUMP",         simple: "JUMP",       ru: "ПРЫЖОК", pl: "SKOK" },
+    Line { msg: Msg::ThumbWhistle, en: "WHISTLE",      simple: "WHISTLE",    ru: "СВИСТ", pl: "GWIZD" },
+    Line { msg: Msg::ThumbCrouch,  en: "CROUCH",       simple: "BEND",       ru: "ПРИСЕД", pl: "KUCNIJ" },
+    Line { msg: Msg::KeyForward,   en: "FORWARD",      simple: "FORWARD",    ru: "ВПЕРЁД", pl: "NAPRZÓD" },
+    Line { msg: Msg::KeyBack,      en: "BACK",         simple: "BACK",       ru: "НАЗАД", pl: "W TYŁ" },
+    Line { msg: Msg::KeyLeft,      en: "LEFT",         simple: "LEFT",       ru: "ВЛЕВО", pl: "W LEWO" },
+    Line { msg: Msg::KeyRight,     en: "RIGHT",        simple: "RIGHT",      ru: "ВПРАВО", pl: "W PRAWO" },
+    Line { msg: Msg::KeyDrop,      en: "DROP",         simple: "DROP",       ru: "БРОСИТЬ", pl: "WYRZUĆ" },
+    Line { msg: Msg::KeyRespawn,   en: "RESPAWN",      simple: "AGAIN",      ru: "ЗАНОВО", pl: "ODRODZENIE" },
+    Line { msg: Msg::KeyStats,     en: "STATS",        simple: "NUMBERS",    ru: "СТАТЫ", pl: "STATY" },
+    Line { msg: Msg::KeyFullscreen, en: "FULL",        simple: "FULL",       ru: "ЭКРАН", pl: "EKRAN" },
+    Line { msg: Msg::KeyHud,       en: "HUD",          simple: "HIDE",       ru: "СКРЫТЬ", pl: "UKRYJ" },
+    Line { msg: Msg::KeyLook,      en: "LOOK",         simple: "LOOK",       ru: "ОБЗОР", pl: "ROZGLĄD" },
+    Line { msg: Msg::KeyCommand,   en: "COMMAND",      simple: "COMMAND",    ru: "КОМАНДА", pl: "KOMENDA" },
+    Line { msg: Msg::AddThumbButton, en: "+ BUTTON",   simple: "+ BUTTON",   ru: "+ КНОПКА", pl: "+ PRZYCISK" },
+    Line { msg: Msg::RemoveThumbButton, en: "REMOVE",  simple: "TAKE AWAY",  ru: "УБРАТЬ", pl: "USUŃ" },
+    Line { msg: Msg::PickThumbKey, en: "WHAT IT PRESSES", simple: "WHAT THE BUTTON DOES", ru: "ЧТО ОНА НАЖИМАЕТ", pl: "CO NACISKA" },
+    Line { msg: Msg::PickThumbKeyHelp, en: "the new button presses this key, as the keyboard does", simple: "the new button does what this key does", ru: "новая кнопка нажимает эту клавишу, как клавиатура", pl: "nowy przycisk naciska ten klawisz, jak klawiatura" },
+    Line { msg: Msg::NoRoomForButton, en: "no room left on the screen: move a button first", simple: "no room left: move a button first", ru: "на экране нет места: сначала подвиньте кнопку", pl: "brak miejsca na ekranie: najpierw przesuń przycisk" },
+    Line { msg: Msg::ChosenThumbButton, en: "your button is chosen: drag it, size it, or REMOVE", simple: "your button is picked: drag it, size it, or TAKE AWAY", ru: "ваша кнопка выбрана: тащите её, меняйте размер или УБРАТЬ", pl: "twój przycisk wybrany: przeciągnij, zmień rozmiar lub USUŃ" },
+    Line { msg: Msg::ChosenShippedButton, en: "button chosen: drag it or size it", simple: "button picked: drag it or make it bigger or smaller", ru: "кнопка выбрана: тащите её или меняйте размер", pl: "przycisk wybrany: przeciągnij lub zmień rozmiar" },
+    Line { msg: Msg::ThumbSmaller, en: "SMALLER", simple: "SMALLER", ru: "МЕНЬШЕ", pl: "MNIEJSZY" },
+    Line { msg: Msg::ThumbBigger,  en: "BIGGER",  simple: "BIGGER",  ru: "БОЛЬШЕ", pl: "WIĘKSZY" },
+    Line { msg: Msg::GaugesBlock,  en: "GAUGES",  simple: "BARS",    ru: "ПОЛОСКИ", pl: "PASKI" },
     Line { msg: Msg::ThumbPack,    en: "PACK",         simple: "BAG",        ru: "ВЕЩИ", pl: "TORBA" },
     Line { msg: Msg::ThumbMap,     en: "MAP",          simple: "MAP",        ru: "КАРТА", pl: "MAPA" },
+    Line { msg: Msg::ThumbRecipes, en: "RECIPES",      simple: "RECIPES",    ru: "РЕЦЕПТЫ", pl: "PRZEPISY" },
     Line { msg: Msg::Speed,        en: "speed",        simple: "speed",      ru: "скорость", pl: "szybkość" },
 
     Line { msg: Msg::Chest,        en: "CHEST",        simple: "STORAGE BOX", ru: "СУНДУК", pl: "SKRZYNIA" },
@@ -1429,7 +2023,7 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::Jug,          en: "JUG",          simple: "CLAY JUG",   ru: "КУВШИН", pl: "DZBAN" },
     Line { msg: Msg::Saddlebags,   en: "SADDLEBAGS",   simple: "HORSE BAGS", ru: "ПЕРЕМЁТНЫЕ СУМЫ", pl: "JUKI" },
     Line { msg: Msg::VesselEmpty,  en: "grain, seeds, sand, flakes -- loose and dry", simple: "only loose dry things go in", ru: "зерно, семена, песок, отщепы -- сыпучее", pl: "ziarno, nasiona, piasek, odłupki -- sypkie" },
-    Line { msg: Msg::VesselFull,   en: "full to the neck", simple: "it is full", ru: "полон до горла", pl: "pełny po szyjkę" },
+    Line { msg: Msg::VesselFull,   en: "full to the neck", simple: "it is full", ru: "полон до горлышка", pl: "pełny po szyjkę" },
     // Head, chest, legs, feet -- the whole word now, because it is read
     // in a note beside the pointer rather than printed inside a square
     // one slot wide. `ТОРС` rather than `ТЕЛО` for the chest: `ТЕЛО` is
@@ -1442,6 +2036,9 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::SlotLegs,     en: "LEGS",         simple: "LEGS",       ru: "НОГИ", pl: "NOGI" },
     Line { msg: Msg::SlotFeet,     en: "FEET",         simple: "FEET",       ru: "СТУПНИ", pl: "STOPY" },
     Line { msg: Msg::SlotBack,     en: "BACK",         simple: "YOUR BACK",  ru: "СПИНА", pl: "PLECY" },
+    Line { msg: Msg::SlotHands,    en: "HANDS",        simple: "HANDS",      ru: "РУКИ", pl: "DŁONIE" },
+    Line { msg: Msg::SlotShoulders, en: "SHOULDERS",   simple: "SHOULDERS",  ru: "ПЛЕЧИ", pl: "RAMIONA" },
+    Line { msg: Msg::WornUnder,    en: "under it:",    simple: "under it:",  ru: "под ним:", pl: "pod spodem:" },
     // The three tabs across the top of the pack screen.
     Line { msg: Msg::TabHealth,    en: "BODY",         simple: "HOW YOU ARE", ru: "ТЕЛО", pl: "CIAŁO" },
     Line { msg: Msg::TabPack,      en: "PACK",         simple: "WHAT YOU CARRY", ru: "ПОЖИТКИ", pl: "TORBA" },
@@ -1451,6 +2048,61 @@ pub const STRINGS: &[Line] = &[
     // ...and the health page under the first of them. Sentence case, not
     // capitals: this is a page of readings to be read down, and a column
     // of shouted words is harder to read than a column of words.
+    Line { msg: Msg::StateWhole, en: "unhurt", simple: "fine", ru: "цел", pl: "cały" },
+    // **Health, not wounds.** These read the health fraction, which a fall,
+    // hunger or cold takes as surely as a cut does -- and «ранен» / «ranny»
+    // say *wounded*, so the page read «тяжело ранен» over «без ран» the
+    // moment a player who had fallen opened it. Wounds have their own list
+    // under these words; the words above it say how beaten the body is.
+    Line { msg: Msg::StateHurt, en: "hurt", simple: "hurt", ru: "побит", pl: "poturbowany" },
+    Line { msg: Msg::StateBadlyHurt, en: "badly hurt", simple: "badly hurt", ru: "сильно побит", pl: "mocno poturbowany" },
+    Line { msg: Msg::StateDying, en: "dying", simple: "nearly dead", ru: "при смерти", pl: "umierający" },
+    Line { msg: Msg::StateFed, en: "fed", simple: "full", ru: "сыт", pl: "syty" },
+    Line { msg: Msg::StateHungry, en: "hungry", simple: "hungry", ru: "голоден", pl: "głodny" },
+    Line { msg: Msg::StateStarving, en: "weak with hunger", simple: "starving", ru: "ослаб от голода", pl: "osłabiony z głodu" },
+    Line { msg: Msg::StateWatered, en: "not thirsty", simple: "not thirsty", ru: "напился", pl: "napojony" },
+    Line { msg: Msg::StateThirsty, en: "could drink", simple: "a bit thirsty", ru: "хочется пить", pl: "chce się pić" },
+    Line { msg: Msg::StateParched, en: "parched", simple: "thirsty", ru: "жажда", pl: "pragnienie" },
+    Line { msg: Msg::StateDehydrated, en: "dehydrated", simple: "drying out", ru: "обезвожен", pl: "odwodniony" },
+    Line { msg: Msg::StateBreathEasy, en: "breathing easy", simple: "fresh", ru: "дышит ровно", pl: "oddech równy" },
+    Line { msg: Msg::StateWinded, en: "out of breath", simple: "puffing", ru: "запыхался", pl: "zadyszka" },
+    Line { msg: Msg::StateSpent, en: "spent", simple: "no breath left", ru: "выдохся", pl: "bez tchu" },
+    Line { msg: Msg::StateRested, en: "rested", simple: "awake", ru: "бодр", pl: "wypoczęty" },
+    Line { msg: Msg::StateTired, en: "tired", simple: "tired", ru: "устал", pl: "zmęczony" },
+    Line { msg: Msg::StateWornOut, en: "worn out", simple: "very tired", ru: "измотан", pl: "wyczerpany" },
+    Line { msg: Msg::StateComfortable, en: "just right", simple: "just right", ru: "в самый раз", pl: "w sam raz" },
+    Line { msg: Msg::StateChilly, en: "chilly", simple: "a bit cold", ru: "зябко", pl: "chłodno" },
+    Line { msg: Msg::StateShivering, en: "shivering", simple: "cold", ru: "дрожь", pl: "dreszcze" },
+    Line { msg: Msg::StateFreezing, en: "freezing", simple: "freezing", ru: "коченею", pl: "marznę" },
+    Line { msg: Msg::StateHot, en: "hot", simple: "hot", ru: "жарко", pl: "gorąco" },
+    Line { msg: Msg::StateOverheated, en: "overheating", simple: "too hot", ru: "перегрев", pl: "przegrzanie" },
+    Line { msg: Msg::StateDry, en: "dry", simple: "dry", ru: "сухо", pl: "sucho" },
+    Line { msg: Msg::StateDamp, en: "damp", simple: "a bit wet", ru: "сыро", pl: "wilgotno" },
+    Line { msg: Msg::StateSoaked, en: "soaked", simple: "wet through", ru: "промок", pl: "przemoczony" },
+    Line { msg: Msg::StateClean, en: "clean", simple: "clean", ru: "чистый", pl: "czysty" },
+    Line { msg: Msg::StateDirty, en: "grubby", simple: "dirty", ru: "грязный", pl: "brudny" },
+    Line { msg: Msg::StateFilthy, en: "filthy", simple: "very dirty", ru: "в грязи", pl: "umorusany" },
+    Line { msg: Msg::StateVaried, en: "varied", simple: "many kinds", ru: "разная", pl: "urozmaicona" },
+    Line { msg: Msg::StatePlain, en: "plain", simple: "few kinds", ru: "однообразная", pl: "monotonna" },
+    Line { msg: Msg::StateMeagre, en: "meagre", simple: "one kind", ru: "скудная", pl: "uboga" },
+    Line { msg: Msg::StateRecoverySlow, en: "slow", simple: "slow", ru: "медленно", pl: "powoli" },
+    Line { msg: Msg::StateRecoveryUsual, en: "as usual", simple: "as usual", ru: "как обычно", pl: "jak zwykle" },
+    Line { msg: Msg::StateRecoveryQuick, en: "quick", simple: "quick", ru: "быстро", pl: "szybko" },
+    Line { msg: Msg::Load, en: "load", simple: "your bag", ru: "ноша", pl: "ładunek" },
+    Line { msg: Msg::LoadLight, en: "light", simple: "light", ru: "лёгкая", pl: "lekki" },
+    Line { msg: Msg::LoadHeavy, en: "heavy", simple: "heavy", ru: "тяжёлая", pl: "ciężki" },
+    Line { msg: Msg::LoadVeryHeavy, en: "very heavy: no running", simple: "very heavy, no running", ru: "очень тяжёлая: не побежать", pl: "bardzo ciężki: bez biegu" },
+    Line { msg: Msg::LoadStaggering, en: "crushing: a few steps, then rest", simple: "too heavy to walk far", ru: "непосильная: несколько шагов и отдых", pl: "ponad siły: kilka kroków i odpoczynek" },
+    Line { msg: Msg::LoadImmovable, en: "too heavy to move", simple: "too heavy to move", ru: "неподъёмная: не сдвинуться", pl: "nie do uniesienia" },
+    Line { msg: Msg::ChanceReliable, en: "reliable", simple: "works", ru: "надёжно", pl: "pewne" },
+    Line { msg: Msg::ChanceLuck, en: "down to luck", simple: "may fail", ru: "как повезёт", pl: "jak szczęście dopisze" },
+    Line { msg: Msg::ChanceUnlikely, en: "unlikely", simple: "likely fails", ru: "вряд ли", pl: "raczej nie wyjdzie" },
+    Line { msg: Msg::DetailedNumbers, en: "DETAILED NUMBERS", simple: "SHOW NUMBERS", ru: "ПОДРОБНЫЕ ЦИФРЫ", pl: "DOKŁADNE LICZBY" },
+    Line { msg: Msg::CensorNudity, en: "CENSOR NUDITY", simple: "HIDE NUDITY", ru: "ЦЕНЗУРА НАГОТЫ", pl: "CENZURA NAGOŚCI" },
+    Line { msg: Msg::CentreDot, en: "CENTRE DOT", simple: "DOT IN THE MIDDLE", ru: "ТОЧКА В ЦЕНТРЕ", pl: "KROPKA NA ŚRODKU" },
+    Line { msg: Msg::ButtonOpacity, en: "BUTTON TRANSPARENCY", simple: "SEE-THROUGH BUTTONS", ru: "ПРОЗРАЧНОСТЬ КНОПОК", pl: "PRZEZROCZYSTOŚĆ PRZYCISKÓW" },
+    Line { msg: Msg::TorchFibre, en: "a twist of grass: two minutes, dim, drowns in rain", simple: "grass wad: burns a short time, rain puts it out", ru: "пучок травы: пара минут, тускло, гаснет под дождём", pl: "wiecheć trawy: dwie minuty, słabo, gaśnie w deszczu" },
+    Line { msg: Msg::TorchTarred, en: "tarred: burns an evening, sheds rain, hangs on a wall", simple: "fat or tar wad: burns long, can go on a wall", ru: "просмолён: горит весь вечер, не боится дождя, вешается на стену", pl: "smołowana: płonie cały wieczór, nie boi się deszczu, wisi na ścianie" },
     Line { msg: Msg::VitalHealth,  en: "health",       simple: "how hurt",   ru: "здоровье", pl: "zdrowie" },
     Line { msg: Msg::VitalHunger,  en: "food",         simple: "how full",   ru: "еда", pl: "jedzenie" },
     // **The same gauge is called the same thing here as it is beside
@@ -1475,11 +2127,11 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::VitalDirt,    en: "dirt",         simple: "how dirty",  ru: "грязь", pl: "brud" },
     Line { msg: Msg::VitalDiet,    en: "diet",         simple: "kinds eaten", ru: "разнообразие еды", pl: "różnorodność jedzenia" },
     Line { msg: Msg::VitalRecovery, en: "recovery",    simple: "getting breath back", ru: "восстановление", pl: "regeneracja" },
-    Line { msg: Msg::VitalInjuries, en: "INJURIES",    simple: "WHAT HURTS", ru: "ПОВРЕЖДЕНИЯ", pl: "OBRAŻENIA" },
+    Line { msg: Msg::VitalInjuries, en: "INJURIES",    simple: "WHAT HURTS", ru: "ТРАВМЫ", pl: "OBRAŻENIA" },
     Line { msg: Msg::NoBackpack,   en: "no rucksack on your back", simple: "you have no bag on your back", ru: "на спине нет рюкзака", pl: "nie masz plecaka na plecach" },
     // **Not "В СУНДУКЕ"**: the same caption heads a body, a horse's bags and
-    // a stall's counter, and a dead player's own things captioned "in the
-    // chest" is a label that is wrong three screens out of four.
+    // a cache, and a dead player's own things captioned "in the chest" is a
+    // label that is wrong three screens out of four.
     Line { msg: Msg::Stored,       en: "STORED",       simple: "INSIDE",     ru: "ВНУТРИ", pl: "W ŚRODKU" },
     Line { msg: Msg::Carried,      en: "CARRIED",      simple: "ON YOU",     ru: "ПРИ СЕБЕ", pl: "PRZY SOBIE" },
     Line { msg: Msg::StoreAll,     en: "STORE ALL ^",  simple: "PUT IN ^",   ru: "СЛОЖИТЬ ^", pl: "SCHOWAJ ^" },
@@ -1489,28 +2141,28 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::WorldFormHelpTouch, en: "tap a field to fill it   CREATE when you are done", simple: "tap a box   then CREATE", ru: "коснитесь поля   потом СОЗДАТЬ", pl: "dotknij pola   potem UTWÓRZ" },
     Line { msg: Msg::ConfirmHelpTouch, en: "tap YES or NO", simple: "tap YES or NO", ru: "коснитесь ДА или НЕТ", pl: "dotknij TAK lub NIE" },
     Line { msg: Msg::ServerFormHelpTouch, en: "tap a field to fill it   SAVE when you are done", simple: "tap a box   then SAVE", ru: "коснитесь поля   потом СОХРАНИТЬ", pl: "dotknij pola   potem ZAPISZ" },
-    Line { msg: Msg::DeathHelpTouch, en: "TAP RESPAWN", simple: "TAP START AGAIN", ru: "КОСНИТЕСЬ, ЧТОБЫ ВОЗРОДИТЬСЯ", pl: "DOTKNIJ, BY SIĘ ODRODZIĆ" },
-    Line { msg: Msg::ChestHint2Touch, en: "hold to send it across  |  tap outside to close", simple: "hold to send it over  |  tap outside to close", ru: "удержание шлёт на другую сторону  |  касание вне закрывает", pl: "przytrzymaj by przesłać  |  dotknij poza by zamknąć" },
-    Line { msg: Msg::ChestHint2,   en: "shift click sends it across  |  esc closes", simple: "shift click sends it over  |  esc closes", ru: "shift+клик шлёт на другую сторону  |  esc выход", pl: "shift+klik śle na drugą stronę  |  esc zamyka" },
+    Line { msg: Msg::DeathHelpTouch, en: "TAP THE SCREEN TO CONTINUE", simple: "TAP TO GO ON", ru: "КОСНИТЕСЬ ЭКРАНА, ЧТОБЫ ПРОДОЛЖИТЬ", pl: "DOTKNIJ EKRANU, ABY KONTYNUOWAĆ" },
+    Line { msg: Msg::ChestHint2Touch, en: "hold to send it across  |  tap outside to close", simple: "hold to send it over  |  tap outside to close", ru: "удерживайте, чтобы переложить  |  коснитесь снаружи, чтобы закрыть", pl: "przytrzymaj, by przełożyć  |  dotknij obok, by zamknąć" },
+    Line { msg: Msg::ChestHint2,   en: "shift click sends it across  |  esc closes", simple: "shift click sends it over  |  esc closes", ru: "shift+клик перекладывает  |  esc закрывает", pl: "shift+klik przekłada  |  esc zamyka" },
     // The rest of the keyboard-only lines, in the version a phone can
     // act on. See `by_input`: a hint naming a key the device has not got
     // is worse than no hint, because it reads as a feature that is
     // missing rather than as one that works differently.
-    Line { msg: Msg::WorldsHelpTouch, en: "tap a world to choose it   tap again to play", simple: "tap a world   tap it again to play", ru: "коснитесь мира   ещё раз чтобы играть", pl: "dotknij świata   znowu by grać" },
-    Line { msg: Msg::ServersHelpTouch, en: "tap a server to choose it   tap again to join", simple: "tap a server   tap it again to join", ru: "коснитесь сервера   ещё раз чтобы войти", pl: "dotknij serwera   znowu by dołączyć" },
+    Line { msg: Msg::WorldsHelpTouch, en: "tap a world to choose it   tap again to play", simple: "tap a world   tap it again to play", ru: "коснитесь мира   ещё раз, чтобы играть", pl: "dotknij świata   jeszcze raz, by grać" },
+    Line { msg: Msg::ServersHelpTouch, en: "tap a server to choose it   tap again to join", simple: "tap a server   tap it again to join", ru: "коснитесь сервера   ещё раз, чтобы войти", pl: "dotknij serwera   jeszcze raz, by dołączyć" },
     Line { msg: Msg::NoServersYetTouch, en: "no servers yet -- tap ADD", simple: "no servers yet -- tap ADD ONE", ru: "серверов пока нет -- коснитесь ДОБАВИТЬ", pl: "brak serwerów -- dotknij DODAJ" },
     Line { msg: Msg::NoWorldsYetTouch, en: "no worlds yet -- tap NEW", simple: "no worlds yet -- tap MAKE ONE", ru: "миров пока нет -- коснитесь СОЗДАТЬ", pl: "brak światów -- dotknij NOWY" },
 
     Line { msg: Msg::Extensions,   en: "EXTENSIONS",   simple: "ADDED THINGS", ru: "РАСШИРЕНИЯ", pl: "ROZSZERZENIA" },
     Line { msg: Msg::ExtensionsAsking, en: "asking the server...", simple: "asking the server...", ru: "спрашиваем сервер...", pl: "pytamy serwer..." },
-    Line { msg: Msg::ExtensionsNone, en: "this server is running none", simple: "nothing has been added here", ru: "здесь ничего не запущено", pl: "nic tu nie działa" },
-    Line { msg: Msg::ExtensionsNoLoader, en: "this world runs inside the game, which loads none", simple: "this world runs inside the game, which adds none", ru: "мир идёт внутри самой игры, а она их не грузит", pl: "świat działa w samej grze, która ich nie ładuje" },
-    Line { msg: Msg::ExtensionsNoLoaderPhone, en: "the phone build loads no mods -- a mod is a library, and an app package has no folder to drop one into", simple: "no mods on a phone -- a mod is a file you put in a folder, and a phone has no folder for it", ru: "сборка для телефона моды не грузит -- мод это библиотека, а в пакете приложения её некуда положить", pl: "wersja na telefon nie ładuje modów -- mod to biblioteka, a w pakiecie aplikacji nie ma gdzie jej położyć" },
+    Line { msg: Msg::ExtensionsNone, en: "this server is running none", simple: "nothing has been added here", ru: "на этом сервере расширений нет", pl: "ten serwer nie ma rozszerzeń" },
+    Line { msg: Msg::ExtensionsNoLoader, en: "this world runs inside the game, which loads none", simple: "this world runs inside the game, which adds none", ru: "мир запущен в самой игре, а она расширения не загружает", pl: "świat działa w samej grze, która ich nie ładuje" },
+    Line { msg: Msg::ExtensionsNoLoaderPhone, en: "the phone build loads no mods -- a mod is a library, and an app package has no folder to drop one into", simple: "no mods on a phone -- a mod is a file you put in a folder, and a phone has no folder for it", ru: "версия для телефона не загружает моды: мод -- это библиотека, а в пакете приложения её некуда положить", pl: "wersja na telefon nie ładuje modów -- mod to biblioteka, a w pakiecie aplikacji nie ma gdzie jej położyć" },
     Line { msg: Msg::ExtensionScript, en: "PLUGIN", simple: "SCRIPT", ru: "ПЛАГИН", pl: "WTYCZKA" },
     Line { msg: Msg::ExtensionNative, en: "MOD",   simple: "MOD",    ru: "МОД", pl: "MOD" },
     Line { msg: Msg::ExtensionBy,  en: "BY",           simple: "MADE BY",     ru: "АВТОРЫ", pl: "AUTORZY" },
     Line { msg: Msg::ExtensionSettings, en: "SETTINGS", simple: "SETTINGS",  ru: "НАСТРОЙКИ", pl: "USTAWIENIA" },
-    Line { msg: Msg::ExtensionNoSettings, en: "declares no settings", simple: "has nothing to set", ru: "настроек не объявлено", pl: "brak ustawień" },
+    Line { msg: Msg::ExtensionNoSettings, en: "declares no settings", simple: "has nothing to set", ru: "настроек нет", pl: "brak ustawień" },
     Line { msg: Msg::ExtensionOff, en: "OFF",          simple: "NOT RUNNING", ru: "ВЫКЛ", pl: "WYŁ" },
     Line { msg: Msg::ExtensionOn,  en: "ON",           simple: "RUNNING",    ru: "ВКЛ", pl: "WŁ" },
     Line { msg: Msg::ExtensionApi, en: "API",          simple: "VERSION IT NEEDS", ru: "API", pl: "API" },
@@ -1519,23 +2171,40 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::ExtensionsHelpTouch, en: "tap one to read what it is", simple: "tap one to read what it is", ru: "коснитесь, чтобы прочитать", pl: "dotknij, by przeczytać" },
 
     Line { msg: Msg::ChatUnread,   en: "NEW",          simple: "NOT READ",     ru: "НОВЫХ", pl: "NOWE" },
+    Line { msg: Msg::OpenChat,     en: "CHAT",         simple: "WRITE TO PLAYERS", ru: "ЧАТ",   pl: "CZAT" },
+    Line { msg: Msg::OpenCommand,  en: "COMMAND",      simple: "TYPE A COMMAND", ru: "КОМАНДА", pl: "POLECENIE" },
+    Line { msg: Msg::Whistle,      en: "WHISTLE",      simple: "WHISTLE TO FRIENDS", ru: "СВИСТНУТЬ", pl: "GWIZDNIJ" },
+    Line { msg: Msg::Console,      en: "CONSOLE",      simple: "TEXT WINDOW",  ru: "КОНСОЛЬ", pl: "KONSOLA" },
+    Line { msg: Msg::DevConsole,   en: "DEVELOPER CONSOLE", simple: "COMMAND WINDOW (KEY LEFT OF 1)", ru: "КОНСОЛЬ РАЗРАБОТЧИКА", pl: "KONSOLA DEWELOPERA" },
+    Line { msg: Msg::DevConsoleTitle, en: "CONSOLE", simple: "COMMANDS", ru: "КОНСОЛЬ", pl: "KONSOLA" },
+    Line { msg: Msg::DevConsoleKeys, en: "tab complete   up/down history   pgup/pgdn scroll   ` close", simple: "tab finish word   up/down last lines   pgup/pgdn scroll   ` close", ru: "tab дополнить   вверх/вниз история   pgup/pgdn листать   ё закрыть", pl: "tab dopełnij   góra/dół historia   pgup/pgdn przewiń   ` zamknij" },
+    Line { msg: Msg::ChatTimestamps, en: "CHAT TIMES", simple: "SHOW TIME IN CHAT", ru: "ВРЕМЯ В ЧАТЕ", pl: "CZAS W CZACIE" },
+    Line { msg: Msg::ChatKeysHint, en: "enter send   tab complete   up older   esc close", simple: "enter send   tab finish word   up last line   esc close", ru: "enter отправить   tab дополнить   вверх прошлое   esc закрыть", pl: "enter wyślij   tab dopełnij   góra poprzednie   esc zamknij" },
 
     Line { msg: Msg::WorldNamePlaceholder, en: "a name for this world", simple: "what to call it", ru: "название мира", pl: "nazwa świata" },
     Line { msg: Msg::ServerNamePlaceholder, en: "what to call this server", simple: "what to call it", ru: "как назвать сервер", pl: "jak nazwać serwer" },
     Line { msg: Msg::AddressPlaceholder, en: "host or host:port", simple: "where the server is", ru: "адрес или адрес:порт", pl: "adres lub adres:port" },
     Line { msg: Msg::UsernamePlaceholder, en: "the name others will see", simple: "the name others will see", ru: "имя, которое видят другие", pl: "imię, które widzą inni" },
+    Line { msg: Msg::WhatAreYouCalled, en: "WHAT ARE YOU CALLED?", simple: "WHAT IS YOUR NAME?", ru: "КАК ТЕБЯ ЗОВУТ?", pl: "JAK MASZ NA IMIĘ?" },
+    Line { msg: Msg::NameScreenNote, en: "others see it on a server; it changes in SETTINGS", simple: "other players see it; change it in SETTINGS", ru: "его видят другие на сервере; сменить можно в НАСТРОЙКАХ", pl: "widzą je inni na serwerze; zmienisz je w USTAWIENIACH" },
+    Line { msg: Msg::NameScreenHelp, en: "enter carries on", simple: "press enter to go on", ru: "ввод продолжает", pl: "enter dalej" },
+    Line { msg: Msg::NameScreenHelpTouch, en: "tap the box to type, then DONE", simple: "tap the box to type, then DONE", ru: "коснитесь поля, чтобы ввести, потом ГОТОВО", pl: "dotknij pola, by pisać, potem GOTOWE" },
 
     Line { msg: Msg::GaugesTitle,  en: "THE BARS",     simple: "WHAT THE BARS MEAN", ru: "ПОЛОСЫ", pl: "PASKI" },
     Line { msg: Msg::GaugeWarmth,  en: "WARMTH",       simple: "HOW WARM YOU ARE", ru: "ТЕПЛО", pl: "CIEPŁO" },
     Line { msg: Msg::GaugeAir,     en: "AIR",          simple: "AIR UNDER WATER", ru: "ВОЗДУХ", pl: "POWIETRZE" },
     Line { msg: Msg::GaugeWater,   en: "WATER",        simple: "HOW THIRSTY", ru: "ВОДА", pl: "WODA" },
     Line { msg: Msg::GaugeRest,    en: "REST",         simple: "HOW TIRED",  ru: "ОТДЫХ", pl: "ODPOCZYNEK" },
+    Line { msg: Msg::HudWounded,    en: "WOUNDED",    simple: "HURT",       ru: "РАНЕН",        pl: "RANNY" },
+    Line { msg: Msg::HudBleeding,   en: "BLEEDING",   simple: "BLEEDING",   ru: "КРОВОТЕЧЕНИЕ", pl: "KRWAWIENIE" },
+    Line { msg: Msg::HudFracture,   en: "BROKEN BONE", simple: "BROKEN BONE", ru: "ПЕРЕЛОМ",     pl: "ZŁAMANIE" },
+    Line { msg: Msg::HudOverloaded, en: "OVERLOADED", simple: "TOO HEAVY",  ru: "ПЕРЕГРУЗ",     pl: "PRZECIĄŻENIE" },
     Line { msg: Msg::GaugeHealth,  en: "HEALTH",       simple: "HOW HURT",   ru: "ЗДОРОВЬЕ", pl: "ZDROWIE" },
     Line { msg: Msg::GaugeStamina, en: "STAMINA",      simple: "RUNNING",    ru: "СИЛЫ", pl: "WYTRZYMAŁOŚĆ" },
     Line { msg: Msg::GaugeFood,    en: "FOOD",         simple: "HOW HUNGRY", ru: "ЕДА", pl: "JEDZENIE" },
 
     Line { msg: Msg::HeatRising,   en: "too hot -- find shade, water or lighter clothes", simple: "you are too hot -- get into the shade or into water", ru: "жарко -- ищите тень, воду или одежду полегче", pl: "za gorąco -- szukaj cienia, wody albo lżejszego ubrania" },
-    Line { msg: Msg::HeatStroke,   en: "heatstroke -- get cool now", simple: "the heat is hurting you -- shade or water, now", ru: "перегрев -- скорее в тень или в воду", pl: "udar cieplny -- szybko do cienia albo do wody" },
+    Line { msg: Msg::HeatStroke,   en: "heatstroke -- get cool now", simple: "the heat is hurting you -- get to shade or water quickly", ru: "перегрев -- скорее в тень или в воду", pl: "udar cieplny -- szybko do cienia albo do wody" },
     Line { msg: Msg::HeatEased,    en: "cooler now",   simple: "you have cooled down", ru: "жара отпустила", pl: "już chłodniej" },
 
     Line { msg: Msg::SleepGetUp,   en: "walk or jump to get up", simple: "walk or jump to get out of bed", ru: "идите или прыгните, чтобы встать", pl: "idź albo skocz, aby wstać" },
@@ -1546,13 +2215,13 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::DownedWound,     en: "a wound has put you on the ground", simple: "you are badly hurt", ru: "рана свалила вас с ног", pl: "rana powaliła cię na ziemię" },
     Line { msg: Msg::DownedBleeding,  en: "you have lost too much blood to stand", simple: "you lost too much blood", ru: "вы потеряли слишком много крови", pl: "za mało krwi, by ustać na nogach" },
     Line { msg: Msg::DownedFall,      en: "the fall has broken your legs", simple: "the fall broke your legs", ru: "падение переломало вам ноги", pl: "upadek połamał ci nogi" },
-    Line { msg: Msg::DownedBurn,      en: "the fire has burned you to the ground", simple: "the fire burned you badly", ru: "огонь сжёг вас до земли", pl: "ogień powalił cię na ziemię" },
-    Line { msg: Msg::DownedCold,      en: "the cold has taken your legs", simple: "you are too cold to stand", ru: "холод отнял у вас ноги", pl: "zimno odebrało ci nogi" },
+    Line { msg: Msg::DownedBurn,      en: "the fire has burned you to the ground", simple: "the fire burned you badly", ru: "ожоги свалили вас с ног", pl: "ogień powalił cię na ziemię" },
+    Line { msg: Msg::DownedCold,      en: "the cold has taken your legs", simple: "you are too cold to stand", ru: "от холода ноги вас не держат", pl: "nogi zdrętwiały ci z zimna" },
     Line { msg: Msg::DownedHeat,      en: "the heat has struck you down", simple: "you are too hot to stand", ru: "жара свалила вас с ног", pl: "upał powalił cię na ziemię" },
     Line { msg: Msg::DownedHunger,    en: "hunger has taken your strength", simple: "you are too hungry to stand", ru: "голод отнял у вас силы", pl: "głód odebrał ci siły" },
     Line { msg: Msg::DownedThirst,    en: "thirst has taken your strength", simple: "you are too thirsty to stand", ru: "жажда отняла у вас силы", pl: "pragnienie odebrało ci siły" },
-    Line { msg: Msg::DownedSickness,  en: "the sickness has emptied you", simple: "you are too sick to stand", ru: "болезнь опустошила вас", pl: "choroba cię wyczerpała" },
-    Line { msg: Msg::DownedSmoke,     en: "the smoke has taken your breath", simple: "the smoke took your breath", ru: "дым отнял у вас дыхание", pl: "dym odebrał ci oddech" },
+    Line { msg: Msg::DownedSickness,  en: "the sickness has emptied you", simple: "you are too sick to stand", ru: "болезнь вымотала вас", pl: "choroba cię wyczerpała" },
+    Line { msg: Msg::DownedSmoke,     en: "the smoke has taken your breath", simple: "the smoke took your breath", ru: "вы задыхаетесь от дыма", pl: "dym odebrał ci oddech" },
     Line { msg: Msg::SavedByDressing, en: "a bandage or a poultice will get you up", simple: "put on a bandage to get up", ru: "встать поможет повязка или припарка", pl: "wstaniesz z bandażem albo okładem" },
     Line { msg: Msg::SavedBySplint,   en: "a splint will get you up -- or crawl home to one", simple: "put on a splint to get up", ru: "встать поможет шина -- или доползите до неё", pl: "wstaniesz z szyną -- albo doczołgaj się do niej" },
     Line { msg: Msg::SavedByWarmth,   en: "crawl to a fire -- warmth will get you up", simple: "get warm by a fire to get up", ru: "ползите к огню -- тепло поднимет вас", pl: "czołgaj się do ognia -- ciepło cię podniesie" },
@@ -1566,15 +2235,25 @@ pub const STRINGS: &[Line] = &[
 
     Line { msg: Msg::FishingTooSmall,   en: "no fish live in water this small", simple: "this water is too small for fish", ru: "в такой маленькой воде рыба не живёт", pl: "w tak małej wodzie nie ma ryb" },
     Line { msg: Msg::FishingTooShallow, en: "too shallow: the float would lie on the bottom", simple: "too shallow to fish here -- find deeper water", ru: "слишком мелко: поплавок ляжет на дно", pl: "za płytko: spławik leżałby na dnie" },
+    Line { msg: Msg::TreeNeedsWedgedAxe, en: "a standing tree will not fall to that: it takes a wedged axe", simple: "you need a strong stone axe (wedged axe) to cut a tree down", ru: "стоящее дерево этим не свалить: нужен расклиненный топор", pl: "stojącego drzewa tym nie zetniesz: potrzebny topór klinowany" },
+    Line { msg: Msg::RockNeedsPick,       en: "this rock wants a pick", simple: "you need a pick for this rock", ru: "этот камень берётся только киркой", pl: "tę skałę bierze się tylko kilofem" },
+    Line { msg: Msg::RockNeedsWedgedPick, en: "this rock wants a wedged pick", simple: "you need a strong stone pick (wedged pick) for this", ru: "этот камень берётся только расклиненной киркой", pl: "tę skałę bierze tylko kilof klinowany" },
+    Line { msg: Msg::RockNeedsCopperPick, en: "this rock wants a copper pick", simple: "you need a copper pick for this", ru: "этот камень берётся только медной киркой", pl: "tę skałę bierze tylko miedziany kilof" },
+    Line { msg: Msg::RockNeedsBronzePick, en: "this rock wants a bronze pick", simple: "you need a bronze pick for this", ru: "этот камень берётся только бронзовой киркой", pl: "tę skałę bierze tylko brązowy kilof" },
+    Line { msg: Msg::NeedsBetterTool,     en: "that will not take this apart: it wants a better tool", simple: "you need a better tool for this", ru: "этим это не разобрать: нужен инструмент получше", pl: "tym tego nie rozbierzesz: potrzebne lepsze narzędzie" },
+    Line { msg: Msg::HoeWantsSoil,        en: "a hoe turns turf and bare earth, not this", simple: "the hoe only works on grass and soil", ru: "мотыга пашет дёрн и голую землю, а не это", pl: "motyka orze darń i gołą ziemię, nie to" },
+    Line { msg: Msg::HoeWantsOpenSky,     en: "nothing grows under that: clear the ground above first", simple: "take away what is on top first", ru: "под этим ничего не вырастет: сначала освободите место сверху", pl: "pod tym nic nie wyrośnie: najpierw zrób miejsce nad ziemią" },
+    Line { msg: Msg::SowInAFurrow,        en: "seed goes into tilled earth: turn the ground with a hoe first", simple: "dig the soil with a hoe first, then plant", ru: "семена сеют в пашню: сначала вспашите землю мотыгой", pl: "ziarno sieje się w zaoraną ziemię: najpierw przekop ją motyką" },
+    Line { msg: Msg::WillNotGrowThere,    en: "this will not take root there", simple: "this cannot grow there", ru: "здесь это не приживётся", pl: "to się tu nie przyjmie" },
     Line { msg: Msg::SetDownWhere,      en: "things are set down on top of solid ground, in an empty place", simple: "put it on top of firm ground, where nothing else is", ru: "класть можно только сверху на твёрдую опору, в пустое место", pl: "kłaść można tylko na twarde podłoże, w puste miejsce" },
     Line { msg: Msg::LarderRefusesSkins, en: "this rack is for meat and fish: a hide is stretched on a hide frame", simple: "only meat and fish go here -- put the skin on a hide frame", ru: "эта сушилка для мяса и рыбы: шкуру натягивают на раму", pl: "ta suszarnia jest na mięso i ryby: skórę naciąga się na ramę" },
     Line { msg: Msg::FrameRefusesFood,   en: "a hide frame takes skins: meat and fish hang on the drying rack", simple: "only skins go on this frame -- hang food on the big drying rack", ru: "рама только для шкур: мясо и рыбу вешают на сушилку", pl: "rama jest tylko na skóry: mięso i ryby wiesza się na suszarni" },
     Line { msg: Msg::FishTrapEmpty,     en: "nothing has gone into the trap yet", simple: "no fish in the trap yet -- come back later", ru: "в вершу ещё ничего не зашло", pl: "do więcierza jeszcze nic nie wpłynęło" },
     Line { msg: Msg::FishTrapDry,       en: "the trap is not in the water: set it with water on two sides", simple: "put the trap in water, with water on two sides", ru: "верша не в воде: поставьте её так, чтобы вода была с двух сторон", pl: "więcierz nie stoi w wodzie: postaw go tak, by woda była z dwóch stron" },
     Line { msg: Msg::FishingNoWater,    en: "the line came down short of the water", simple: "the line did not reach the water -- throw harder", ru: "леска не долетела до воды", pl: "żyłka nie doleciała do wody" },
-    Line { msg: Msg::FishingStruckAtNothing, en: "you struck at nothing: the float came back", simple: "nothing was biting -- the float came back", ru: "подсечка впустую: поплавок вернулся", pl: "zacięcie w próżnię: spławik wrócił" },
+    Line { msg: Msg::FishingStruckAtNothing, en: "you struck at nothing: the float came back", simple: "nothing was biting -- the float came back", ru: "подсечка впустую: поплавок вернулся", pl: "zacięcie na pusto: spławik wrócił" },
     Line { msg: Msg::FishingCaught,     en: "caught", simple: "you caught", ru: "улов", pl: "złowiono" },
-    Line { msg: Msg::FishingLineGone,   en: "the line went slack: it is gone", simple: "the line broke -- the fish got away", ru: "леска ослабла: рыба ушла", pl: "żyłka poluzowała: ryba uciekła" },
+    Line { msg: Msg::FishingLineGone,   en: "the line went slack: it is gone", simple: "the line broke -- the fish got away", ru: "леска ослабла: рыба ушла", pl: "żyłka zwiotczała: ryba uciekła" },
 
     Line { msg: Msg::MapTab,       en: "MAP",          simple: "MAP",        ru: "КАРТА", pl: "MAPA" },
     Line { msg: Msg::RecipesTab,   en: "RECIPES",      simple: "HOW TO MAKE", ru: "РЕЦЕПТЫ", pl: "PRZEPISY" },
@@ -1583,17 +2262,19 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::MapBag,       en: "your bag",     simple: "your things", ru: "ваш рюкзак", pl: "twój plecak" },
     Line { msg: Msg::MapUnexplored, en: "nothing seen yet -- the map fills in as you walk", simple: "you have not been anywhere yet -- walk and the map fills in", ru: "вы ещё нигде не были -- карта рисуется по пути", pl: "jeszcze nigdzie nie byłeś -- mapa rysuje się po drodze" },
     Line { msg: Msg::MapCentre,    en: "ME",           simple: "ME",         ru: "Я", pl: "JA" },
-    Line { msg: Msg::MapHelp,      en: "drag to look around   wheel zooms   tab recipes   esc close", simple: "drag to look around   wheel zooms   tab recipes   esc close", ru: "тащите карту   колесо масштаб   tab рецепты   esc закрыть", pl: "przeciągnij mapę   kółko skala   tab przepisy   esc zamknij" },
-    Line { msg: Msg::MapHelpTouch, en: "drag to look around   pinch or + and - zoom", simple: "drag to look around   pinch or + and - zoom", ru: "тащите карту   щипок или + и - масштаб", pl: "przeciągnij mapę   szczypanie lub + i - skala" },
+    Line { msg: Msg::MapHelp,      en: "drag to look around   wheel zooms   tab recipes   esc close", simple: "drag to look around   wheel zooms   tab recipes   esc close", ru: "двигайте карту   колесо масштаб   tab рецепты   esc закрыть", pl: "przeciągnij mapę   kółko skala   tab przepisy   esc zamknij" },
+    Line { msg: Msg::MapHelpTouch, en: "drag to look around   pinch or + and - zoom", simple: "drag to look around   pinch or + and - zoom", ru: "двигайте карту   щипок или + и - масштаб", pl: "przeciągnij mapę   szczypanie lub + i - skala" },
     Line { msg: Msg::RecipesAll,   en: "ALL",          simple: "ALL",        ru: "ВСЕ", pl: "WSZYSTKO" },
     Line { msg: Msg::RecipesHands, en: "HANDS",        simple: "BY HAND",    ru: "РУКИ", pl: "RĘCE" },
     Line { msg: Msg::RecipesWorkshops, en: "WORKSHOP",  simple: "TABLES",     ru: "МАСТЕРСКАЯ", pl: "WARSZTAT" },
-    Line { msg: Msg::RecipesSearch, en: "type to search", simple: "type to find one", ru: "печатайте для поиска", pl: "pisz, aby szukać" },
+    Line { msg: Msg::RecipesSearch, en: "type to search", simple: "type to find one", ru: "введите название", pl: "pisz, aby szukać" },
     Line { msg: Msg::RecipesEmpty, en: "nothing known yet -- pick things up and the book fills", simple: "you know nothing yet -- pick things up and it fills in", ru: "пока пусто -- берите вещи в руки, и книга пополнится", pl: "na razie pusto -- podnoś rzeczy, a księga się zapełni" },
-    Line { msg: Msg::RecipesNoMatch, en: "nothing matches", simple: "nothing found", ru: "ничего не нашлось", pl: "nic nie pasuje" },
-    Line { msg: Msg::RecipesHelp,  en: "type to search   tab map   esc close", simple: "type to find   tab map   esc close", ru: "печатайте для поиска   tab карта   esc закрыть", pl: "pisz, aby szukać   tab mapa   esc zamknij" },
+    Line { msg: Msg::RecipesNoMatch, en: "nothing matches", simple: "nothing found", ru: "ничего не нашлось", pl: "nic nie znaleziono" },
+    Line { msg: Msg::RecipesHelp,  en: "type to search   tab map   esc close", simple: "type to find   tab map   esc close", ru: "введите название   tab карта   esc закрыть", pl: "pisz, aby szukać   tab mapa   esc zamknij" },
+    Line { msg: Msg::RecipesHelpAlone, en: "type to search   esc close", simple: "type to find   esc close", ru: "введите название   esc закрыть", pl: "pisz, aby szukać   esc zamknij" },
     Line { msg: Msg::RecipesHelpTouch, en: "tap a recipe to read it", simple: "tap one to read it", ru: "коснитесь рецепта, чтобы прочитать", pl: "dotknij przepisu, by przeczytać" },
     Line { msg: Msg::JournalCloseTouch, en: "tap beside the page to close", simple: "tap outside to close", ru: "коснитесь сбоку, чтобы закрыть", pl: "dotknij obok, by zamknąć" },
+    Line { msg: Msg::JournalBackTouch, en: "tap beside the page to go back", simple: "tap outside to go back", ru: "коснитесь сбоку, чтобы вернуться", pl: "dotknij obok, by wrócić" },
 
     Line { msg: Msg::GiveTab,      en: "GIVE",         simple: "GET THINGS", ru: "ВЫДАЧА", pl: "WYDAWANIE" },
     Line { msg: Msg::GiveBlocks,   en: "BLOCKS",       simple: "BLOCKS",     ru: "БЛОКИ", pl: "BLOKI" },
@@ -1601,7 +2282,7 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::GiveClothes,  en: "CLOTHES",      simple: "CLOTHES",    ru: "ОДЕЖДА", pl: "UBRANIA" },
     Line { msg: Msg::GiveFood,     en: "FOOD",         simple: "FOOD",       ru: "ЕДА", pl: "JEDZENIE" },
     Line { msg: Msg::GiveStuff,    en: "OTHER",        simple: "OTHER",      ru: "ПРОЧЕЕ", pl: "INNE" },
-    Line { msg: Msg::GiveHelp,     en: "type to search   tab map   esc close", simple: "type to find   tab map   esc close", ru: "печатайте для поиска   tab карта   esc закрыть", pl: "pisz, aby szukać   tab mapa   esc zamknij" },
+    Line { msg: Msg::GiveHelp,     en: "type to search   tab map   esc close", simple: "type to find   tab map   esc close", ru: "введите название   tab карта   esc закрыть", pl: "pisz, aby szukać   tab mapa   esc zamknij" },
     Line { msg: Msg::GiveHelpTouch, en: "tap a thing to ask the server for it", simple: "tap a thing and the server hands it over", ru: "коснитесь вещи, чтобы попросить её у сервера", pl: "dotknij rzeczy, by poprosić o nią serwer" },
     Line { msg: Msg::GiveHint,     en: "tap a thing and the server puts it in your pack", simple: "tap a thing and it goes into your bag", ru: "коснитесь вещи -- сервер положит её в рюкзак", pl: "dotknij rzeczy -- serwer włoży ją do plecaka" },
     Line { msg: Msg::GiveAsking,   en: "asking the server...", simple: "asking the server...", ru: "спрашиваем сервер...", pl: "pytamy serwer..." },
@@ -1612,7 +2293,7 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::RecipeMadeFrom, en: "MADE FROM",  simple: "YOU NEED",   ru: "ИЗ ЧЕГО", pl: "Z CZEGO" },
     Line { msg: Msg::RecipeWhere,  en: "WHERE",        simple: "WHERE",      ru: "ГДЕ", pl: "GDZIE" },
     Line { msg: Msg::RecipeByHand, en: "by hand, anywhere", simple: "with your hands, anywhere", ru: "руками, где угодно", pl: "rękami, gdziekolwiek" },
-    Line { msg: Msg::RecipeAtFire, en: "in any lit fire", simple: "in a fire that is burning", ru: "в любом горящем огне", pl: "w każdym płonącym ogniu" },
+    Line { msg: Msg::RecipeAtFire, en: "in any lit fire", simple: "in a fire that is burning", ru: "на любом разведённом огне", pl: "w każdym płonącym ogniu" },
     Line { msg: Msg::RecipeAtKiln, en: "in a lit kiln", simple: "in a burning kiln", ru: "в горящем горне", pl: "w rozpalonym piecu" },
     Line { msg: Msg::RecipeAtBloomery, en: "in a lit bloomery", simple: "in a burning iron furnace", ru: "в горящей домнице", pl: "w rozpalonej dymarce" },
     Line { msg: Msg::RecipeAtBench, en: "beside a workbench", simple: "next to a work table", ru: "у верстака", pl: "przy warsztacie" },
@@ -1628,7 +2309,7 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::RecipeNothingToWork, en: "nothing in the pack for it to work on", simple: "nothing in your bag to use it on", ru: "в рюкзаке нечего этим обрабатывать", pl: "w plecaku nie ma czego tym obrobić" },
     Line { msg: Msg::RecipeHeat,   en: "heat:",          simple: "fire colour:", ru: "жар:", pl: "żar:" },
     Line { msg: Msg::RecipeUsedFor, en: "GOES INTO",     simple: "USED TO MAKE", ru: "ИДЁТ НА", pl: "IDZIE NA" },
-    Line { msg: Msg::RecipeUsedForNothing, en: "nothing you know of yet", simple: "nothing you know about yet", ru: "пока ни на что из известного вам", pl: "na razie na nic, co znasz" },
+    Line { msg: Msg::RecipeUsedForNothing, en: "nothing you know of yet", simple: "nothing you know about yet", ru: "пока ни на что из того, что вы знаете", pl: "na razie na nic, co znasz" },
     // The path page, in the pack. See `ui::ladder_screen`.
     //
     // It has no help line of its own any more. It had two -- `tab
@@ -1642,6 +2323,21 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::LadderWants,  en: "WHAT IT TAKES", simple: "WHAT YOU NEED", ru: "ЧТО НУЖНО", pl: "CZEGO TRZEBA" },
     Line { msg: Msg::LadderDone,   en: "the whole ladder is behind you", simple: "you have done all of it", ru: "весь путь пройден", pl: "cała droga za tobą" },
     Line { msg: Msg::LadderLayFirepit, en: "drop three sticks and a log on the ground and strike them with flint", simple: "put 3 sticks and 1 log on the ground, then hit them with flint", ru: "бросьте на землю три палки и бревно и ударьте по ним кремнём", pl: "rzuć na ziemię trzy patyki i kłodę i uderz w nie krzemieniem" },
+    Line { msg: Msg::LadderHowCopper,
+        en: "green lumps on a hillside lie over copper ore; it melts in a fired pot and mould over any fire",
+        simple: "green stones on a hill mean copper under them - melt it in a fired pot on any fire",
+        ru: "зелёные камни на склоне лежат над медной рудой; её плавят в обожжённом горшке с формой на любом огне",
+        pl: "zielone grudki na zboczu leżą nad rudą miedzi; topi się ją w wypalonym tyglu z formą na każdym ogniu" },
+    Line { msg: Msg::LadderHowBronze,
+        en: "tin is dark pebbles on the river banks of tin country; smelt it like copper, then four copper and one tin go in the pot at a kiln",
+        simple: "tin is dark stones by rivers far away - melt it like copper, then 4 copper and 1 tin at a clay oven",
+        ru: "олово - тёмные камешки на берегах рек оловянного края; его плавят как медь, а четыре меди с одним оловом сплавляют только у горна",
+        pl: "cyna to ciemne kamyki na brzegach rzek krainy cyny; wytop ją jak miedź, a cztery miedzi z jedną cyną stop tylko przy piecu" },
+    Line { msg: Msg::LadderHowIron,
+        en: "iron ore needs a copper pick or better, or gather rusty stones by rivers and bogs; iron is not melted but won in a bloomery of fired brick",
+        simple: "break iron ore with a copper pick or better, or pick up rusty stones by water - then use an iron furnace made of bricks",
+        ru: "железную руду берёт кирка не хуже медной, или соберите ржавые камни у рек и болот; железо не плавят, а получают в домнице из обожжённого кирпича",
+        pl: "rudę żelaza bierze kilof co najmniej miedziany, albo zbierz rdzawe kamienie przy rzekach i bagnach; żelaza się nie topi, daje je dymarka z wypalonej cegły" },
     Line { msg: Msg::AgeBareHands, en: "BARE HANDS",     simple: "JUST HANDS", ru: "ГОЛЫЕ РУКИ", pl: "GOŁE RĘCE" },
     Line { msg: Msg::AgeFlint,     en: "FLINT",          simple: "FLINT",      ru: "КРЕМЕНЬ", pl: "KRZEMIEŃ" },
     Line { msg: Msg::AgeFire,      en: "FIRE",           simple: "FIRE",       ru: "ОГОНЬ", pl: "OGIEŃ" },
@@ -1649,14 +2345,34 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::AgeCopper,    en: "COPPER",         simple: "COPPER",     ru: "МЕДЬ", pl: "MIEDŹ" },
     Line { msg: Msg::AgeBronze,    en: "BRONZE",         simple: "BRONZE",     ru: "БРОНЗА", pl: "BRĄZ" },
     Line { msg: Msg::AgeIron,      en: "IRON",           simple: "IRON",       ru: "ЖЕЛЕЗО", pl: "ŻELAZO" },
-    Line { msg: Msg::FoundUnderfoot, en: "underfoot, in any meadow", simple: "on the ground, anywhere", ru: "под ногами, в любом лугу", pl: "pod nogami, na każdej łące" },
+    Line { msg: Msg::FoundUnderfoot, en: "underfoot, in any meadow", simple: "on the ground, anywhere", ru: "под ногами, на любом лугу", pl: "pod nogami, na każdej łące" },
     Line { msg: Msg::FoundRiverbank, en: "on gravel and river banks", simple: "on stones by the water", ru: "на отмелях и берегах рек", pl: "na żwirze i brzegach rzek" },
-    Line { msg: Msg::FoundHills,   en: "in the hills, where the rock is bare", simple: "in the hills, where you can see rock", ru: "в холмах, где камень голый", pl: "w górach, gdzie skała jest naga" },
+    Line { msg: Msg::FoundHills,   en: "in the hills, where the rock is bare", simple: "in the hills, where you can see rock", ru: "в холмах, где камень голый", pl: "na wzgórzach, gdzie widać gołą skałę" },
     Line { msg: Msg::FoundDeepRock, en: "deep in the rock, down a shaft", simple: "deep underground", ru: "глубоко в породе, в шахте", pl: "głęboko w skale, w szybie" },
-    Line { msg: Msg::FoundWoods,   en: "in standing timber", simple: "in the woods", ru: "в лесу, на стоячем дереве", pl: "w lesie, na stojącym drzewie" },
+    Line { msg: Msg::FoundWoods,   en: "in standing timber", simple: "in the woods", ru: "в лесу, на растущих деревьях", pl: "w lesie, na rosnących drzewach" },
     // The first two minutes. See `ladder::first_step`.
+    Line { msg: Msg::StepRecipes,
+        en: "what your hands can make is in the recipe book: {key}",
+        simple: "to see what you can make, press {key}",
+        ru: "что можно сделать, написано в книге рецептов: {key}",
+        pl: "co da się zrobić, jest w księdze przepisów: {key}" },
+    Line { msg: Msg::StepRecipesTouch,
+        en: "what your hands can make is in the recipe book: the RECIPES button",
+        simple: "to see what you can make, tap RECIPES",
+        ru: "что можно сделать, написано в книге рецептов: кнопка РЕЦЕПТЫ",
+        pl: "co da się zrobić, jest w księdze przepisów: przycisk PRZEPISY" },
+    Line { msg: Msg::HoeHow,
+        en: "a hoe turns grass and earth into farmland: right click the ground; held down, it digs",
+        simple: "right click grass or dirt with the hoe to make a field - holding the button digs instead",
+        ru: "мотыга превращает траву и землю в пашню: правый клик по земле; зажатая кнопка её копает",
+        pl: "motyka zamienia trawę i ziemię w pole uprawne: prawy klik na ziemi; przytrzymany przycisk kopie" },
+    Line { msg: Msg::HoeHowTouch,
+        en: "a hoe turns grass and earth into farmland: a short tap on the ground; a held finger digs it",
+        simple: "tap grass or dirt quickly with the hoe to make a field - holding your finger digs instead",
+        ru: "мотыга превращает траву и землю в пашню: коротко коснитесь земли; долгое касание её копает",
+        pl: "motyka zamienia trawę i ziemię w pole uprawne: krótko dotknij ziemi; dłuższe dotknięcie kopie" },
     Line { msg: Msg::StepStone,    en: "there are stones lying on the ground", simple: "there are stones on the ground", ru: "камни лежат прямо на земле", pl: "kamienie leżą wprost na ziemi" },
-    Line { msg: Msg::StepFibre,    en: "tall grass comes apart into fibre", simple: "tall grass gives you fibre", ru: "высокая трава расходится на волокно", pl: "wysoka trawa rozchodzi się na włókno" },
+    Line { msg: Msg::StepFibre,    en: "tall grass comes apart into fibre", simple: "tall grass gives you fibre", ru: "из высокой травы получается волокно", pl: "z wysokiej trawy można uzyskać włókno" },
     Line { msg: Msg::StepFlake,    en: "flint splits into flakes when it is struck", simple: "hit flint and it breaks into flakes", ru: "кремень от удара колется на отщепы", pl: "krzemień od uderzenia łupie się na odłupki" },
     // The path page. See `ui::ladder_screen`.
     Line { msg: Msg::LearnNow,     en: "WHAT NOW",      simple: "WHAT TO DO", ru: "ЧТО СЕЙЧАС", pl: "CO TERAZ" },
@@ -1681,35 +2397,55 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::SeveritySevere, en: "SEVERE",     simple: "VERY BAD",   ru: "ТЯЖЁЛЫЙ", pl: "CIĘŻKIE" },
     Line { msg: Msg::WoundBleeding, en: "bleeding, needs a bandage", simple: "bleeding, put a bandage on", ru: "кровоточит, нужен бинт", pl: "krwawi, potrzebny bandaż" },
     Line { msg: Msg::WoundNeedsSplint, en: "will not knit without a splint", simple: "needs a splint to get better", ru: "без шины не срастётся", pl: "bez szyny się nie zrośnie" },
-    Line { msg: Msg::WoundNeedsDressing, en: "will not heal undressed", simple: "needs a poultice or a bandage", ru: "без повязки не заживёт", pl: "bez opatrunku się nie zagoi" },
+    Line { msg: Msg::WoundNeedsDressing, en: "will not heal without a dressing", simple: "needs a poultice or a bandage", ru: "без повязки не заживёт", pl: "bez opatrunku się nie zagoi" },
     Line { msg: Msg::WoundHealsAlone, en: "heals by itself", simple: "gets better on its own", ru: "пройдёт само", pl: "zagoi się samo" },
     Line { msg: Msg::WoundBandaged, en: "bandaged, healing", simple: "bandaged, getting better", ru: "перевязан, заживает", pl: "opatrzone, goi się" },
     Line { msg: Msg::WoundSplinted, en: "splinted, knitting", simple: "in a splint, getting better", ru: "в шине, срастается", pl: "w szynie, zrasta się" },
     Line { msg: Msg::WoundPoultice, en: "under a poultice, healing", simple: "poultice on, getting better", ru: "под припаркой, заживает", pl: "pod okładem, goi się" },
     Line { msg: Msg::NoWounds,     en: "no wounds",    simple: "not hurt",   ru: "без ран", pl: "bez ran" },
-    Line { msg: Msg::NoticeBleeding, en: "you are bleeding - bandage it from your pack", simple: "you are bleeding - put a bandage on from your pack", ru: "вы истекаете кровью - перевяжите рану из рюкзака", pl: "krwawisz - opatrz ranę z plecaka" },
+    Line { msg: Msg::NoticeBleeding, en: "you are bleeding - bandage it from your pack", simple: "you are bleeding - put a bandage on from your pack", ru: "вы истекаете кровью - возьмите бинт из рюкзака", pl: "krwawisz - weź bandaż z plecaka" },
     Line { msg: Msg::NoticeBleedingStopped, en: "the bleeding has stopped", simple: "you stopped bleeding", ru: "кровь остановилась", pl: "krwawienie ustało" },
     Line { msg: Msg::NoticeBoneBroken, en: "a bone is broken - splint it", simple: "a bone is broken - put a splint on it", ru: "сломана кость - наложите шину", pl: "złamana kość - załóż szynę" },
     Line { msg: Msg::NoticeBoneKnit, en: "the bone has knitted", simple: "the bone is whole again", ru: "кость срослась", pl: "kość się zrosła" },
-    Line { msg: Msg::NoticeBadBurn, en: "a bad burn - it will not heal undressed", simple: "a bad burn - put something on it", ru: "сильный ожог - без повязки не заживёт", pl: "ciężkie oparzenie - bez opatrunku się nie zagoi" },
+    Line { msg: Msg::NoticeBadBurn, en: "a bad burn - it needs a dressing to heal", simple: "a bad burn - put something on it", ru: "сильный ожог - без повязки не заживёт", pl: "ciężkie oparzenie - bez opatrunku się nie zagoi" },
 
     Line { msg: Msg::AnvilTitle,   en: "ANVIL",        simple: "ANVIL",      ru: "НАКОВАЛЬНЯ", pl: "KOWADŁO" },
     Line { msg: Msg::WheelTitle,   en: "POTTER'S WHEEL", simple: "CLAY WHEEL", ru: "ГОНЧАРНЫЙ КРУГ", pl: "KOŁO GARNCARSKIE" },
     Line { msg: Msg::StationPickJob, en: "pick what to make", simple: "choose what to make", ru: "выберите, что делать", pl: "wybierz, co zrobić" },
-    Line { msg: Msg::StationStrike, en: "click or space on the mark", simple: "click or space on the mark", ru: "бейте мышью или пробелом по метке", pl: "kliknij lub spacja na znaku" },
+    Line { msg: Msg::StationStrike, en: "click or space on the mark", simple: "click or space on the mark", ru: "бейте мышью или пробелом по метке", pl: "klikaj lub naciskaj spację na znaku" },
     Line { msg: Msg::StationStrikeTouch, en: "tap on the mark", simple: "tap on the mark", ru: "бейте по метке", pl: "dotknij znaku" },
     Line { msg: Msg::RunFine,      en: "struck true - more out of the same", simple: "well struck - you got more", ru: "точно - вышло больше", pl: "celnie - wyszło więcej" },
     Line { msg: Msg::RunFair,      en: "serviceable",  simple: "good enough", ru: "сойдёт", pl: "ujdzie" },
     Line { msg: Msg::RunRuined,    en: "spoiled - the piece is lost", simple: "ruined - you lost it", ru: "испорчено - заготовка пропала", pl: "zepsute - sztuka stracona" },
+    Line { msg: Msg::ScrapeTitle,  en: "SCRAPING A HIDE", simple: "CLEANING A SKIN", ru: "МЕЗДРЕНИЕ ШКУРЫ", pl: "MIZDRZENIE SKÓRY" },
+    Line { msg: Msg::ScrapeHowTo,  en: "drag the knife over the fur - pale edges tear", simple: "drag the knife over the fur - pale edges rip", ru: "ведите нож по меху - светлые края рвутся", pl: "prowadź nóż po futrze - jasne brzegi się drą" },
+    Line { msg: Msg::ScrapeHowToTouch, en: "drag a finger over the fur - pale edges tear", simple: "drag your finger over the fur - pale edges rip", ru: "ведите пальцем по меху - светлые края рвутся", pl: "prowadź palcem po futrze - jasne brzegi się drą" },
+    Line { msg: Msg::ScrapeRough,  en: "most of the fur still on", simple: "most of the fur is still on", ru: "мех почти весь на месте", pl: "futro prawie całe na miejscu" },
+    Line { msg: Msg::ScrapeHalf,   en: "half scraped", simple: "half done", ru: "наполовину выскоблена", pl: "w połowie oskrobana" },
+    Line { msg: Msg::ScrapeMostly, en: "nearly clean", simple: "almost clean", ru: "почти чистая", pl: "prawie czysta" },
+    Line { msg: Msg::ScrapeClean,  en: "clean all over", simple: "all clean", ru: "чистая", pl: "czysta" },
+    Line { msg: Msg::ScrapeOneHole, en: "one hole", simple: "one hole", ru: "одна дыра", pl: "jedna dziura" },
+    Line { msg: Msg::ScrapeTorn,   en: "torn in places", simple: "some holes", ru: "местами порвана", pl: "miejscami podarta" },
+    Line { msg: Msg::ScrapeNearScrap, en: "one more hole and it is scrap", simple: "one more hole ruins it", ru: "ещё дыра - и шкуре конец", pl: "jeszcze jedna dziura i po skórze" },
+    Line { msg: Msg::ScrapeScrap,  en: "torn past saving", simple: "too many holes", ru: "порвана, не спасти", pl: "podarta nie do uratowania" },
+    Line { msg: Msg::ScrapeSupple, en: "supple", simple: "soft", ru: "мягкая", pl: "miękka" },
+    Line { msg: Msg::ScrapeDrying, en: "drying", simple: "drying", ru: "подсыхает", pl: "przesycha" },
+    Line { msg: Msg::ScrapeStiffening, en: "stiffening", simple: "getting hard", ru: "дубеет", pl: "sztywnieje" },
+    Line { msg: Msg::ScrapeStiff,  en: "stiff", simple: "hard", ru: "задубела", pl: "sztywna" },
+    Line { msg: Msg::ScrapeJudging, en: "looking the hide over...", simple: "checking the skin...", ru: "осматриваем шкуру...", pl: "oglądamy skórę..." },
+    Line { msg: Msg::ScrapeKnocked, en: "a blow knocked the knife away", simple: "you were hit - the knife slipped off", ru: "удар выбил нож из руки", pl: "cios wytrącił nóż" },
+    Line { msg: Msg::ScrapeUntouched, en: "left on the frame as it was", simple: "the skin is as it was", ru: "шкура осталась как была", pl: "skóra została jak była" },
+    Line { msg: Msg::ScrapeCuresInto, en: "it will cure into {0} leather", simple: "it will give {0} leather", ru: "выйдет кожи: {0}", pl: "da skóry: {0}" },
+    Line { msg: Msg::ScrapeRuined, en: "torn to scrap - cut into cord", simple: "ruined - cut into cord", ru: "изорвана - нарезана на шнур", pl: "podarta - pocięta na rzemień" },
 
     Line { msg: Msg::ShelterAir,   en: "air here",     simple: "air around you", ru: "воздух здесь", pl: "powietrze tutaj" },
-    Line { msg: Msg::ShelterSmoky, en: "smoky: the fire needs a way out, a hole in the roof", simple: "smoky: cut a hole in the roof over the fire", ru: "дымно: дыму нужен выход, дыра в крыше", pl: "dym: ogień potrzebuje ujścia, otworu w dachu" },
+    Line { msg: Msg::ShelterSmoky, en: "smoky: the fire needs a way out, a hole in the roof", simple: "smoky: cut a hole in the roof over the fire", ru: "дымно: дыму нужен выход, дыра в крыше", pl: "zadymione: dym potrzebuje ujścia, otworu w dachu" },
     Line { msg: Msg::ShelterDraughty, en: "draughty: the wind blows in through an opening", simple: "the wind comes in: shut the door or move it", ru: "сквозняк: ветер дует в проём", pl: "przeciąg: wiatr wieje przez otwór" },
     Line { msg: Msg::ShelterHoleTakesHeat, en: "the smoke hole lets heat out too", simple: "heat goes out of the roof hole too", ru: "дыра в крыше выпускает и тепло", pl: "otwór w dachu wypuszcza też ciepło" },
     Line { msg: Msg::ShelterWallsWarm, en: "these walls keep the night out", simple: "warm walls", ru: "стены хорошо держат тепло", pl: "te ściany dobrze trzymają ciepło" },
     Line { msg: Msg::ShelterWallsThin, en: "these walls let the night in", simple: "cold walls", ru: "стены плохо держат тепло", pl: "te ściany słabo trzymają ciepło" },
     Line { msg: Msg::MapCairn,     en: "cairn",        simple: "stone pile", ru: "тур", pl: "kopiec" },
-    Line { msg: Msg::CairnNamePrompt, en: "name this cairn for your map - empty leaves it unnamed", simple: "give this stone pile a name for your map", ru: "назовите тур для карты - пусто значит без имени", pl: "nazwij ten kopiec na mapie - puste zostawia bez nazwy" },
+    Line { msg: Msg::CairnNamePrompt, en: "name this cairn for your map - or leave it blank", simple: "give this stone pile a name for your map", ru: "назовите тур для карты - или оставьте без имени", pl: "nazwij ten kopiec na mapie - albo zostaw bez nazwy" },
     Line { msg: Msg::SkyBySun,     en: "by the sun",   simple: "by the sun", ru: "по солнцу", pl: "według słońca" },
     Line { msg: Msg::SkyByMoon,    en: "by the moon",  simple: "by the moon", ru: "по луне", pl: "według księżyca" },
     Line { msg: Msg::SkyByStars,   en: "by the stars", simple: "by the stars", ru: "по звёздам", pl: "według gwiazd" },
@@ -1718,27 +2454,9 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::NorthBehind,  en: "north is behind you", simple: "north is behind you", ru: "север за спиной", pl: "północ za tobą" },
     Line { msg: Msg::NorthLeft,    en: "north is to your left", simple: "north is on your left", ru: "север слева", pl: "północ po lewej" },
 
-    Line { msg: Msg::Stall,        en: "STALL",        simple: "TRADING TABLE", ru: "ПРИЛАВОК", pl: "STRAGAN" },
-    Line { msg: Msg::StallPrices,  en: "PRICES",       simple: "SWAPS",      ru: "ЦЕНЫ", pl: "CENY" },
-    Line { msg: Msg::StallYourPrices, en: "YOUR PRICES", simple: "YOUR SWAPS", ru: "ВАШИ ЦЕНЫ", pl: "TWOJE CENY" },
-    Line { msg: Msg::StallStock,   en: "ON THE COUNTER", simple: "TO SWAP AWAY", ru: "НА ПРИЛАВКЕ", pl: "NA LADZIE" },
-    Line { msg: Msg::StallTakings, en: "TAKINGS",      simple: "PAID TO YOU", ru: "ВЫРУЧКА", pl: "UTARG" },
-    Line { msg: Msg::StallTrade,   en: "TRADE",        simple: "SWAP",       ru: "ОБМЕН", pl: "WYMIEŃ" },
-    Line { msg: Msg::StallClear,   en: "REMOVE",       simple: "REMOVE",     ru: "УБРАТЬ", pl: "USUŃ" },
-    Line { msg: Msg::StallLeft,    en: "left",         simple: "left",       ru: "в наличии", pl: "zostało" },
-    Line { msg: Msg::StallHintOwner, en: "hold a thing, tap a square to price it", simple: "pick up a thing, tap a square to ask for it", ru: "возьмите вещь и нажмите на клетку цены", pl: "weź rzecz i stuknij pole ceny" },
-    Line { msg: Msg::StallHintBuyer, en: "TRADE gives the price for the goods", simple: "SWAP gives what is asked for what is shown", ru: "ОБМЕН отдаёт цену за товар", pl: "WYMIEŃ oddaje cenę za towar" },
-    Line { msg: Msg::StallNotYours, en: "this stall is not yours", simple: "this is somebody else's table", ru: "это чужой прилавок", pl: "to nie twój stragan" },
-    Line { msg: Msg::StallNoOffer, en: "nothing is offered there", simple: "nothing to swap there", ru: "там ничего не предлагают", pl: "nic tam nie ma w ofercie" },
-    Line { msg: Msg::StallOfferChanged, en: "the price has just changed - look again", simple: "the swap just changed - look again", ru: "цена только что изменилась - посмотрите снова", pl: "cena właśnie się zmieniła - spójrz jeszcze raz" },
-    Line { msg: Msg::StallSoldOut, en: "sold out", simple: "none left", ru: "всё разобрали", pl: "wyprzedane" },
-    Line { msg: Msg::StallCannotPay, en: "you do not carry the price", simple: "you do not have what is asked", ru: "у вас нет того, что просят", pl: "nie masz tego, o co proszą" },
-    Line { msg: Msg::StallNoRoom,  en: "no room in your pack", simple: "your bag is full", ru: "нет места в рюкзаке", pl: "brak miejsca w plecaku" },
-    Line { msg: Msg::StallTillFull, en: "the takings are full - the owner must empty them", simple: "the table is full of payments - the owner must take them", ru: "выручке нет места - хозяину пора её забрать", pl: "utarg pełny - właściciel musi go zabrać" },
-    Line { msg: Msg::StallBadOffer, en: "that is not a price", simple: "that swap cannot be", ru: "такой цены быть не может", pl: "to nie jest cena" },
     Line { msg: Msg::SawhorseTitle, en: "SAWHORSE", simple: "SAWING TRESTLE", ru: "КОЗЛЫ", pl: "KOZIOŁ STOLARSKI" },
     Line { msg: Msg::HoningTitle, en: "HONING STONE", simple: "SHARPENING STONE", ru: "ТОЧИЛО", pl: "KAMIEŃ SZLIFIERSKI" },
-    Line { msg: Msg::WoundBarked, en: "bound with willow bark, going down", simple: "willow bark on it, getting better fast", ru: "под ивовой корой, спадает", pl: "pod korą wierzby, schodzi" },
+    Line { msg: Msg::WoundBarked, en: "bound with willow bark, going down", simple: "willow bark on it, getting better fast", ru: "под ивовой корой, проходит", pl: "pod korą wierzby, ustępuje" },
     // What the server tells a player (`ServerMessage::Notice`): its refusals and
     // its news, which were English sentences on the wire. See `notice`.
     //
@@ -1754,20 +2472,20 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::Notice(Notice::TooFarAway), en: "too far away", simple: "too far away", ru: "слишком далеко", pl: "za daleko" },
     Line { msg: Msg::Notice(Notice::CannotBeKept), en: "that animal cannot be kept", simple: "you cannot keep that animal", ru: "это животное не приручить", pl: "tego zwierzęcia nie da się oswoić" },
     Line { msg: Msg::Notice(Notice::NothingToShear), en: "there is nothing on it to shear", simple: "it has no wool to cut", ru: "с него нечего стричь", pl: "nie ma z niego czego strzyc" },
-    Line { msg: Msg::Notice(Notice::TameItFirst), en: "it will not stand for the knife: tame it first", simple: "it will not let you cut it - tame it first", ru: "не даётся под нож: сначала приручите", pl: "nie da się ostrzyc: najpierw ją oswój" },
+    Line { msg: Msg::Notice(Notice::TameItFirst), en: "it will not stand for the knife: tame it first", simple: "it will not let you cut it - tame it first", ru: "не даёт себя стричь: сначала приручите", pl: "nie da się ostrzyc: najpierw ją oswój" },
     Line { msg: Msg::Notice(Notice::FleeceNotGrown), en: "the fleece has not grown back yet", simple: "the wool has not grown back yet", ru: "шерсть ещё не отросла", pl: "runo jeszcze nie odrosło" },
     Line { msg: Msg::Notice(Notice::OnlyEweGivesMilk), en: "only a tame ewe with a lamb gives milk", simple: "only a tame mother sheep with a lamb gives milk", ru: "молоко даёт только ручная овца с ягнёнком", pl: "mleko daje tylko oswojona owca z jagnięciem" },
     Line { msg: Msg::Notice(Notice::NoMilkYet), en: "she has no milk to give yet", simple: "she has no milk yet", ru: "у неё пока нет молока", pl: "nie ma jeszcze mleka" },
     Line { msg: Msg::Notice(Notice::ShiesAway), en: "it shies away from you: come at it slowly", simple: "it is afraid - walk up to it slowly", ru: "шарахается: подходите медленно", pl: "płoszy się: podchodź powoli" },
-    Line { msg: Msg::Notice(Notice::NotHungry), en: "it is not hungry yet", simple: "it is not hungry yet", ru: "оно ещё не голодно", pl: "nie jest jeszcze głodne" },
-    Line { msg: Msg::Notice(Notice::DoesNotEatThat), en: "it does not eat that", simple: "it will not eat that", ru: "оно такое не ест", pl: "tego nie je" },
+    Line { msg: Msg::Notice(Notice::NotHungry), en: "it is not hungry yet", simple: "it is not hungry yet", ru: "ещё не проголодалось", pl: "nie jest jeszcze głodne" },
+    Line { msg: Msg::Notice(Notice::DoesNotEatThat), en: "it does not eat that", simple: "it will not eat that", ru: "такое не ест", pl: "tego nie je" },
     Line { msg: Msg::Notice(Notice::GoesOnAHorse), en: "that goes on a horse", simple: "that is for a horse", ru: "это надевают на лошадь", pl: "to zakłada się koniowi" },
     Line { msg: Msg::Notice(Notice::BreakItFirst), en: "it will not stand for that: break it first", simple: "it will not let you - ride it in first", ru: "не даётся: сначала объездите", pl: "nie pozwoli: najpierw go ujeźdź" },
     Line { msg: Msg::Notice(Notice::TooYoungToCarry), en: "it is too young to carry anything", simple: "it is too young to carry things", ru: "молодняк не навьючивают", pl: "jest za młody, żeby coś nieść" },
     Line { msg: Msg::Notice(Notice::AlreadySaddled), en: "it already wears a saddle", simple: "it has a saddle on already", ru: "седло на нём уже есть", pl: "już ma siodło" },
     Line { msg: Msg::Notice(Notice::AlreadyBagged), en: "it already carries saddlebags", simple: "it has bags on already", ru: "перемётные сумы на нём уже есть", pl: "już ma juki" },
     Line { msg: Msg::Notice(Notice::AlreadyRiding), en: "you are already riding", simple: "you are already riding", ru: "вы уже в седле", pl: "już jedziesz wierzchem" },
-    Line { msg: Msg::Notice(Notice::CannotRideThat), en: "you cannot ride that", simple: "you cannot ride that", ru: "на этом не поездить", pl: "na tym nie pojedziesz" },
+    Line { msg: Msg::Notice(Notice::CannotRideThat), en: "you cannot ride that", simple: "you cannot ride that", ru: "на этом ездить нельзя", pl: "na tym nie pojedziesz" },
     Line { msg: Msg::Notice(Notice::SomebodyOnIt), en: "somebody is already on it", simple: "somebody is riding it", ru: "на нём уже кто-то сидит", pl: "ktoś już na nim siedzi" },
     Line { msg: Msg::Notice(Notice::TooYoungToRide), en: "it is too young to carry anybody", simple: "it is too young to ride", ru: "на молодняк не садятся", pl: "jest za młody, żeby kogoś nieść" },
     Line { msg: Msg::Notice(Notice::GentleItFirst), en: "it will not let you near its back: gentle it with food first", simple: "it will not let you on - feed it first", ru: "не подпускает к спине: сначала прикормите", pl: "nie da ci wsiąść: najpierw go dokarm" },
@@ -1788,13 +2506,13 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::Notice(Notice::BarrelFull), en: "the barrel is full", simple: "the barrel is full", ru: "бочка полна", pl: "beczka jest pełna" },
     Line { msg: Msg::Notice(Notice::BarrelEmpty), en: "the barrel is empty", simple: "the barrel is empty", ru: "бочка пуста", pl: "beczka jest pusta" },
     Line { msg: Msg::Notice(Notice::EmptyRucksackFirst), en: "empty the rucksack first", simple: "take everything out of the rucksack first", ru: "сначала освободите рюкзак", pl: "najpierw opróżnij plecak" },
-    Line { msg: Msg::Notice(Notice::NowhereForBowl), en: "nowhere to put the bowl", simple: "there is no room for the bowl", ru: "миску некуда деть", pl: "nie ma gdzie odłożyć miski" },
+    Line { msg: Msg::Notice(Notice::NowhereForBowl), en: "nowhere to put the bowl", simple: "there is no room for the bowl", ru: "миску некуда положить", pl: "nie ma gdzie odłożyć miski" },
     Line { msg: Msg::Notice(Notice::ToolBroke), en: "your tool broke", simple: "your tool broke", ru: "инструмент сломался", pl: "narzędzie się złamało" },
     Line { msg: Msg::Notice(Notice::NeedsAKnife), en: "it needs a knife", simple: "you need a knife for that", ru: "тут нужен нож", pl: "potrzebny jest nóż" },
     Line { msg: Msg::Notice(Notice::NeedHammerAtAnvil), en: "you need a hammer to work at an anvil", simple: "you need a hammer to use the anvil", ru: "чтобы работать на наковальне, нужен молот", pl: "do pracy na kowadle potrzebny jest młot" },
     Line { msg: Msg::Notice(Notice::NeedSawAtSawhorse), en: "you need a saw to work at a sawhorse", simple: "you need a saw to use the trestle", ru: "чтобы работать на козлах, нужна пила", pl: "do pracy na koźle potrzebna jest piła" },
     Line { msg: Msg::Notice(Notice::HoldBladeToSharpen), en: "hold the blade you want to sharpen", simple: "hold the blade you want to sharpen", ru: "возьмите в руку клинок, который хотите наточить", pl: "weź do ręki ostrze, które chcesz naostrzyć" },
-    Line { msg: Msg::Notice(Notice::NotAtStation), en: "you are not at that station", simple: "you are not at that work place", ru: "вы не у этого верстака", pl: "nie jesteś przy tym stanowisku" },
+    Line { msg: Msg::Notice(Notice::NotAtStation), en: "you are not at that station", simple: "you are not at that work place", ru: "вы не у этого рабочего места", pl: "nie jesteś przy tym stanowisku" },
     Line { msg: Msg::Notice(Notice::NotARun), en: "that is not a run", simple: "that is not something you can make here", ru: "этого здесь не сделать", pl: "tego się tu nie zrobi" },
     Line { msg: Msg::Notice(Notice::NothingOnAnvil), en: "there is nothing on the anvil", simple: "the anvil is empty", ru: "на наковальне ничего нет", pl: "na kowadle nic nie ma" },
     Line { msg: Msg::Notice(Notice::PieceWentCold), en: "the piece went cold", simple: "the metal went cold", ru: "заготовка остыла", pl: "odkuwka ostygła" },
@@ -1802,8 +2520,8 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::Notice(Notice::AshDugIn), en: "ash dug into the furrow: the next crop here grows a third faster", simple: "ash is in the soil - the next crop here grows a third faster", ru: "зола в борозде: следующий урожай здесь вырастет на треть быстрее", pl: "popiół w bruździe: następny plon wyrośnie tu o jedną trzecią szybciej" },
     Line { msg: Msg::Notice(Notice::AlreadyAsleep), en: "you are already asleep", simple: "you are already asleep", ru: "вы уже спите", pl: "już śpisz" },
     Line { msg: Msg::Notice(Notice::HurtCannotSleep), en: "you cannot sleep while something is hurting you", simple: "you cannot sleep while you are being hurt", ru: "нельзя уснуть, пока вас ранят", pl: "nie zaśniesz, kiedy coś cię rani" },
-    Line { msg: Msg::Notice(Notice::TooHungryToSleep), en: "you are too hungry to sleep", simple: "you are too hungry to sleep", ru: "слишком голодны, чтобы уснуть", pl: "jesteś zbyt głodny, żeby zasnąć" },
-    Line { msg: Msg::Notice(Notice::TooThirstyToSleep), en: "you are too thirsty to sleep", simple: "you are too thirsty to sleep", ru: "слишком хочется пить, чтобы уснуть", pl: "jesteś zbyt spragniony, żeby zasnąć" },
+    Line { msg: Msg::Notice(Notice::TooHungryToSleep), en: "you are too hungry to sleep", simple: "you are too hungry to sleep", ru: "вы слишком голодны, чтобы уснуть", pl: "jesteś zbyt głodny, żeby zasnąć" },
+    Line { msg: Msg::Notice(Notice::TooThirstyToSleep), en: "you are too thirsty to sleep", simple: "you are too thirsty to sleep", ru: "от жажды не уснуть", pl: "jesteś zbyt spragniony, żeby zasnąć" },
     // **The cold is not a blow and no longer says it is**: these two took
     // over from `HurtCannotSleep` for a body the weather is killing. The
     // words name the fire the player has to light, because a refusal that
@@ -1816,9 +2534,9 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::Notice(Notice::StepAboardForOars), en: "step aboard to take the oars", simple: "get on the raft to row", ru: "чтобы грести, встаньте на плот", pl: "wejdź na tratwę, żeby wiosłować" },
     Line { msg: Msg::Notice(Notice::RaftAlreadyThere), en: "there is already a raft there", simple: "there is a raft there already", ru: "там уже есть плот", pl: "tam już jest tratwa" },
     Line { msg: Msg::Notice(Notice::TrapEmpty), en: "nothing has gone into the trap yet", simple: "the trap is still empty", ru: "в ловушку пока ничего не попало", pl: "w pułapkę jeszcze nic nie wpadło" },
-    Line { msg: Msg::Notice(Notice::LineParted), en: "the line parted: the rod is done", simple: "the line broke - the rod is finished", ru: "леска лопнула: удочке конец", pl: "żyłka pękła: wędka się skończyła" },
+    Line { msg: Msg::Notice(Notice::LineParted), en: "the line parted: the rod is done", simple: "the line broke - the rod is finished", ru: "леска лопнула: удочка больше не годится", pl: "żyłka pękła: wędka już się nie nada" },
     Line { msg: Msg::Notice(Notice::WillNotOpen), en: "it will not open", simple: "it does not open", ru: "не открывается", pl: "nie da się otworzyć" },
-    Line { msg: Msg::Notice(Notice::NoRoomToTakeOff), en: "no room to take that off", simple: "no room in your bag to take that off", ru: "некуда это снять", pl: "nie ma gdzie tego zdjąć" },
+    Line { msg: Msg::Notice(Notice::NoRoomToTakeOff), en: "no room to take that off", simple: "no room in your bag to take that off", ru: "снятое некуда положить", pl: "nie ma miejsca, żeby to zdjąć" },
     Line { msg: Msg::Notice(Notice::TooMuchLyingAround), en: "too much is already lying around to drop that", simple: "too many things are on the ground here already", ru: "здесь и так слишком много всего валяется", pl: "za dużo już tu leży, żeby to upuścić" },
     Line { msg: Msg::Notice(Notice::SetDownOnSolidGround), en: "that is set down on top of solid ground, in an empty place", simple: "put that on solid ground, where nothing else is", ru: "это ставят на твёрдую землю, в пустое место", pl: "to stawia się na twardym gruncie, w pustym miejscu" },
     Line { msg: Msg::Notice(Notice::SnareEmpty), en: "nothing has come to the snare yet", simple: "no hare in the snare yet -- come back later", ru: "в силок ещё никто не попался", pl: "nic jeszcze nie wpadło w sidła" },
@@ -1835,19 +2553,51 @@ pub const STRINGS: &[Line] = &[
     // The rest of the English the server was sending. See `notice`.
     Line { msg: Msg::Notice(Notice::EditPutBack), en: "the world put that back", simple: "that did not work", ru: "мир вернул всё как было", pl: "świat cofnął tę zmianę" },
     Line { msg: Msg::Notice(Notice::PluginRefused), en: "a plugin refused that change", simple: "a mod stopped that", ru: "мод запретил это изменение", pl: "mod zablokował tę zmianę" },
-    Line { msg: Msg::Notice(Notice::NotInsideYourself), en: "you cannot place a block inside yourself", simple: "you are standing there", ru: "нельзя ставить блок в самого себя", pl: "nie można postawić bloku w sobie" },
+    Line { msg: Msg::Notice(Notice::NotInsideYourself), en: "you cannot place a block inside yourself", simple: "you are standing there", ru: "нельзя поставить блок туда, где вы стоите", pl: "nie możesz postawić bloku tam, gdzie stoisz" },
     Line { msg: Msg::Notice(Notice::NotInsideSomebody), en: "somebody is standing there", simple: "somebody is standing there", ru: "там кто-то стоит", pl: "ktoś tam stoi" },
     Line { msg: Msg::Notice(Notice::NeedBetterTool), en: "you need a better tool for that", simple: "your tool is too weak for this", ru: "для этого нужен инструмент получше", pl: "do tego potrzeba lepszego narzędzia" },
     Line { msg: Msg::Notice(Notice::NeedsSolidGround), en: "that needs solid ground under it", simple: "put it on solid ground", ru: "под этим нужна твёрдая земля", pl: "to potrzebuje twardego gruntu pod spodem" },
     Line { msg: Msg::Notice(Notice::LeanToNeedsRoom), en: "a lean-to needs three by three cells of clear, level ground in front of you and room over them", simple: "a lean-to needs a flat, empty space three by three in front of you", ru: "шалашу нужно ровное свободное место три на три клетки перед вами и простор над ним", pl: "szałas potrzebuje równego, wolnego miejsca trzy na trzy przed tobą i przestrzeni nad nim" },
-    Line { msg: Msg::Notice(Notice::BedNeedsRoom), en: "a bed needs a second free cell on solid ground behind it", simple: "a bed needs one more free space on solid ground behind it", ru: "кровати нужна ещё одна свободная клетка на твёрдой земле позади", pl: "łóżko potrzebuje drugiej wolnej komórki na twardym gruncie za nim" },
-    Line { msg: Msg::Notice(Notice::RackNeedsRoom), en: "a drying rack needs two cells of clear ground and two of air over them", simple: "a drying rack needs two empty spaces on the ground and air above them", ru: "сушилке нужны две свободные клетки земли и две клетки воздуха над ними", pl: "suszarka potrzebuje dwóch wolnych komórek gruntu i dwóch komórek powietrza nad nimi" },
-    Line { msg: Msg::Notice(Notice::DoorNeedsRoom), en: "a door needs a free cell over it for its top half", simple: "a door needs an empty space above it", ru: "двери нужна свободная клетка сверху для верхней половины", pl: "drzwi potrzebują wolnej komórki nad sobą na górną połowę" },
-    Line { msg: Msg::Notice(Notice::TorchNeedsRoom), en: "a standing torch needs a free cell over it for its flame", simple: "a standing torch needs an empty space above it", ru: "стоячему факелу нужна свободная клетка сверху для пламени", pl: "stojąca pochodnia potrzebuje wolnej komórki nad sobą na płomień" },
+    Line { msg: Msg::Notice(Notice::BedNeedsRoom), en: "a bed needs a second free cell on solid ground behind it", simple: "a bed needs one more free space on solid ground behind it", ru: "кровати нужна ещё одна свободная клетка на твёрдой земле позади", pl: "łóżko potrzebuje drugiego wolnego pola na twardym gruncie za sobą" },
+    Line { msg: Msg::Notice(Notice::RackNeedsRoom), en: "a drying rack needs two cells of clear ground and two of air over them", simple: "a drying rack needs two empty spaces on the ground and air above them", ru: "сушилке нужны две свободные клетки земли и две клетки воздуха над ними", pl: "suszarnia potrzebuje dwóch wolnych pól gruntu i dwóch pól powietrza nad nimi" },
+    Line { msg: Msg::Notice(Notice::BedUneven), en: "the two halves of a bed would stand at two heights: turn it along the slope", simple: "the ground under the bed is not level - turn it along the slope", ru: "половины кровати встали бы на разной высоте: поверни её вдоль склона", pl: "dwie połowy łóżka stałyby na różnej wysokości: obróć je wzdłuż zbocza" },
+    Line { msg: Msg::Notice(Notice::RackUneven), en: "the two columns of a drying rack would stand at two heights: turn it along the slope", simple: "the ground under the rack is not level - turn it along the slope", ru: "стойки сушилки встали бы на разной высоте: поверни её вдоль склона", pl: "dwie kolumny suszarni stałyby na różnej wysokości: obróć ją wzdłuż zbocza" },
+    // The dairy (`dairy::at_barrel`).
+    Line { msg: Msg::Notice(Notice::MilkSetting), en: "the rennet is in: leave the milk to set", simple: "the milk is turning to curd - wait", ru: "сычуг в бочке: молоку нужно свернуться", pl: "podpuszczka jest w beczce: mleko musi się ściąć" },
+    Line { msg: Msg::Notice(Notice::CurdWantsSalt), en: "the curd is lifted out with salt in the hand", simple: "hold salt to take the curd out", ru: "сгусток вынимают с солью в руке", pl: "skrzep wyjmuje się z solą w ręce" },
+    Line { msg: Msg::Notice(Notice::BarrelHoldsMilk), en: "there is milk in the barrel", simple: "the barrel has milk in it", ru: "в бочке молоко", pl: "w beczce jest mleko" },
+    Line { msg: Msg::Notice(Notice::JugFullOfMilk), en: "the jug is full of milk", simple: "the jug is full of milk", ru: "кувшин полон молока", pl: "dzban jest pełen mleka" },
+    Line { msg: Msg::Notice(Notice::BarrelHoldsWhey), en: "there is whey in the barrel: tip it out by hand first", simple: "empty the whey first - use the barrel with an empty hand", ru: "в бочке сыворотка: сначала вылей её пустой рукой", pl: "w beczce jest serwatka: najpierw wylej ją pustą ręką" },
+    Line { msg: Msg::Notice(Notice::RennetWantsMilk), en: "rennet goes into a barrel of milk", simple: "put milk in the barrel first", ru: "сычуг кладут в бочку с молоком", pl: "podpuszczkę wkłada się do beczki mleka" },
+    Line { msg: Msg::Notice(Notice::MortarWillNotGrind), en: "a pestle makes nothing of that: herbs, flowers, bark, charcoal or rusty stone go in a mortar", simple: "that does not go in the mortar", ru: "пестом из этого ничего не сделать: в ступу кладут травы, цветы, кору, уголь или ржавый камень", pl: "tłuczkiem nic z tego nie zrobisz: do moździerza idą zioła, kwiaty, kora, węgiel albo rdzawy kamień" },
+    Line { msg: Msg::Notice(Notice::MortarFull), en: "the mortar holds four handfuls and has them", simple: "the mortar is full", ru: "в ступе уже четыре горсти - больше не войдёт", pl: "w moździerzu są już cztery garście - więcej się nie zmieści" },
+    Line { msg: Msg::Notice(Notice::MortarHoldsOther), en: "something else is in the mortar: pound it or take it out (crouch) first", simple: "something else is in the mortar - take it out first", ru: "в ступе другое: дотолките его или выньте (присев)", pl: "w moździerzu jest coś innego: utłucz to albo wyjmij (w przysiadzie)" },
+    Line { msg: Msg::Notice(Notice::MortarTakePasteFirst), en: "the paste is ready: take it out with an empty hand first", simple: "take the paste out first", ru: "паста готова: сначала выньте её пустой рукой", pl: "pasta gotowa: najpierw wyjmij ją pustą ręką" },
+    Line { msg: Msg::Notice(Notice::MortarGround), en: "pounded to a paste", simple: "the paste is ready", ru: "истолчено в пасту", pl: "utłuczone na pastę" },
+    Line { msg: Msg::Notice(Notice::ChurnWillNotTake), en: "only milk goes in a churn: a bowl or a jug of it", simple: "only milk goes in the churn", ru: "в маслобойку льют только молоко - из миски или кувшина", pl: "do maślnicy leje się tylko mleko - z miski albo dzbana" },
+    Line { msg: Msg::Notice(Notice::ChurnFull), en: "the churn holds four milkings and has them", simple: "the churn is full", ru: "в маслобойке уже четыре удоя - больше не войдёт", pl: "w maślnicy są już cztery udoje - więcej się nie zmieści" },
+    Line { msg: Msg::Notice(Notice::ChurnEmptyItFirst), en: "there is butter or buttermilk in the churn: empty it first", simple: "empty the churn first", ru: "в маслобойке масло или пахта: сначала опустошите её", pl: "w maślnicy jest masło albo maślanka: najpierw ją opróżnij" },
+    Line { msg: Msg::Notice(Notice::ChurnLiftButterFirst), en: "the butter has come: lift it out with an empty hand first", simple: "take the butter out first", ru: "масло сбилось: сначала выньте его пустой рукой", pl: "masło się zebrało: najpierw wyjmij je pustą ręką" },
+    Line { msg: Msg::Notice(Notice::ChurnDipOrTip), en: "buttermilk: dip it with a bowl, or tip it out crouching", simple: "use a bowl, or crouch to pour it out", ru: "пахта: зачерпните миской или вылейте, присев", pl: "maślanka: zaczerpnij miską albo wylej w przysiadzie" },
+    Line { msg: Msg::Notice(Notice::ChurnButterCome), en: "the butter has come", simple: "the butter is ready", ru: "масло сбилось", pl: "masło się zebrało" },
+    Line { msg: Msg::Notice(Notice::SpitWantsFire), en: "a spit goes over a fire: on top of a campfire or a fire pit", simple: "put the spit over a fire", ru: "вертел ставят над огнём - на костёр или кострище", pl: "rożen stawia się nad ogniem - na ognisku albo palenisku" },
+    Line { msg: Msg::Notice(Notice::SpitWillNotTake), en: "a spit takes meat or a fish", simple: "only meat or fish goes on the spit", ru: "на вертел насаживают мясо или рыбу", pl: "na rożen nadziewa się mięso albo rybę" },
+    Line { msg: Msg::Notice(Notice::SpitHoldsMeat), en: "something is on the spit already", simple: "the spit is taken", ru: "на вертеле уже что-то есть", pl: "na rożnie już coś jest" },
+    Line { msg: Msg::Notice(Notice::SpitTurnOrTake), en: "turn the spit with an empty hand, or take the meat off crouching", simple: "turn it with an empty hand, crouch to take it off", ru: "вращайте вертел пустой рукой или снимите мясо, присев", pl: "obracaj rożen pustą ręką albo zdejmij mięso w przysiadzie" },
+    Line { msg: Msg::Notice(Notice::StrokeOffThePiece), en: "that stroke left the hide", simple: "that went off the skin", ru: "этот взмах ушёл мимо шкуры", pl: "to pociągnięcie zeszło ze skóry" },
+    Line { msg: Msg::Notice(Notice::PieceHasSet), en: "the hide had already stiffened", simple: "the skin was already hard", ru: "шкура уже задубела", pl: "skóra już zesztywniała" },
+    Line { msg: Msg::Notice(Notice::NoSkinToScrape), en: "no fresh skin to scrape - put the knife away to open the frame", simple: "you have no fresh skin - put the knife away to open the frame", ru: "нет свежей шкуры - уберите нож, чтобы открыть раму", pl: "brak świeżej skóry - schowaj nóż, by otworzyć ramę" },
+    Line { msg: Msg::Notice(Notice::OneSkinToScrape), en: "one skin on the frame at a time to scrape it", simple: "leave only one skin on the frame", ru: "для мездрения на раме должна быть одна шкура", pl: "do mizdrzenia na ramie może być jedna skóra" },
+    Line { msg: Msg::Notice(Notice::SkinAlreadyScraped), en: "that skin has been scraped already", simple: "that skin is already cleaned", ru: "эта шкура уже выскоблена", pl: "ta skóra jest już oskrobana" },
+    Line { msg: Msg::Notice(Notice::FrameInUse), en: "somebody is working at that frame", simple: "someone else is using that frame", ru: "у этой рамы уже кто-то работает", pl: "ktoś już pracuje przy tej ramie" },
+    Line { msg: Msg::Notice(Notice::SkinTakenOff), en: "the skin was taken off the frame", simple: "someone took the skin off the frame", ru: "шкуру сняли с рамы", pl: "skórę zdjęto z ramy" },
+    Line { msg: Msg::Notice(Notice::KnockedOffTheHide), en: "the blow knocked the knife off the hide", simple: "you were hit - the knife came off the skin", ru: "удар сбил нож со шкуры", pl: "cios strącił nóż ze skóry" },
+    Line { msg: Msg::Notice(Notice::DoorNeedsRoom), en: "a door needs a free cell over it for its top half", simple: "a door needs an empty space above it", ru: "двери нужна свободная клетка сверху для верхней половины", pl: "drzwi potrzebują wolnego pola nad sobą na górną połowę" },
+    Line { msg: Msg::Notice(Notice::TorchNeedsRoom), en: "a standing torch needs a free cell over it for its flame", simple: "a standing torch needs an empty space above it", ru: "стоячему факелу нужна свободная клетка сверху для пламени", pl: "stojąca pochodnia potrzebuje wolnego pola nad sobą na płomień" },
     Line { msg: Msg::Notice(Notice::DoesNotGoThere), en: "that does not go there", simple: "that does not fit there", ru: "это сюда не ставится", pl: "to tu nie pasuje" },
     Line { msg: Msg::Notice(Notice::NotCarryingThat), en: "you are not carrying that", simple: "you do not have that", ru: "у вас этого нет", pl: "nie masz tego przy sobie" },
     Line { msg: Msg::Notice(Notice::PastTheEdge), en: "that is past the edge of the world", simple: "you cannot build there", ru: "там край мира", pl: "tam jest krawędź świata" },
-    Line { msg: Msg::Notice(Notice::CannotMakeThat), en: "cannot make that", simple: "you cannot make that", ru: "это не сделать", pl: "nie da się tego zrobić" },
+    Line { msg: Msg::Notice(Notice::CannotMakeThat), en: "cannot make that", simple: "you cannot make that", ru: "это сделать нельзя", pl: "nie da się tego zrobić" },
     Line { msg: Msg::Notice(Notice::NotCarryingEnough), en: "you are not carrying enough of that", simple: "you do not have enough of that", ru: "у вас этого не хватает", pl: "nie masz tego dość" },
     Line { msg: Msg::Notice(Notice::WallWantsMortar), en: "that wall is laid in mortar, and you have none", simple: "that wall needs mortar, and you have none", ru: "эта стена кладётся на раствор, а его у вас нет", pl: "ten mur kładzie się na zaprawie, a nie masz jej" },
     Line { msg: Msg::Notice(Notice::WallFinished), en: "that wall is finished", simple: "that wall is as high as it goes", ru: "эта стена уже готова", pl: "ten mur jest już skończony" },
@@ -1871,7 +2621,7 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::Notice(Notice::NothingItWouldHelp), en: "nothing there that this would help", simple: "this does not help any wound there", ru: "там нет ничего, чему бы это помогло", pl: "nie ma tam nic, czemu by to pomogło" },
     Line { msg: Msg::Notice(Notice::EdgeAlreadySharp), en: "that edge is already sharp", simple: "that blade is already sharp", ru: "это лезвие и так острое", pl: "to ostrze jest już ostre" },
     Line { msg: Msg::Notice(Notice::ShortOfMaterials), en: "you are short of what that takes", simple: "you do not have everything for that", ru: "не хватает того, что для этого нужно", pl: "brakuje tego, czego to wymaga" },
-    Line { msg: Msg::Notice(Notice::NoRoomForIt), en: "no room for what that would make", simple: "no space in your pack for what it makes", ru: "некуда положить то, что получится", pl: "nie ma miejsca na to, co powstanie" },
+    Line { msg: Msg::Notice(Notice::NoRoomForIt), en: "no room for what that would make", simple: "no space in your bag for what it makes", ru: "некуда положить то, что получится", pl: "nie ma miejsca na to, co powstanie" },
     Line { msg: Msg::Notice(Notice::StruckEarly), en: "you struck before the marker moved", simple: "you hit too soon", ru: "удар раньше, чем пошла метка", pl: "uderzenie, zanim ruszył znacznik" },
     Line { msg: Msg::Notice(Notice::OutOfTurn), en: "those blows are out of turn", simple: "those hits were in the wrong order", ru: "удары не по порядку", pl: "uderzenia nie po kolei" },
     Line { msg: Msg::Notice(Notice::Rushed), en: "no hand strikes that fast", simple: "that was too fast to be real", ru: "так быстро рука не бьёт", pl: "żadna ręka nie bije tak szybko" },
@@ -1886,7 +2636,7 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::Notice(Notice::PitOpenAtSide), en: "the pit is open at the side: dig it one block deep, with earth or stone on all four sides", simple: "the pit has a hole in its side: dig it one block deep with earth or stone all round", ru: "яма открыта сбоку: выройте её на блок вглубь, с землёй или камнем со всех четырёх сторон", pl: "dół jest otwarty z boku: wykop go na jeden blok, z ziemią lub kamieniem ze wszystkich czterech stron" },
     Line { msg: Msg::Notice(Notice::PitSmothered), en: "something is lying on the pit and smothers the fire", simple: "something on top of the pit puts the fire out", ru: "на яме что-то лежит и душит огонь", pl: "coś leży na dole i dusi ogień" },
     Line { msg: Msg::Notice(Notice::TakePotteryOut), en: "take the fired pottery out of the pit first", simple: "take the finished pots out first", ru: "сначала достаньте обожжённую посуду", pl: "najpierw wyjmij wypaloną ceramikę" },
-    Line { msg: Msg::Notice(Notice::PitHoldsFour), en: "a pit kiln holds four pieces of pottery", simple: "a pit kiln fits four pots", ru: "в яму для обжига входят четыре изделия", pl: "w dole do wypalania mieszczą się cztery naczynia" },
+    Line { msg: Msg::Notice(Notice::PitHoldsEight), en: "a pit kiln holds eight pieces of pottery", simple: "a pit kiln fits eight pots", ru: "в яму для обжига входят восемь изделий", pl: "w dole do wypalania mieści się osiem naczyń" },
     Line { msg: Msg::Notice(Notice::PitFibreFirst), en: "{0} fibre go over the pottery first, then {1} logs, then it is lit", simple: "put {0} fibre on the pots first, then {1} logs, then light it", ru: "сначала на посуду волокно ({0}), потом брёвна ({1}), потом поджечь", pl: "najpierw włókno ({0}) na ceramikę, potem kłody ({1}), potem podpalić" },
     Line { msg: Msg::Notice(Notice::PitFibrePacked), en: "the fibre is packed in: {0} logs go on top now", simple: "the fibre is in: now put {0} logs on top", ru: "волокно уложено: теперь сверху брёвна ({0})", pl: "włókno ułożone: teraz kłody na wierzch ({0})" },
     Line { msg: Msg::Notice(Notice::PitFibreBeforeLogs), en: "the pit needs {0} fibre before the logs go on ({1} now)", simple: "the pit needs {0} fibre before the logs ({1} now)", ru: "до брёвен в яме нужно волокна: {0} (сейчас {1})", pl: "przed kłodami dół potrzebuje włókna: {0} (teraz {1})" },
@@ -1897,8 +2647,8 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::Notice(Notice::PitBurning), en: "the pit kiln is burning: {0} minutes until the pottery is fired", simple: "the pit kiln is burning: {0} minutes to go", ru: "яма для обжига горит: до готовности посуды {0} мин", pl: "dół do wypalania się pali: do wypalenia {0} min" },
     Line { msg: Msg::Notice(Notice::RainOnPit), en: "it is raining on the pit: a pit kiln in the open goes out in the rain", simple: "it is raining: a pit kiln without a roof goes out", ru: "на яму идёт дождь: под открытым небом обжиг гаснет", pl: "pada na dół: dół pod gołym niebem gaśnie w deszczu" },
     Line { msg: Msg::Notice(Notice::NothingToFire), en: "there is nothing in the pit to fire", simple: "the pit is empty", ru: "в яме нечего обжигать", pl: "w dole nie ma nic do wypalenia" },
-    Line { msg: Msg::Notice(Notice::PitAlight), en: "the pit kiln is alight: in an hour the pottery is fired", simple: "the pit kiln is lit: the pots are done in an hour", ru: "яма для обжига горит: через час посуда будет готова", pl: "dół do wypalania płonie: za godzinę ceramika będzie gotowa" },
-    Line { msg: Msg::Notice(Notice::PileNeedsFloor), en: "a log pile needs an empty cell with a floor under it", simple: "a log pile needs an empty space with ground under it", ru: "поленнице нужна пустая клетка с полом снизу", pl: "stos kłód potrzebuje pustej komórki z podłożem pod spodem" },
+    Line { msg: Msg::Notice(Notice::PitAlight), en: "the pit kiln is alight: in fifteen minutes the pottery is fired", simple: "the pit kiln is lit: the pots are done in fifteen minutes", ru: "яма для обжига горит: через 15 минут посуда будет готова", pl: "dół do wypalania płonie: za 15 minut ceramika będzie gotowa" },
+    Line { msg: Msg::Notice(Notice::PileNeedsFloor), en: "a log pile needs an empty cell with a floor under it", simple: "a log pile needs an empty space with ground under it", ru: "поленнице нужна пустая клетка с полом снизу", pl: "stos kłód potrzebuje pustego pola z podłożem pod spodem" },
     Line { msg: Msg::Notice(Notice::PileOpen), en: "the pile is burning open to the air: cover every face with earth or stone, or it burns to ash", simple: "the pile is burning in the open: cover every side with earth or stone, or it turns to ash", ru: "поленница горит на воздухе: закройте каждую грань землёй или камнем, иначе всё сгорит в золу", pl: "stos pali się na powietrzu: zakryj każdą ścianę ziemią lub kamieniem, inaczej spłonie na popiół" },
     Line { msg: Msg::Notice(Notice::CharcoalBurning), en: "the charcoal pit is burning: {0} minutes to go", simple: "the charcoal pit is burning: {0} minutes to go", ru: "углежогная яма горит: ещё {0} мин", pl: "mielerz się pali: jeszcze {0} min" },
     Line { msg: Msg::Notice(Notice::PileHolds), en: "a log pile holds {0} logs", simple: "a log pile fits {0} logs", ru: "в поленницу входит брёвен: {0}", pl: "stos mieści kłód: {0}" },
@@ -1943,6 +2693,15 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::FireShadowsOne, en: "ONE",   simple: "JUST ONE",    ru: "ОДИН",      pl: "JEDEN" },
     Line { msg: Msg::FireShadowsFew, en: "A FEW", simple: "A FEW",       ru: "НЕСКОЛЬКО", pl: "KILKA" },
     Line { msg: Msg::FireShadowsAll, en: "ALL",   simple: "ALL OF THEM", ru: "ВСЕ",       pl: "WSZYSTKIE" },
+    // ---- the sun in the eye (`engine::sun_fx::SunEffects`) ----
+    //
+    // Each reading names the dearest thing its step adds, because each step
+    // keeps everything below it: БЛИКИ is the glare *and* the ghosts. The
+    // Simple line says what the player sees, not what a lens does.
+    Line { msg: Msg::SunEffects, en: "SUN EFFECTS", simple: "LIGHT FROM THE SUN", ru: "СОЛНЦЕ", pl: "EFEKTY SŁOŃCA" },
+    Line { msg: Msg::SunGlare,   en: "GLARE",       simple: "A GLOW",             ru: "ОРЕОЛ",  pl: "POŚWIATA" },
+    Line { msg: Msg::SunFlare,   en: "FLARE",       simple: "RINGS OF LIGHT",     ru: "БЛИКИ",  pl: "REFLEKSY" },
+    Line { msg: Msg::SunRays,    en: "RAYS",        simple: "BEAMS OF LIGHT",     ru: "ЛУЧИ",   pl: "PROMIENIE" },
     // ---- the graphics preset (`settings::Preset`) ----
     //
     // **The joke is in one language and the row is in four.** POTATO is
@@ -1969,16 +2728,143 @@ pub const STRINGS: &[Line] = &[
     // player is choosing is how the grass looks, and the step's numbers are
     // `meadow::Density::clumps`'s business.
     Line { msg: Msg::GrassDensity, en: "GRASS DENSITY", simple: "HOW THICK THE GRASS IS", ru: "ГУСТОТА ТРАВЫ", pl: "GĘSTOŚĆ TRAWY" },
+    Line { msg: Msg::GrassReach, en: "GRASS DISTANCE", simple: "HOW FAR GRASS SHOWS", ru: "ДАЛЬНОСТЬ ТРАВЫ", pl: "ZASIĘG TRAWY" },
+    Line { msg: Msg::GrassDensityHelp, en: "how much grass the world grows, tufts too; fixed with the world, how far it is drawn is in graphics", simple: "how much grass grows here, tufts too; you cannot change it later", ru: "сколько травы растёт в мире, пучки тоже; задаётся раз, дальность травы -- в графике", pl: "ile trawy rośnie w świecie, kępy też; ustalane raz, zasięg trawy jest w grafice" },
     Line { msg: Msg::GrassSparse,  en: "SPARSE", simple: "THIN",      ru: "РЕДКАЯ",  pl: "RZADKA" },
     Line { msg: Msg::GrassThick,   en: "THICK",  simple: "THICK",     ru: "ГУСТАЯ",  pl: "GĘSTA" },
     Line { msg: Msg::GrassLush,    en: "LUSH",   simple: "VERY THICK", ru: "ПЫШНАЯ", pl: "BUJNA" },
     Line { msg: Msg::WindSway, en: "WIND IN THE GRASS", simple: "GRASS MOVES IN THE WIND", ru: "ВЕТЕР В ТРАВЕ", pl: "WIATR W TRAWIE" },
+    Line { msg: Msg::HeatHaze, en: "HEAT HAZE", simple: "HOT AIR SHAKES THE VIEW", ru: "МАРЕВО", pl: "DRGANIE POWIETRZA" },
+    Line { msg: Msg::WaterReflections, en: "WATER REFLECTIONS", simple: "WATER SHOWS WHAT IS OVER IT", ru: "ОТРАЖЕНИЯ В ВОДЕ", pl: "ODBICIA W WODZIE" },
+    Line { msg: Msg::WaterReflectSky,    en: "SKY",    simple: "THE SKY",           ru: "НЕБО",   pl: "NIEBO" },
+    Line { msg: Msg::WaterReflectScreen, en: "SCREEN", simple: "WHAT IS ON SCREEN", ru: "ЭКРАН",  pl: "EKRAN" },
+    Line { msg: Msg::WaterReflectFull,   en: "FULL",   simple: "THE WHOLE WORLD",   ru: "ПОЛНОЕ", pl: "PEŁNE" },
+    Line { msg: Msg::ReflectionResolution, en: "REFLECTION RESOLUTION", simple: "HOW SHARP THE WATER'S PICTURE IS", ru: "РАЗРЕШЕНИЕ ОТРАЖЕНИЙ", pl: "ROZDZIELCZOŚĆ ODBIĆ" },
+    Line { msg: Msg::MirrorQuarter, en: "QUARTER", simple: "BLURRY",   ru: "ЧЕТВЕРТЬ", pl: "ĆWIERĆ" },
+    Line { msg: Msg::MirrorHalf,    en: "HALF",    simple: "SOFT",     ru: "ПОЛОВИНА", pl: "POŁOWA" },
+    Line { msg: Msg::MirrorFull,    en: "FULL",    simple: "SHARP",    ru: "ПОЛНОЕ",   pl: "PEŁNA" },
+    Line { msg: Msg::BlockShine, en: "BLOCK SHINE", simple: "ICE AND METAL SHOW THE WORLD", ru: "БЛЕСК БЛОКОВ", pl: "POŁYSK BLOKÓW" },
+    // Where ON stands, so short; but the row it waits on is on another page
+    // (DETAIL), so it names that row and its step, SCREEN, as they are named.
+    Line { msg: Msg::BlockShineNeedsScreen, en: "NEEDS REFLECTIONS: SCREEN", simple: "NEEDS WATER SHOWING THE SCREEN", ru: "НУЖНЫ ОТРАЖЕНИЯ: ЭКРАН", pl: "WYMAGA ODBIĆ: EKRAN" },
     Line { msg: Msg::WindGentle,   en: "GENTLE", simple: "A LITTLE",  ru: "СЛАБЫЙ",  pl: "SŁABY" },
     Line { msg: Msg::WindFull,     en: "FULL",   simple: "AS IT BLOWS", ru: "ПОЛНЫЙ", pl: "PEŁNY" },
     Line { msg: Msg::FishingStruckTooSoon, en: "too soon: it was only nibbling", simple: "too early - the fish was only nibbling", ru: "рано: рыба только трогала наживку", pl: "za wcześnie: ryba tylko skubała" },
     Line { msg: Msg::FishingBaitTaken,     en: "too late: the bait is gone", simple: "too late - the fish ate the bait", ru: "поздно: наживку объели", pl: "za późno: przynęta zjedzona" },
     Line { msg: Msg::FishingCaughtSmall,   en: "small catch", simple: "a small fish", ru: "мелкий улов", pl: "mały połów" },
     Line { msg: Msg::FishingCaughtBig,     en: "big catch", simple: "a big fish", ru: "крупный улов", pl: "duży połów" },
+    // The garden: a pot's earth, and what the server says about planting and
+    // feeding. See `garden`.
+    Line { msg: Msg::PotEarthPlain, en: "plain earth", simple: "plain soil", ru: "простая земля", pl: "zwykła ziemia" },
+    Line { msg: Msg::PotEarthFed,   en: "fed earth", simple: "soil with some feed", ru: "подкормленная земля", pl: "nawieziona ziemia" },
+    Line { msg: Msg::PotEarthRich,  en: "rich earth", simple: "well fed soil", ru: "жирная земля", pl: "żyzna ziemia" },
+    Line { msg: Msg::PotEarthBurnt, en: "overfed earth", simple: "too much feed in the soil", ru: "перекормленная земля", pl: "przenawożona ziemia" },
+    Line { msg: Msg::ThumbUproot, en: "DIG UP", simple: "DIG UP", ru: "ВЫКОПАТЬ", pl: "WYKOP" },
+    Line { msg: Msg::Notice(Notice::NoRootToPlant), en: "a cut plant has no root: hold sprint while you dig to lift one whole", simple: "it has no roots - hold sprint while digging to take the plant with its roots", ru: "у сорванного растения нет корня: чтобы выкопать его целиком, копайте, удерживая бег", pl: "zerwana roślina nie ma korzenia: kop, przytrzymując bieg, by wykopać ją w całości" },
+    Line { msg: Msg::Notice(Notice::PotFed), en: "the earth in the pot is fed: what grows in it will grow faster", simple: "the pot soil is fed - the plant grows faster now", ru: "земля в горшке подкормлена: растение пойдёт быстрее", pl: "ziemia w doniczce nawieziona: roślina będzie rosła szybciej" },
+    Line { msg: Msg::Notice(Notice::PotOverfed), en: "too much: the earth in the pot is burnt, and will grow slower and poorer until a harvest or two takes it down", simple: "too much feed - the plant will grow slower and give less until you pick it once or twice", ru: "перебор: земля в горшке перекормлена, растение будет хиреть, пока урожай-другой её не истощит", pl: "za dużo: ziemia w doniczce przenawożona, roślina będzie marniała, aż plon lub dwa ją wyczerpią" },
+    Line { msg: Msg::Notice(Notice::PotTakesNoMore), en: "the earth in the pot will take no more", simple: "the pot cannot take any more feed", ru: "земля в горшке больше не примет подкормки", pl: "ziemia w doniczce nie przyjmie więcej nawozu" },
+    Line { msg: Msg::Notice(Notice::PotNeedsRoom), en: "the plant needs the space over the pot", simple: "there is no room above the pot for the plant", ru: "растению нужно место над горшком", pl: "roślina potrzebuje miejsca nad doniczką" },
+    // The arms. See `arms` and `frame::arms`.
+    Line { msg: Msg::Guard,        en: "RAISE SHIELD", simple: "HOLD UP THE SHIELD", ru: "ПОДНЯТЬ ЩИТ", pl: "PODNIEŚ TARCZĘ" },
+    Line { msg: Msg::FreeLook,     en: "LOOK AROUND", simple: "TURN ONLY YOUR HEAD", ru: "ОГЛЯДЕТЬСЯ", pl: "ROZEJRZYJ SIĘ" },
+    Line { msg: Msg::ThumbThrow,   en: "THROW",        simple: "THROW",      ru: "БРОСОК", pl: "RZUT" },
+    Line { msg: Msg::ThumbGuard,   en: "SHIELD",       simple: "SHIELD",     ru: "ЩИТ",   pl: "TARCZA" },
+    Line { msg: Msg::ThumbDraw,    en: "BOW",          simple: "BOW",        ru: "ЛУК",   pl: "ŁUK" },
+    Line { msg: Msg::ThumbRein,    en: "REIN",         simple: "SLOW/OFF",   ru: "ПОВОД", pl: "WODZE" },
+    Line { msg: Msg::ThumbBags,    en: "BAGS",         simple: "BAGS",       ru: "СУМЫ",  pl: "JUKI" },
+    Line { msg: Msg::ThumbPickUp,  en: "PICK UP",      simple: "TAKE",       ru: "ПОДНЯТЬ", pl: "PODNIEŚ" },
+    Line { msg: Msg::ThumbCleaver, en: "CLEAVER",      simple: "CLEAVER",    ru: "ТЕСАК",   pl: "TASAK" },
+    Line { msg: Msg::ThumbWork,    en: "WORK",         simple: "WORK",       ru: "РАБОТАТЬ", pl: "PRACUJ" },
+    // The owner's own words for it: «E — поднять». The key first, because
+    // it is what the eye is looking for; the dash is in the font
+    // (`font::ORDER`'s last row).
+    Line { msg: Msg::PickUpHint,   en: "{key} — pick up", simple: "{key} — take it", ru: "{key} — поднять", pl: "{key} — podnieś" },
+    Line { msg: Msg::HeldByPython, en: "a python has you: pull away, or hit it ({pct}%)", simple: "a big snake holds you: walk away or hit it ({pct}%)", ru: "вас держит питон: вырывайтесь или бейте его ({pct}%)", pl: "trzyma cię pyton: wyrywaj się albo go bij ({pct}%)" },
+    Line { msg: Msg::PythonLetGo, en: "the python has let you go", simple: "the snake let you go", ru: "питон вас отпустил", pl: "pyton cię puścił" },
+    Line { msg: Msg::HowToGetDown, en: "{key}: walk on; pressed alone, the horse stops and you get down", simple: "{key}: go slow; press it alone to stop the horse and get down", ru: "{key}: шагом; нажать одну - лошадь встанет, и вы спешитесь", pl: "{key}: stępa; wciśnięty sam - koń stanie i zsiądziesz" },
+    Line { msg: Msg::NoArrows,     en: "No arrows",    simple: "You have no arrows", ru: "Нет стрел", pl: "Brak strzał" },
+    Line { msg: Msg::ThumbAct,     en: "BOW/DIG UP",   simple: "BOW/DIG UP", ru: "ЛУК/ВЫКОПАТЬ", pl: "ŁUK/WYKOP" },
+    // The planets. See `worldgen::PlanetSize` and `engine::curvature`.
+    Line { msg: Msg::PlanetSmall,  en: "PLANET: SMALL",  simple: "SMALL PLANET",  ru: "ПЛАНЕТА: МАЛАЯ",   pl: "PLANETA: MAŁA" },
+    Line { msg: Msg::PlanetMedium, en: "PLANET: MEDIUM", simple: "MIDDLE PLANET", ru: "ПЛАНЕТА: СРЕДНЯЯ", pl: "PLANETA: ŚREDNIA" },
+    Line { msg: Msg::PlanetLarge,  en: "PLANET: LARGE",  simple: "BIG PLANET",    ru: "ПЛАНЕТА: БОЛЬШАЯ", pl: "PLANETA: DUŻA" },
+    Line { msg: Msg::PlanetEarth,  en: "PLANET: THE EARTH 1:1", simple: "AS BIG AS THE EARTH", ru: "ПЛАНЕТА: ЗЕМЛЯ 1:1", pl: "PLANETA: ZIEMIA 1:1" },
+    Line { msg: Msg::PlanetSmallHelp, en: "about 4 hours on foot round the equator without a stop: every climate within a day's walk", simple: "you can walk all the way round in about 4 hours, and every kind of weather is close", ru: "около 4 часов пешком вокруг экватора без остановки: все пояса климата в дне ходьбы", pl: "około 4 godzin pieszo dookoła równika bez postoju: każdy klimat w dzień marszu" },
+    Line { msg: Msg::PlanetMediumHelp, en: "about a day and a half on foot round the equator without a stop", simple: "about a day and a half of walking to go all the way round", ru: "около полутора суток пешком вокруг экватора без остановки", pl: "około półtorej doby pieszo dookoła równika bez postoju" },
+    Line { msg: Msg::PlanetLargeHelp, en: "about 11 days on foot round the equator without a stop", simple: "about 11 days of walking to go all the way round", ru: "около 11 суток пешком вокруг экватора без остановки", pl: "około 11 dób pieszo dookoła równika bez postoju" },
+    Line { msg: Msg::PlanetEarthHelp, en: "the Earth's own size: about 108 days on foot round the equator without a stop", simple: "as big as the real Earth: about 108 days of walking to go all the way round", ru: "размер настоящей Земли: около 108 суток пешком вокруг экватора без остановки", pl: "rozmiar prawdziwej Ziemi: około 108 dób pieszo dookoła równika bez postoju" },
+    Line { msg: Msg::PlanetGlobeHelp, en: "a ball: the circle at 60° is half as long as the equator", simple: "it is round like a ball: the way round at 60° is half the way round the middle", ru: "планета — шар: круг на 60° вдвое короче экватора", pl: "planeta to kula: okrąg na 60° jest o połowę krótszy niż równik" },
+    Line { msg: Msg::ScaleEndless, en: "ENDLESS LAND", simple: "LAND WITH NO END", ru: "БЕСКРАЙНЯЯ ЗЕМЛЯ", pl: "ZIEMIA BEZ KRAŃCA" },
+    Line { msg: Msg::ScaleEndlessHelp, en: "the same country on a plane that never closes -- for a world begun before the planets", simple: "the same land, but it goes on for ever and never comes round", ru: "та же страна на плоскости без края -- для мира, начатого до планет", pl: "ten sam kraj na płaszczyźnie bez końca -- dla świata sprzed planet" },
+    Line { msg: Msg::Curvature,    en: "CURVE OF THE HORIZON", simple: "ROUND HORIZON", ru: "КРИВИЗНА ГОРИЗОНТА", pl: "KRZYWIZNA HORYZONTU" },
+    Line { msg: Msg::CurvatureAsIs, en: "AS IT IS",     simple: "TRUE",       ru: "КАК ЕСТЬ", pl: "JAK JEST" },
+    Line { msg: Msg::CurvatureStrong, en: "STRONGER",   simple: "MORE",       ru: "СИЛЬНЕЕ",  pl: "MOCNIEJ" },
+    // The cache and the seal. See `cache` and `seal`.
+    Line { msg: Msg::Unseal, en: "OPEN", simple: "OPEN", ru: "ВСКРЫТЬ", pl: "OTWÓRZ" },
+    Line { msg: Msg::Notice(Notice::NothingToSeal), en: "there is nothing in the jug to seal", simple: "the jug is empty - nothing to seal", ru: "в кувшине нечего запечатывать", pl: "w dzbanie nie ma czego pieczętować" },
+    Line { msg: Msg::Notice(Notice::MustStillWorking), en: "the must is still working: sealed, it would burst. Seal the mead", simple: "the must is still turning into mead - wait, then seal the mead", ru: "сусло ещё бродит: под печатью его разорвёт. Запечатывайте готовый мёд", pl: "moszcz jeszcze pracuje: zapieczętowany rozsadziłby pieczęć. Pieczętuj gotowy miód" },
+    Line { msg: Msg::Notice(Notice::ClaySealSoftened), en: "the river softened the clay seals: those jugs are open", simple: "the water turned the clay seals to mud - those jugs are open now", ru: "вода размочила глиняные печати: эти кувшины открыты", pl: "woda rozmiękczyła gliniane pieczęcie: te dzbany są otwarte" },
+    Line { msg: Msg::Notice(Notice::WaxSealRan), en: "the heat ran the wax seals: those jugs are open", simple: "the heat melted the wax seals - those jugs are open now", ru: "от жары воск потёк: эти кувшины открыты", pl: "od upału wosk spłynął: te dzbany są otwarte" },
+    Line { msg: Msg::Notice(Notice::JugTippedOut), en: "the fall tipped out the open jugs", simple: "you fell and the open jugs spilled", ru: "при падении открытые кувшины расплескались", pl: "przy upadku otwarte dzbany się wylały" },
+    Line { msg: Msg::Notice(Notice::JugDriedOut), en: "the heat took the water from an open jug", simple: "the water in an open jug dried up in the heat", ru: "жара выпила воду из открытого кувшина", pl: "upał wypił wodę z otwartego dzbana" },
+    // The ground moving on its own, and the dry summer. See `upheaval` and
+    // `drought`.
+    Line { msg: Msg::GroundMoves,    en: "THE GROUND MOVES", simple: "LANDSLIDES AND EARTHQUAKES", ru: "ЗЕМЛЯ ДВИЖЕТСЯ", pl: "ZIEMIA SIĘ RUSZA" },
+    Line { msg: Msg::GroundStill,    en: "NEVER",            simple: "NEVER",                      ru: "НИКОГДА",        pl: "NIGDY" },
+    Line { msg: Msg::GroundRare,     en: "RARELY",           simple: "SOMETIMES",                  ru: "РЕДКО",          pl: "RZADKO" },
+    Line { msg: Msg::GroundLifelike, en: "AS IN LIFE",       simple: "OFTEN",                      ru: "КАК В ЖИЗНИ",    pl: "JAK W ŻYCIU" },
+    Line { msg: Msg::GroundStillHelp, en: "no slides, no sagging roofs, no quakes: the ground stays as it is", simple: "the land never moves by itself", ru: "ни оползней, ни просадок, ни землетрясений: земля остаётся как есть", pl: "bez osuwisk, zapadlisk i trzęsień: ziemia zostaje taka, jaka jest" },
+    Line { msg: Msg::GroundRareHelp, en: "now and then a wet slope slides, a wide hall sags, the mountains shake - always with a warning first", simple: "sometimes the land moves, but it always warns you first", ru: "изредка сползает мокрый склон, проседает широкий зал, трясёт у гор - всегда с предупреждением", pl: "czasem osuwa się mokre zbocze, zapada szeroka sala, trzęsie się przy górach - zawsze z ostrzeżeniem" },
+    Line { msg: Msg::GroundLifelikeHelp, en: "four times as often: build away from loose cliffs and prop your halls", simple: "the land moves often - do not build under loose hills", ru: "вчетверо чаще: стройтесь подальше от рыхлых обрывов и ставьте подпорки", pl: "cztery razy częściej: buduj z dala od luźnych urwisk i stawiaj stemple" },
+    Line { msg: Msg::CommandsAndTesting, en: "COMMANDS AND TESTING", simple: "CHEATS", ru: "КОМАНДЫ И ТЕСТИРОВАНИЕ", pl: "KOMENDY I TESTY" },
+    Line { msg: Msg::CommandsShort, en: "COMMANDS", simple: "CHEATS", ru: "КОМАНДЫ", pl: "KOMENDY" },
+    Line { msg: Msg::GrassShort, en: "GRASS", simple: "GRASS", ru: "ТРАВА", pl: "TRAWA" },
+    Line { msg: Msg::CommandsOnHelp, en: "chat commands work here: /time, /give, /tp, /fly", simple: "you can type /give, /time and other cheats in chat", ru: "команды чата работают: /time, /give, /tp, /fly", pl: "komendy czatu działają: /time, /give, /tp, /fly" },
+    Line { msg: Msg::CommandsOffHelp, en: "a plain survival world: chat commands are refused", simple: "no cheats: commands in chat do nothing", ru: "обычное выживание: команды чата не работают", pl: "zwykłe przetrwanie: komendy czatu nie działają" },
+    Line { msg: Msg::OpenToNetwork, en: "OPEN TO NETWORK", simple: "LET FRIENDS JOIN", ru: "ОТКРЫТЬ ДЛЯ СЕТИ", pl: "OTWÓRZ DLA SIECI" },
+    Line { msg: Msg::OpenAt, en: "OPEN:", simple: "OPEN:", ru: "ОТКРЫТ:", pl: "OTWARTY:" },
+    Line { msg: Msg::OpenNotice, en: "open to this network - friends add a server at", simple: "friends on your network add a server at", ru: "мир открыт для этой сети - друзья добавляют сервер по адресу", pl: "otwarty dla tej sieci - znajomi dodają serwer pod adresem" },
+    Line { msg: Msg::OpenFailed, en: "could not open the world:", simple: "could not open the world:", ru: "не удалось открыть мир:", pl: "nie udało się otworzyć świata:" },
+    Line { msg: Msg::RecipeBook, en: "RECIPE BOOK", simple: "RECIPE BOOK", ru: "КНИГА РЕЦЕПТОВ", pl: "KSIĘGA PRZEPISÓW" },
+    Line { msg: Msg::GivePage, en: "GIVE TAB", simple: "GIVE TAB", ru: "ВКЛАДКА ВЫДАЧИ", pl: "ZAKŁADKA WYDAWANIA" },
+    Line { msg: Msg::RecipeBookOnHelp, en: "the book of what can be made opens from the pack", simple: "you can look up how to make things in the book", ru: "книга того, что можно сделать, открывается из рюкзака", pl: "księga tego, co można zrobić, otwiera się z plecaka" },
+    Line { msg: Msg::RecipeBookOffHelp, en: "no recipe book: what can be made is found by trying", simple: "no recipe book: find out how to make things yourself", ru: "без книги рецептов: что можно сделать, находится пробой", pl: "bez księgi przepisów: co da się zrobić, odkrywasz próbując" },
+    Line { msg: Msg::GivePageOnHelp, en: "with commands on, the journal has a page that hands out any block", simple: "with cheats on, a page in the book gives you any block", ru: "с командами в журнале есть страница, выдающая любой блок", pl: "z komendami dziennik ma stronę, która wydaje dowolny blok" },
+    Line { msg: Msg::GivePageOffHelp, en: "no give page, even with commands on - /give in the chat still works", simple: "no give page - with cheats on, /give in chat still works", ru: "без страницы выдачи даже с командами - /give в чате работает", pl: "bez strony wydawania nawet z komendami - /give w czacie działa" },
+    Line { msg: Msg::Notice(Notice::DroughtSigns), en: "hot days and no clouds coming: the bare earth is cracking. A drought is near - water the fields, fill the jugs", simple: "it is hot and dry and the ground cracks - a drought is coming, get water", ru: "жара который день, облаков нет, голая земля трескается: близится засуха - полейте поле, наберите воды", pl: "upał od dni, chmur brak, goła ziemia pęka: nadchodzi susza - podlej pole, nabierz wody" },
+    Line { msg: Msg::Notice(Notice::DroughtBites), en: "drought: the grass is yellowing, a field with no water near it will die, shallow water is going down", simple: "drought - fields with no water die, grass and fire burn fast", ru: "засуха: трава желтеет, поле без воды рядом погибнет, мелкая вода уходит", pl: "susza: trawa żółknie, pole bez wody w pobliżu zginie, płytka woda opada" },
+    Line { msg: Msg::Notice(Notice::DroughtBroke), en: "the drought has broken", simple: "the drought is over", ru: "засуха кончилась", pl: "susza się skończyła" },
+    Line { msg: Msg::Notice(Notice::CacheGoesInAHole), en: "a cache goes into a hole: earth or stone under it and on all four sides", simple: "dig a hole first - one block deep, closed on all four sides", ru: "тайник кладут в ямку: чтобы снизу и со всех четырёх сторон была земля или камень", pl: "skrytkę kładzie się do dołka: ziemia lub kamień pod spodem i ze wszystkich czterech stron" },
+    Line { msg: Msg::Notice(Notice::TooHeavyToMove), en: "too heavy to move: put something down - a horse or a raft carries more", simple: "too heavy! drop some things to walk again", ru: "слишком тяжело, не сдвинуться: сбросьте часть ноши - больше увезёт лошадь или плот", pl: "za ciężko, nie da się ruszyć: odłóż coś - więcej uniesie koń albo tratwa" },
+    Line { msg: Msg::Notice(Notice::AnimalTamed), en: "it eats from your hand and stays: it is tame now, and home is here", simple: "it is tame now - it will follow food and live here", ru: "ест с руки и не уходит: теперь ручной, и его дом здесь", pl: "je z ręki i zostaje: jest teraz oswojony, a jego dom jest tutaj" },
+    // The door. See `ui::server_form` and `net::trust`.
+    Line { msg: Msg::ServerWindowBadge, en: "window from the server, not the game", simple: "this window comes from the server, not the game", ru: "окно сервера, а не игры", pl: "okno serwera, nie gry" },
+    Line { msg: Msg::ServerPassword, en: "SERVER PASSWORD", simple: "SERVER PASSWORD", ru: "ПАРОЛЬ СЕРВЕРА", pl: "HASŁO SERWERA" },
+    Line { msg: Msg::ServerPasswordHint, en: "only if the server has one", simple: "only if the server asks for one", ru: "только если сервер его просит", pl: "tylko jeśli serwer go wymaga" },
+    Line { msg: Msg::AskServerPassword, en: "SERVER PASSWORD", simple: "SERVER PASSWORD", ru: "ПАРОЛЬ СЕРВЕРА", pl: "HASŁO SERWERA" },
+    Line { msg: Msg::ServerAsksPassword, en: "this server asks for a password", simple: "this server wants a password before you can join", ru: "этот сервер просит пароль", pl: "ten serwer prosi o hasło" },
+    Line { msg: Msg::ServerPasswordWrong, en: "that is not this server's password", simple: "that password is wrong", ru: "пароль не подошёл", pl: "hasło nie pasuje" },
+    Line { msg: Msg::EnterOnce, en: "ENTER", simple: "JOIN", ru: "ВОЙТИ", pl: "WEJDŹ" },
+    Line { msg: Msg::EnterAndRemember, en: "ENTER, REMEMBER", simple: "JOIN, REMEMBER IT", ru: "ВОЙТИ И ЗАПОМНИТЬ", pl: "WEJDŹ I ZAPAMIĘTAJ" },
+    Line { msg: Msg::KeyChangedTitle, en: "SERVER KEY CHANGED", simple: "THIS SERVER LOOKS DIFFERENT", ru: "КЛЮЧ СЕРВЕРА СМЕНИЛСЯ", pl: "KLUCZ SERWERA SIĘ ZMIENIŁ" },
+    Line { msg: Msg::KeyChangedWhy, en: "Another computer may be pretending to be this server. Trust the new key only if the server's owner says they changed it.", simple: "This may not be the same server. Say yes only if the server's owner told you they changed it.", ru: "Возможно, другой компьютер выдаёт себя за этот сервер. Доверяйте новому ключу, только если владелец сервера сказал, что сменил его.", pl: "Inny komputer może podszywać się pod ten serwer. Zaufaj nowemu kluczowi tylko, jeśli właściciel serwera mówi, że go zmienił." },
+    Line { msg: Msg::KeyWas, en: "remembered", simple: "before", ru: "прежний", pl: "zapamiętany" },
+    Line { msg: Msg::KeyNow, en: "now", simple: "now", ru: "сейчас", pl: "teraz" },
+    Line { msg: Msg::TrustNewKey, en: "TRUST NEW KEY", simple: "TRUST IT", ru: "ПРИНЯТЬ КЛЮЧ", pl: "ZAUFAJ" },
+    Line { msg: Msg::NotVerified, en: "the server did not let you in: its sign-in window was not answered", simple: "the server did not let you in", ru: "сервер вас не впустил: окно входа осталось без ответа", pl: "serwer cię nie wpuścił: okno logowania zostało bez odpowiedzi" },
+    Line { msg: Msg::ModsDiffer, en: "the mods on this server and yours are not the same:", simple: "you need the same mods as this server:", ru: "моды на сервере и у вас не совпадают:", pl: "mody na serwerze i u ciebie się różnią:" },
+    Line { msg: Msg::TooManyAttempts, en: "too many wrong passwords; try again in", simple: "too many wrong passwords; wait and try again in", ru: "слишком много неверных паролей; попробуйте снова через", pl: "za dużo błędnych haseł; spróbuj ponownie za" },
+    // How a player looks. See `player_model::SKINS` and `tools/textures/skins.py`.
+    Line { msg: Msg::Appearance, en: "LOOK", simple: "HOW YOU LOOK", ru: "ОБЛИК", pl: "WYGLĄD" },
+    Line { msg: Msg::Skin(0), en: "Tanner", simple: "Tanner", ru: "Кожевник", pl: "Garbarz" },
+    Line { msg: Msg::Skin(1), en: "Weaver", simple: "Weaver", ru: "Ткачиха", pl: "Tkaczka" },
+    Line { msg: Msg::Skin(2), en: "Ochre runner", simple: "Ochre runner", ru: "Бегун в охре", pl: "Biegacz w ochrze" },
+    Line { msg: Msg::Skin(3), en: "Fur trapper", simple: "Fur trapper", ru: "Охотница в меху", pl: "Traperka w futrze" },
+    Line { msg: Msg::Skin(4), en: "Deerskin", simple: "Deerskin", ru: "Оленья шкура", pl: "Jelenia skóra" },
+    Line { msg: Msg::Skin(5), en: "Elder", simple: "Elder", ru: "Старейшина", pl: "Starszy" },
+    Line { msg: Msg::Skin(6), en: "Woad dyer", simple: "Woad dyer", ru: "Красильщица вайдой", pl: "Farbiarka urzetem" },
+    Line { msg: Msg::Skin(7), en: "Clay-painted", simple: "Clay-painted", ru: "Расписанный глиной", pl: "Malowany gliną" },
 ];
 
 /// A block's or a recipe's name as a person reads it: `copper_ingot` as
@@ -2022,6 +2908,8 @@ pub struct Counted {
 /// Every word this game ever prints a number in front of.
 #[rustfmt::skip]
 pub const COUNTED: &[Counted] = &[
+    Counted { msg: Msg::OrbitHours, ru: ["час", "часа", "часов"],              pl: ["godzina", "godziny", "godzin"] },
+    Counted { msg: Msg::OrbitDays,  ru: ["день", "дня", "дней"],               pl: ["dzień", "dni", "dni"] },
     Counted { msg: Msg::Chunks,    ru: ["чанк", "чанка", "чанков"],             pl: ["chunk", "chunki", "chunków"] },
     Counted { msg: Msg::Blocks,    ru: ["блок", "блока", "блоков"],             pl: ["blok", "bloki", "bloków"] },
     Counted { msg: Msg::ItemsWord, ru: ["предмет", "предмета", "предметов"],    pl: ["przedmiot", "przedmioty", "przedmiotów"] },
@@ -2094,191 +2982,5 @@ pub fn said(language: Language, said: &primitive_shared::notice::Said) -> String
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// **A number the English row says is a number every row says**, in
-    /// the same slots. A translation that dropped `{1}` would tell a Polish
-    /// player the pit wants logs without saying how many; one that added a
-    /// `{2}` the server never sends would print the braces.
-    #[test]
-    fn every_language_says_the_same_numbers_in_a_notice() {
-        let slots = |text: &str| (0..8).filter(|i| text.contains(&format!("{{{i}}}"))).collect::<Vec<_>>();
-        for &notice in Notice::ALL {
-            let english = slots(Language::English.text(Msg::Notice(notice)));
-            for &language in Language::ALL {
-                let text = language.text(Msg::Notice(notice));
-                assert_eq!(slots(text), english, "{language:?} says other numbers than English in {notice:?}: {text}");
-            }
-            // ...and the same words: a row that dropped `{who}` would say
-            // somebody died without saying who.
-            for word in ["{who}", "{cause}"] {
-                let english = Language::English.text(Msg::Notice(notice)).contains(word);
-                for &language in Language::ALL {
-                    let text = language.text(Msg::Notice(notice));
-                    assert_eq!(text.contains(word), english, "{language:?} and English disagree about {word} in {notice:?}: {text}");
-                }
-            }
-            // ...and filled, nothing of the braces is left.
-            let filled = said(
-                Language::Russian,
-                &primitive_shared::notice::Said {
-                    who: Some("Vasya".to_string()),
-                    cause: Some("drowned".to_string()),
-                    ..primitive_shared::notice::Said::new(notice, &[7; 8])
-                },
-            );
-            assert!(!filled.contains('{'), "{notice:?} left a placeholder: {filled}");
-        }
-    }
-
-    /// **Another player's death reads in the reader's language**, name and
-    /// all: it was the server's English in every chat.
-    #[test]
-    fn another_players_death_is_told_in_the_readers_language() {
-        let death = primitive_shared::notice::Said::death("Vasya", "drowned");
-        assert_eq!(said(Language::English, &death), "Vasya drowned");
-        assert_eq!(said(Language::Russian, &death), "Vasya утонул");
-        assert_eq!(said(Language::Polish, &death), "Vasya utonął");
-        let simple = said(Language::SimpleEnglish, &death);
-        assert!(!simple.contains("you"), "Simple English told the reader they died: {simple}");
-        // A cause the client has never heard of is still printed as sent.
-        let odd = primitive_shared::notice::Said::death("Vasya", "was eaten by a grue");
-        assert_eq!(said(Language::Russian, &odd), "Vasya was eaten by a grue");
-    }
-
-    /// Every character the interface can print has to have a glyph, or
-    /// the word comes out as a row of boxes. This is the check that the
-    /// font and the translations were extended together.
-    #[test]
-    fn every_translated_character_has_a_glyph() {
-        for line in STRINGS {
-            for (language, text) in [
-                ("en", line.en),
-                ("simple", line.simple),
-                ("ru", line.ru),
-                ("pl", line.pl),
-            ] {
-                for c in text.chars() {
-                    assert!(
-                        crate::engine::texture::GLYPHS.contains(c),
-                        "{language} {:?} needs a glyph for {c:?}, which the font has not got",
-                        text
-                    );
-                }
-            }
-        }
-        for language in Language::ALL {
-            for c in language.name().chars() {
-                assert!(
-                    crate::engine::texture::GLYPHS.contains(c),
-                    "the name of {language:?} needs a glyph for {c:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn every_message_has_a_row_in_every_language() {
-        for line in STRINGS {
-            for language in Language::ALL {
-                let text = language.text(line.msg);
-                assert!(!text.is_empty(), "{:?} is empty in {language:?}", line.msg);
-                assert_ne!(text, "???", "{:?} has no row", line.msg);
-            }
-        }
-    }
-
-    /// **Every notice the server can send has its words**, in every
-    /// language: a notice with no row is `???` in the banner, and the server
-    /// sends codes now, not English (`notice`).
-    #[test]
-    fn every_notice_the_server_sends_has_words_in_every_language() {
-        for &notice in Notice::ALL {
-            for language in Language::ALL {
-                assert_ne!(language.text(Msg::Notice(notice)), "???", "{notice:?} has no words in {language:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn no_message_is_listed_twice() {
-        // A duplicate row makes the second one dead, and the two say
-        // different things by the time anybody notices.
-        for (i, line) in STRINGS.iter().enumerate() {
-            assert!(
-                !STRINGS[..i].iter().any(|earlier| earlier.msg == line.msg),
-                "{:?} appears twice",
-                line.msg
-            );
-        }
-    }
-
-    /// The numbers a settings row can actually be dialled to, and the
-    /// three that used to come out wrong in both Slavic languages.
-    #[test]
-    fn counting_in_russian_and_polish_uses_the_form_the_number_calls_for() {
-        use Language::{English, Polish, Russian};
-        for (n, ru, pl) in [
-            (1_u64, "чанк", "chunk"),
-            (2, "чанка", "chunki"),
-            (4, "чанка", "chunki"),
-            (5, "чанков", "chunków"),
-            // The teens are the exception both languages make.
-            (11, "чанков", "chunków"),
-            (12, "чанков", "chunków"),
-            (14, "чанков", "chunków"),
-            (15, "чанков", "chunków"),
-            // ...and 21 is where the two rules part company.
-            (21, "чанк", "chunków"),
-            (22, "чанка", "chunki"),
-            (25, "чанков", "chunków"),
-            (100, "чанков", "chunków"),
-        ] {
-            assert_eq!(counted(Russian, n, Msg::Chunks), ru, "{n} in Russian");
-            assert_eq!(counted(Polish, n, Msg::Chunks), pl, "{n} in Polish");
-        }
-        // English takes the row it always took, and a word with no forms
-        // of its own falls back to the row as well.
-        assert_eq!(counted(English, 1, Msg::Chunks), English.text(Msg::Chunks));
-        assert_eq!(counted(Russian, 3, Msg::Paused), Russian.text(Msg::Paused));
-    }
-
-    /// Every form a counted word has is a word the font can draw. The
-    /// glyph test above walks `STRINGS`, which these are not in.
-    #[test]
-    fn every_form_of_a_counted_word_has_a_glyph() {
-        for row in COUNTED {
-            for form in row.ru.iter().chain(row.pl.iter()) {
-                for c in form.chars() {
-                    assert!(
-                        crate::engine::texture::GLYPHS.contains(c),
-                        "{form:?} needs a glyph for {c:?}, which the font has not got"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn stepping_through_the_languages_wraps_both_ways() {
-        let first = Language::ALL[0];
-        let last = Language::ALL[Language::ALL.len() - 1];
-        assert_eq!(first.step(-1), last);
-        assert_eq!(last.step(1), first);
-        // ...and every language is reachable from every other.
-        let mut at = first;
-        for _ in 0..Language::ALL.len() {
-            at = at.step(1);
-        }
-        assert_eq!(at, first, "stepping all the way round should come home");
-    }
-
-    #[test]
-    fn a_language_names_itself_in_itself() {
-        // A list that says "Russian" to somebody who does not read
-        // English is a list they cannot use.
-        assert_eq!(Language::Russian.name(), "РУССКИЙ");
-        assert_eq!(Language::Polish.name(), "POLSKI");
-    }
-}
+#[path = "lang_tests.rs"]
+mod tests;

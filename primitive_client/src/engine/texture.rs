@@ -172,6 +172,60 @@ pub struct FaceLayers {
     /// One layer per block kind that can wear moss, zero for the rest.
     /// See `mossy`.
     mossy: std::sync::Arc<[u32]>,
+    /// Which layers are the top of open ground, a bit a layer. See
+    /// `is_ground`.
+    ground: std::sync::Arc<[u64]>,
+    /// The side pictures of the two turfs, and the year's turns of them:
+    /// their cuts. See `is_turf_cut`.
+    turf_cuts: [u32; 8],
+    /// **The year's turns of every layer** (`engine::year`): `year::TURNS`
+    /// entries a layer, the layer of that turn of its picture or nought for
+    /// none. Empty for a table that has none, which turns nothing.
+    year: std::sync::Arc<[u16]>,
+    /// The colour each terrain layer's drawn texels average to, for what is
+    /// coloured *from* a picture rather than drawn with it: a leaf falling
+    /// off a crown is the colour of the crown it fell from (`breeze`).
+    tones: std::sync::Arc<[[u8; 3]]>,
+    /// Which layers have any turn at all, a bit a layer: the face loop's
+    /// one question of a face before it asks the year anything. See
+    /// `turns`.
+    turning: std::sync::Arc<[u64]>,
+    /// Which layers shine (`engine::shine`), a bit a layer. See `shines`.
+    shiny: std::sync::Arc<[u64]>,
+}
+
+/// A bit a layer, for the tables `FaceLayers` asks one layer of at a time.
+fn shiny_bits(layers: impl Iterator<Item = u32>) -> std::sync::Arc<[u64]> {
+    let mut bits = vec![0u64; crate::engine::mesh::MAX_TEXTURE_LAYERS.div_ceil(64) as usize];
+    for layer in layers {
+        if let Some(word) = bits.get_mut((layer / 64) as usize) {
+            *word |= 1 << (layer % 64);
+        }
+    }
+    std::sync::Arc::from(bits)
+}
+
+/// **The kinds whose top is open ground** -- what the large-scale variation
+/// of the ground (`ground_variation` in shader.wgsl) lies on: the two turfs,
+/// the soils and every rock's sand and gravel.
+///
+/// A list of kinds and not a flag in `blocks.toml`, because what it answers
+/// is a question about the *picture* a face wears ("is this the meadow, the
+/// beach, the bare earth") and the mesher asks it of a layer, not of a
+/// block: a merged rectangle is one layer, and two kinds that share a
+/// picture must not disagree about whether it varies (see `is_ground`).
+///
+/// Rejected: *every upward face of the world*. A plank floor, a flagstone
+/// court and a canopy's top would wear patches of lush and dry fifty blocks
+/// across, and a canopy would wear bare earth. Snow is left out on purpose
+/// too: what breaks up a snowfield is its drifts, which are geometry.
+fn ground_kinds() -> impl Iterator<Item = BlockId> {
+    use primitive_shared::types::{
+        BLOCK_DIRT, BLOCK_DRY_TURF, BLOCK_GRASS, BLOCK_GRAVEL, BLOCK_MUD, BLOCK_PEAT, BLOCK_SAND, BLOCK_SANDY_SOIL,
+    };
+    [BLOCK_GRASS, BLOCK_DRY_TURF, BLOCK_DIRT, BLOCK_SAND, BLOCK_GRAVEL, BLOCK_SANDY_SOIL, BLOCK_MUD, BLOCK_PEAT]
+        .into_iter()
+        .chain(primitive_shared::ground::ROCKS.iter().flat_map(|rock| [rock.sand, rock.gravel]))
 }
 
 /// Pictures that belong to no block.
@@ -282,6 +336,28 @@ pub const ANIMAL_SHEETS: &[&str] = &[
     "animals/beaver.png",
     "animals/duck.png",
     "animals/frog.png",
+    // **The squirrel, the turtle, the six snakes and the ostrich, each a
+    // recolour of a cousin's sheet** (`tools/textures/draw_wild_newcomers.py`), for the
+    // house rule above. The squirrel is the fox's coat gone to red squirrel
+    // with a cream belly and tufted ears; the turtle the frog's skin, olive,
+    // under a shell drawn in plates. A snake is the hide and the head and the
+    // little the head carries, and its *back* is the species: the grass
+    // snake plain olive with its two yellow patches in the ear slot, the
+    // adder grey with the black zigzag drawn down the hide, the sand viper
+    // sand-coloured and speckled with its horns, the cobra plain brown with
+    // the spectacles on the hood in the horn slot, the python blotched
+    // brown on tan, the rat snake a long dark olive. The ostrich is the
+    // fowl's plumage gone black, white plumes in the fur slot, and the bare
+    // pink-grey of its neck and legs in the snout and hoof slots.
+    "animals/squirrel.png",
+    "animals/turtle.png",
+    "animals/grass_snake.png",
+    "animals/adder.png",
+    "animals/sand_viper.png",
+    "animals/cobra.png",
+    "animals/python.png",
+    "animals/rat_snake.png",
+    "animals/ostrich.png",
 ];
 
 /// Which sheet a species wears, as a row of `ANIMAL_SHEETS`.
@@ -322,6 +398,15 @@ pub fn sheet_index(species: primitive_shared::animals::Species) -> usize {
         Species::Beaver => 22,
         Species::Duck => 23,
         Species::Frog => 24,
+        Species::Squirrel => 25,
+        Species::Turtle => 26,
+        Species::GrassSnake => 27,
+        Species::Adder => 28,
+        Species::SandViper => 29,
+        Species::Cobra => 30,
+        Species::Python => 31,
+        Species::RatSnake => 32,
+        Species::Ostrich => 33,
     }
 }
 
@@ -356,12 +441,6 @@ pub const EXTRA_TEXTURES: &[&str] = &[
     "effects/flame.3.png",
     "effects/flame.4.png",
     "effects/flame.5.png",
-    // The skin on a loaded drying rack. Its own picture rather than a
-    // crop of an animal's hide tile: the slab is the one face of the
-    // model a player actually looks at, and a featureless crop of coat
-    // read as a sheet of cardboard. This one is *drawn for the slab* --
-    // laced edges and all -- so it wears the whole picture, uncropped.
-    "hide/stretched_hide.png",
     // **The torch's own fire, and it is a second drawing on purpose.**
     // The hearth's fire above is drawn to the full width of its bottom
     // row, because in the world it fills the cell inside a ring of
@@ -372,15 +451,28 @@ pub const EXTRA_TEXTURES: &[&str] = &[
     // which carries the measurement.
     //
     // One sheet and not two: the hearth needs a second because its fire
-    // is two quads crossing on the cell's diagonals, and this is a
-    // single billboard in the hand with no second silhouette to
-    // disagree with.
+    // is two quads crossing on the cell's diagonals, and the torch's is
+    // one box whose far side is already a second silhouette.
+    //
+    // **Straight after the hearth's fire, and that is the mechanism.** The
+    // shader animates one run of layers (`animated`), and these used to
+    // come after the rack's hide, outside it: the hand picked a frame on
+    // the CPU, and a torch standing in a chunk mesh, where nothing is
+    // rebuilt to pick one, could not flicker at all. Filed here they are
+    // the run's third sheet (`ANIMATED_LAYERS`), and every torch
+    // flickers wherever it is drawn for one compare in the shader.
     "effects/torch_flame.0.png",
     "effects/torch_flame.1.png",
     "effects/torch_flame.2.png",
     "effects/torch_flame.3.png",
     "effects/torch_flame.4.png",
     "effects/torch_flame.5.png",
+    // The skin on a loaded drying rack. Its own picture rather than a
+    // crop of an animal's hide tile: the slab is the one face of the
+    // model a player actually looks at, and a featureless crop of coat
+    // read as a sheet of cardboard. This one is *drawn for the slab* --
+    // laced edges and all -- so it wears the whole picture, uncropped.
+    "hide/stretched_hide.png",
     // **Furniture's own materials** (`mesh::Material`): planed boards with
     // the grain along them, a squared post with the grain up it, a wrought
     // strap with its rivets, and a skin with the hair on for a blanket. A
@@ -395,6 +487,8 @@ pub const EXTRA_TEXTURES: &[&str] = &[
     // atlas is built (`mossy_over`). It used to be a *tint* -- the whole face
     // pushed toward green -- and a player asked for moss to be a picture.
     "plants/moss_patch.png",
+    "plants/moss_patch_2.png",
+    "plants/moss_patch_3.png",
     "furniture/timber.png",
     "furniture/post.png",
     "furniture/iron.png",
@@ -469,10 +563,151 @@ pub const EXTRA_TEXTURES: &[&str] = &[
     "furniture/willow/door_item.png",
     "plants/willow/leaf_litter.png",
     "plants/willow/leaf_handful.png",
+    // **The knives' blades as their models wear them** (`logic::item_parts`):
+    // four columns a material -- flint, copper, bronze, iron -- the cutting
+    // edge's thin face, the bevel, the flat and the spine. The one picture an
+    // item model has that is not some block's: a blade cut out of an ingot's
+    // face was a slab of one colour from both sides, with no edge to catch
+    // the light and no spine to fall into shadow, and it is the edge that
+    // says "knife" when the thing is held. One layer for the four, not four.
+    // Drawn with the icons by `tools/textures/draw_knives.py`.
+    // After the woods' runs, whose indices are arithmetic from the
+    // furniture's, and before the lodes, whose indices are counted back
+    // from the interface's run, so nothing counted from either end moves.
+    "tools/knife_blades.png",
+    // **The self bow's wood and its grip, as its model wears them**
+    // (`items/bow.bbmodel`): a yew stave down the left half -- pale sapwood
+    // on the back, heartwood in the belly, the post's own grain recoloured
+    // -- and a leather strap wound on the slant beside it. The stave wore texel-wide slivers of the post
+    // before, one flat brown a box, and from the eye a bow is the biggest
+    // thing on the screen: six smooth brown boxes and a smooth brown grip
+    // were "лук ощущается как пластик". The last three columns are cord and
+    // sinew, dark horn and pale horn and bone: the nocks, the whippings and
+    // the composite bow's belly, back and bridges, so neither bow costs a
+    // layer more. Drawn by `tools/textures/draw_bow_stave.py`, worn by the boxes
+    // `tools/models/build_bow_models.py` cuts. Here for the knives' reason above.
+    "arms/bow_stave.png",
+    // **Bronze as the bronze things wear it** -- the arrow heads, the
+    // blades and the fittings the item models cut out of it
+    // (`logic::item_parts`). It was loaded by the anvil's row, which wore it
+    // on every face; the anvil has a cast and weathered picture of its own
+    // now, and a new arrow head is not green. Found by name, so it has no
+    // index constant to keep in step.
+    "furniture/bronze.png",
+    // **The five metals as their models wear them** -- the ingots' own
+    // boxes and every head, blade and fitting cut out of a metal
+    // (`logic::item_parts`). They wore the ingot's icon, until the icon
+    // was redrawn as a bar lying on the tools' lean (2026-11-06) and the
+    // boxes' `uv`s, laid out against the old flat picture, landed on its
+    // transparent margin. So each metal has a plate of itself to be cut
+    // from: every row of the flat bar the models were tuned on, carried out
+    // to both edges, so a face takes the colour it always took and no `uv`
+    // can land on air. It was the old bar itself, kept as `*_cast.png`, and
+    // the folder then showed every ingot twice, once upright ("белиберда");
+    // a plate is not an ingot, and an icon can change without moving a
+    // single face of a model. Found by name, as the bronze above.
+    "metal/copper_metal.png",
+    "metal/tin_metal.png",
+    "metal/bronze_metal.png",
+    "metal/iron_metal.png",
+    "metal/steel_metal.png",
+    // **A lump of rubble in the pack, in the fourteen rocks past the common
+    // stone** (`ground::ROCKS[1..]`, in that order; the common stone's is its
+    // row's own picture): made at load from that picture and the rock's face
+    // (`pebble_art`), picked by the rock in the lump's id (`lump_icon`).
+    // Here for the knives' reason above, just before the bone (`EXTRA_LUMPS`).
+    "rocks/sandstone_lump.png",
+    "rocks/limestone_lump.png",
+    "rocks/granite_lump.png",
+    "rocks/basalt_lump.png",
+    "rocks/shale_lump.png",
+    "rocks/chalk_lump.png",
+    "rocks/dolomite_lump.png",
+    "rocks/marble_lump.png",
+    "rocks/quartzite_lump.png",
+    "rocks/gneiss_lump.png",
+    "rocks/diorite_lump.png",
+    "rocks/gabbro_lump.png",
+    "rocks/andesite_lump.png",
+    "rocks/tuff_lump.png",
+    // **Bone as a material, what every skeleton is drawn in**
+    // (`animal_model::bone_layer`): cream, yellowed where it lay, grey where
+    // the rain had it, porous in patches -- opaque to the edges, since each
+    // bone wears a piece of it cut to its face. Here for the knives' reason
+    // above, just before the hollow logs' ends (`EXTRA_BONE`).
+    "hide/bone_grain.png",
+    // **A hollow log's end in the pack, in the three woods past the oak**
+    // (`primitive_shared::hollow::WOODS`; the oak's is its row's `item`): the
+    // log's own end grain, the pith and the inner rings rotted out to a dark
+    // hole. In the world the end is the log's own end picture cut by the
+    // hole (`mesh::hollow_log_block`), so these are the pack's alone. Here
+    // for the knives' reason above.
+    "terrain/hollow_log_end_birch.png",
+    "terrain/hollow_log_end_fir.png",
+    "terrain/hollow_log_end_willow.png",
+    // **A butcher's table's top with blood in it** (`butchery::blood`): its
+    // own end grain and chop marks (`blocks.toml`'s row, the clean top) with
+    // the blood that settles in the cuts first and then soaks the grain, one
+    // picture a level. Worn by the top of the model in place of the clean one
+    // (`mesh::butcher_table_block`). Here for the knives' reason above: after
+    // the bow, before the prints, which are counted back from the lodes, so
+    // nothing counted from either end moves.
+    "furniture/butcher_top_blood1.png",
+    "furniture/butcher_top_blood2.png",
+    "furniture/butcher_top_blood3.png",
+    // **The prints a foot leaves** (`primitive_shared::tracks::Shape`), each
+    // as its shade and then its normal map, in `Shape::ALL` order -- what
+    // `FaceLayers::track` counts on. Drawn by `tools/textures/draw_tracks.py`. Here
+    // for the knives' reason above: after the bow, before the lodes, so
+    // nothing counted from either end moves.
+    "tracks/bare.png",
+    "tracks/bare_normal.png",
+    "tracks/shod.png",
+    "tracks/shod_normal.png",
+    "tracks/hoof.png",
+    "tracks/hoof_normal.png",
+    "tracks/cloven.png",
+    "tracks/cloven_normal.png",
+    "tracks/paw.png",
+    "tracks/paw_normal.png",
+    "tracks/claw.png",
+    "tracks/claw_normal.png",
+    // **Every lode drawn in its own rock** (`lode::Host`), in
+    // `LODES_IN_ROCK` order, and the gossan's green-stained face after them
+    // (`lode_picture`). Before the sealed jugs, whose index is counted back
+    // from the interface's run, so nothing counted from either end moves.
+    "metal/coal_ore_limestone.png",
+    "metal/coal_ore_sandstone.png",
+    "metal/coal_ore_shale.png",
+    "metal/copper_ore_granite.png",
+    "metal/copper_ore_limestone.png",
+    "metal/copper_ore_volcanic.png",
+    "metal/tin_ore_granite.png",
+    "metal/iron_ore_granite.png",
+    "metal/iron_ore_limestone.png",
+    "metal/iron_ore_sandstone.png",
+    "metal/iron_ore_shale.png",
+    "metal/iron_ore_volcanic.png",
+    "rocks/gossan_green.png",
+    // The three carcasses carried whole, once their skin is off -- the hare's
+    // and the fox's skinned, the bird's plucked (`skinned_icon`). Before the
+    // sealed jugs, whose index is counted back from the turf's edge.
+    "food/carcass_hare_skinned.png",
+    "food/carcass_fowl_plucked.png",
+    "food/carcass_fox_skinned.png",
+    // The sealed jugs' icons, by seal, the clay jug's three and then the
+    // shell's (`sealed_icon`). Before the turf's edge, whose index is counted
+    // back from the interface's run and so does not move.
+    "pottery/jug_sealed_wax.png",
+    "pottery/jug_sealed_resin.png",
+    "pottery/jug_sealed_clay.png",
+    "pottery/shell_sealed_wax.png",
+    "pottery/shell_sealed_resin.png",
+    "pottery/shell_sealed_clay.png",
     // **The cut edge of turf** (`ground::turf_wraps_the_side`): what the
     // riser of a turf step wears -- blades hanging over the thatch and the
     // soil -- for the meadow's grass and the savanna's dry turf, in that
-    // order (`FaceLayers::turf_edge`). Drawn by `tools/draw_turf_edge.py`
+    // order (`FaceLayers::turf_edge`). Drawn by `tools/textures/draw_turf_edge.py`
     // out of each turf's own top and side. After the woods' runs, whose
     // indices are arithmetic from the furniture's, and before the cured
     // skin, whose index is arithmetic from the end.
@@ -492,35 +727,50 @@ pub const EXTRA_TEXTURES: &[&str] = &[
     // drawn *with*, around the tufts that are blocks.
     "plants/turf_blades.png",
     "plants/turf_blades_dry.png",
+    // **Mown turf's top** (`garden::MOWN`): the grass top cut to stubble,
+    // the earth showing in patches. A face of the turf and not a block of its
+    // own -- mown turf is the turf with one bit set -- so it is picked by
+    // `layer_for_face` off the id and has no row in `blocks.toml`. Last
+    // before the interface's run, for the blades' reason.
+    "terrain/mown_turf_top.png",
+    // **The clod a plant dug up whole carries, and its roots**
+    // (`garden::is_rooted`): one picture laid under every rooted plant's own
+    // -- in a slot under its icon, and on the clod's boxes under its planes
+    // in the hand and on the ground (`mesh::rooted_plant_model`). One layer
+    // for every plant there is, where a rooted picture each would have been
+    // forty. Last before the interface's run, for the blades' reason.
+    "plants/root_clod.png",
     // **The interface's own pictures**, in `ui::widgets::Piece` order,
     // and that order is the whole of the lookup: the skin is one base
     // layer plus a piece number, so a picture inserted in the middle of
-    // this run would silently draw a button where a slot belongs. There
-    // is a test on the order for exactly that reason.
+    // this run would silently draw a heart where a tab's mark belongs.
+    // There is a test on the order for exactly that reason.
     //
-    // Here rather than in `blocks.toml` for the reason the rest of this
-    // list is here: a row in `blocks.toml` is a *block*, and a panel is
-    // not a block anybody can place. Here rather than in a second array
-    // of its own because the interface samples the same texture array
-    // the world does -- see `hotbar.wgsl`, which is the one pipeline the
-    // menus, the pack and the hotbar all go through.
-    "ui/panel.png",
-    "ui/tray.png",
-    "ui/well.png",
-    "ui/slot.png",
-    "ui/slot_hover.png",
-    "ui/slot_selected.png",
-    "ui/slot_blocked.png",
-    "ui/button.png",
-    "ui/button_hover.png",
-    "ui/button_down.png",
-    "ui/tab_on.png",
-    "ui/tab_off.png",
-    "ui/track.png",
-    "ui/grip.png",
-    "ui/rule.png",
-    "ui/rail_on.png",
-    "ui/rail_off.png",
+    // Marks only: the seventeen surface pictures that stood here (stone,
+    // hide and clay panels, slots, buttons, tabs, grooves) went with the
+    // textured interface -- see `ui::style`, "Charcoal".
+    // The marks for hunger and thirst, drawn whole beside their meters
+    // (`widgets::Piece::Stomach`).
+    "ui/stomach.png",
+    "ui/drop.png",
+    // ...and health's, a heart, for the body page (`Piece::Heart`).
+    "ui/heart.png",
+    // ...and the pack's four tabs (`Piece::TabBody` and on): marks drawn
+    // by the same tool in the same hand, so the rail is one set with the
+    // meters' marks rather than four block icons. See `tools/textures/draw_vital_icons.py`.
+    "ui/tab_body.png",
+    "ui/tab_bundle.png",
+    "ui/tab_rucksack.png",
+    "ui/tab_path.png",
+    // ...and the other four meters' marks (`Piece::Stamina` and on), so all
+    // six read as one set rather than two pictures and four stamps.
+    "ui/stamina.png",
+    "ui/air.png",
+    "ui/rest.png",
+    "ui/warmth.png",
+    "ui/book_left.png",
+    "ui/book_right.png",
+    "ui/book_open.png",
 ];
 
 /// How many sheets the fire is drawn from: one per crossing quad.
@@ -598,26 +848,38 @@ pub const EXTRA_SNOW: usize = 1;
 /// The first of `FLAME_FRAMES` pictures of fire. The rest follow it.
 pub const EXTRA_FLAME: usize = 2;
 /// A skin stretched and laced on a frame: what the drying rack's slab
-/// wears. Appended after the flame run, which must stay contiguous.
+/// wears. After the torch's fire, which follows the hearth's: the
+/// animated run must stay contiguous (`ANIMATED_LAYERS`).
 ///
 /// An index into `EXTRA_TEXTURES`, not a layer: the derived second
-/// sheet of fire takes `FLAME_FRAMES` layers between the two and no
-/// entry in the list at all, which is why this is eight and not
-/// fourteen.
-pub const EXTRA_STRETCHED_HIDE: usize = 8;
+/// sheet of fire takes `FLAME_FRAMES` layers in the array and no entry
+/// in the list at all.
+pub const EXTRA_STRETCHED_HIDE: usize = EXTRA_TORCH_FLAME + FLAME_FRAMES as usize;
 /// A skin laced in a frame and cured: what a hide frame's slab wears once it has
-/// dried. Before the turf's two blades, which are the last entries before the
-/// interface's own run.
+/// dried. Before the turf's two blades and mown turf's top, which are the last
+/// entries before the interface's own run.
 ///
 /// **Derived from where that run starts, not from the end of the list.**
 /// It was `EXTRA_TEXTURES.len() - 1` while the cured skin happened to be
 /// last, and the first picture appended after it would have dressed every
 /// hide frame in a panel -- a build that compiles, a test suite that
 /// passes, and a drying rack wearing a button.
-pub const EXTRA_STRETCHED_LEATHER: usize = EXTRA_UI_SKIN - 3;
+pub const EXTRA_STRETCHED_LEATHER: usize = EXTRA_UI_SKIN - 5;
 /// The turf's low blades, green and dry. See `engine::meadow`.
-pub const EXTRA_TURF_BLADES: usize = EXTRA_UI_SKIN - 2;
-pub const EXTRA_TURF_BLADES_DRY: usize = EXTRA_UI_SKIN - 1;
+pub const EXTRA_TURF_BLADES: usize = EXTRA_UI_SKIN - 4;
+pub const EXTRA_TURF_BLADES_DRY: usize = EXTRA_UI_SKIN - 3;
+/// Does this block's top wear the green stubble (`EXTRA_MOWN_TURF`)?
+fn is_green_stubble(block_id: BlockId) -> bool {
+    primitive_shared::types::block_kind(block_id) == primitive_shared::types::BLOCK_GRASS
+        && primitive_shared::garden::is_mown(block_id)
+}
+
+/// Mown turf's top: stubble (`garden::MOWN`), worn by a turf's top face in
+/// place of the grass while the mown bit is set.
+pub const EXTRA_MOWN_TURF: usize = EXTRA_UI_SKIN - 2;
+/// The clod and roots under a plant dug up whole (`garden::is_rooted`). See
+/// `FaceLayers::root_clod`.
+pub const EXTRA_ROOT_CLOD: usize = EXTRA_UI_SKIN - 1;
 
 /// The cut edge of the meadow's turf, and the dry turf's after it: the two
 /// entries before the cured skin. See `FaceLayers::turf_edge`.
@@ -633,20 +895,28 @@ pub const EXTRA_UI_SKIN: usize = EXTRA_TEXTURES.len() - UI_SKIN_PIECES;
 /// not depend on the interface to know how long its own list is; the test
 /// `widgets::every_piece_of_the_skin_is_the_picture_the_atlas_loads_for_it`
 /// is what keeps the two agreeing.
-pub const UI_SKIN_PIECES: usize = 17;
+pub const UI_SKIN_PIECES: usize = 14;
 
 /// The first of `FLAME_FRAMES` pictures of the fire on a torch. The
 /// rest follow it, and they are a run in the array the same way the
 /// hearth's are -- but no second sheet is derived from them, so unlike
 /// `EXTRA_FLAME` this index and its layer differ only by the six the
 /// hearth's derived sheet took.
-pub const EXTRA_TORCH_FLAME: usize = 9;
+pub const EXTRA_TORCH_FLAME: usize = EXTRA_FLAME + FLAME_FRAMES as usize;
+
+/// **How many layers the shader animates**: the hearth's two sheets and
+/// the torch's two, back to back from the first frame of the hearth's
+/// (`animated` in shader.wgsl finds a layer's sheet by dividing). What the
+/// renderer hands the shader as `anim.w`, and the number every picture of a
+/// fire has to fall inside to flicker.
+pub const ANIMATED_LAYERS: u32 = FLAME_FRAMES * FLAME_SHEETS * 2;
 /// The first of furniture's four materials, in `EXTRA_TEXTURES` order:
 /// timber, post, iron, fur. After the torch's run, which is where the list
 /// ends; see `mesh::Material::layer`.
 /// The moss overlay, before the furniture's materials in `EXTRA_TEXTURES`.
-pub const EXTRA_MOSS: usize = EXTRA_TORCH_FLAME + FLAME_FRAMES as usize;
-pub const EXTRA_FURNITURE: usize = EXTRA_MOSS + 1;
+pub const EXTRA_MOSS: usize = EXTRA_STRETCHED_HIDE + 1;
+const MOSS_PATTERNS: usize = 3;
+pub const EXTRA_FURNITURE: usize = EXTRA_MOSS + MOSS_PATTERNS;
 
 /// What a wood's run of furniture pictures holds, in order. See
 /// `extra_in_wood`.
@@ -681,9 +951,150 @@ pub fn extra_in_wood(wood: usize, piece: WoodPiece) -> Option<usize> {
         .then(|| EXTRA_FURNITURE + 4 + (wood - 1) * WOOD_PIECES + piece as usize)
 }
 
+/// **The lodes drawn in a rock of their own**, in `EXTRA_TEXTURES` order:
+/// each ore in each family its rock is drawn for, the plain stone left out
+/// (that one is the ore's own picture in `blocks.toml`). Exactly the pairs
+/// `lode::fits` allows, and a test holds the two together -- a pair missing
+/// here is a granite lode drawn in grey stone, a pair too many a layer for a
+/// lode no world can hold.
+pub const LODES_IN_ROCK: [(BlockId, primitive_shared::lode::Host); 12] = {
+    use primitive_shared::lode::Host::*;
+    use primitive_shared::types::{BLOCK_COAL_ORE as COAL, BLOCK_COPPER_ORE as COPPER, BLOCK_IRON_ORE as IRON, BLOCK_TIN_ORE as TIN};
+    [
+        (COAL, Limestone),
+        (COAL, Sandstone),
+        (COAL, Shale),
+        (COPPER, Granite),
+        (COPPER, Limestone),
+        (COPPER, Volcanic),
+        (TIN, Granite),
+        (IRON, Granite),
+        (IRON, Limestone),
+        (IRON, Sandstone),
+        (IRON, Shale),
+        (IRON, Volcanic),
+    ]
+};
+
+/// The first of the lodes' run in `EXTRA_TEXTURES`, and the green gossan
+/// straight after it. Counted back from the skinned carcasses, which sit
+/// between the gossan and the sealed jugs.
+pub const EXTRA_LODES: usize = EXTRA_SKINNED - LODES_IN_ROCK.len() - 1;
+
+/// **The prints' pictures**: a shade and a normal map for every
+/// `tracks::Shape`, in its order, just before the lodes. Counted back from
+/// them, which are counted back from the interface's run, for the reason
+/// every index past the woods is.
+pub const EXTRA_TRACKS: usize = EXTRA_LODES - TRACK_PICTURES;
+/// **The bloodied tops of a butcher's table**, one a level from the first
+/// (`butchery::blood`): the three entries just before the prints, counted
+/// back from them for the reason every index past the woods is.
+pub const EXTRA_BUTCHER_BLOOD: usize = EXTRA_TRACKS - primitive_shared::butchery::SOAKED as usize;
+/// A hollow log's end in the birch, the fir and the willow, before the
+/// butcher's table's blood: what the pack shows for each (`wood_icon`).
+///
+/// **Counted back from the blood, not from the prints.** It was the
+/// prints' index less three while the blood went in between them, and
+/// from then on a birch, fir or willow hollow log in the pack wore a
+/// bloodied butcher's table. Pinned by name beside the fire's and the
+/// hide's runs in `the_fire_is_one_drawn_sheet_of_frames_and_one_derived_from_it`.
+pub const EXTRA_HOLLOW_ENDS: usize = EXTRA_BUTCHER_BLOOD - 3;
+/// **The skeletons' bone** (`animal_model::bone_layer`), the entry just
+/// before the hollow logs' ends, counted back from them for the reason the
+/// ends are counted back from the blood.
+pub const EXTRA_BONE: usize = EXTRA_HOLLOW_ENDS - 1;
+/// **The lumps of rubble's icons**, one a rock past the common stone, the run
+/// just before the bone and counted back from it for the same reason.
+pub const EXTRA_LUMPS: usize = EXTRA_BONE - (primitive_shared::ground::ROCKS.len() - 1);
+
+/// **The icon a lump of rubble wears in its own rock** (`EXTRA_LUMPS`), or
+/// `None` for anything else and for the common stone's, which is the row's
+/// own picture. By the rock in the full id: the kind is one row for fifteen
+/// rocks, and a granite lump and a basalt one are two stacks that must not
+/// look like one.
+fn lump_icon(block_id: BlockId) -> Option<usize> {
+    use primitive_shared::ground::{rock_of, ROCKS};
+    if primitive_shared::types::block_kind(block_id) != primitive_shared::types::BLOCK_STONE_CHIPS {
+        return None;
+    }
+    let (rock, _) = rock_of(primitive_shared::build::block_of_handful(block_id)?)?;
+    let index = ROCKS.iter().position(|r| r.stone == rock.stone)?;
+    index.checked_sub(1).map(|i| EXTRA_LUMPS + i)
+}
+
+/// Two pictures a shape: the shade and the normal map.
+pub const TRACK_PICTURES: usize = 2 * primitive_shared::tracks::Shape::ALL.len();
+pub const EXTRA_GOSSAN_GREEN: usize = EXTRA_SKINNED - 1;
+
+/// **The picture a block's faces wear when its variant names it** -- a lode
+/// in its rock, a gossan with copper's green on it -- as an index into
+/// `EXTRA_TEXTURES`, or `None` for the kind's own picture. One function both
+/// face tables ask, so the mesher, the cracks and the held block agree.
+fn lode_picture(block_id: BlockId) -> Option<usize> {
+    use primitive_shared::{lode, types};
+    let kind = types::block_kind(block_id);
+    if kind == types::BLOCK_GOSSAN {
+        return (block_id & lode::GOSSAN_GREEN != 0).then_some(EXTRA_GOSSAN_GREEN);
+    }
+    if !lode::is_ore(kind) {
+        return None;
+    }
+    let host = lode::host(block_id);
+    LODES_IN_ROCK.iter().position(|&(ore, h)| ore == kind && h == host).map(|i| EXTRA_LODES + i)
+}
+
+/// The first of the six sealed-jug icons in `EXTRA_TEXTURES`: wax, resin and
+/// clay on a clay jug, then the same on an eggshell. Counted back from the
+/// turf's edge, which is counted back from the interface's run.
+pub const EXTRA_SEALED: usize = EXTRA_TURF_EDGE - 6;
+
+/// **The icon a sealed jug wears: its plug, by what it is made of**
+/// (`seal`). One row in `blocks.toml` serves the three sealed kinds, since a
+/// seal hides what is in the jug; the seal is the thing a player has to be
+/// able to tell apart at a glance -- the clay one is the one not to swim with.
+fn sealed_icon(block_id: BlockId) -> Option<usize> {
+    let seal = primitive_shared::seal::seal_of(block_id)?;
+    let shell = if primitive_shared::seal::is_shell(block_id) { 3 } else { 0 };
+    let index = match seal {
+        primitive_shared::seal::Seal::Wax => 0,
+        primitive_shared::seal::Seal::Resin => 1,
+        primitive_shared::seal::Seal::Clay => 2,
+    };
+    Some(EXTRA_SEALED + shell + index)
+}
+
+/// The first of the three skinned carcasses' icons in `EXTRA_TEXTURES`: the
+/// hare's, the bird's, the fox's. Counted back from the sealed jugs.
+pub const EXTRA_SKINNED: usize = EXTRA_SEALED - 3;
+
+/// **The icon a carcass carried whole wears once its skin is off.** One row in
+/// `blocks.toml` serves every stage of a carcass, the cut being its variant,
+/// and a hare in the pack still wore its fur with the pelt beside it in the
+/// next square -- a skin counted twice at a glance. The fur is the first cut
+/// (`Species::butchering`), so every stage after the first is the skinned
+/// body, and a bird's is plucked.
+fn skinned_icon(block_id: BlockId) -> Option<usize> {
+    use primitive_shared::animals::{butchering_stage, Species};
+    if !primitive_shared::carcass::carried_whole(block_id) || butchering_stage(block_id) == 0 {
+        return None;
+    }
+    match Species::of_carcass(block_id)? {
+        Species::Hare => Some(EXTRA_SKINNED),
+        Species::Fowl => Some(EXTRA_SKINNED + 1),
+        Species::Fox => Some(EXTRA_SKINNED + 2),
+        _ => None,
+    }
+}
+
 /// The icon a piece of furniture wears in a wood other than oak.
 fn wood_icon(block_id: BlockId) -> Option<usize> {
     use primitive_shared::types as t;
+    // ...and a hollow log its own wood's end (`EXTRA_HOLLOW_ENDS`).
+    // The oak's is its row's `item`.
+    if primitive_shared::hollow::is_hollow_log(block_id) {
+        let log = primitive_shared::hollow::log_of(block_id);
+        return primitive_shared::hollow::WOODS[1..].iter().position(|&w| w == log).map(|i| EXTRA_HOLLOW_ENDS + i);
+    }
     let piece = match t::block_kind(block_id) {
         t::BLOCK_LEAF_LITTER => WoodPiece::LeafLitter,
         t::BLOCK_LEAF_HANDFUL => WoodPiece::LeafHandful,
@@ -734,8 +1145,11 @@ fn mirrored_flame_sheet(drawn: &[RgbaImage]) -> Vec<RgbaImage> {
 fn extra_layers_for_test(base: u32) -> Vec<u32> {
     (0..EXTRA_TEXTURES.len() as u32)
         .map(|index| {
-            let past_the_fire = index as usize >= EXTRA_FLAME + FLAME_FRAMES as usize;
-            base + index + if past_the_fire { FLAME_FRAMES } else { 0 }
+            // A derived sheet behind the hearth's drawn run and another
+            // behind the torch's.
+            let past_the_hearth = index as usize >= EXTRA_FLAME + FLAME_FRAMES as usize;
+            let past_the_torch = index as usize >= EXTRA_TORCH_FLAME + FLAME_FRAMES as usize;
+            base + index + FLAME_FRAMES * (u32::from(past_the_hearth) + u32::from(past_the_torch))
         })
         .collect()
 }
@@ -743,7 +1157,7 @@ fn extra_layers_for_test(base: u32) -> Vec<u32> {
 /// How many layers the extras take up, which is more than there are
 /// files. See `extra_layers_for_test`.
 #[cfg_attr(not(test), allow(dead_code))]
-const EXTRA_LAYERS_FOR_TEST: u32 = EXTRA_TEXTURES.len() as u32 + FLAME_FRAMES;
+const EXTRA_LAYERS_FOR_TEST: u32 = EXTRA_TEXTURES.len() as u32 + 2 * FLAME_FRAMES;
 
 /// One thickness per block kind, `None` for everything not lying on the
 /// ground. Shared rather than copied: `TextureManager::face_layers` hands
@@ -894,7 +1308,14 @@ impl FaceLayers {
             reliefs: embedded_reliefs(),
             hung: embedded_hung(),
             mossy: std::sync::Arc::from(Vec::new()),
+            ground: std::sync::Arc::from(Vec::new()),
+            turf_cuts: [0; 8],
+            year: std::sync::Arc::from(Vec::new()),
+            tones: std::sync::Arc::from(Vec::new()),
+            turning: std::sync::Arc::from(Vec::new()),
+            shiny: std::sync::Arc::from(Vec::new()),
         }
+        .with_ground()
     }
 
     /// A table whose every face layer *is* its block kind plus one, and
@@ -918,7 +1339,14 @@ impl FaceLayers {
             reliefs: embedded_reliefs(),
             hung: embedded_hung(),
             mossy: std::sync::Arc::from(Vec::new()),
+            ground: std::sync::Arc::from(Vec::new()),
+            turf_cuts: [0; 8],
+            year: std::sync::Arc::from(Vec::new()),
+            tones: std::sync::Arc::from(Vec::new()),
+            turning: std::sync::Arc::from(Vec::new()),
+            shiny: std::sync::Arc::from(Vec::new()),
         }
+        .with_ground()
     }
 
     /// An all-placeholder table, for tests that exercise the meshing
@@ -946,7 +1374,14 @@ impl FaceLayers {
             reliefs: embedded_reliefs(),
             hung: embedded_hung(),
             mossy: std::sync::Arc::from(Vec::new()),
+            ground: std::sync::Arc::from(Vec::new()),
+            turf_cuts: [0; 8],
+            year: std::sync::Arc::from(Vec::new()),
+            tones: std::sync::Arc::from(Vec::new()),
+            turning: std::sync::Arc::from(Vec::new()),
+            shiny: std::sync::Arc::from(Vec::new()),
         }
+        .with_ground()
     }
 
     /// The texture for one *world* face of a block, after its
@@ -970,6 +1405,21 @@ impl FaceLayers {
             )
         }) {
             return self.extra(index);
+        }
+        // **Mown turf wears stubble on top** (`garden::MOWN`): the one face of
+        // the one block whose picture is decided by a bit of its variant, and
+        // decided here so the mesher, the cracks and the held block all agree.
+        // **The green turf's only**: the stubble is a green picture, and the
+        // dry grounds mown (`garden::carries_blades`) keep their own straw or
+        // sandy top -- what goes from them is the blades over it.
+        if face == 0 && is_green_stubble(block_id) {
+            if let Some(&layer) = self.extra.get(EXTRA_MOWN_TURF) {
+                return layer;
+            }
+        }
+        // A lode in its rock, a gossan with copper on it (`lode_picture`).
+        if let Some(&layer) = lode_picture(block_id).and_then(|index| self.extra.get(index)) {
+            return layer;
         }
         let kind = primitive_shared::types::block_kind(block_id);
         if kind > self.max_block_id || face >= FACES {
@@ -996,6 +1446,27 @@ impl FaceLayers {
         self.extra(EXTRA_FLAME) + (sheet % FLAME_SHEETS) * FLAME_FRAMES
     }
 
+    /// The first frame of one of the torch's two sheets of fire: drawn, or
+    /// mirrored and late (`FLAME_SHEETS`). See `mesh::torch_head`.
+    pub fn torch_flame(&self, sheet: u32) -> u32 {
+        self.extra(EXTRA_TORCH_FLAME) + (sheet % FLAME_SHEETS) * FLAME_FRAMES
+    }
+
+    /// The clod of earth and its roots that a plant dug up whole carries
+    /// (`garden::is_rooted`), or nought where the atlas has none.
+    ///
+    /// **One picture under every plant's own, not a rooted picture each.**
+    /// There are some forty plants a player can lift with their root, and a
+    /// second picture of every one -- the same flower with a clod drawn under
+    /// it -- would be forty layers saying one thing, and a forty-first the
+    /// day a plant is added and its rooted twin is forgotten. Laid under the
+    /// plant at draw time (`inventory_screen::item_picture`, and the clod's
+    /// boxes in `mesh::rooted_plant_model`), it is one layer and nothing to
+    /// forget.
+    pub fn root_clod(&self) -> u32 {
+        self.extra(EXTRA_ROOT_CLOD)
+    }
+
     /// The skin on a loaded drying rack. See `EXTRA_STRETCHED_HIDE`.
     pub fn stretched_hide(&self) -> u32 {
         self.extra(EXTRA_STRETCHED_HIDE)
@@ -1015,6 +1486,13 @@ impl FaceLayers {
     #[inline]
     pub fn extra(&self, index: usize) -> u32 {
         self.extra.get(index).copied().unwrap_or(0)
+    }
+
+    /// **The two layers a print of `shape` is drawn from**: its shade and its
+    /// normal map (`EXTRA_TRACKS`, `engine::tracks`).
+    pub fn track(&self, shape: primitive_shared::tracks::Shape) -> (u32, u32) {
+        let at = EXTRA_TRACKS + 2 * usize::from(shape.index());
+        (self.extra(at), self.extra(at + 1))
     }
 
     /// The picture a riser of turf wears where the turf goes on past it
@@ -1042,15 +1520,250 @@ impl FaceLayers {
         Some(self.extra(index)).filter(|&layer| layer != 0)
     }
 
+    /// **Whether a layer shines** (`engine::shine`): what the mesher asks of
+    /// every solid face to say whether a chunk is drawn again for the shine
+    /// (`MeshBuffers::shines`). Asked of the layer for `is_ground`'s reason.
+    #[inline]
+    pub fn shines(&self, layer: u32) -> bool {
+        let word = (layer / 64) as usize;
+        self.shiny.get(word).is_some_and(|bits| bits & (1 << (layer % 64)) != 0)
+    }
+
+    /// The same table with `layers` shining, for a mesh test that has no
+    /// atlas to find them in.
+    #[cfg(test)]
+    pub fn shining_for_test(mut self, layers: &[u32]) -> Self {
+        self.shiny = shiny_bits(layers.iter().copied());
+        self
+    }
+
+    /// The same table with every face of `block` wearing `layer`, for a tool
+    /// that photographs a picture on a cube no block wears it on -- a metal
+    /// plate as a wall (`block_shine_repro`).
+    #[cfg(test)]
+    pub fn wearing_for_test(mut self, block: BlockId, layer: u32) -> Self {
+        let mut layers = self.layers.to_vec();
+        let kind = primitive_shared::types::block_kind(block) as usize;
+        for face in 0..FACES {
+            if let Some(slot) = layers.get_mut(kind * SLOTS + face) {
+                *slot = layer;
+            }
+        }
+        self.layers = std::sync::Arc::from(layers);
+        self
+    }
+
+    /// **Whether a layer is the top of open ground**: a meadow, a beach,
+    /// bare earth (`ground_kinds`). What the mesher marks an upward face by
+    /// (`mesh::GROUND_UV_BIT`), so the shader lays the ground's own
+    /// variation over it and nothing else.
+    ///
+    /// **Asked of the layer, not of the block**, because a merged rectangle
+    /// is one layer and many blocks: decided per block, two kinds sharing a
+    /// picture could merge into one rectangle that half of them would have
+    /// marked, and the corners would disagree about the flat value they hand
+    /// the whole quad.
+    #[inline]
+    pub fn is_ground(&self, layer: u32) -> bool {
+        let word = (layer / 64) as usize;
+        self.ground.get(word).is_some_and(|bits| bits & (1 << (layer % 64)) != 0)
+    }
+
+    /// **Whether a layer is the cut of a turf**: the side picture of the
+    /// meadow's turf or of the dry turf, which an open side of either wears
+    /// wherever it is not a short riser (`ground::turf_riser`). What the
+    /// mesher marks a side by (`mesh::CUT_UV_BIT`) for the shader to hang the
+    /// mat's roots and moss from (`cut_fringe`).
+    #[inline]
+    pub fn is_turf_cut(&self, layer: u32) -> bool {
+        layer != 0 && self.turf_cuts.contains(&layer)
+    }
+
+    /// The table with its ground layers worked out from its own faces.
+    /// Every constructor ends here, so a table cannot disagree with itself
+    /// about which picture is ground. Mown turf's stubble is the meadow too.
+    fn with_ground(mut self) -> Self {
+        let mut bits = vec![0u64; (crate::engine::mesh::MAX_TEXTURE_LAYERS / 64) as usize];
+        let mown = primitive_shared::garden::mown(primitive_shared::types::BLOCK_GRASS);
+        let mut layers: Vec<u32> = ground_kinds().chain(mown).map(|kind| self.layer_for_face(kind, 0)).collect();
+        // ...and every turn of them the year gives (`engine::year`): an
+        // autumn meadow is still the meadow, and lies under the same drifts
+        // of lush and dry as the summer one did.
+        let turns: Vec<u32> = layers.iter().flat_map(|&layer| self.turns_of(layer)).collect();
+        layers.extend(turns);
+        for layer in layers {
+            // Nought is the placeholder every missing picture shares.
+            if layer != 0 {
+                if let Some(word) = bits.get_mut((layer / 64) as usize) {
+                    *word |= 1 << (layer % 64);
+                }
+            }
+        }
+        self.ground = std::sync::Arc::from(bits);
+        let mut turning = vec![0u64; (crate::engine::mesh::MAX_TEXTURE_LAYERS / 64) as usize];
+        for layer in 0..crate::engine::mesh::MAX_TEXTURE_LAYERS {
+            if !self.turns_of(layer).is_empty() {
+                turning[(layer / 64) as usize] |= 1 << (layer % 64);
+            }
+        }
+        self.turning = std::sync::Arc::from(turning);
+        // The two cuts and, after them, the year's turns of them -- an autumn
+        // bank is a cut of turf as much as a summer one.
+        let cuts = [primitive_shared::types::BLOCK_GRASS, primitive_shared::types::BLOCK_DRY_TURF]
+            .map(|turf| self.layer_for_face(turf, 2));
+        let mut all = [0u32; 8];
+        let turned: Vec<u32> = cuts.iter().flat_map(|&cut| self.turns_of(cut)).collect();
+        for (slot, layer) in cuts.into_iter().chain(turned).take(8).enumerate() {
+            all[slot] = layer;
+        }
+        self.turf_cuts = all;
+        self
+    }
+
+    /// **Whether a layer's picture turns with the year at all**
+    /// (`engine::year`). One bit, read before anything about the column a
+    /// face stands in is worked out: nearly no face in the world turns.
+    #[inline]
+    pub fn turns(&self, layer: u32) -> bool {
+        self.turning.get((layer / 64) as usize).is_some_and(|bits| bits & (1 << (layer % 64)) != 0)
+    }
+
+    /// Every turn the year has of a layer's picture (`engine::year`).
+    fn turns_of(&self, layer: u32) -> Vec<u32> {
+        let start = layer as usize * crate::engine::year::TURNS;
+        self.year
+            .get(start..start + crate::engine::year::TURNS)
+            .map(|row| row.iter().filter(|&&turned| turned != 0).map(|&turned| u32::from(turned)).collect())
+            .unwrap_or_default()
+    }
+
+    /// **The layer one turn of the year makes of a picture**, if it has that
+    /// turn (`engine::year`, `tools/textures/draw_seasons.py`).
+    #[inline]
+    pub fn turned(&self, layer: u32, turn: crate::engine::year::Turn) -> Option<u32> {
+        let at = layer as usize * crate::engine::year::TURNS + turn.index();
+        self.year.get(at).copied().filter(|&turned| turned != 0).map(u32::from)
+    }
+
+    /// **The picture a face wears on the year's day**: `layer`'s turn for
+    /// `pick` (`year::pick`), or `layer` itself.
+    ///
+    /// What a picture *is* decides which of the pick's answers it takes, and
+    /// the turns it was drawn with say what it is: a picture with a bare turn
+    /// is a broadleaf crown and takes the tree's; one with a snowed-on turn
+    /// is a conifer's and takes the snow -- on an open top only, `top_open`,
+    /// so a crown is white where snow can lie on it and nowhere else;
+    /// anything else is a ground plant and takes the litter if it has that
+    /// tree's, else the meadow's. One table read for a picture with no
+    /// turns, which is nearly every face in the world.
+    #[inline]
+    pub fn in_year(&self, layer: u32, pick: crate::engine::year::Pick, top_open: bool) -> u32 {
+        use crate::engine::year::{Pick, Turn, TURNS};
+        if pick == Pick::SUMMER {
+            return layer;
+        }
+        let start = layer as usize * TURNS;
+        let Some(row) = self.year.get(start..start + TURNS) else {
+            return layer;
+        };
+        let has = |turn: Turn| row[turn.index()];
+        let turned = if has(Turn::Bare) != 0 {
+            pick.crown.map(has)
+        } else if has(Turn::Snow) != 0 {
+            (pick.snow && top_open).then(|| has(Turn::Snow))
+        } else {
+            pick.litter.map(has).filter(|&litter| litter != 0).or_else(|| pick.ground.map(has))
+        };
+        match turned {
+            Some(turned) if turned != 0 => u32::from(turned),
+            _ => layer,
+        }
+    }
+
+    /// **The picture a turf's side wears with snow lying on its top**
+    /// (`year::Turn::Snowed`): the snowed turn where the picture has one and
+    /// `snowed` says the snow is there, else `in_year`'s answer.
+    ///
+    /// Asked before the summer's early return in `in_year`, because snow on
+    /// a bank is not a season: a peak's cap lies on its turf in July, and a
+    /// player can shovel a drift onto a lawn in any month. The cap comes with
+    /// the snow, whatever the day says.
+    #[inline]
+    pub fn in_year_snowed(&self, layer: u32, pick: crate::engine::year::Pick, snowed: bool) -> u32 {
+        if snowed {
+            if let Some(capped) = self.turned(layer, crate::engine::year::Turn::Snowed) {
+                return capped;
+            }
+        }
+        self.in_year(layer, pick, false)
+    }
+
+    /// **The picture of a crown's planes on the year's day**, if the crown is
+    /// drawn as planes then (`year::planes_of`): the twigs, the thinning
+    /// autumn or the buds. `None` for a crown in leaf, for anything that is
+    /// not a crown, and for a table without the planes' pictures -- which
+    /// then draws the cube it always did.
+    #[inline]
+    pub fn crown_planes(&self, layer: u32, pick: crate::engine::year::Pick) -> Option<u32> {
+        let turn = crate::engine::year::planes_of(pick.crown?)?;
+        self.turned(layer, turn)
+    }
+
+    /// **Whether a layer is a cut of turf the year has turned** -- an autumn,
+    /// a winter or a snowed side, and not the summer's own two
+    /// (`is_turf_cut`).
+    ///
+    /// **Such a face is not marked as a cut** (`mesh::mark_ground`), so the
+    /// shader hangs nothing from it and it wears its own picture's band of
+    /// humus and its roots. The strands `cut_fringe` hangs are chosen by the
+    /// climate, and on a meadow's or a wet wood's turf a quarter of them are
+    /// a green blade or moss whatever the month: in autumn and under snow that
+    /// was a bank of summer roots under a white field -- the owner's
+    /// photograph of the winter yard.
+    ///
+    /// Rejected, each tried or weighed:
+    ///
+    /// * *The face handed no climate*, so the fringe hangs the dry country's
+    ///   strands. Tried and photographed: they are straw-pale, a texel wide
+    ///   and one to three long, and on a dark winter bank under snow they
+    ///   were a scatter of yellow dots (the pack's "горошек").
+    /// * *A bit for "dead strands"* -- the vertex has none spare, and a
+    ///   fragment shader choosing by the season is the per-fragment cost on
+    ///   the phone's heaviest pass that `engine::year` was written to avoid.
+    #[inline]
+    pub fn is_turned_cut(&self, layer: u32) -> bool {
+        layer != 0 && self.turf_cuts[2..].contains(&layer) && !self.turf_cuts[..2].contains(&layer)
+    }
+
+    /// The colour a layer's drawn texels average to, `0..1`, if this table
+    /// knows it. See `tones`.
+    pub fn tone(&self, layer: u32) -> Option<[f32; 3]> {
+        self.tones.get(layer as usize).map(|rgb| rgb.map(|c| f32::from(c) / 255.0))
+    }
+
+    /// The same table with the year's turns given by hand, as `(summer
+    /// layer, turn, turned layer)`: what a mesh test needs to tell a bare
+    /// crown from a full one without an atlas.
+    #[cfg(test)]
+    pub fn with_year_for_test(mut self, turns: &[(u32, crate::engine::year::Turn, u32)]) -> Self {
+        let mut table = vec![0u16; crate::engine::mesh::MAX_TEXTURE_LAYERS as usize * crate::engine::year::TURNS];
+        for &(layer, turn, turned) in turns {
+            table[layer as usize * crate::engine::year::TURNS + turn.index()] = turned as u16;
+        }
+        self.year = std::sync::Arc::from(table);
+        self.with_ground()
+    }
+
     /// The block's picture with moss grown over it, if this is a block that
     /// can wear moss (`ground::may_grow_moss`). `None` for everything else,
     /// and for a pack whose atlas was built before this existed.
     #[inline]
-    pub fn mossy(&self, block_id: BlockId) -> Option<u32> {
+    pub fn mossy(&self, block_id: BlockId, seed: u32) -> Option<u32> {
         let kind = primitive_shared::types::block_kind(block_id) as usize;
         match self.mossy.get(kind).copied().unwrap_or(0) {
             0 => None,
-            layer => Some(layer),
+            layer if primitive_shared::wood::is_log(block_id) => Some(layer),
+            layer => Some(layer + seed % MOSS_PATTERNS as u32),
         }
     }
 
@@ -1079,6 +1792,24 @@ impl FaceLayers {
     pub fn layer_for_item(&self, block_id: BlockId) -> Option<u32> {
         if let Some(index) = wood_icon(block_id) {
             return Some(self.extra(index));
+        }
+        // A lump of rubble in its rock: see `lump_icon`.
+        if let Some(index) = lump_icon(block_id) {
+            return Some(self.extra(index));
+        }
+        // A sealed jug by its plug: see `sealed_icon`.
+        if let Some(index) = sealed_icon(block_id) {
+            return Some(self.extra(index));
+        }
+        // A hare with its skin off: see `skinned_icon`.
+        if let Some(index) = skinned_icon(block_id) {
+            return Some(self.extra(index));
+        }
+        // **An eggshell in the pack is an egg** (`types::JUG_SHELL`): the
+        // vessel is the jug, the picture is the ostrich's egg it was blown
+        // from -- a clay jug's icon would make the two jugs one in the pack.
+        if primitive_shared::types::is_shell_jug(block_id) {
+            return self.layer_for_item(primitive_shared::types::BLOCK_OSTRICH_EGG);
         }
         let kind = primitive_shared::types::block_kind(block_id);
         if kind > self.max_block_id {
@@ -1183,144 +1914,25 @@ pub fn has_glyph(c: char) -> bool {
 }
 
 /// Where the font lives in the texture array, and where in a layer each
-/// glyph sits.
-///
-/// ## Why a glyph is not a layer any more
-///
-/// It was, and that was the point of the whole arrangement: one glyph
-/// per array layer makes a character one textured quad instead of the
-/// dozen a per-pixel renderer needs. What it cost was **179 layers**,
-/// one per entry in `GLYPHS` -- against an array that wgpu's default
-/// limits cap at 256. 1.5 added twenty-odd block textures, the array
-/// came to 260, and the game refused to create it at all.
-///
-/// That cap turned out to be wgpu's portability floor rather than the
-/// card's answer -- the card offers 2048, and the game now asks for it
-/// (see `renderer::terrain_limits`). The packing stays regardless: it is
-/// what makes a font cost fifteen layers instead of a hundred and
-/// seventy-nine, and layers spent on glyphs are layers not spent on the
-/// world.
-///
-/// So the glyphs are *packed*: as many per layer as the resolution has
-/// room for, laid out in a grid, and this carries where each one landed.
-/// At the stock 16x16 that is two per layer -- 179 glyphs in 90 layers
-/// instead of 179 -- and at a 32x32 pack it is fifteen, which is twelve
-/// layers. Nothing about the drawing changes except that a glyph quad
-/// now starts at an offset rather than at the corner.
-///
-/// The cells are strided rather than packed edge to edge (a 6-wide glyph
-/// in an 8-wide cell at 16x16), which leaves a gap of empty texels
-/// between neighbours. That is not tidiness: the array has a mip chain,
-/// and without the gap a glyph's ink bleeds into the one beside it at
-/// every level below the first.
-///
-/// `Copy` and small, so it is passed by value to everything that draws
-/// text rather than reached for through the renderer.
-#[derive(Debug, Clone, Copy)]
-pub struct FontAtlas {
-    /// Where the glyphs start in the texture array.
-    ///
-    /// A field rather than the constant it was, because the font moved
-    /// to the **end** of the array in 1.5 and the end is not a fixed
-    /// place -- it is one past however many block images the pack turned
-    /// out to have.
-    pub base: u32,
-    /// Fraction of the layer one glyph covers: `6/resolution` by
-    /// `9/resolution` at the stock size. Measured from wherever the
-    /// glyph's cell starts -- see `place`.
-    pub u_max: f32,
-    pub v_max: f32,
-    /// How many glyphs share a layer, and how many of them across.
-    per_layer: u32,
-    columns: u32,
-    /// The size of one cell as a fraction of the layer, which is the
-    /// step from one glyph's corner to the next one's.
-    stride_u: f32,
-    stride_v: f32,
-}
-
-impl FontAtlas {
-    /// A font atlas for a stated resolution, with the glyphs where
-    /// `load` would have put them.
-    ///
-    /// For the tests, and for the screen snapshotter -- see the
-    /// `ui_snapshot` example, which draws the interface into a PNG so it
-    /// can be *looked at* without a graphics card. An interface nobody
-    /// can see is an interface nobody can review.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn for_size(resolution: u32, base: u32) -> Self {
-        let (columns, rows) = Self::grid(resolution);
-        Self {
-            base,
-            u_max: crate::engine::font::GLYPH_WIDTH as f32 / resolution as f32,
-            v_max: crate::engine::font::GLYPH_HEIGHT as f32 / resolution as f32,
-            per_layer: (columns * rows).max(1),
-            columns,
-            stride_u: crate::engine::font::CELL_WIDTH as f32 / resolution as f32,
-            stride_v: crate::engine::font::CELL_HEIGHT as f32 / resolution as f32,
-        }
-    }
-
-    /// How the glyphs are laid out at a given texture resolution.
-    ///
-    /// Answers `(columns, rows)`, at least one of each: a pack whose
-    /// tiles are smaller than a glyph gets one glyph per layer and a
-    /// clipped one, which is what it asked for.
-    fn grid(resolution: u32) -> (u32, u32) {
-        use crate::engine::font::{CELL_HEIGHT, CELL_WIDTH};
-        (
-            (resolution / CELL_WIDTH as u32).max(1),
-            (resolution / CELL_HEIGHT as u32).max(1),
-        )
-    }
-
-    /// The layer holding a character, and where in it the glyph starts.
-    ///
-    /// Layer 0 with no offset for anything outside `GLYPHS`, which draws
-    /// the same visible box a missing glyph would.
-    #[inline]
-    pub fn place(&self, c: char) -> (u32, f32, f32) {
-        let Some(index) = GLYPHS.chars().position(|g| g == c) else {
-            return (0, 0.0, 0.0);
-        };
-        let index = index as u32;
-        let slot = index % self.per_layer;
-        (
-            self.base + index / self.per_layer,
-            (slot % self.columns) as f32 * self.stride_u,
-            (slot / self.columns) as f32 * self.stride_v,
-        )
-    }
-
-    /// A stand-in for tests, which lay text out without a GPU.
-    ///
-    /// One glyph per layer and a whole layer each, so a test that maps a
-    /// quad back to the character it stands for can do it by layer alone
-    /// -- see `widgets::dump_to_png`.
-    pub fn for_test() -> Self {
-        Self {
-            base: 1,
-            u_max: 1.0,
-            v_max: 1.0,
-            per_layer: 1,
-            columns: 1,
-            stride_u: 1.0,
-            stride_v: 1.0,
-        }
-    }
-}
+/// glyph sits: Bad Engine's (`bad_engine_ui::font::FontAtlas`), where the
+/// reasons for packing glyphs several to a layer, and for the gap between
+/// their cells, are written.
+pub use bad_engine_ui::font::FontAtlas;
 
 /// One layer of the font: as many glyphs as fit, drawn
 /// white-on-transparent at their native size in a grid.
 ///
-/// Native size, not stretched to fill: a 6x9 bitmap scaled by a
-/// non-integer factor gives pixels of uneven width, which is the one
-/// thing a pixel font must not do. Anything that does not fit in the
-/// cell is clipped rather than squashed, for the same reason.
+/// Native size, not stretched to fill: a bitmap scaled by a non-integer
+/// factor gives pixels of uneven width, which is the one thing a pixel
+/// font must not do. Anything that does not fit in the cell is clipped
+/// rather than squashed, for the same reason.
+///
+/// Each glyph is its quad's worth of the cell: all sixteen rows, and the
+/// ten columns of its advance (`font::GLYPH_WIDTH`) -- the six past those
+/// are never ink, and leaving them out is what lets two glyphs share a
+/// 32-texel layer.
 fn glyph_sheet(glyphs: &[char], resolution: u32) -> RgbaImage {
-    use crate::engine::font::{GLYPH_HEIGHT, GLYPH_WIDTH};
-
-    use crate::engine::font::{CELL_HEIGHT, CELL_WIDTH};
+    use crate::engine::font::{CELL, CELL_HEIGHT, CELL_WIDTH, GLYPH_WIDTH};
 
     let (columns, _) = FontAtlas::grid(resolution);
     // The same cell `FontAtlas::place` reads by, or a glyph is drawn in
@@ -1334,9 +1946,10 @@ fn glyph_sheet(glyphs: &[char], resolution: u32) -> RgbaImage {
             (slot % columns) * stride_x,
             (slot / columns) * stride_y,
         );
-        for (row_index, row) in crate::engine::font::glyph(c).iter().enumerate() {
-            let y = origin_y + row_index as u32;
-            if row_index >= GLYPH_HEIGHT || y >= resolution {
+        let rows = crate::engine::font::glyph(c);
+        for row in 0..CELL {
+            let y = origin_y + row as u32;
+            if y >= resolution {
                 break;
             }
             for column in 0..GLYPH_WIDTH {
@@ -1344,338 +1957,28 @@ fn glyph_sheet(glyphs: &[char], resolution: u32) -> RgbaImage {
                 if x >= resolution {
                     break;
                 }
-                // Most significant bit is the leftmost pixel, the same
-                // way `Painter::text` used to read it.
-                if row & (1 << (GLYPH_WIDTH - 1 - column)) == 0 {
-                    continue;
+                if crate::engine::font::lit(&rows, row, column) {
+                    img.put_pixel(x, y, image::Rgba([255, 255, 255, 255]));
                 }
-                img.put_pixel(x, y, image::Rgba([255, 255, 255, 255]));
             }
         }
     }
     img
 }
 
-/// The fewest layers an array may be split at: what GLES promises.
-pub const MIN_PER_ARRAY: u32 = 256;
-/// The most layers one array is ever asked to hold: what Vulkan and D3D12
-/// promise, and what a block vertex can name (`mesh::MAX_TEXTURE_LAYERS`).
-pub const MAX_PER_ARRAY: u32 = 2048;
-/// How many arrays the atlas may be split into.
-///
-/// **Eight, because eight arrays of GLES's 256 is exactly what a vertex can
-/// name**, and because a fragment stage has only so many texture units to
-/// give. GLES 3.0 promises sixteen, and wgpu's own default
-/// `max_sampled_textures_per_shader_stage` is the same sixteen; the terrain
-/// shader already binds three textures that are not the atlas (the sun's
-/// shadow map, the lamp cells and the column heights), so eight arrays is
-/// eleven of sixteen and a ninth array would buy layers no vertex can
-/// address. `a_phone_with_the_gles_minimum_can_bind_every_array` counts the
-/// other textures out of `shader.wgsl` rather than trusting this paragraph.
-pub const MAX_ARRAYS: u32 = 8;
-// ...and those eight, at GLES's least, reach what a vertex names. Checked
-// by the compiler, since both sides are constants.
+// **The atlas's split lives in the engine** (`bad_engine_render::atlas`):
+// how a layer becomes an array and a slot, the bind group layout the
+// terrain, the interface, the particles and a mod's pass share, and the
+// rewrite of a shader's fetches. What stays here is what fills it -- the
+// game's pictures, in the game's order. The test below is where the
+// vertex this game builds is held to what the split can address.
+pub use bad_engine_render::atlas::{AtlasSplit, MAX_ARRAYS, MAX_PER_ARRAY, MIN_PER_ARRAY};
+#[cfg(test)]
+use bad_engine_render::atlas::rewrite_calls;
 const _: () = assert!(
-    MIN_PER_ARRAY * MAX_ARRAYS >= crate::engine::mesh::MAX_TEXTURE_LAYERS,
-    "eight arrays of 256 do not reach what a vertex can name"
+    crate::engine::mesh::MAX_TEXTURE_LAYERS == bad_engine_render::atlas::MAX_LAYERS,
+    "the block vertex names a different number of layers than the atlas split addresses"
 );
-
-/// **How the atlas is laid across texture arrays**, and the one place the
-/// arithmetic between a layer and an array lives.
-///
-/// A layer is still one number everywhere above the shader -- in a vertex,
-/// in `FaceLayers`, in the fire's animated run -- and it means "the n-th
-/// picture of the atlas". Only the fragment shader splits it:
-/// `array = layer / per_array`, `slot = layer % per_array`, and samples
-/// `slot` of that array.
-///
-/// **Why it exists.** One array was enough while a device granted as many
-/// layers as the pack had: 2048 on Vulkan and D3D12. A GLES driver is only
-/// obliged to offer 256, the atlas is past 500, and a phone with no Vulkan
-/// driver could not start at all -- `TextureManager::load` said so in words
-/// and that was the whole of the support. Split at what the device grants,
-/// the same pack fits in three arrays there and in one everywhere else.
-///
-/// Rejected, in the order they were weighed:
-///
-/// * **A draw per array**: sorting the terrain by which array its pictures
-///   are in. A chunk is one draw today, and a chunk with grass (array 0) and
-///   a bronze tool (array 1) would become two -- on exactly the GLES phones
-///   where a draw call costs most. Rejected on sight.
-/// * **`binding_array<texture_2d_array>`**, one binding holding all of them:
-///   the clean spelling, and a feature (`TEXTURE_BINDING_ARRAY`) GLES does
-///   not have. The device that needs the split is the one that cannot use it.
-/// * **Several arrays, chosen per fragment** -- this. A branch on a flat
-///   layer and one fetch; draws unchanged, the vertex unchanged in size.
-///
-/// **Where one array is enough nothing changes at all.** `arrays == 1`
-/// leaves every shader exactly the text in its file (`specialise` hands it
-/// back borrowed), the bind group layout is the two entries it always was,
-/// and the frame is byte for byte the frame before the split existed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct AtlasSplit {
-    /// Layers in every array but the last. Only meaningful when `arrays` is
-    /// above one; a single array is exactly as deep as the atlas.
-    pub per_array: u32,
-    pub arrays: u32,
-}
-
-impl AtlasSplit {
-    /// One array, the shaders as written: what every repro that builds its
-    /// own two-entry layout is drawing with.
-    #[cfg(test)]
-    pub const ONE: Self = Self { per_array: MAX_PER_ARRAY, arrays: 1 };
-
-    /// `layers` pictures on a device whose arrays hold `device_ceiling`.
-    ///
-    /// Held between GLES's floor and Vulkan's promise: below 256 is not a
-    /// conforming device, and above 2048 buys nothing a vertex can name.
-    pub fn new(layers: u32, device_ceiling: u32) -> Self {
-        let per_array = device_ceiling.clamp(MIN_PER_ARRAY, MAX_PER_ARRAY);
-        Self { per_array, arrays: layers.max(1).div_ceil(per_array) }
-    }
-
-    /// Whether the split can be bound: few enough arrays for a fragment
-    /// stage, few enough layers for a vertex.
-    pub fn addresses(self, layers: u32) -> bool {
-        self.arrays <= MAX_ARRAYS
-            && layers <= crate::engine::mesh::MAX_TEXTURE_LAYERS
-            && layers <= self.per_array.saturating_mul(self.arrays)
-    }
-
-    /// Which array holds `layer`, and where in it. What the shader does.
-    pub fn locate(self, layer: u32) -> (u32, u32) {
-        if self.arrays == 1 {
-            return (0, layer);
-        }
-        (layer / self.per_array, layer % self.per_array)
-    }
-
-    /// The inverse of `locate`.
-    #[cfg(test)]
-    pub fn layer(self, array: u32, slot: u32) -> u32 {
-        if self.arrays == 1 {
-            return slot;
-        }
-        array * self.per_array + slot
-    }
-
-    /// How deep array `array` is made, for an atlas of `layers`: full but
-    /// for the last, which holds what is left.
-    pub fn depth(self, array: u32, layers: u32) -> u32 {
-        if self.arrays == 1 {
-            return layers.max(1);
-        }
-        layers.saturating_sub(array * self.per_array).min(self.per_array)
-    }
-
-    /// The bind group layout the terrain, the interface and the particles
-    /// share: the arrays and the sampler, at the bindings `specialise`
-    /// declares.
-    pub fn layout_entries(self) -> Vec<wgpu::BindGroupLayoutEntry> {
-        let array = |binding| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                view_dimension: wgpu::TextureViewDimension::D2Array,
-                multisampled: false,
-            },
-            count: None,
-        };
-        let mut entries = vec![
-            array(0),
-            wgpu::BindGroupLayoutEntry {
-                binding: 1,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                count: None,
-            },
-        ];
-        entries.extend((1..self.arrays).map(|i| array(Self::binding(i))));
-        entries
-    }
-
-    /// The entries of a bind group for `layout_entries`: `views` one per
-    /// array, in order. The player's skin hands its one picture for every
-    /// array, which is why this takes a list rather than a `TextureManager`.
-    pub fn bind_entries<'a>(
-        self,
-        views: &[&'a wgpu::TextureView],
-        sampler: &'a wgpu::Sampler,
-    ) -> Vec<wgpu::BindGroupEntry<'a>> {
-        assert_eq!(views.len() as u32, self.arrays, "one view per array of the atlas");
-        let mut entries = vec![wgpu::BindGroupEntry {
-            binding: 1,
-            resource: wgpu::BindingResource::Sampler(sampler),
-        }];
-        entries.extend(views.iter().enumerate().map(|(i, view)| wgpu::BindGroupEntry {
-            binding: Self::binding(i as u32),
-            resource: wgpu::BindingResource::TextureView(view),
-        }));
-        entries
-    }
-
-    /// Where array `i` is bound: 0 for the first, as it always was, and the
-    /// rest after the sampler.
-    fn binding(i: u32) -> u32 {
-        if i == 0 {
-            0
-        } else {
-            i + 1
-        }
-    }
-
-    /// The shader, rewritten to read a split atlas.
-    ///
-    /// **A rewrite and not a second copy of every sampling site**, because
-    /// the files are also compiled as written: by `shaders_compile`, by every
-    /// repro that builds a two-entry layout, and by the tests that find a
-    /// line of `sample_block` and replace it. With one array this returns
-    /// the text it was handed; with more, every
-    /// `textureSample*(block_textures, block_sampler, ...)` and
-    /// `textureLoad(block_textures, ...)` becomes the `atlas_*` function of
-    /// the same arguments, and those functions -- and the other arrays'
-    /// bindings -- are appended.
-    ///
-    /// **Inside a branch, and legal for a reason worth writing down.**
-    /// `textureSample` takes its derivatives from the 2x2 quad of pixels, and
-    /// the language forbids it under a branch on a varying because the
-    /// neighbours might take the other path. They cannot here: the branch is
-    /// on the *layer*, which is `@interpolate(flat)` -- one value for the
-    /// whole primitive -- and the quad's helper pixels belong to that same
-    /// primitive. naga does not enforce the rule for fragment shaders
-    /// (`DISABLE_UNIFORMITY_REQ_FOR_FRAGMENT_STAGE`), and the alternative,
-    /// `textureSampleGrad` everywhere, is the instruction `sample_block`
-    /// measured as the expensive one.
-    pub fn specialise<'a>(self, source: std::borrow::Cow<'a, str>) -> std::borrow::Cow<'a, str> {
-        if self.arrays <= 1 {
-            return source;
-        }
-        let mut text = source.into_owned();
-        for (call, replacement) in [
-            ("textureSampleGrad(", "atlas_sample_grad("),
-            ("textureSampleLevel(", "atlas_sample_level("),
-            // Before the plain one, though `find` matches on the open
-            // bracket and so could not confuse the two: the order of this
-            // list is the order a reader checks it in, and a fetch left
-            // out of it is a phone drawing the wrong picture for every
-            // layer past the first array.
-            ("textureSampleBias(", "atlas_sample_bias("),
-            ("textureSample(", "atlas_sample("),
-            ("textureLoad(", "atlas_load("),
-        ] {
-            text = rewrite_calls(&text, call, replacement);
-        }
-        text.push_str(&self.dispatch());
-        std::borrow::Cow::Owned(text)
-    }
-
-    /// The bindings and the four `atlas_*` functions `specialise` appends.
-    fn dispatch(self) -> String {
-        use std::fmt::Write;
-        let name = |i: u32| if i == 0 { "block_textures".to_string() } else { format!("block_textures_{i}") };
-        let mut out = String::new();
-        let _ = writeln!(
-            out,
-            "\n// ---- the atlas in {} arrays of {} (`texture::AtlasSplit`) ----",
-            self.arrays, self.per_array
-        );
-        let _ = writeln!(out, "const ATLAS_PER_ARRAY: u32 = {}u;", self.per_array);
-        for i in 1..self.arrays {
-            let _ = writeln!(
-                out,
-                "@group(1) @binding({})\nvar {}: texture_2d_array<f32>;",
-                Self::binding(i),
-                name(i)
-            );
-        }
-        for (function, params, returns, call) in [
-            ("atlas_sample", "uv: vec2<f32>, layer: i32", "vec4<f32>", "textureSample({t}, block_sampler, uv, slot)"),
-            (
-                "atlas_sample_grad",
-                "uv: vec2<f32>, layer: i32, ddx: vec2<f32>, ddy: vec2<f32>",
-                "vec4<f32>",
-                "textureSampleGrad({t}, block_sampler, uv, slot, ddx, ddy)",
-            ),
-            (
-                "atlas_sample_level",
-                "uv: vec2<f32>, layer: i32, level: f32",
-                "vec4<f32>",
-                "textureSampleLevel({t}, block_sampler, uv, slot, level)",
-            ),
-            (
-                "atlas_sample_bias",
-                "uv: vec2<f32>, layer: i32, bias: f32",
-                "vec4<f32>",
-                "textureSampleBias({t}, block_sampler, uv, slot, bias)",
-            ),
-            ("atlas_load", "texel: vec2<i32>, layer: i32, level: i32", "vec4<f32>", "textureLoad({t}, texel, slot, level)"),
-        ] {
-            let _ = writeln!(out, "fn {function}({params}) -> {returns} {{");
-            let _ = writeln!(out, "    let which = u32(layer) / ATLAS_PER_ARRAY;");
-            let _ = writeln!(out, "    let slot = i32(u32(layer) % ATLAS_PER_ARRAY);");
-            // The last array also takes anything past the end, so a layer
-            // out of range is clamped by the sampler as it always was
-            // rather than falling back into the first array.
-            for i in (1..self.arrays).rev() {
-                let test = if i == self.arrays - 1 { ">=" } else { "==" };
-                let _ = writeln!(
-                    out,
-                    "    if (which {test} {i}u) {{ return {}; }}",
-                    call.replace("{t}", &name(i))
-                );
-            }
-            let _ = writeln!(out, "    return {};\n}}", call.replace("{t}", &name(0)));
-        }
-        out
-    }
-}
-
-/// Every `call` whose first argument is `block_textures` (and, for the
-/// samplers, whose second is `block_sampler`), renamed to `replacement` with
-/// those arguments dropped. Whitespace between them is whatever the file has:
-/// `sample_cutout` spells its `textureLoad` over several lines.
-fn rewrite_calls(text: &str, call: &str, replacement: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find(call) {
-        // `textureSample(` must not match inside `atlas_textureSample(`
-        // or a longer name; the ones this is used on are all builtins.
-        let preceded = rest[..at].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_');
-        out.push_str(&rest[..at]);
-        let after = &rest[at + call.len()..];
-        let args = after.trim_start();
-        let Some(args) = args.strip_prefix("block_textures") else {
-            out.push_str(call);
-            rest = after;
-            continue;
-        };
-        let args = args.trim_start();
-        let Some(mut args) = args.strip_prefix(',') else {
-            out.push_str(call);
-            rest = after;
-            continue;
-        };
-        if preceded {
-            out.push_str(call);
-            rest = after;
-            continue;
-        }
-        if call != "textureLoad(" {
-            let Some(past) = args.trim_start().strip_prefix("block_sampler").and_then(|a| a.trim_start().strip_prefix(',')) else {
-                out.push_str(call);
-                rest = after;
-                continue;
-            };
-            args = past;
-        }
-        out.push_str(replacement);
-        rest = args.trim_start();
-    }
-    out.push_str(rest);
-    out
-}
 
 pub struct TextureManager {
     /// The first array of the atlas -- and, wherever one array holds it all,
@@ -1710,14 +2013,23 @@ pub struct TextureManager {
     /// One row of `SHEET_SLOTS` per animal. See `FaceLayers::animal`.
     animal_layers: Vec<u32>,
     /// Shapes for the blocks that are not cubes, by block kind.
-    item_models: HashMap<BlockId, ItemModel>,
+    item_models: std::sync::Arc<HashMap<BlockId, ItemModel>>,
+    /// The bows, taken apart so their strings can be drawn back
+    /// (`item_model::BowParts`), by block kind.
+    bow_parts: HashMap<BlockId, crate::engine::item_model::BowParts>,
     /// Thicknesses for the things lying on the ground, by block kind.
     reliefs: Reliefs,
     /// The things a drying rack hangs, by block kind.
     hung: HungTable,
+    /// The year's turns of every layer. See `FaceLayers::in_year`.
+    year_layers: Vec<u16>,
+    /// The colour each terrain layer averages to. See `FaceLayers::tone`.
+    tones: Vec<[u8; 3]>,
     /// One layer per block kind that can wear moss; zero for the rest. See
     /// `FaceLayers::mossy`.
     mossy_layers: Vec<u32>,
+    /// The layers that shine, and how (`engine::shine::PICTURES`).
+    shiny_layers: Vec<(u32, crate::engine::shine::Material)>,
 }
 
 impl TextureManager {
@@ -1739,6 +2051,12 @@ impl TextureManager {
     /// The bind group entries for the atlas with `sampler`.
     pub fn bind_entries<'a>(&'a self, sampler: &'a wgpu::Sampler) -> Vec<wgpu::BindGroupEntry<'a>> {
         self.split.bind_entries(&self.views(), sampler)
+    }
+
+    /// The atlas as a pass that is not the game's binds it -- the split,
+    /// every array and the block sampler (`mod_pass::ModPasses`).
+    pub fn binding(&self) -> bad_engine_render::atlas::AtlasBinding<'_> {
+        bad_engine_render::atlas::AtlasBinding { split: self.split, views: self.views(), sampler: &self.sampler }
     }
 
     /// `load`, splitting the atlas as though the device's arrays held
@@ -1763,6 +2081,9 @@ impl TextureManager {
         // the table for the life of the process, and the glyph sheets a
         // few hundred lines below are that first call.
         crate::engine::font::use_assets_dir(assets_dir);
+        // ...and the style sheet, for the same reason: it is read by the
+        // first screen drawn. See `ui::style`.
+        crate::ui::style::use_assets_dir(assets_dir);
 
         // A file on disk wins over the built-in copy, so a folder of
         // replacement textures next to the executable works. Without
@@ -1781,9 +2102,13 @@ impl TextureManager {
 
         let resolution = config.resolution.clamp(1, 512);
 
+        // ...and past them, the blocks the Rust mods added
+        // (`rustmod::MOD_KINDS`), which the game's list cannot name.
+        let mod_blocks = primitive_shared::rustmod::mod_blocks();
         let max_block_id = ALL_BLOCK_IDS
             .iter()
             .map(|&(id, _)| id)
+            .chain(mod_blocks.iter().map(|b| b.def.id))
             .max()
             .unwrap_or(0);
 
@@ -1799,6 +2124,7 @@ impl TextureManager {
         // Shapes for the things that are not cubes. See
         // `engine::item_model` for what one is and why.
         let mut item_models: HashMap<BlockId, ItemModel> = HashMap::new();
+        let mut bow_parts = HashMap::new();
 
         for &(block_id, name) in ALL_BLOCK_IDS {
             let spec = config.textures.get(name);
@@ -1874,6 +2200,11 @@ impl TextureManager {
                 } else {
                     item_models.insert(block_id, model);
                 }
+                if primitive_shared::arms::is_bow(block_id) {
+                    if let Some(parts) = crate::engine::item_model::BowParts::from_image(&images[layer]) {
+                        bow_parts.insert(block_id, parts);
+                    }
+                }
             }
         }
 
@@ -1900,7 +2231,6 @@ impl TextureManager {
                 hung[block_id as usize] = images.get(layer).map(Hung::from_image);
             }
         }
-
         // The breaking overlay, last: five stages of cracks laid over
         // whatever block is being mined. They live in the same array as
         // everything else, so drawing them needs no second texture, no
@@ -1931,6 +2261,9 @@ impl TextureManager {
                 resolution,
             ));
             extra_layers.push((images.len() - 1) as u32);
+            // Named, so an item's parts can wear a furniture material by its
+            // path (`item_parts`) -- the same layer, not a second copy.
+            layer_of_file.entry(filename.to_string()).or_insert((images.len() - 1) as u32);
 
             // **The fire's second sheet, which is not a file.**
             //
@@ -1947,13 +2280,48 @@ impl TextureManager {
             // `FLAME_SHEETS` gives: two quads crossing at right angles
             // wearing one picture read as a flat X, and two quads
             // swelling in step read as a bellows.
-            if index == EXTRA_FLAME + FLAME_FRAMES as usize - 1 {
+            //
+            // **...and the torch's fire the same way**, for the same reason:
+            // a torch's flame is two crossed cards too (`mesh::torch_head`).
+            // One drawing on both was the flat X the hearth's first fire was.
+            let drawn_run = if index == EXTRA_FLAME + FLAME_FRAMES as usize - 1 {
+                Some(EXTRA_FLAME)
+            } else if index == EXTRA_TORCH_FLAME + FLAME_FRAMES as usize - 1 {
+                Some(EXTRA_TORCH_FLAME)
+            } else {
+                None
+            };
+            if let Some(run) = drawn_run {
                 // The drawn frames went in one after another, so they
                 // are a run in `images` as well as in the array.
-                let first = extra_layers[EXTRA_FLAME] as usize;
+                let first = extra_layers[run] as usize;
                 let derived =
                     mirrored_flame_sheet(&images[first..first + FLAME_FRAMES as usize]);
                 images.extend(derived);
+            }
+        }
+
+        // **The items built of parts** (`logic::item_parts`), over the
+        // plates cut above: every picture is in the array by now, and a part
+        // wears one of them by its path. A file naming a picture the atlas
+        // does not have keeps the plate and says which -- an atlas grown by
+        // an item model is a layer the GLES split pays for on every phone.
+        for &(block_id, name) in ALL_BLOCK_IDS {
+            let Some(parts) = crate::logic::models::item(name) else { continue };
+            let layer_of = |path: &str| layer_of_file.get(path).copied();
+            match parts.build(layer_of, |_| true) {
+                Ok(model) => {
+                    // A bow drawn back is its stave and a string pulled to
+                    // the fingers as a piece of its own (`BowParts`): the
+                    // stave is the model without its `string` boxes.
+                    if let Some(bow) = bow_parts.get_mut(&block_id) {
+                        if let Ok(stave) = parts.build(layer_of, |b| !b.string) {
+                            bow.fit_model(stave, parts.string_ends());
+                        }
+                    }
+                    item_models.insert(block_id, model);
+                }
+                Err(e) => eprintln!("warning: models/{}: {e}; drawing its picture instead", crate::logic::item_parts::file(name)),
             }
         }
 
@@ -1965,7 +2333,7 @@ impl TextureManager {
         // rather than an argument on fifty-six constructors.
         crate::ui::widgets::publish_skin(extra_layers[EXTRA_UI_SKIN]);
 
-        // **The mossy faces**, one picture per block that can wear moss
+        // **The mossy faces**, consecutive patterns per stone, one per log
         // (`ground::may_grow_moss`): the block's own side with the overlay
         // laid over it. Six woods and fifteen rocks in two forms is a few
         // dozen layers out of the hundreds spare, and it buys moss that is a
@@ -1974,17 +2342,62 @@ impl TextureManager {
         // Rejected: a second quad over the face. That is a quad per mossy
         // block in the densest loop the client has, for a surface that never
         // moves -- and it has to be lit, sorted and culled like any other.
-        let moss_overlay = images[extra_layers[EXTRA_MOSS] as usize].clone();
         let mut mossy_layers = vec![0u32; max_block_id as usize + 1];
         for &(block_id, _) in ALL_BLOCK_IDS {
             if !primitive_shared::ground::may_grow_moss(block_id) {
                 continue;
             }
             let base = face_layers[block_id as usize * SLOTS + 2] as usize;
-            let mut grown = images[base].clone();
-            image::imageops::overlay(&mut grown, &moss_overlay, 0, 0);
-            images.push(grown);
-            mossy_layers[block_id as usize] = (images.len() - 1) as u32;
+            mossy_layers[block_id as usize] = images.len() as u32;
+            let count = if primitive_shared::wood::is_log(block_id) { 1 } else { MOSS_PATTERNS };
+            for &layer in &extra_layers[EXTRA_MOSS..EXTRA_MOSS + count] {
+                let mut grown = images[base].clone();
+                image::imageops::overlay(&mut grown, &images[layer as usize], 0, 0);
+                images.push(grown);
+            }
+        }
+
+        // **The year's pictures** (`engine::year`): every `seasons/` file the
+        // binary carries, loaded beside the picture it is a turn of and
+        // reached from that picture's layer through one table. A picture is
+        // found by its file -- under `blocks.toml`'s name or as one of the
+        // extras, which may be the same file in two layers -- and every
+        // layer wearing that file turns.
+        //
+        // After the moss and before the animals, because a terrain vertex
+        // has to name them; a file on disk beside the game wins over the
+        // built-in one, as for every picture.
+        let mut year_layers = vec![0u16; crate::engine::mesh::MAX_TEXTURE_LAYERS as usize * crate::engine::year::TURNS];
+        {
+            let mut layers_of: HashMap<&str, Vec<u32>> = HashMap::new();
+            for (file, &layer) in &layer_of_file {
+                layers_of.entry(file.as_str()).or_default().push(layer);
+            }
+            for (index, file) in EXTRA_TEXTURES.iter().enumerate() {
+                let layers = layers_of.entry(file).or_default();
+                if !layers.contains(&extra_layers[index]) {
+                    layers.push(extra_layers[index]);
+                }
+            }
+            for &(path, _) in crate::embedded::TEXTURES {
+                let Some((picture, turn)) = crate::engine::year::Turn::parse(path) else { continue };
+                // A turn a frame-cost switch has taken out is not loaded,
+                // and the table then answers as it did before it had one.
+                if turn.switched_off() {
+                    continue;
+                }
+                let Some(bases) = layers_of.get(picture.as_str()) else {
+                    eprintln!("warning: {path} is a turn of {picture}, which no block or extra wears; not loaded");
+                    continue;
+                };
+                images.push(load_or_placeholder(&textures_dir.join(path), path, resolution));
+                let turned = (images.len() - 1) as u16;
+                for &base in bases {
+                    if let Some(slot) = year_layers.get_mut(base as usize * crate::engine::year::TURNS + turn.index()) {
+                        *slot = turned;
+                    }
+                }
+            }
         }
 
         // The animals, one sheet each, cut into tiles.
@@ -2019,6 +2432,26 @@ impl TextureManager {
             }
         }
 
+        // **The Rust mods' blocks**: one picture each, on every face, the
+        // icon falling back to a face as a block without an `item` picture
+        // does. After the game's own layers, so a mod moves no layer the
+        // game already had -- and before the check below, because a mod's
+        // block is terrain like any other.
+        for block in &mod_blocks {
+            let picture = RgbaImage::from_raw(16, 16, block.look.picture.clone())
+                .unwrap_or_else(|| placeholder_texture(16));
+            let picture = if resolution == 16 {
+                picture
+            } else {
+                image::imageops::resize(&picture, resolution, resolution, image::imageops::FilterType::Nearest)
+            };
+            images.push(picture);
+            let layer = (images.len() - 1) as u32;
+            for face in 0..FACES {
+                face_layers[block.def.id as usize * SLOTS + face] = layer;
+            }
+        }
+
         // **Everything a terrain vertex can name is behind us here**,
         // and that is why the check happens at this line rather than at
         // the end of the function.
@@ -2028,6 +2461,26 @@ impl TextureManager {
         // dress half the world in glyphs. Refusing to start says so
         // instead.
         let terrain_layers = images.len() as u32;
+        let tones: Vec<[u8; 3]> = images.iter().map(drawn_tone).collect();
+
+        // **Which layers shine** (`engine::shine`), found by the file each
+        // landed from -- under `blocks.toml`'s name or as one of the extras,
+        // which may be the same file in a second layer -- and published for
+        // every compile of the terrain shader that holds no texture manager.
+        let mut shiny_layers: Vec<(u32, crate::engine::shine::Material)> = Vec::new();
+        let named = layer_of_file.iter().map(|(file, &layer)| (file.as_str(), layer));
+        let extras = EXTRA_TEXTURES.iter().zip(&extra_layers).map(|(file, &layer)| (*file, layer));
+        for (file, layer) in named.chain(extras) {
+            if let Some(material) = crate::engine::shine::material_of(file) {
+                if !shiny_layers.iter().any(|(at, _)| *at == layer) {
+                    shiny_layers.push((layer, material));
+                }
+            }
+        }
+        // In layer order, so the generated shader is the same text from one
+        // run to the next whatever order the map walked in.
+        shiny_layers.sort_by_key(|(layer, _)| *layer);
+        crate::engine::shine::publish(shiny_layers.clone());
         anyhow::ensure!(
             terrain_layers <= crate::engine::mesh::MAX_TEXTURE_LAYERS,
             "{terrain_layers} block textures configured, but a block vertex can only \
@@ -2223,31 +2676,30 @@ impl TextureManager {
             clouds,
             resolution,
             layer_count,
-            font: FontAtlas {
-                base: font_base,
-                u_max: crate::engine::font::GLYPH_WIDTH as f32 / resolution as f32,
-                v_max: crate::engine::font::GLYPH_HEIGHT as f32 / resolution as f32,
-                per_layer: per_layer as u32,
-                columns,
-                // The *cell*, not the glyph and not the layer divided by
-                // the count: the gap between ink and cell is what keeps
-                // a glyph out of its neighbour at every mip level below
-                // the first, and dividing the layer instead put the two
-                // readings of this table a texel apart at every
-                // resolution but sixteen. See `font::CELL_WIDTH`.
-                stride_u: crate::engine::font::CELL_WIDTH as f32 / resolution as f32,
-                stride_v: crate::engine::font::CELL_HEIGHT as f32 / resolution as f32,
-            },
+            // The same grid the glyph sheets above were laid out by
+            // (`FontAtlas::grid`), described by the one function that
+            // says where a glyph is -- see `FontAtlas::for_size` for why
+            // its stride is the cell and not the glyph.
+            font: FontAtlas::for_size(resolution, font_base),
             face_layers,
             max_block_id,
             break_layers,
             extra_layers,
             animal_layers,
-            item_models,
+            item_models: std::sync::Arc::new(item_models),
+            bow_parts,
             reliefs: std::sync::Arc::from(reliefs),
             hung: std::sync::Arc::from(hung),
             mossy_layers,
+            year_layers,
+            tones,
+            shiny_layers,
         })
+    }
+
+    /// The layers that shine and how (`engine::shine`), in layer order.
+    pub fn shiny_layers(&self) -> &[(u32, crate::engine::shine::Material)] {
+        &self.shiny_layers
     }
 
     /// The picture the sky's cloud layer is drawn from.
@@ -2261,6 +2713,18 @@ impl TextureManager {
             .get(&primitive_shared::types::block_kind(block))
     }
 
+    /// The whole table of shapes, shared: what `logic::entities` aims a
+    /// reaching hand at (`Entities::know_item_shapes`), the same shapes the
+    /// drops are drawn as.
+    pub fn item_models_shared(&self) -> std::sync::Arc<HashMap<BlockId, ItemModel>> {
+        std::sync::Arc::clone(&self.item_models)
+    }
+
+    /// A bow's stave and string apart, if `block` is a bow.
+    pub fn bow_parts(&self, block: BlockId) -> Option<&crate::engine::item_model::BowParts> {
+        self.bow_parts.get(&primitive_shared::types::block_kind(block))
+    }
+
     /// The crack overlay for a given stage of breaking, 0 (barely
     /// scratched) to `BREAK_STAGES - 1` (about to give).
     pub fn break_layer(&self, stage: usize) -> u32 {
@@ -2269,6 +2733,12 @@ impl TextureManager {
 
     /// Where the animated run begins, for the renderer to hand to the
     /// shader. See `EXTRA_FLAME`.
+    /// The clod under a rooted plant, for the belt, which draws from this
+    /// rather than from a `FaceLayers`. See `FaceLayers::root_clod`.
+    pub fn root_clod_layer(&self) -> u32 {
+        self.extra_layers.get(EXTRA_ROOT_CLOD).copied().unwrap_or(0)
+    }
+
     pub fn flame_layer(&self) -> u32 {
         self.extra_layers
             .get(EXTRA_FLAME)
@@ -2298,7 +2768,14 @@ impl TextureManager {
             reliefs: self.reliefs.clone(),
             hung: self.hung.clone(),
             mossy: self.mossy_layers.clone().into(),
+            ground: std::sync::Arc::from(Vec::new()),
+            turf_cuts: [0; 8],
+            year: self.year_layers.clone().into(),
+            tones: self.tones.clone().into(),
+            turning: std::sync::Arc::from(Vec::new()),
+            shiny: shiny_bits(self.shiny_layers.iter().map(|(layer, _)| *layer)),
         }
+        .with_ground()
     }
 
     /// Array layer for one face of one block.
@@ -2323,6 +2800,18 @@ impl TextureManager {
         }) {
             return self.extra_layers.get(index).copied().unwrap_or(0);
         }
+        // Mown turf's stubble, as `FaceLayers::layer_for_face` has it.
+        if face == 0 && is_green_stubble(block_id) {
+            if let Some(&layer) = self.extra_layers.get(EXTRA_MOWN_TURF) {
+                return layer;
+            }
+        }
+        // A lode in its rock, as `FaceLayers::layer_for_face` has it.
+        if let Some(index) = lode_picture(block_id) {
+            if let Some(&layer) = self.extra_layers.get(index) {
+                return layer;
+            }
+        }
         let kind = primitive_shared::types::block_kind(block_id);
         if kind > self.max_block_id || face >= FACES {
             return 0;
@@ -2339,6 +2828,22 @@ impl TextureManager {
     pub fn layer_for_item(&self, block_id: BlockId) -> Option<u32> {
         if let Some(index) = wood_icon(block_id) {
             return self.extra_layers.get(index).copied();
+        }
+        // ...and a lump of rubble in its rock.
+        if let Some(index) = lump_icon(block_id) {
+            return self.extra_layers.get(index).copied();
+        }
+        // A sealed jug by its plug, as `FaceLayers::layer_for_item` has it.
+        if let Some(index) = sealed_icon(block_id) {
+            return self.extra_layers.get(index).copied();
+        }
+        // ...and a skinned hare by its skinned body.
+        if let Some(index) = skinned_icon(block_id) {
+            return self.extra_layers.get(index).copied();
+        }
+        // An eggshell is drawn as the egg: see `FaceLayers::layer_for_item`.
+        if primitive_shared::types::is_shell_jug(block_id) {
+            return self.layer_for_item(primitive_shared::types::BLOCK_OSTRICH_EGG);
         }
         let kind = primitive_shared::types::block_kind(block_id);
         if kind > self.max_block_id {
@@ -2367,6 +2872,28 @@ pub struct CloudTexture {
     /// enormously -- one texel covers several blocks of the world -- and
     /// the shader does its own snapping to the cloud grid on top.
     pub sampler: wgpu::Sampler,
+    /// The night sky of the world being played, as `engine::stars` paints
+    /// it: six layers, a cube face each, a star cell a texel. Read with
+    /// `textureLoad` and no sampler -- one texel is one star, and a filter
+    /// would only smear it into its neighbours.
+    ///
+    /// **Here, beside the clouds, rather than a bind group of its own.** The
+    /// sky pipelines already take this group, and so does every tool that
+    /// draws the sky (seven of them); a third binding in it reaches all of
+    /// them at once, where a new group would be a new line in each.
+    stars: wgpu::Texture,
+    pub stars_view: wgpu::TextureView,
+    /// Whose sky `stars` holds, so joining the same world twice does not
+    /// paint it twice. `u64::MAX` before the first. Atomic only so the
+    /// texture manager stays shareable between threads.
+    stars_seed: std::sync::atomic::AtomicU64,
+    /// The volume's noise (`engine::clouds::noise_texture`), the fourth
+    /// binding of this group for the stars' reason: every pipeline that
+    /// draws the sky or asks it about cloud already takes the group, and
+    /// the glare's `cloud_cover` marches the same volume the sky does.
+    /// Made at every lighting step and on every device, because the layout
+    /// is one layout -- 128 KB the deck never reads.
+    pub noise_view: wgpu::TextureView,
 }
 
 const CLOUD_FILE: &str = "effects/sky_clouds.png";
@@ -2423,8 +2950,29 @@ impl CloudTexture {
             },
         );
 
-        Self {
+        let side = crate::engine::stars::FACE_CELLS;
+        let stars = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("star field"),
+            size: wgpu::Extent3d { width: side, height: side, depth_or_array_layers: crate::engine::stars::LAYERS },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            // Not sRGB, for the clouds' reason: these are the linear light
+            // the shader adds, and the band's alpha is a level, not a colour.
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let stars_view = stars.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        let field = Self {
             view: texture.create_view(&wgpu::TextureViewDescriptor::default()),
+            noise_view: crate::engine::clouds::noise_texture(device, queue),
+            stars,
+            stars_view,
+            stars_seed: std::sync::atomic::AtomicU64::new(u64::MAX),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("cloud sampler"),
                 address_mode_u: wgpu::AddressMode::Repeat,
@@ -2435,7 +2983,34 @@ impl CloudTexture {
                 mipmap_filter: wgpu::FilterMode::Nearest,
                 ..Default::default()
             }),
+        };
+        // Seed nought's sky until a world is joined: the menu's backdrop, and
+        // every tool that never names a world, still has stars.
+        field.paint_stars(queue, 0);
+        field
+    }
+
+    /// Paint the night sky of `seed` (`engine::stars::StarField`), unless it
+    /// is the sky already painted. A few milliseconds once a world, on the
+    /// thread that joins it.
+    pub fn paint_stars(&self, queue: &wgpu::Queue, seed: u32) {
+        if self.stars_seed.load(std::sync::atomic::Ordering::Relaxed) == u64::from(seed) {
+            return;
         }
+        let field = crate::engine::stars::StarField::generate(seed);
+        let side = crate::engine::stars::FACE_CELLS;
+        queue.write_texture(
+            wgpu::ImageCopyTexture {
+                texture: &self.stars,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &field.texels,
+            wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(4 * side), rows_per_image: Some(side) },
+            wgpu::Extent3d { width: side, height: side, depth_or_array_layers: crate::engine::stars::LAYERS },
+        );
+        self.stars_seed.store(u64::from(seed), std::sync::atomic::Ordering::Relaxed);
     }
 
     /// The layout both sky pipelines bind at group 1.
@@ -2443,9 +3018,13 @@ impl CloudTexture {
         device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("cloud layout"),
             entries: &[
+                // The field and its sampler are read by the vertex stage too:
+                // the sun's glare asks the deck how much cloud is in front of
+                // the sun once a corner (`sky.wgsl`, `vs_sun_fx`) rather than
+                // once a pixel.
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: true },
                         view_dimension: wgpu::TextureViewDimension::D2,
@@ -2455,8 +3034,33 @@ impl CloudTexture {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                // The stars, read texel by texel, and the band, read
+                // through the cloud sampler: a smooth light whose cells
+                // would otherwise show as squares (`stars::paint`).
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                // The volume's noise, read by the march and by the glare's
+                // corners (`cloud_cover`), so by both stages.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D3,
+                        multisampled: false,
+                    },
                     count: None,
                 },
             ],
@@ -2480,6 +3084,14 @@ impl CloudTexture {
                     binding: 1,
                     resource: wgpu::BindingResource::Sampler(&self.sampler),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&self.stars_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&self.noise_view),
+                },
             ],
         })
     }
@@ -2494,6 +3106,25 @@ impl CloudTexture {
 ///
 /// Returns `None` on any failure. A missing icon is a cosmetic loss and
 /// must not be a reason the game won't start.
+/// The colour a picture's drawn texels average to, in sRGB bytes: the
+/// texels a cutout keeps, or all of them for an opaque picture.
+fn drawn_tone(image: &RgbaImage) -> [u8; 3] {
+    let mut sum = [0u64; 3];
+    let mut count = 0u64;
+    for pixel in image.pixels() {
+        if pixel.0[3] >= CUTOUT_BYTE {
+            for (total, &c) in sum.iter_mut().zip(&pixel.0[..3]) {
+                *total += u64::from(c);
+            }
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return [128; 3];
+    }
+    sum.map(|total| (total / count) as u8)
+}
+
 /// Where the cutout stands, as the shader compares it: `ALPHA_CUTOFF`
 /// is 0.5 and alpha arrives as a unorm, so 128 is the first byte that
 /// survives.
@@ -3039,7 +3670,15 @@ pub fn load_window_icon(assets_dir: &Path) -> Option<(Vec<u8>, u32, u32)> {
 }
 
 /// The texture that doubles as the application icon.
-pub const ICON_FILE: &str = "terrain/workbench_side.png";
+/// The game's own icon -- the window's, the taskbar's and the Android
+/// launcher's: the kiln's front with its fire alight (`fire/kiln_lit_front`,
+/// doubled to thirty-two by thirty-two, nearest neighbour), chosen by the
+/// owner on 2026-10-31 for a picture that fills its square -- an icon with
+/// a transparent ground sits on a launcher's tile as a shape, this one as a
+/// tile -- and for what it says: the fire that turns clay and ore into the
+/// next age, "stone to iron". Before it: a campfire on an isometric block of
+/// turf; before that, the workbench's side, and for a day a flint hand-axe.
+pub const ICON_FILE: &str = "ui/app_icon.png";
 
 /// Writes the game's icon out as a square PNG of the given size.
 ///
@@ -3251,1549 +3890,5 @@ pub fn resolve_assets_dir(configured: &str) -> PathBuf {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The body of each top-level `fn` in the terrain shader, by name.
-    fn shader_functions() -> Vec<(String, String)> {
-        include_str!("shader.wgsl")
-            .replace("\r\n", "\n")
-            .split("\nfn ")
-            .skip(1)
-            .map(|chunk| {
-                let name = chunk.split('(').next().unwrap_or("").trim().to_string();
-                // A function ends where the next top-level item's comment or
-                // attribute begins; the closing brace at column 0 is enough.
-                let body = chunk.split("\n}\n").next().unwrap_or(chunk).to_string();
-                (name, body)
-            })
-            .collect()
-    }
-
-    /// **`texture_params.x` is a switch, not a size.** The frame hands the
-    /// atlas resolution there only while filtering is on and zero with
-    /// anisotropy off, which is how `sample_block` knows to take the plain
-    /// nearest fetch. `sample_cutout` read it as the picture's size with a
-    /// floor of one, so with anisotropy off a texel was the whole picture:
-    /// the top of every plant, flame and campfire was held on its middle row
-    /// and drawn as solid stripes. Anything that needs the size asks the
-    /// texture (`textureDimensions`).
-    #[test]
-    fn only_the_snapping_reads_the_filtering_switch() {
-        let readers: Vec<String> = shader_functions()
-            .into_iter()
-            .filter(|(_, body)| body.lines().any(|l| !l.trim_start().starts_with("//") && l.contains("texture_params.x")))
-            .map(|(name, _)| name)
-            .collect();
-        assert_eq!(readers, vec!["sample_block".to_string()], "texture_params.x is zero with anisotropy off");
-    }
-
-    /// **A face still magnified along one texture axis is snapped.** The
-    /// plain filtered fetch used to be taken as soon as *either* axis was
-    /// minified, which is ground at a slant: along the view a texel is under
-    /// a pixel, across it it is several, and anisotropic filtering takes its
-    /// level from that short axis -- a bilinear magnification of the
-    /// full-size picture, unsnapped. The middle distance went soft at
-    /// anisotropy 4 and 16 and stayed hard at 1 (`aniso_repro`).
-    #[test]
-    fn a_texel_wider_than_a_pixel_along_either_axis_is_still_snapped() {
-        let (_, body) = shader_functions()
-            .into_iter()
-            .find(|(name, _)| name == "sample_block")
-            .expect("sample_block in shader.wgsl");
-        let code: String = body.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
-        // The first early return is filtering off; the second is the
-        // minified one, and its condition is the last `if (` before it.
-        let guard = code
-            .split("return plain;")
-            .nth(1)
-            .and_then(|between| between.rsplit("if (").next())
-            .expect("sample_block leaves early for minified fragments");
-        assert!(guard.contains("min("), "the early exit must need both axes minified: `if ({guard}`");
-        assert!(code.contains("min(ramp, vec2<f32>(1.0))"), "a minified axis must reach crisp_uv unsqueezed");
-    }
-
-    fn parse(toml_text: &str) -> BlocksToml {
-        toml::from_str(toml_text).expect("config should parse")
-    }
-
-    /// **The atlas has to fit on a phone, not only on a graphics card.**
-    ///
-    /// Two ceilings of 256 used to meet in this file, and sharing a
-    /// number made them look like one. The block *vertex* addressed a
-    /// layer in eight bits, and the *texture array itself* was capped at
-    /// 256 by wgpu's default limits. 1.5 walked into the second one --
-    /// `Dimension Z value 260 exceeds the limit of 256`, before a frame was
-    /// drawn -- and both were lifted: the array ceiling asked of the
-    /// adapter (`renderer::terrain_limits`), a ninth bit in the vertex.
-    ///
-    /// That was one number again, 512, and the atlas reached it at 522 --
-    /// and it was never a number a GLES phone had, since GLES promises
-    /// 256 layers an array and not a layer more. What it is now is the
-    /// split (`AtlasSplit`): eleven bits a vertex, and an array a device
-    /// cannot make deep enough made several. So the property is that the
-    /// atlas can be *addressed* on the least a conforming device offers --
-    /// eight arrays of 256 -- which is also what a vertex names.
-    ///
-    /// It counts the way `load` counts rather than trusting a number
-    /// somebody wrote down.
-    #[test]
-    fn the_whole_atlas_fits_in_what_the_gles_minimum_can_address() {
-        let config: BlocksToml =
-            toml::from_str(crate::embedded::BLOCKS_TOML).expect("the built-in config parses");
-        let resolution = config.resolution.clamp(1, 512);
-
-        // Distinct *images*, which is what a layer is -- two blocks
-        // naming the same file share one.
-        let mut images: std::collections::HashSet<&str> = std::collections::HashSet::new();
-        for spec in config.textures.values() {
-            for face in 0..FACES {
-                images.extend(spec.for_face(face));
-            }
-            images.extend(spec.for_item());
-        }
-
-        let (columns, rows) = FontAtlas::grid(resolution);
-        let glyph_layers = GLYPHS.chars().count().div_ceil((columns * rows).max(1) as usize);
-
-        // **The animals, counted the way `load` counts them.** They were
-        // once left out of this sum, and the check passed at two hundred
-        // while the game was creating an array of two hundred and forty.
-        // A blank tile is an alias for the hide rather than a layer.
-        let animal_layers: usize = ANIMAL_SHEETS
-            .iter()
-            .map(|filename| {
-                let sheet = load_sheet(std::path::Path::new(filename), filename);
-                let tiles = sheet_tiles(&sheet, resolution);
-                1 + (1..SHEET_SLOTS).filter(|&slot| !is_blank(&tiles[slot])).count()
-            })
-            .sum();
-
-        // **A layer without a file still costs a layer**: the fire's
-        // mirrored second sheet.
-        let derived_layers = FLAME_FRAMES as usize;
-
-        let total = (1 // the placeholder
-            + images.len()
-            + EXTRA_TEXTURES.len()
-            + derived_layers
-            + BREAK_STAGES
-            + animal_layers
-            + glyph_layers) as u32;
-
-        let phone = AtlasSplit::new(total, MIN_PER_ARRAY);
-        assert!(
-            phone.addresses(total),
-            "{total} layers: {} block images, {} extra plus {derived_layers} the fire derives \
-             from them, {BREAK_STAGES} break stages, {animal_layers} of animal and \
-             {glyph_layers} of font. At GLES's 256 a layer that is {} arrays, and a fragment \
-             stage binds {MAX_ARRAYS}; a vertex names {}. The atlas is full.\n\n\
-             The ways past it, cheapest first:\n\
-             1. POINT AT AN EXISTING FILE. Identical filenames in blocks.toml are uploaded \
-             once and share a layer. `stripped_log` wears `log_top.png` and cost nothing.\n\
-             2. TINT A SHARED PICTURE. Draw it in greys and give the block a colour in \
-             `types::garment_tint`. Twelve pieces of armour share four pictures that way.\n\
-             3. PACK SEVERAL PER LAYER, the way the font already does (`FontAtlas::place`).\n\n\
-             ...and past those, a twelfth bit in the vertex (bit 28 of the coordinate word \
-             is spare, beside `mesh::LAYER_TOP_SHIFT`) together with more arrays than a GLES \
-             fragment stage has units for -- which is the phone this split exists for.",
-            images.len(),
-            EXTRA_TEXTURES.len(),
-            phone.arrays,
-            crate::engine::mesh::MAX_TEXTURE_LAYERS,
-        );
-        // ...and on a desktop, where an array holds 2048, it is still one.
-        assert_eq!(AtlasSplit::new(total, MAX_PER_ARRAY).arrays, 1, "{total} layers split on Vulkan");
-    }
-
-    /// **A layer comes back from its array and slot**, at every edge an
-    /// array has. A slip of one here is not a crash: it is the last
-    /// picture of one array drawn where the first of the next belongs --
-    /// one block in the world in somebody else's texture, on phones only.
-    #[test]
-    fn a_layer_comes_back_from_its_array_and_slot_at_every_array_boundary() {
-        let layers = crate::engine::mesh::MAX_TEXTURE_LAYERS;
-        for ceiling in [MIN_PER_ARRAY, 300, 512, 1000, 1024] {
-            let split = AtlasSplit::new(layers, ceiling);
-            assert!(split.addresses(layers), "{ceiling}: {split:?} cannot address {layers}");
-            let depths: u32 = (0..split.arrays).map(|a| split.depth(a, layers)).sum();
-            assert_eq!(depths, layers, "{ceiling}: the arrays do not hold the atlas exactly");
-            let mut edges = vec![0, layers - 1];
-            for array in 1..split.arrays {
-                let first = array * split.per_array;
-                edges.extend([first - 1, first, first + 1]);
-            }
-            for layer in edges {
-                let (array, slot) = split.locate(layer);
-                assert!(array < split.arrays, "{ceiling}: layer {layer} in array {array}");
-                assert!(
-                    slot < split.depth(array, layers),
-                    "{ceiling}: layer {layer} is slot {slot} of an array {} deep",
-                    split.depth(array, layers)
-                );
-                assert_eq!(split.layer(array, slot), layer, "{ceiling}: layer {layer} did not come back");
-            }
-            assert_eq!(split.locate(split.per_array - 1), (0, split.per_array - 1));
-            assert_eq!(split.locate(split.per_array), (1, 0));
-        }
-    }
-
-    /// **Where one array holds the atlas, one array is what is made** --
-    /// and the shaders are the text in their files, so the frame on a
-    /// desktop is the frame from before the split existed.
-    #[test]
-    fn an_atlas_the_device_can_hold_whole_is_one_array_and_the_shaders_as_written() {
-        for (layers, ceiling) in [(522, 2048), (256, 256), (1, 256), (2048, 4096)] {
-            let split = AtlasSplit::new(layers, ceiling);
-            assert_eq!(split.arrays, 1, "{layers} layers at {ceiling}");
-            assert_eq!(split.depth(0, layers), layers);
-            assert_eq!(split.locate(layers - 1), (0, layers - 1));
-            assert_eq!(split.layout_entries().len(), 2, "one array still binds two entries");
-            let source = include_str!("shader.wgsl");
-            let specialised = split.specialise(std::borrow::Cow::Borrowed(source));
-            assert!(
-                matches!(specialised, std::borrow::Cow::Borrowed(s) if std::ptr::eq(s, source)),
-                "one array rewrote the shader"
-            );
-        }
-        assert_eq!(AtlasSplit::new(257, 256).arrays, 2, "one past a GLES array is two");
-    }
-
-    /// **A phone with the GLES minimum can bind every array**, next to
-    /// everything else the terrain's fragment stage reads. Counted out of
-    /// `shader.wgsl`, so a fourth shadow texture tomorrow fails here and
-    /// not on a device nobody is holding.
-    #[test]
-    fn a_phone_with_the_gles_minimum_can_bind_every_array() {
-        let source = include_str!("shader.wgsl");
-        let others = source
-            .lines()
-            .filter(|line| line.trim_start().starts_with("var ") && line.contains(": texture_"))
-            .filter(|line| !line.contains("block_textures"))
-            .count() as u32;
-        let units = wgpu::Limits::downlevel_webgl2_defaults().max_sampled_textures_per_shader_stage;
-        assert!(
-            MAX_ARRAYS + others <= units,
-            "{MAX_ARRAYS} arrays and {others} other textures in one fragment stage, which GLES \
-             only promises {units} of"
-        );
-    }
-
-    /// **Every shader that reads the atlas still compiles split**, and
-    /// nothing in it still samples the first array by name. A sampling site
-    /// the rewrite missed compiles perfectly -- it reads `block_textures`,
-    /// which exists -- and on a phone draws the first array's picture of
-    /// that slot: a torch wearing a block of dirt.
-    #[test]
-    fn the_split_shaders_compile_and_nothing_reads_one_array_by_name() {
-        use crate::engine::lighting::Quality;
-        use naga::valid::{Capabilities, ValidationFlags, Validator};
-        let shaders = [
-            ("shader.wgsl", Quality::Simple.specialise(include_str!("shader.wgsl"))),
-            ("shader.wgsl, Balanced", Quality::Balanced.specialise(include_str!("shader.wgsl"))),
-            ("shader.wgsl, High", Quality::High.specialise(include_str!("shader.wgsl"))),
-            ("hotbar.wgsl", std::borrow::Cow::Borrowed(include_str!("hotbar.wgsl"))),
-            ("particles.wgsl", std::borrow::Cow::Borrowed(include_str!("particles.wgsl"))),
-        ];
-        for arrays in [2, 3, MAX_ARRAYS] {
-            let split = AtlasSplit { per_array: MIN_PER_ARRAY, arrays };
-            for (name, source) in &shaders {
-                let split_source = split.specialise(std::borrow::Cow::Borrowed(source.as_ref()));
-                let module = naga::front::wgsl::parse_str(&split_source).unwrap_or_else(|e| {
-                    panic!("{name} in {arrays} arrays failed to parse:\n{}", e.emit_to_string(&split_source))
-                });
-                Validator::new(ValidationFlags::all(), Capabilities::all())
-                    .validate(&module)
-                    .unwrap_or_else(|e| panic!("{name} in {arrays} arrays failed validation: {e:?}"));
-                // Everything above the appended functions has already been
-                // rewritten, so rewriting it again changes nothing.
-                let marker = split_source.find("// ---- the atlas in").expect("the dispatch was appended");
-                let rewritten = &split_source[..marker];
-                assert!(rewritten.contains("atlas_sample("), "{name}: nothing was rewritten");
-                for call in [
-                    "textureSample(",
-                    "textureSampleGrad(",
-                    "textureSampleLevel(",
-                    "textureSampleBias(",
-                    "textureLoad(",
-                ] {
-                    assert_eq!(
-                        rewrite_calls(rewritten, call, "missed("),
-                        rewritten,
-                        "{name}: a {call}block_textures, ..) was left reading the first array"
-                    );
-                }
-            }
-        }
-    }
-
-    /// **The belief that cost the atlas its last layer, tested.**
-    ///
-    /// For two years this repository said a GTX 1050 Ti refuses an array
-    /// deeper than 256 -- from an error message that was wgpu's validation
-    /// against its own default limits and not the card's answer at all.
-    ///
-    /// This asks: it makes every array the split asks this device for, as
-    /// deep as the atlas at its fullest, one texel wide so it costs nothing.
-    #[test]
-    fn the_device_makes_every_array_the_split_asks_it_for() {
-        let Some((device, _queue)) = crate::engine::test_gpu() else {
-            println!("no GPU adapter on this machine; skipping");
-            return;
-        };
-        let layers = crate::engine::mesh::MAX_TEXTURE_LAYERS;
-        let split = AtlasSplit::new(layers, device.limits().max_texture_array_layers);
-        assert!(split.addresses(layers), "{split:?} cannot address {layers} layers");
-        device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let arrays: Vec<wgpu::Texture> = (0..split.arrays)
-            .map(|array| {
-                device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("an array of the fullest atlas"),
-                    size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: split.depth(array, layers) },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Rgba8UnormSrgb,
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                })
-            })
-            .collect();
-        let refused = pollster::block_on(device.pop_error_scope());
-        assert!(refused.is_none(), "this device will not make the arrays {split:?} asks for: {refused:?}");
-        drop(arrays);
-    }
-
-    /// **A picture in a slot has to have something in it.**
-    ///
-    /// `seeds.png` was seven lit pixels of two hundred and fifty-six --
-    /// one sprout, which is exactly right for a cell that has just been
-    /// sown and invisible in a hand. A player carrying seeds saw an
-    /// empty slot and an empty fist, reported it as "the seed cannot be
-    /// seen", and nothing in the build disagreed with them: the file
-    /// was there, it loaded, it drew, and what it drew was nothing.
-    ///
-    /// Five per cent is the bar and the faintest real icon is a flint
-    /// knife head at seven, so this has room to be true without being a
-    /// rule about how to draw. What it catches is the case above: a
-    /// *world* picture used where a *hand* picture was needed. The fix
-    /// is an `item = ` entry in `blocks.toml`, which is what `ash` and
-    /// `backpack` already do and why the mechanism existed before the
-    /// bug did.
-    #[test]
-    fn nothing_a_player_can_hold_is_drawn_as_a_handful_of_nothing() {
-        let config: BlocksToml =
-            toml::from_str(crate::embedded::BLOCKS_TOML).expect("the built-in config parses");
-        let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures"));
-        let mut faint: Vec<(String, f32)> = Vec::new();
-        for (name, spec) in &config.textures {
-            // What the hotbar and the hand would sample: the item
-            // picture if there is one, and the block's own otherwise.
-            // See `FaceLayers::layer_for_item`.
-            let Some(picture) = spec.for_item().or_else(|| spec.for_face(0)) else {
-                continue;
-            };
-            let path = dir.join(picture);
-            if !path.is_file() {
-                continue; // a name with no file is the placeholder's business
-            }
-            let image = load_sheet(&path, picture);
-            let lit = image.pixels().filter(|p| p.0[3] > 0).count();
-            let share = lit as f32 / (image.width() * image.height()).max(1) as f32;
-            if share < 0.05 {
-                faint.push((format!("{name} ({picture})"), share));
-            }
-        }
-        assert!(
-            faint.is_empty(),
-            "these are invisible in a slot; give them an `item = ` picture in blocks.toml: {faint:?}"
-        );
-    }
-
-    /// **Every animal wears its own coat.**
-    ///
-    /// `sheet_index` is a hand-written map from species to sheet, and a
-    /// species with no sheet of its own does not fail to draw -- it
-    /// silently wears somebody else's. The fowl answered zero for five
-    /// versions, which is the hare's, so every bird in the world was a
-    /// small brown hare-coloured thing and a player reported that there
-    /// were no birds at all. Nothing in the build disagreed with them.
-    #[test]
-    fn no_two_animals_share_a_coat() {
-        use primitive_shared::animals::Species;
-        let mut seen = std::collections::HashMap::new();
-        for &species in Species::ALL {
-            let index = sheet_index(species);
-            assert!(
-                index < ANIMAL_SHEETS.len(),
-                "{} points at sheet {index} and there are {}",
-                species.name(),
-                ANIMAL_SHEETS.len()
-            );
-            if let Some(other) = seen.insert(index, species) {
-                panic!(
-                    "{} and {} both wear {}",
-                    species.name(),
-                    other.name(),
-                    ANIMAL_SHEETS[index]
-                );
-            }
-        }
-    }
-
-
-    #[test]
-    fn the_fire_is_one_drawn_sheet_of_frames_and_one_derived_from_it() {
-        // What the shader is told and what the array actually holds have
-        // to be the same thing. `animated` divides a layer's distance
-        // from the first frame by the frame count to find its sheet, so
-        // the drawn run must be exactly `FLAME_FRAMES` long, must start
-        // at `EXTRA_FLAME`, and the derived sheet must sit immediately
-        // behind it -- which is why nothing else may be filed between
-        // them and why `EXTRA_STRETCHED_HIDE` counts files rather than
-        // layers.
-        // **By prefix and not by "contains".** The torch's fire is a
-        // second set of files whose names also have `flame` in them --
-        // deliberately a different picture, for a reason written at
-        // `EXTRA_TORCH_FLAME` -- and a substring match counted twelve
-        // where it wanted six. The rule this test is about is the
-        // hearth's alone.
-        let flames: Vec<&&str> = EXTRA_TEXTURES
-            .iter()
-            .filter(|name| name.starts_with("effects/flame."))
-            .collect();
-        assert_eq!(
-            flames.len(),
-            FLAME_FRAMES as usize,
-            "the fire is drawn once and mirrored in `load`; a second set of files would be
-             a copy that goes stale the first time a frame is redrawn"
-        );
-        // The torch's own set: the same count, its own contiguous run,
-        // and no derived sheet -- one billboard has no second
-        // silhouette to disagree with.
-        for frame in 0..FLAME_FRAMES as usize {
-            assert_eq!(
-                EXTRA_TEXTURES[EXTRA_TORCH_FLAME + frame],
-                format!("effects/torch_flame.{frame}.png"),
-                "the torch's fire is not a run of {FLAME_FRAMES} starting at
-                 EXTRA_TORCH_FLAME, and the hand adds a frame number to one layer"
-            );
-        }
-        for frame in 0..FLAME_FRAMES as usize {
-            assert_eq!(
-                EXTRA_TEXTURES[EXTRA_FLAME + frame],
-                format!("effects/flame.{frame}.png"),
-                "the frames are out of order, and out of order they play as a shuffle"
-            );
-        }
-        assert_eq!(EXTRA_TEXTURES[EXTRA_STRETCHED_HIDE], "hide/stretched_hide.png");
-        assert_eq!(EXTRA_TEXTURES[EXTRA_STRETCHED_LEATHER], "hide/stretched_leather.png");
-        assert_eq!(EXTRA_TEXTURES[EXTRA_TURF_BLADES], "plants/turf_blades.png");
-        assert_eq!(EXTRA_TEXTURES[EXTRA_TURF_BLADES_DRY], "plants/turf_blades_dry.png");
-
-        // ...and the arithmetic the mesher uses agrees with all of it.
-        let layers = FaceLayers::numbered_for_test();
-        assert_eq!(layers.flame(1), layers.flame(0) + FLAME_FRAMES);
-        assert_eq!(layers.flame(2), layers.flame(0), "the sheet index wraps");
-        assert_ne!(
-            layers.flame(1),
-            layers.stretched_hide(),
-            "the derived sheet's layers are not the drying rack's: a fixture that says
-             they are cannot see the collision it exists to catch"
-        );
-    }
-
-    #[test]
-    fn the_fire_s_second_sheet_is_the_first_one_mirrored_and_late() {
-        // The rule, held to without a graphics card. A frame of the
-        // second sheet is a *different frame* of the first, flipped --
-        // and it has to be both: same frame flipped is two quads
-        // breathing in step, and a different frame unflipped leaves the
-        // two silhouettes closer than they need to be for free.
-        let drawn: Vec<RgbaImage> = (0..FLAME_FRAMES)
-            .map(|frame| {
-                let mut image = RgbaImage::new(4, 1);
-                // A row that is not its own mirror, and a value that
-                // says which frame it came from.
-                image.put_pixel(0, 0, image::Rgba([frame as u8 + 1, 0, 0, 255]));
-                image
-            })
-            .collect();
-        let derived = mirrored_flame_sheet(&drawn);
-        assert_eq!(derived.len(), drawn.len());
-        for (frame, picture) in derived.iter().enumerate() {
-            let source = (frame + FLAME_SHEET_LAG as usize) % FLAME_FRAMES as usize;
-            assert_eq!(
-                picture.get_pixel(3, 0).0,
-                [source as u8 + 1, 0, 0, 255],
-                "frame {frame} of the derived sheet is neither mirrored nor {FLAME_SHEET_LAG}
-                 frames late"
-            );
-        }
-    }
-
-    #[test]
-    fn every_frame_of_the_fire_is_a_silhouette_with_air_around_it() {
-        // **A fire with no transparency is a burning box.** The frames
-        // are two quads crossing on a cell's diagonals, so everything
-        // that is not flame has to show the world behind it -- and the
-        // way this breaks is not in code: it is somebody saving a frame
-        // from an editor that flattened the alpha, which looks perfectly
-        // fine in a file browser.
-        for frame in 0..FLAME_FRAMES as usize {
-            let name = format!("effects/flame.{frame}.png");
-            let bytes = crate::embedded::texture(&name).expect("the frame is in the binary");
-            let picture = image::load_from_memory(bytes).expect("the frame is a picture").to_rgba8();
-            let (width, height) = picture.dimensions();
-            assert_eq!(width, height, "{name} is not square");
-            let opaque = picture.pixels().filter(|texel| texel.0[3] > 0).count();
-            let texels = (width * height) as usize;
-            assert!(opaque > 0, "{name} is empty");
-            assert!(
-                opaque * 2 < texels,
-                "{name} covers {opaque} of {texels} texels, which is a block of fire rather
-                 than a fire"
-            );
-            // The top row especially: a flame that reaches the ceiling
-            // of its own picture has been cropped, not drawn.
-            assert!(
-                (0..width).all(|x| picture.get_pixel(x, 0).0[3] == 0),
-                "{name} touches the top of its tile"
-            );
-        }
-    }
-
-    #[test]
-    fn a_sheet_is_cut_into_tiles_and_a_blank_one_means_no_such_part() {
-        // The two rules the animal sheets rest on. A tile is cut at the
-        // *picture's* own scale and then resized, so a pack drawn at 32
-        // pixels a tile does not come back as a smear; and a tile left
-        // alone is not a picture at all, which is what lets a hare have
-        // no tusks without a line of code anywhere saying so.
-        let mut sheet = RgbaImage::new(SHEET_COLUMNS * 32, SHEET_ROWS * 32);
-        // Slot 0 painted, slot 1 painted, everything else left alone.
-        for y in 0..32 {
-            for x in 0..32 {
-                sheet.put_pixel(x, y, image::Rgba([10, 20, 30, 255]));
-                sheet.put_pixel(32 + x, y, image::Rgba([40, 50, 60, 255]));
-            }
-        }
-        let tiles = sheet_tiles(&sheet, 16);
-        assert_eq!(tiles.len(), SHEET_SLOTS);
-        for tile in &tiles {
-            assert_eq!(tile.dimensions(), (16, 16), "a tile came out the wrong size");
-        }
-        assert!(!is_blank(&tiles[0]));
-        assert!(!is_blank(&tiles[1]));
-        assert_eq!(tiles[0].get_pixel(0, 0).0, [10, 20, 30, 255], "the tiles are in the wrong order");
-        assert_eq!(tiles[1].get_pixel(0, 0).0, [40, 50, 60, 255]);
-        for (slot, tile) in tiles.iter().enumerate().skip(2) {
-            assert!(is_blank(tile), "slot {slot} is not blank");
-        }
-        // One opaque texel is a decision somebody made.
-        let mut nearly = RgbaImage::new(SHEET_COLUMNS * 16, SHEET_ROWS * 16);
-        nearly.put_pixel(SHEET_COLUMNS * 16 - 1, 0, image::Rgba([1, 2, 3, 1]));
-        assert!(!is_blank(&sheet_tiles(&nearly, 16)[SHEET_COLUMNS as usize - 1]));
-    }
-
-    #[test]
-    fn every_picture_the_game_asks_for_is_actually_in_the_binary() {
-        // **A missing texture is not an error anywhere.** `load_texture`
-        // falls back to the magenta placeholder and prints a warning, and
-        // a warning on stderr behind a running game is a warning nobody
-        // reads -- so the way this fails in practice is that somebody
-        // adds a picture, forgets the line in `embedded.rs`, and a player
-        // reports that an animal's face is a checkerboard.
-        //
-        // Both lists, because they are reached differently: block faces
-        // come out of `blocks.toml` by name, and everything that is not a
-        // block face -- the animals, the rain, the break stages -- is
-        // asked for by name from here.
-        let mut missing: Vec<String> = Vec::new();
-        // The animals' sheets, which are asked for by name like the rest
-        // and would come back as a magenta checkerboard the same way.
-        for name in ANIMAL_SHEETS {
-            if crate::embedded::texture(name).is_none() {
-                missing.push((*name).to_string());
-            }
-        }
-        for name in EXTRA_TEXTURES {
-            if crate::embedded::texture(name).is_none() {
-                missing.push((*name).to_string());
-            }
-        }
-        for stage in 0..BREAK_STAGES {
-            let name = format!("effects/break.{stage}.png");
-            if crate::embedded::texture(&name).is_none() {
-                missing.push(name);
-            }
-        }
-        let config: BlocksToml =
-            toml::from_str(crate::embedded::BLOCKS_TOML).expect("the built-in config parses");
-        for spec in config.textures.values() {
-            let faces = (0..FACES).flat_map(|face| spec.for_face(face)).chain(spec.for_item());
-            for name in faces {
-                if crate::embedded::texture(name).is_none() && !crate::engine::pebble_art::is_generated(name) {
-                    missing.push(name.to_string());
-                }
-            }
-        }
-        missing.sort();
-        missing.dedup();
-        assert!(
-            missing.is_empty(),
-            "not compiled in, so the game ships a placeholder instead: {missing:?}"
-        );
-    }
-
-    #[test]
-    fn packing_the_font_puts_every_glyph_somewhere_of_its_own() {
-        // Glyphs share a layer now, so "somewhere" is a layer *and* a
-        // corner -- and two characters landing on the same corner of the
-        // same layer is one of them drawn as the other.
-        let atlas = FontAtlas {
-            base: 7,
-            u_max: 6.0 / 16.0,
-            v_max: 9.0 / 16.0,
-            per_layer: 2,
-            columns: 2,
-            stride_u: 0.5,
-            stride_v: 1.0,
-        };
-        let mut seen = std::collections::HashSet::new();
-        for c in GLYPHS.chars() {
-            let (layer, u, v) = atlas.place(c);
-            assert!(layer >= atlas.base, "{c:?} landed before the font");
-            assert!(
-                seen.insert((layer, u.to_bits(), v.to_bits())),
-                "{c:?} shares a place with another character"
-            );
-            // ...and stays inside its layer.
-            assert!(u + atlas.u_max <= 1.0 + 1e-6, "{c:?} runs off the side");
-            assert!(v + atlas.v_max <= 1.0 + 1e-6, "{c:?} runs off the bottom");
-        }
-    }
-
-    #[test]
-    fn a_glyph_is_read_out_of_the_square_it_was_drawn_in() {
-        // **The bug this is here for**, and it was invisible at the one
-        // resolution the game ships with: the sheet drew glyphs on a
-        // grid of `layer / columns` and the table read them off a grid
-        // of `cell`, and the two agree only when the layer is sixteen
-        // texels and the grid is two by one. A pack of any other size --
-        // and a 32-texel pack is the ordinary next step -- came out
-        // reading somebody else's letters, with no error anywhere.
-        //
-        // Checked by *reconstruction*: draw a sheet, then read the
-        // pixels back out of the square `place` points at and compare
-        // them with the font's own bitmap.
-        for resolution in [16u32, 24, 32, 48] {
-            let atlas = FontAtlas::for_size(resolution, 0);
-            let per_layer = {
-                let (columns, rows) = FontAtlas::grid(resolution);
-                (columns * rows).max(1) as usize
-            };
-            let glyphs: Vec<char> = GLYPHS.chars().collect();
-            for (index, chunk) in glyphs.chunks(per_layer).enumerate() {
-                let sheet = glyph_sheet(chunk, resolution);
-                for &c in chunk {
-                    let (layer, u, v) = atlas.place(c);
-                    assert_eq!(layer as usize, index, "{c:?} at {resolution} is on the wrong layer");
-                    let (ox, oy) = (
-                        (u * resolution as f32).round() as u32,
-                        (v * resolution as f32).round() as u32,
-                    );
-                    assert!(
-                        ox + crate::engine::font::GLYPH_WIDTH as u32 <= resolution
-                            && oy + crate::engine::font::GLYPH_HEIGHT as u32 <= resolution,
-                        "{c:?} at {resolution} is packed off the layer"
-                    );
-                    for (row, bits) in crate::engine::font::glyph(c).iter().enumerate() {
-                        for column in 0..crate::engine::font::GLYPH_WIDTH {
-                            let lit = bits & (1 << (crate::engine::font::GLYPH_WIDTH - 1 - column))
-                                != 0;
-                            let pixel = sheet.get_pixel(ox + column as u32, oy + row as u32);
-                            assert_eq!(
-                                pixel.0[3] > 0,
-                                lit,
-                                "{c:?} at {resolution}: the pixel at {column},{row} of the \
-                                 square `place` points at is not the one the font drew"
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_sheet_is_the_size_of_a_layer_whatever_is_on_it() {
-        // Every image in the array has to be the same square, or the
-        // upload writes the wrong number of bytes into a layer.
-        for chunk in GLYPHS.chars().collect::<Vec<_>>().chunks(2) {
-            let sheet = glyph_sheet(chunk, 16);
-            assert_eq!(sheet.dimensions(), (16, 16));
-        }
-        // A pack whose tiles are smaller than a glyph still gets one
-        // glyph per layer rather than a division by zero.
-        assert_eq!(FontAtlas::grid(4), (1, 1));
-        assert_eq!(glyph_sheet(&['A'], 4).dimensions(), (4, 4));
-    }
-
-    #[test]
-    fn a_plain_string_applies_to_every_face() {
-        let cfg = parse("[textures]\nstone = \"stone.png\"\n");
-        let spec = &cfg.textures["stone"];
-        for face in 0..FACES {
-            assert_eq!(spec.for_face(face), Some("stone.png"));
-        }
-    }
-
-    #[test]
-    fn top_side_bottom_resolve_per_face() {
-        let cfg = parse(
-            "[textures]\ngrass = { top = \"grass_top.png\", side = \"grass_side.png\", bottom = \"dirt.png\" }\n",
-        );
-        let spec = &cfg.textures["grass"];
-        assert_eq!(spec.for_face(FACE_TOP), Some("grass_top.png"));
-        assert_eq!(spec.for_face(FACE_BOTTOM), Some("dirt.png"));
-        for face in [FACE_NORTH, FACE_SOUTH, FACE_EAST, FACE_WEST] {
-            assert_eq!(spec.for_face(face), Some("grass_side.png"));
-        }
-    }
-
-    #[test]
-    fn side_does_not_leak_onto_top_or_bottom() {
-        // A block with only `side` set must fall through to the
-        // placeholder on top/bottom, not silently reuse the side image.
-        let cfg = parse("[textures]\nlog = { side = \"log_side.png\" }\n");
-        let spec = &cfg.textures["log"];
-        assert_eq!(spec.for_face(FACE_EAST), Some("log_side.png"));
-        assert_eq!(spec.for_face(FACE_TOP), None);
-        assert_eq!(spec.for_face(FACE_BOTTOM), None);
-    }
-
-    #[test]
-    fn all_is_the_last_resort_and_a_named_face_beats_it() {
-        let cfg = parse(
-            "[textures]\nchest = { all = \"chest_side.png\", north = \"chest_front.png\" }\n",
-        );
-        let spec = &cfg.textures["chest"];
-        assert_eq!(spec.for_face(FACE_NORTH), Some("chest_front.png"));
-        assert_eq!(spec.for_face(FACE_SOUTH), Some("chest_side.png"));
-        assert_eq!(spec.for_face(FACE_TOP), Some("chest_side.png"));
-    }
-
-    #[test]
-    fn a_typo_in_a_face_name_is_rejected_loudly() {
-        // `deny_unknown_fields` matters here: silently ignoring "tpo"
-        // would ship a block textured with the placeholder and no
-        // explanation of why.
-        let result: Result<BlocksToml, _> =
-            toml::from_str("[textures]\ngrass = { tpo = \"grass_top.png\" }\n");
-        assert!(result.is_err(), "an unknown face key should be an error");
-    }
-
-    #[test]
-    fn the_old_single_string_config_still_parses() {
-        // Backwards compatibility: existing blocks.toml files must keep
-        // working unchanged.
-        let cfg = parse(
-            "resolution = 16\n[textures]\ngrass = \"grass.png\"\ndirt = \"dirt.png\"\nstone = \"stone.png\"\n",
-        );
-        assert_eq!(cfg.resolution, 16);
-        assert_eq!(cfg.textures.len(), 3);
-    }
-
-    #[test]
-    fn the_placeholder_is_a_visible_checkerboard() {
-        let img = placeholder_texture(16);
-        assert_eq!(img.dimensions(), (16, 16));
-        assert_ne!(img.get_pixel(0, 0), img.get_pixel(15, 0));
-    }
-
-    #[test]
-    fn local_face_tables_are_rotations_not_reflections() {
-        use primitive_shared::types::Axis;
-        // Face index -> the signed unit vector it names, in the
-        // mesher's order: +Y, -Y, +X, -X, +Z, -Z.
-        fn vec_of(face: usize) -> [i32; 3] {
-            [[0, 1, 0], [0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]][face]
-        }
-        let cross = |a: [i32; 3], b: [i32; 3]| {
-            [
-                a[1] * b[2] - a[2] * b[1],
-                a[2] * b[0] - a[0] * b[2],
-                a[0] * b[1] - a[1] * b[0],
-            ]
-        };
-        let dot = |a: [i32; 3], b: [i32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-
-        for axis in [Axis::Y, Axis::X, Axis::Z] {
-            // The map as a matrix: where the world's +X, +Y and +Z axes
-            // land in the block's own frame.
-            let x = vec_of(local_face(2, axis));
-            let y = vec_of(local_face(0, axis));
-            let z = vec_of(local_face(4, axis));
-            // A turned block is *turned*: determinant +1. A -1 here is a
-            // reflection, which no rotation produces -- it means two
-            // opposite faces have been swapped, and each end's texture
-            // is drawn on the other end.
-            assert_eq!(
-                dot(x, cross(y, z)),
-                1,
-                "{axis:?}: the table is a reflection, not a rotation"
-            );
-            // ...and opposite world faces must show opposite local ones.
-            for face in 0..FACES {
-                assert_eq!(
-                    local_face(face, axis) ^ 1,
-                    local_face(face ^ 1, axis),
-                    "{axis:?}: faces {face} and {} do not map to an opposite pair",
-                    face ^ 1
-                );
-            }
-        }
-        // The anchors the docs promise: a block lying along an axis
-        // shows its own top at the positive end of that axis.
-        assert_eq!(local_face(FACE_EAST, Axis::X), FACE_TOP);
-        assert_eq!(local_face(FACE_SOUTH, Axis::Z), FACE_TOP);
-        // Y is the identity: an upright block is not turned at all.
-        for face in 0..FACES {
-            assert_eq!(local_face(face, Axis::Y), face);
-        }
-    }
-
-    /// The chain of mips built the way `TextureManager::load` builds it,
-    /// with the share of texels a cutout would keep at each level.
-    fn coverage_chain(image: &RgbaImage, held: bool) -> Vec<f32> {
-        let wanted = mask_coverage(image);
-        let mut level = image.clone();
-        let mut size = image.width();
-        let mut out = Vec::new();
-        loop {
-            let shown = match wanted {
-                Some(share) if held && !out.is_empty() => held_to_coverage(&level, share),
-                _ => level.clone(),
-            };
-            let kept = shown.pixels().filter(|p| p.0[3] >= CUTOUT_BYTE).count();
-            out.push(kept as f32 / shown.pixels().len() as f32);
-            if size == 1 {
-                return out;
-            }
-            size = (size / 2).max(1);
-            level = downsample(&level, size);
-        }
-    }
-
-    /// **A canopy must not fill in, and a meadow must not go bald.**
-    ///
-    /// Both are the same fault: a box-filtered mip plus a hard cutoff
-    /// keeps a share of the picture that has nothing to do with the
-    /// share the picture had. Measured on the game's own art before the
-    /// fix, leaves went 0.742 -> 0.984 -> 1.000 and grass went
-    /// 0.207 -> 0.219 -> 0.250 -> 0.000: the tree became a solid cube
-    /// at a distance and the grass disappeared. The test is on the
-    /// mechanism -- *the coverage stays near the coverage* -- and not on
-    /// either picture, so a repainted leaf is still covered by it.
-    #[test]
-    fn a_mip_of_a_cutout_keeps_as_much_of_it_as_the_picture_had() {
-        let assets = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures"));
-        for name in ["plants/leaves.png", "plants/grass_mesh.png", "plants/wheat.png"] {
-            let Ok(image) = image::open(assets.join(name)) else {
-                // The pictures are in the repository; a checkout without
-                // them is not a reason to fail the build.
-                continue;
-            };
-            let image = image.to_rgba8();
-            let base = mask_coverage(&image).expect("these three are cutout pictures");
-            let before = coverage_chain(&image, false);
-            let after = coverage_chain(&image, true);
-            for (level, (was, now)) in before.iter().zip(&after).enumerate().skip(1) {
-                // Never further from the picture than doing nothing --
-                // true at every level, including the two-texel one where
-                // the only coverages that exist are quarters. This is
-                // the half of the property that holds everywhere, and it
-                // is the half a future "simplification" of the search
-                // would break.
-                assert!(
-                    (now - base).abs() <= (was - base).abs() + 1e-6,
-                    "{name} level {level}: coverage {now:.3} is further from {base:.3}                      than the plain mip's {was:.3}"
-                );
-                // ...and nothing vanishes or fills in solid, which is
-                // the fault itself. Not asked of the last two levels: at
-                // four texels and at one, 0 and 1 are two of the five
-                // coverages there are, and a sprite that small is one
-                // pixel on the screen.
-                if level + 2 >= before.len() {
-                    continue;
-                }
-                assert!(
-                    *now > 0.0 && *now < 1.0,
-                    "{name} level {level}: coverage {now:.3} against {base:.3} -- it has gone                      {} (it was {was:.3} before the fix)",
-                    if *now == 0.0 { "bald" } else { "solid" }
-                );
-            }
-        }
-    }
-
-    /// A picture whose alpha is a blend weight is left alone.
-    ///
-    /// The crack sheets and the rain sprite carry soft alpha, and
-    /// stretching that would be stretching a *shade* -- a distant crack
-    /// drawn darker than a near one. Nothing names those files here;
-    /// the shape of their alpha is what excludes them, so a new soft
-    /// sprite is excluded on the day it is added.
-    #[test]
-    fn only_a_mask_is_held_to_its_coverage() {
-        let mut soft = RgbaImage::new(2, 2);
-        soft.put_pixel(0, 0, image::Rgba([255, 255, 255, 0]));
-        soft.put_pixel(1, 0, image::Rgba([255, 255, 255, 90]));
-        soft.put_pixel(0, 1, image::Rgba([255, 255, 255, 200]));
-        soft.put_pixel(1, 1, image::Rgba([255, 255, 255, 255]));
-        assert_eq!(mask_coverage(&soft), None, "a soft sprite is not a mask");
-
-        let mut opaque = RgbaImage::new(2, 2);
-        for pixel in opaque.pixels_mut() {
-            *pixel = image::Rgba([12, 34, 56, 255]);
-        }
-        assert_eq!(mask_coverage(&opaque), None, "an opaque block has no coverage to keep");
-
-        let mut mask = RgbaImage::new(2, 2);
-        mask.put_pixel(0, 0, image::Rgba([255, 255, 255, 255]));
-        mask.put_pixel(1, 0, image::Rgba([255, 255, 255, 0]));
-        mask.put_pixel(0, 1, image::Rgba([255, 255, 255, 0]));
-        mask.put_pixel(1, 1, image::Rgba([255, 255, 255, 0]));
-        assert_eq!(mask_coverage(&mask), Some(0.25));
-    }
-
-    /// The mean brightness of the texels a cutout keeps, level by
-    /// level, as a fraction of the full-size picture's own.
-    ///
-    /// Measured in linear light, because that is what the shader gets:
-    /// the array is `Rgba8UnormSrgb` and the card undoes the transfer
-    /// curve on every fetch. Averaging the bytes instead would flatter
-    /// the answer by about a third.
-    fn brightness_chain(image: &RgbaImage, bleed: bool) -> Vec<f32> {
-        fn linear(byte: u8) -> f32 {
-            let c = byte as f32 / 255.0;
-            if c <= 0.04045 {
-                c / 12.92
-            } else {
-                ((c + 0.055) / 1.055).powf(2.4)
-            }
-        }
-        // Rec. 709, the weights the eye reads a green canopy with.
-        let luminance = |p: &image::Rgba<u8>| {
-            0.2126 * linear(p.0[0]) + 0.7152 * linear(p.0[1]) + 0.0722 * linear(p.0[2])
-        };
-        let mean = |level: &RgbaImage| {
-            let kept: Vec<f32> = level
-                .pixels()
-                .filter(|p| p.0[3] >= CUTOUT_BYTE)
-                .map(luminance)
-                .collect();
-            if kept.is_empty() {
-                0.0
-            } else {
-                kept.iter().sum::<f32>() / kept.len() as f32
-            }
-        };
-
-        let wanted = mask_coverage(image);
-        let base = mean(image);
-        let mut level = if bleed {
-            bleed_into_transparency(image)
-        } else {
-            image.clone()
-        };
-        let mut size = image.width();
-        let mut out = Vec::new();
-        loop {
-            let shown = match wanted {
-                Some(share) if !out.is_empty() => held_to_coverage(&level, share),
-                _ => level.clone(),
-            };
-            out.push(mean(&shown) / base.max(f32::EPSILON));
-            if size == 1 {
-                return out;
-            }
-            size = (size / 2).max(1);
-            level = downsample(&level, size);
-        }
-    }
-
-    /// **A canopy at forty blocks is still made of leaves, and a
-    /// meadow at forty blocks is still made of grass.**
-    ///
-    /// Anything drawn on transparency carries `#000000` under its
-    /// transparent texels -- that is what a paint program leaves there.
-    /// Nothing ever draws those texels, and everything *averages* them:
-    /// the mip box filter here, and the card's own linear and
-    /// anisotropic filters at run time. Measured on the game's own art
-    /// before the fix, by the mean brightness of the texels the cutout
-    /// keeps:
-    ///
-    /// ```text
-    /// plants/leaves.png       1.00 -> 1.00 -> 0.67 -> 0.51 -> 0.49
-    /// plants/grass_mesh.png   1.00 -> 1.00 -> 0.64 -> 0.43 -> 0.16
-    /// plants/wheat.png        1.00 -> 1.00 -> 0.23 -> 0.20 -> 0.12
-    /// ```
-    ///
-    /// A player photographed a wood of near-black cubes with a few
-    /// bright specks in it, and then said the plants had it too. They
-    /// are one fault: a leaf, a tuft of grass, a flower and an ear of
-    /// wheat are the same alpha mask through the same `fs_cutout`.
-    ///
-    /// So the test is asked of **every masked picture in the pack**
-    /// rather than of a list somebody has to remember to extend: a new
-    /// bush, a new crop or a repainted leaf is covered by it on the day
-    /// it is added. `mask_coverage` is what decides which pictures
-    /// those are, and it is the same judge the loader uses.
-    #[test]
-    fn every_cutout_picture_keeps_its_colour_all_the_way_down_the_mip_chain() {
-        let assets = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures"));
-        // What `blocks.toml` asks for, and therefore the size every
-        // layer in the array is. Read from the pack rather than
-        // written down here, so a pack that moves to 64 moves the test
-        // with it instead of quietly testing a size nothing uses.
-        let stock_resolution = std::fs::read_to_string(assets.join("blocks.toml"))
-            .ok()
-            .and_then(|text| {
-                text.lines()
-                    .find_map(|line| line.strip_prefix("resolution =")?.trim().parse::<u32>().ok())
-            })
-            .unwrap_or(32);
-        let mut checked = 0;
-        for entry in walk_pictures(assets) {
-            let Ok(image) = image::open(&entry) else {
-                // The pictures are in the repository; a checkout without
-                // them is not a reason to fail the build.
-                continue;
-            };
-            // At the size the loader actually puts it in the array, so
-            // the chain under test is the chain the card is handed. A
-            // 16x16 picture upscaled to 32 gains a level at the top,
-            // and it is the levels *below* that this is about.
-            let image = resize_to(image, stock_resolution);
-            if mask_coverage(&image).is_none() {
-                // Opaque, or soft alpha: neither is a cutout, and
-                // neither is what this is about.
-                continue;
-            }
-            checked += 1;
-            let name = entry.display().to_string();
-            let chain = brightness_chain(&image, true);
-            for (level, share) in chain.iter().enumerate() {
-                // Only while a level is still eight texels square.
-                //
-                // Below that a mask is a handful of texels and the
-                // cutout keeps three or four of them, so "the mean
-                // colour of what survives" is a statement about which
-                // three -- not about colour. It is also a level nothing
-                // reads until the thing is a single pixel on the
-                // screen. The coverage test stops for the same reason
-                // and says so in the same words.
-                if stock_resolution >> level < 8 {
-                    continue;
-                }
-                // **Tight below, loose above, and the asymmetry is the
-                // point.** The fault is a picture going *dark* -- the
-                // black under the holes averaged into it -- and that is
-                // what the floor catches. Drifting the other way is
-                // arithmetic rather than a fault: the cutout keeps the
-                // most opaque texels of a level, and on a thin shape
-                // eight texels square those happen to be its brighter
-                // ones. The chain is a box filter over a picture whose
-                // leaves are not all one green, so it wanders either
-                // way; what it must not do is walk off towards nothing.
-                assert!(
-                    (0.85..=1.30).contains(share),
-                    "{name} level {level}: what survives the cutout is at {share:.2} of the                      colour it was painted -- the whole chain is {chain:.2?}"
-                );
-            }
-        }
-        assert!(
-            checked > 5,
-            "only {checked} masked pictures found -- the walk over the pack is broken, and a                  test that inspects nothing passes"
-        );
-    }
-
-    /// Every `.png` under a directory, however deep.
-    ///
-    /// The pack is sorted into `plants/`, `metal/`, `fire/` and the
-    /// rest, and a test that only looked in the top level would quietly
-    /// check nothing at all.
-    fn walk_pictures(dir: &Path) -> Vec<PathBuf> {
-        let mut out = Vec::new();
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return out;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                out.extend(walk_pictures(&path));
-            } else if path.extension().is_some_and(|e| e == "png") {
-                out.push(path);
-            }
-        }
-        out.sort();
-        out
-    }
-
-    /// The bleed moves colour and never alpha.
-    ///
-    /// Which is what makes it safe to put in front of everything else
-    /// in the loader: `mask_coverage` and `held_to_coverage` both read
-    /// alpha alone, and the cutout's silhouette is alpha alone, so a
-    /// bleed that kept its hands off alpha cannot change the shape of
-    /// anything on screen -- only what colour it is.
-    #[test]
-    fn bleeding_a_picture_into_its_holes_changes_no_texel_that_is_drawn() {
-        let mut leaf = RgbaImage::new(4, 4);
-        for (i, pixel) in leaf.pixels_mut().enumerate() {
-            *pixel = if i % 3 == 0 {
-                image::Rgba([0, 0, 0, 0])
-            } else {
-                image::Rgba([70, 140, 40, 255])
-            };
-        }
-        let bled = bleed_into_transparency(&leaf);
-        for (x, y, before) in leaf.enumerate_pixels() {
-            let after = bled.get_pixel(x, y);
-            assert_eq!(before.0[3], after.0[3], "the alpha at {x},{y} moved");
-            if before.0[3] > 0 {
-                assert_eq!(before.0[..3], after.0[..3], "a visible texel at {x},{y} moved");
-            } else {
-                assert_ne!(
-                    after.0[..3],
-                    [0, 0, 0],
-                    "the hole at {x},{y} is still black, which is what the filters average in"
-                );
-            }
-        }
-
-        // An opaque picture -- which is nearly every block in the game
-        // -- comes back untouched, so this costs the loader nothing on
-        // the layers that have no holes to fill.
-        let mut stone = RgbaImage::new(2, 2);
-        for pixel in stone.pixels_mut() {
-            *pixel = image::Rgba([90, 90, 96, 255]);
-        }
-        assert_eq!(bleed_into_transparency(&stone), stone);
-    }
-
-    /// The stretch touches alpha and nothing else.
-    ///
-    /// It would be an easy thing to write as a multiply over the whole
-    /// pixel, and the result would be a canopy that gets brighter with
-    /// distance -- which is the sort of fault that gets blamed on the
-    /// lighting.
-    #[test]
-    fn holding_the_coverage_leaves_the_colour_alone() {
-        let mut level = RgbaImage::new(4, 4);
-        for (i, pixel) in level.pixels_mut().enumerate() {
-            *pixel = image::Rgba([200, 100, 50, (i * 16) as u8]);
-        }
-        let held = held_to_coverage(&level, 0.5);
-        for (before, after) in level.pixels().zip(held.pixels()) {
-            assert_eq!(before.0[..3], after.0[..3], "the colour moved");
-        }
-        let kept = held.pixels().filter(|p| p.0[3] >= CUTOUT_BYTE).count();
-        assert_eq!(kept, 8, "half of sixteen texels should survive the cutoff");
-    }
-
-    #[test]
-    fn an_explicit_assets_dir_wins() {
-        assert_eq!(
-            resolve_assets_dir("/tmp/custom-assets"),
-            PathBuf::from("/tmp/custom-assets")
-        );
-    }
-
-    /// A tool: the whole mip chain of one plant picture, level by
-    /// level, exactly as `TextureManager::load` builds it -- coverage,
-    /// the mean colour of what survives the cutout, and the alphas that
-    /// are left at each size.
-    ///
-    /// **What it is for.** When a player says a plant looks wrong at a
-    /// distance, the first suspects are always in here: a mip that
-    /// darkens, a coverage that fills in or goes bald, survivors
-    /// sitting on the knife of `ALPHA_CUTOFF`. Printing the whole chain
-    /// takes a second and rules all three in or out before anyone
-    /// touches the sampler. It is how the tall-grass complaint was
-    /// pinned on the picture rather than on the filtering: grass came
-    /// back `1.00 -> 1.00 -> 0.99 -> 1.01`, which is a chain with
-    /// nothing wrong with it.
-    ///
-    /// ```text
-    /// cargo test -p primitive_client --lib what_a_plant_looks_like_down_its_mip_chain \
-    ///     -- --ignored --nocapture
-    /// ```
-    #[test]
-    #[ignore = "a tool: prints numbers"]
-    fn what_a_plant_looks_like_down_its_mip_chain() {
-        fn linear(byte: u8) -> f32 {
-            let c = byte as f32 / 255.0;
-            if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
-        }
-        let lum = |p: &image::Rgba<u8>| {
-            0.2126 * linear(p.0[0]) + 0.7152 * linear(p.0[1]) + 0.0722 * linear(p.0[2])
-        };
-        let assets = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures"));
-        for name in [
-            "plants/grass_mesh.png",
-            "plants/leaves.png",
-            "plants/flower.png",
-            "plants/wheat.png",
-        ] {
-            let Ok(image) = image::open(assets.join(name)) else { continue };
-            let image = resize_to(image, 32);
-            let Some(wanted) = mask_coverage(&image) else {
-                println!("{name}: not a mask");
-                continue;
-            };
-            println!("== {name} coverage {wanted:.3}");
-            let base: Vec<f32> =
-                image.pixels().filter(|p| p.0[3] >= CUTOUT_BYTE).map(&lum).collect();
-            let base_mean = base.iter().sum::<f32>() / base.len() as f32;
-            let mut level = bleed_into_transparency(&image);
-            let mut size = image.width();
-            let mut first = true;
-            loop {
-                let shown = if first { level.clone() } else { held_to_coverage(&level, wanted) };
-                first = false;
-                let kept: Vec<&image::Rgba<u8>> =
-                    shown.pixels().filter(|p| p.0[3] >= CUTOUT_BYTE).collect();
-                let mean = kept.iter().map(|p| lum(p)).sum::<f32>() / kept.len().max(1) as f32;
-                let mut greens: Vec<u8> = kept.iter().map(|p| p.0[1]).collect();
-                greens.sort_unstable();
-                println!(
-                    "  {size:>3}: kept {:>4}/{:<4} cover {:.3} lum {:.2}x greens {:?}..{:?} \
-                     alphas {:?}",
-                    kept.len(),
-                    shown.pixels().len(),
-                    kept.len() as f32 / shown.pixels().len() as f32,
-                    mean / base_mean,
-                    greens.first(),
-                    greens.last(),
-                    {
-                        let mut a: Vec<u8> = shown.pixels().map(|p| p.0[3]).collect();
-                        a.sort_unstable();
-                        a.dedup();
-                        a
-                    }
-                );
-                if size == 1 { break; }
-                size = (size / 2).max(1);
-                level = downsample(&level, size);
-            }
-        }
-    }
-
-    /// The mean brightness of a picture's drawn texels, in linear
-    /// light, and how red it is against how green.
-    ///
-    /// Linear because that is what the shader gets: the array is
-    /// `Rgba8UnormSrgb` and the card undoes the transfer curve on every
-    /// fetch, so averaging the bytes would flatter a dark picture by
-    /// about a third. Rec. 709, the weights the eye reads a green field
-    /// with.
-    fn drawn_colour(image: &RgbaImage) -> (f32, f32, f32) {
-        fn linear(byte: u8) -> f32 {
-            let c = byte as f32 / 255.0;
-            if c <= 0.04045 {
-                c / 12.92
-            } else {
-                ((c + 0.055) / 1.055).powf(2.4)
-            }
-        }
-        let drawn: Vec<&image::Rgba<u8>> =
-            image.pixels().filter(|p| p.0[3] >= CUTOUT_BYTE).collect();
-        if drawn.is_empty() {
-            return (0.0, 0.0, 0.0);
-        }
-        let luminance = |p: &image::Rgba<u8>| {
-            0.2126 * linear(p.0[0]) + 0.7152 * linear(p.0[1]) + 0.0722 * linear(p.0[2])
-        };
-        let mean = drawn.iter().map(|p| luminance(p)).sum::<f32>() / drawn.len() as f32;
-        let brightest = drawn.iter().map(|p| luminance(p)).fold(0.0f32, f32::max);
-        let red = drawn.iter().map(|p| f32::from(p.0[0])).sum::<f32>();
-        let green = drawn.iter().map(|p| f32::from(p.0[1])).sum::<f32>();
-        (mean, brightest, red / green.max(1.0))
-    }
-
-    /// **A blade of grass is made of the turf it grows out of.**
-    ///
-    /// The bug, and it was one picture. `plants/grass_mesh.png` was
-    /// painted in a green nothing else in the world wears -- `#00b100`
-    /// on four texels in ten, against the grass block's own `#238b0b` --
-    /// which put its mean linear luminance at **1.51x** the turf's and
-    /// its red at 0.08 of its green where the turf sits at 0.28.
-    ///
-    /// What that looked like, measured on the frame a player
-    /// photographed by re-rendering the same seat with the tufts
-    /// suppressed and diffing the two: the pixels a tuft covered came
-    /// out **2.06x brighter than the ground under them**, and along the
-    /// far shoreline 5.4x. Two complaints, one cause. Up close a blade
-    /// one texel wide, its bright core against its own dark edge -- a
-    /// step of 3.3x between neighbouring texels, each of them six
-    /// screen pixels under magnification -- reads as a dark outline
-    /// drawn round every stem. Far off the tufts overlap at a grazing
-    /// angle until they cover the ground completely, and a surface
-    /// twice as bright as the field beside it is a band along the tree
-    /// line.
-    ///
-    /// **And it got worse with distance rather than better**, which is
-    /// what made it look like a filtering fault and is not one. A
-    /// cutout does not fade: `held_to_coverage` exists precisely so a
-    /// distant meadow does not go bald, so a tuft a hundred blocks away
-    /// still paints a fifth of its quad at the full strength of its
-    /// brightest texels while everything around it averages down. The
-    /// mip chain was checked and is innocent -- grass runs
-    /// `1.00 -> 1.00 -> 0.99 -> 1.01` down it. Nothing in the sampler
-    /// can rescue a colour that is already wrong at the top of the
-    /// chain.
-    ///
-    /// So the property is about the **two pictures together**: repaint
-    /// either and the test moves with it. The bounds are wide on
-    /// purpose -- this guards against a palette borrowed from another
-    /// game, it does not dictate art.
-    #[test]
-    fn a_tuft_of_tall_grass_is_the_same_green_as_the_turf_it_grows_out_of() {
-        let assets = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures"));
-        let (Ok(tuft), Ok(turf)) = (
-            image::open(assets.join("plants/grass_mesh.png")),
-            image::open(assets.join("terrain/grass_top.png")),
-        ) else {
-            // The pictures are in the repository; a checkout without
-            // them is not a reason to fail the build.
-            return;
-        };
-        let (tuft_mean, tuft_max, tuft_warmth) = drawn_colour(&tuft.to_rgba8());
-        let (turf_mean, turf_max, turf_warmth) = drawn_colour(&turf.to_rgba8());
-
-        let ratio = tuft_mean / turf_mean;
-        assert!(
-            (0.75..=1.25).contains(&ratio),
-            "a tuft averages {tuft_mean:.4} against the turf's {turf_mean:.4}, which is \
-             {ratio:.2}x -- it will read as a band wherever the tufts hide the ground"
-        );
-        // No blade brighter than the brightest thing the field itself
-        // has in it. This is the half that bit at distance: the cutout
-        // keeps a level's *most opaque* texels, which on a thin shape
-        // are its brightest ones, so the top of the picture is what a
-        // far meadow is made of.
-        assert!(
-            tuft_max <= turf_max + 1e-4,
-            "the brightest blade is at {tuft_max:.4} against the turf's brightest {turf_max:.4}"
-        );
-        // ...and the same hue. A ratio rather than an absolute, so a
-        // pack that repaints both keeps passing.
-        let warmth = tuft_warmth / turf_warmth;
-        assert!(
-            (0.6..=1.6).contains(&warmth),
-            "a blade's red is {tuft_warmth:.3} of its green against the turf's \
-             {turf_warmth:.3} -- the tuft is a hue the ground it stands in never wears"
-        );
-    }
-
-    /// **The biome tint is a multiplier, and 1.55 times nothing is
-    /// nothing.**
-    ///
-    /// `foliage_tint` in the shader spreads plant life across the
-    /// climate square mostly in the *red* channel -- 0.45 in a swamp
-    /// against 1.55 in dry steppe -- because that is what turns a green
-    /// field straw-coloured without a second texture. A picture painted
-    /// with red at zero is outside that arrangement entirely: it is the
-    /// same green in every biome in the world while the ground under it
-    /// changes, and no amount of tinting can pull it back into key.
-    /// That is how `grass_mesh.png` came to be `#00b100` in a meadow
-    /// whose turf is `#238b0b`, and it is the second half of why the
-    /// tufts read as something drawn on top of the world rather than
-    /// part of it.
-    ///
-    /// Asked of every picture any foliage block wears, found through
-    /// `is_foliage` and `blocks.toml` rather than from a list somebody
-    /// has to remember to extend -- so a new bush is covered on the day
-    /// it is added.
-    #[test]
-    fn every_foliage_picture_leaves_the_biome_tint_something_to_multiply() {
-        let assets = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures"));
-        let Ok(text) = std::fs::read_to_string(assets.join("blocks.toml")) else {
-            return;
-        };
-        let config: BlocksToml = toml::from_str(&text).expect("the shipped blocks.toml parses");
-        let mut checked = 0;
-        for &(id, name) in ALL_BLOCK_IDS {
-            if !primitive_shared::types::is_foliage(id) {
-                continue;
-            }
-            let Some(spec) = config.textures.get(name) else {
-                continue;
-            };
-            for face in 0..FACES {
-                let Some(file) = spec.for_face(face) else {
-                    continue;
-                };
-                let Ok(image) = image::open(assets.join(file)) else {
-                    continue;
-                };
-                let (_, _, warmth) = drawn_colour(&image.to_rgba8());
-                checked += 1;
-                // A sixth. Every picture in the pack sits between 0.27
-                // and 1.19; the one that broke the meadow was at 0.079.
-                assert!(
-                    warmth >= 1.0 / 6.0,
-                    "{file} (worn by {name}) has red at {warmth:.3} of its green -- the \
-                     biome tint cannot move it, so it is one colour in every climate"
-                );
-            }
-        }
-        assert!(checked > 0, "no foliage picture was looked at; the walk found nothing");
-    }
-
-    /// A chest put down from each of the four sides shows its front -- the
-    /// picture `blocks.toml` gives its north face -- on the side that looks
-    /// back at whoever put it there, and on no other.
-    ///
-    /// **The picture half of the facing, which is the half that was
-    /// wrong.** The id was right all along (`types` holds that the step
-    /// points back at the placer); the ring in `faced_face` turned the
-    /// pictures the other way, so east and west swapped sides and a kiln
-    /// built by a player looking along x had its mouth on the far side.
-    #[test]
-    fn a_chest_placed_from_each_side_shows_its_front_to_whoever_placed_it() {
-        use primitive_shared::types::{placed, BLOCK_CHEST};
-        let layers = FaceLayers::numbered_for_test();
-        let front = layers.layer_for_face(BLOCK_CHEST, FACE_NORTH);
-        let sides = [(FACE_EAST, 1.0f32, 0.0f32), (FACE_WEST, -1.0, 0.0), (FACE_SOUTH, 0.0, 1.0), (FACE_NORTH, 0.0, -1.0)];
-        for turn in 0..4 {
-            let yaw = turn as f32 * std::f32::consts::FRAC_PI_2;
-            let (fx, fz) = (yaw.cos(), yaw.sin());
-            let chest = placed(BLOCK_CHEST, yaw, (0, 1, 0));
-            // The side whose outward normal points back along the look.
-            let toward_eye = sides
-                .iter()
-                .min_by(|a, b| (a.1 * fx + a.2 * fz).total_cmp(&(b.1 * fx + b.2 * fz)))
-                .map(|side| side.0)
-                .unwrap();
-            for &(face, _, _) in &sides {
-                let shows = layers.layer_for_face(chest, face);
-                if face == toward_eye {
-                    assert_eq!(shows, front, "looking along {yaw}, the front is not on the side facing the eye");
-                } else {
-                    assert_ne!(shows, front, "looking along {yaw}, face {face} shows the front as well");
-                }
-            }
-        }
-    }
-
-    /// **Which blocks turn is read off what they look like, both ways.**
-    ///
-    /// The player's rule: a block may be put down facing different ways
-    /// only if it is not the same from every side. Two things say whether
-    /// it is, and neither is a list: the pictures in `blocks.toml`, and the
-    /// mesher's own output for the models. So for every block a player can
-    /// put down, or that carries a direction anyway:
-    ///
-    /// * a **front** is shown when a quarter turn about the vertical
-    ///   changes the drawing -- the side pictures differ, or the model is
-    ///   not the same turned -- and the row's `faces` must say exactly
-    ///   that. A model drawn differently in different *cells* (a tuft, a
-    ///   carcass) is turned by the world rather than by a placer, and must
-    ///   not turn as well.
-    /// * a **length** is shown by a cube whose two ends are one picture and
-    ///   whose sides are another, standing on its own feet (a cactus grows
-    ///   up out of the sand and is not laid down), and the row's
-    ///   `orientable` must say so -- or be there because breaking the block
-    ///   depends on its axis (`felled`), which is the stripped trunk.
-    ///
-    /// A new block with a mouth drawn on one side and no `faces`, or a
-    /// stone given a facing it cannot show, fails here by name.
-    #[test]
-    fn every_rocks_rubble_is_its_own_picture_and_not_another_rocks() {
-        // "сделай для каждого вида камня, песка и булыжника свою текстуру".
-        // Fifteen rocks and four forms (`ground::ROCKS`); a `blocks.toml`
-        // entry that names a file another entry names costs no layer and
-        // shows no difference, which is exactly what this forbids -- a
-        // granite gravel that is the common gravel is a hillside that does
-        // not say it is granite. The pebbles are not here because they are
-        // not files: `pebble_art` makes each from that rock's own cobble, so
-        // distinct cobbles are distinct pebbles by construction.
-        //
-        // Sandstone's sand is the exception the table itself states: it *is*
-        // sand, and `ROCKS` gives it `BLOCK_SAND`, so there is one picture
-        // under one name rather than two that do not stack.
-        let config: BlocksToml = toml::from_str(crate::embedded::BLOCKS_TOML).expect("the shipped blocks.toml parses");
-        let name_of = |id: primitive_shared::types::BlockId| {
-            ALL_BLOCK_IDS.iter().find(|&&(other, _)| other == id).map(|&(_, name)| name).expect("every rock is named")
-        };
-        let mut seen: std::collections::HashMap<&str, String> = std::collections::HashMap::new();
-        let mut shared = Vec::new();
-        for rock in primitive_shared::ground::ROCKS {
-            for (form, id) in [
-                ("stone", rock.stone),
-                ("cobble", rock.cobble),
-                ("gravel", rock.gravel),
-                ("sand", rock.sand),
-            ] {
-                let name = name_of(id);
-                let Some(file) = config.textures.get(name).and_then(|spec| spec.for_face(FACE_TOP)) else {
-                    shared.push(format!("{name} ({form}) names no picture at all"));
-                    continue;
-                };
-                let who = format!("{name} ({form})");
-                if let Some(first) = seen.insert(file, who.clone()) {
-                    shared.push(format!("{who} wears {file}, which is already {first}'s"));
-                }
-            }
-        }
-        // The one picture two rows are allowed to share, for the reason above.
-        shared.retain(|line| !line.contains("sandstone_sand") && !line.starts_with("sand ("));
-        assert!(shared.is_empty(), "rocks sharing a picture: {shared:#?}");
-    }
-
-    #[test]
-    fn a_block_turns_when_it_is_placed_exactly_when_turning_it_would_show() {
-        use crate::engine::mesh::{drawn_as_model, what_a_quarter_turn_does, QuarterTurn};
-        let config: BlocksToml = toml::from_str(crate::embedded::BLOCKS_TOML).expect("the shipped blocks.toml parses");
-        let mut wrong = Vec::new();
-        for &(id, name) in ALL_BLOCK_IDS {
-            let def = primitive_shared::blocks::definition(id);
-            if !def.placeable && !def.faces && !def.orientable {
-                continue;
-            }
-            let picture = |face: usize| config.textures.get(name).and_then(|spec| spec.for_face(face));
-            let model = drawn_as_model(id);
-            let sides = [FACE_NORTH, FACE_EAST, FACE_SOUTH, FACE_WEST].map(picture);
-            let (top, bottom) = (picture(FACE_TOP), picture(FACE_BOTTOM));
-            let turn = what_a_quarter_turn_does(id);
-
-            let shows_a_front = turn == QuarterTurn::Changed
-                || (!model && sides.iter().any(|side| *side != sides[0]));
-            let wants_front = shows_a_front && turn != QuarterTurn::ChosenByTheCell;
-            if def.faces != wants_front {
-                wrong.push(format!(
-                    "{name}: `faces: {}`, but a quarter turn of it {} ({turn:?})",
-                    def.faces,
-                    if shows_a_front { "shows" } else { "shows nothing" }
-                ));
-            }
-
-            let shows_a_length = !model
-                && !def.propped
-                && top == bottom
-                && sides.iter().all(|side| *side == sides[0])
-                && top != sides[0];
-            if shows_a_length && !def.orientable {
-                wrong.push(format!("{name}: its ends and its sides differ, and it cannot be laid down"));
-            }
-            if def.orientable && !shows_a_length && def.felled.is_none() {
-                wrong.push(format!("{name}: `orientable`, and laying it down shows nothing and changes nothing"));
-            }
-        }
-        assert!(wrong.is_empty(), "blocks whose direction disagrees with their look:\n{}", wrong.join("\n"));
-    }
-
-}
+#[path = "texture_tests.rs"]
+mod tests;

@@ -54,6 +54,8 @@ pub fn step(
     particles: &mut particles::Particles,
     critters: &mut critters::Critters,
     breeze: &mut breeze::Breeze,
+    // The pictures, for the colour of a leaf off a crown (`breeze`).
+    face_layers: &crate::engine::texture::FaceLayers,
     entities: &mut logic::entities::Entities,
     hand: &mut hand::Hand,
     rod_hold: &mut logic::fishing::Hold,
@@ -184,6 +186,9 @@ pub fn step(
             );
         }
     }
+    // ...and the player's own body going into the water, as hard as it went
+    // (`Particles::watch_the_body`).
+    particles.watch_the_body(player);
     particles.update(chunks, dt);
     // ...and the butterflies, fireflies, bees and bats. The
     // frogs are the server's now, and the soundscape hears
@@ -217,6 +222,8 @@ pub fn step(
             wind: primitive_shared::raft::wind(sky.world_days(), weather),
             world_time: sky.world_days(),
             wet: weather.is_wet(),
+            layers: Some(face_layers),
+            worldgen: Some(worldgen),
         },
         dt,
     );
@@ -333,14 +340,20 @@ pub fn line_frame(
     if !input.mouse_grabbed {
         rod_hold.cancel();
     }
-    for order in rod_hold.step(
-        dt,
-        input.using && input.mouse_grabbed,
-        holding_rod,
-        fishing_float.is_some(),
-        fighting,
-        giving_way,
-    ) {
+    // On glass the button is a tap with no release (`InputState::glass`), and
+    // the rod is played a tap at a time (`Hold::tap`).
+    let orders = if input.glass {
+        let mut orders = if input.use_tapped && input.mouse_grabbed {
+            rod_hold.tap(holding_rod, fishing_float.is_some(), fighting, giving_way)
+        } else {
+            Vec::new()
+        };
+        orders.extend(rod_hold.glass_frame(dt, holding_rod));
+        orders
+    } else {
+        rod_hold.step(dt, input.using && input.mouse_grabbed, holding_rod, fishing_float.is_some(), fighting, giving_way)
+    };
+    for order in orders {
         use logic::fishing::Order;
         let message = match order {
             Order::Cast(power) => {

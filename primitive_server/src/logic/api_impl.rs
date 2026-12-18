@@ -138,14 +138,7 @@ unsafe extern "C" fn set_time_of_day(handle: HostHandle, t: f32) -> Status {
     }
     context.clock.set_time_of_day(t);
     crate::time_changed(context, t);
-    let now = context.clock.tick();
-    context
-        .registry
-        .broadcast(primitive_shared::protocol::ServerMessage::TimeSync {
-            tick: now,
-            time_of_day: t,
-            world_days: context.clock.world_days(),
-        });
+    context.registry.broadcast(context.clock.sync());
     Status::Ok
 }
 
@@ -1215,12 +1208,11 @@ unsafe extern "C" fn player_is_operator(handle: HostHandle, player: PlayerId) ->
     // одним ответом: мод, спросивший «оператор ли он», и сервер,
     // решающий, пускать ли его к `/time`, разошлись бы в своём мире —
     // команда прошла бы, а мод отказал. См. `RunOptions::local_operator`.
-    if context.options.local_operator {
+    if crate::host_by_switch(context, h.addr) {
         return true;
     }
-    let Some(uuid) = h.uuid else { return false };
-    let profiles = context.profiles.lock().unwrap_or_else(|e| e.into_inner());
-    profiles.is_operator(uuid)
+    // ...и тот же отказ имени без пароля: см. `crate::profile_says_operator`.
+    crate::profile_says_operator(context, &h) == Some(true)
 }
 
 // ----------------------------------------------------------- inventory
@@ -1960,6 +1952,13 @@ unsafe extern "C" fn recipe_return(
 /// The indices of every recipe matching a predicate, into a mod's
 /// buffer.
 ///
+/// **Never a retired row** (`crafting::is_retired`). A mod asking "how
+/// does a player get a log" was answered with six beams nobody can make,
+/// and a mod that then ran one got nothing back and no reason. The row is
+/// still there by index -- `recipe` and `recipe_name` read it, and
+/// `feasibility` answers `MissingIngredients` for it, as the game's own
+/// menu would -- it is only never offered as a way to anything.
+///
 /// Same convention as every other list-returning call here: `written` is
 /// how many there were, `cap` is how many fitted, and a `cap` of zero
 /// asks for the count.
@@ -1972,7 +1971,7 @@ unsafe fn recipe_indices(
     let found: Vec<u32> = primitive_shared::crafting::RECIPES
         .iter()
         .enumerate()
-        .filter(|(_, r)| matches(r))
+        .filter(|(_, r)| !primitive_shared::crafting::is_retired(r) && matches(r))
         .map(|(i, _)| i as u32)
         .collect();
     if !written.is_null() {
@@ -3713,7 +3712,7 @@ unsafe extern "C" fn player_is_submerged(handle: HostHandle, player: PlayerId) -
         let state = h.state.lock().unwrap_or_else(|e| e.into_inner());
         state.position
     };
-    crate::head_under_water(context, primitive_shared::geometry::narrow(position))
+    crate::head_under_water(context, position)
 }
 
 // ---- InventoryApi ----
@@ -3832,4 +3831,46 @@ unsafe extern "C" fn block_grip(_handle: HostHandle, block: BlockId) -> f32 {
 
 unsafe extern "C" fn safe_fall_blocks(_handle: HostHandle) -> f32 {
     crate::survival::SAFE_FALL_BLOCKS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type ListCall = unsafe extern "C" fn(HostHandle, BlockId, *mut u32, usize, *mut usize) -> Status;
+
+    /// The indices a list call wrote for `block`, read the way a mod
+    /// reads them.
+    fn listed(call: ListCall, block: BlockId) -> Vec<u32> {
+        let mut count = 0usize;
+        let mut out = [0u32; 256];
+        // SAFETY: neither list call reads the handle, and `out` holds `cap`.
+        unsafe { call(std::ptr::null_mut(), block, out.as_mut_ptr(), out.len(), &mut count) };
+        out[..count.min(out.len())].to_vec()
+    }
+
+    #[test]
+    fn a_mod_asking_how_to_get_a_log_is_never_offered_a_retired_beam() {
+        use primitive_shared::crafting::{is_retired, RECIPES};
+        use primitive_shared::types::{BLOCK_DIRT, BLOCK_LOG, BLOCK_PLANKS, BLOCK_REEDS};
+        let calls: [(ListCall, BlockId); 4] = [
+            (recipes_making, BLOCK_LOG),
+            (recipes_making, BLOCK_DIRT),
+            (recipes_using, BLOCK_PLANKS),
+            (recipes_using, BLOCK_REEDS),
+        ];
+        for (call, block) in calls {
+            for index in listed(call, block) {
+                let row = &RECIPES[index as usize];
+                assert!(!is_retired(row), "\"{}\" was offered to a mod", row.name);
+            }
+        }
+        assert!(listed(recipes_making, BLOCK_LOG).is_empty(), "something still makes a log");
+        // ...and a retired row is still there by its index, so a mod that
+        // kept a number from before reads a row rather than an error.
+        let beam = RECIPES.iter().position(|r| r.name == "birch beam").unwrap() as u32;
+        let mut info = RecipeInfo { output: 0, output_count: 0, station: Station::Hands, input_count: 0, return_count: 0 };
+        // SAFETY: `recipe` does not read the handle, and `info` is a valid out.
+        assert_eq!(unsafe { recipe(std::ptr::null_mut(), beam, &mut info) }, Status::Ok);
+    }
 }

@@ -12,6 +12,19 @@ name = "primitive_shared"
 path = "src/lib.rs"
 
 [dependencies]
+# Bad Engine's core (step 4): the chunk, its packed sections, the wrap, the
+# framing, `hook!` and the fingerprint machinery. Re-exported under the
+# old names (`types::Chunk`, `packed`, `wrap`, `net`, `hook!`), so nothing
+# that uses them changed.
+bad_engine_core = { path = "../engine/bad_engine_core" }
+# Bad Engine's light (step 6), read through the block table this crate
+# fills (`block_table`). Re-exported as `lighting`, so nothing that lights
+# a chunk changed.
+bad_engine_voxel = { path = "../engine/bad_engine_voxel" }
+# Bad Engine's door (step 10a-ii): the Noise handshake and the sealed
+# records, spoken in this crate's messages (`secure::Door`). `snow`,
+# `blake2` and `getrandom`, which only `secure` used, went with it.
+bad_engine_net = { path = "../engine/bad_engine_net" }
 tokio = { workspace = true }
 serde = { workspace = true }
 bincode = { workspace = true }
@@ -21,4 +34,10 @@ noise = { workspace = true }
 # picture of the world so terrain can be *looked* at. Nothing a check
 # can assert tells you that a coastline reads as a coastline.
 [dev-dependencies]
+# The plain, slow flood the fast one is held to over generated terrain
+# (`lighting::real_terrain_lighting`).
+bad_engine_voxel = { path = "../engine/bad_engine_voxel", features = ["test-support"] }
 image = { version = "0.24", default-features = false, features = ["png"] }
+
+[build-dependencies]
+bad_engine_build = { path = "../engine/bad_engine_build" }

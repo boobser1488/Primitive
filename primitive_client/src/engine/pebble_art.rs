@@ -18,6 +18,14 @@
 //! A file on disk under the same name still wins: `generate` is asked only
 //! for names the loader could not find, so an artist who wants one rock's
 //! pebble drawn by hand draws it.
+//!
+//! **The lumps of rubble's icons are made the same way** (`rocks/<rock>_lump.png`,
+//! in `texture::EXTRA_TEXTURES` and picked by the full id in
+//! `texture::lump_icon`): the shape and light of the common stone's lump
+//! (`terrain/stone_chips.png`), filled with the rock's own face -- the
+//! picture the lump's model wears (`mesh::rock_face`). A granite lump in the
+//! pack and a basalt one were one grey picture, two stacks nobody could tell
+//! apart without hovering over them.
 
 use image::{Rgba, RgbaImage};
 
@@ -25,7 +33,7 @@ use image::{Rgba, RgbaImage};
 /// that hold every named picture to being in the binary.
 #[cfg(test)]
 pub fn is_generated(name: &str) -> bool {
-    rock_of(name).is_some()
+    rock_of(name).is_some() || lump_rock_of(name).is_some()
 }
 
 /// `rocks/granite_pebble.png` -> `granite`.
@@ -33,9 +41,28 @@ fn rock_of(name: &str) -> Option<&str> {
     name.strip_prefix("rocks/")?.strip_suffix("_pebble.png")
 }
 
-/// The pebble of the rock `name` names, at the atlas resolution, or `None`
-/// for a name this does not make or a rock with no cobble to fill it from.
+/// `rocks/granite_lump.png` -> `granite`.
+fn lump_rock_of(name: &str) -> Option<&str> {
+    name.strip_prefix("rocks/")?.strip_suffix("_lump.png")
+}
+
+/// The picture `blocks.toml` gives the row `row`: `granite` ->
+/// `terrain/granite.png`. The face a rock's stones wear, read where the
+/// atlas reads it, so a rock redrawn is a lump redrawn.
+fn row_picture(row: &str) -> Option<&'static str> {
+    let prefix = format!("{row} = \"");
+    crate::embedded::BLOCKS_TOML.lines().find_map(|line| line.strip_prefix(prefix.as_str())?.split('"').next())
+}
+
+/// The pebble -- or the lump -- of the rock `name` names, at the atlas
+/// resolution, or `None` for a name this does not make or a rock with no
+/// picture to fill it from.
 pub fn generate(name: &str, resolution: u32) -> Option<RgbaImage> {
+    if let Some(rock) = lump_rock_of(name) {
+        let shape = picture("terrain/stone_chips.png", resolution)?;
+        let face = picture(row_picture(rock)?, resolution)?;
+        return Some(fill(&shape, &face));
+    }
     let rock = rock_of(name)?;
     let shape = picture("terrain/pebble.png", resolution)?;
     let cobble = picture(&format!("rocks/{rock}_cobble.png"), resolution)?;
@@ -93,5 +120,25 @@ mod tests {
         seen.sort();
         seen.dedup();
         assert_eq!(seen.len(), names.len(), "two rocks made the same pebble");
+    }
+
+    /// Every rock's lump icon is the lump's shape -- not one texel more or
+    /// less -- in that rock's own colours, and no two rocks make the same one.
+    #[test]
+    fn every_rocks_lump_icon_is_its_own_rock_in_the_lumps_shape() {
+        let shape = picture("terrain/stone_chips.png", 16).expect("the lump's shape");
+        let mut seen = Vec::new();
+        for rock in &primitive_shared::ground::ROCKS[1..] {
+            let name = format!("rocks/{}_lump.png", primitive_shared::types::block_name(rock.stone));
+            let made = generate(&name, 16).unwrap_or_else(|| panic!("{name} could not be made"));
+            for (a, b) in made.pixels().zip(shape.pixels()) {
+                assert_eq!(a[3] > 0, b[3] > 0, "{name} is not the lump's shape");
+            }
+            seen.push(made.into_raw());
+        }
+        let count = seen.len();
+        seen.sort();
+        seen.dedup();
+        assert_eq!(seen.len(), count, "two rocks made the same lump");
     }
 }

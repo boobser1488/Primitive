@@ -36,6 +36,7 @@
 //! kicked for one bad second.
 
 use std::time::{Duration, Instant};
+use primitive_shared::wrap::Row;
 
 use primitive_shared::geometry::{EYE_HEIGHT, PLAYER_HEIGHT};
 use primitive_shared::types::{
@@ -59,6 +60,21 @@ const W_OUT_OF_RANGE_CHUNK: f32 = 0.25;
 const W_RATE_LIMIT: f32 = 1.5;
 const W_REPLAY: f32 = 0.5;
 
+/// **The share of a swing's time the server insists on**
+/// ([`AntiCheat::check_dig_time`]): seven tenths, so a client a little ahead
+/// of the server's clock -- a frame's rounding, a tick's batching -- is never
+/// the one refused, and one digging half again as fast as the tool is.
+pub const DIG_SHARE: f32 = 0.7;
+
+/// How long a player may have been digging before the server heard a
+/// swing, in seconds: the work banked while idle, so a swing after a pause
+/// is never short of time. Two, the edit bucket's own burst.
+pub const DIG_BANK_SECONDS: f32 = 2.0;
+
+/// How far past now the digging let through may run, in seconds: the
+/// jitter of a round trip.
+pub const DIG_LAG_SECONDS: f32 = 0.3;
+
 /// **A rider's speed limit**, in blocks a second: a gallop and a third
 /// again. The third is the client's prediction, which runs a round trip ahead
 /// of the horse the server has and is corrected toward it in easings rather
@@ -73,6 +89,57 @@ pub const MOUNTED_SPEED: f32 = primitive_shared::horse::GALLOP * 1.35;
 /// this at most -- a slower crawl caught by the same budget is still a body
 /// that cannot run. A test holds it to the table.
 pub const FASTEST_CRAWL: f32 = 0.35;
+
+/// **What a crouched body is held to**, as a share of the walker's limit:
+/// the crouch's own share of a walk (`geometry::CROUCH_SPEED_SHARE`), a
+/// third, which against the limit's 9 is three blocks a second -- twice
+/// what a crouch goes (1.43), and well under a walk (4.3).
+///
+/// **Billed at all because the flag buys something.** A crouched body is
+/// heard and seen at six tenths of a standing one (`PlayerSign::low`), and
+/// the client says it is crouched (`ClientMessage::Crouch`): a modified
+/// client that said so and walked would carry a deer's deafness at a
+/// walker's pace. Held under the walk and not at the crouch itself, for
+/// the crawl's reason -- the limit's margin is for what the sender's
+/// clock does to a pace, and a crouch has a clock too.
+pub const FASTEST_CROUCH: f32 = primitive_shared::geometry::CROUCH_SPEED_SHARE;
+
+/// **What a body under more than it can carry is allowed to drift**, as a
+/// share of a walker's limit: a tenth, a block and a bit a second, with the
+/// budget's second and a half of burst. The client stands such a body still
+/// (`load::speed_scale` is zero past `CARRY_CAPACITY_KG`); this is the
+/// server holding it there against a client that would not. Not zero,
+/// because a knock from a boar or a slide off an edge still moves a body
+/// nobody is walking -- and those are a block, not a stroll.
+pub const ROOTED_SHARE: f32 = 0.1;
+
+/// The pace a walker going *away from where they face* is held to, in blocks
+/// a second: the walk (`physics::DEFAULT_MOVE_SPEED`, 4.3) and a fifth again
+/// for a lag spike, and well under the sprint (6.45).
+///
+/// **The sprint is forwards, and the server says so too**
+/// (`physics::SPRINT_ARC_COS` on the client). The client already turns a
+/// sprint held while backing off into a walk; a modified client need not,
+/// and the walker's budget ([`AntiCheatSettings::max_horizontal_speed`], 9)
+/// has room for a run in any direction -- backing away from a boar at a full
+/// run, eyes on it, was the very thing the rule exists to take away. So a
+/// move more than sixty degrees off the facing the same transform carries is
+/// billed a second time, against this.
+///
+/// **A budget, not a per-sample angle test**, for the reasons a per-sample
+/// test was rejected on the client side of this rule: a mouse flick turns
+/// the facing between two samples while the body still carries the run
+/// it was in, and a jump turned round in the air lands moving backwards at
+/// a sprint. The second and a half this bucket holds absorbs both; a run
+/// kept up backwards spends a block and a quarter of it a second, and is
+/// corrected within about six. Water carrying the body (`water_carries`)
+/// and a knock the server dealt (`credit_shove`) are not billed.
+pub const BACKING_SPEED: f32 = 5.2;
+
+/// How far off the facing a move still counts as ahead, as a cosine: sixty
+/// degrees either side, the client's `physics::SPRINT_ARC_COS` (a test there
+/// holds the two together).
+pub const BACKING_ARC_COS: f32 = 0.5;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Verdict {
@@ -119,8 +186,20 @@ impl TokenBucket {
     fn refill(&mut self, now: Instant) {
         let dt = now.saturating_duration_since(self.last_refill).as_secs_f32();
         if dt > 0.0 {
-            self.tokens = (self.tokens + dt * self.refill_per_sec).min(self.capacity);
+            // **Never down to the cap**: a credit (`credit`) may stand over
+            // it until it is spent, and a refill that clamped would take it
+            // back the next transform.
+            if self.tokens < self.capacity {
+                self.tokens = (self.tokens + dt * self.refill_per_sec).min(self.capacity);
+            }
             self.last_refill = now;
+        }
+    }
+
+    /// Distance the server itself caused, added over the cap.
+    fn credit(&mut self, amount: f32) {
+        if amount.is_finite() && amount > 0.0 {
+            self.tokens += amount;
         }
     }
 
@@ -138,6 +217,10 @@ impl TokenBucket {
 pub struct AntiCheat {
     cfg: AntiCheatSettings,
     view_distance_chunks: i32,
+    /// How the world closes east to west (`primitive_shared::wrap`): what a
+    /// reach and a chunk's distance are measured the short way round with.
+    /// A plane unless `with_wrap` says otherwise.
+    wrap: primitive_shared::wrap::Wrap,
 
     last_pos: Option<(f64, f64, f64)>,
     last_update: Instant,
@@ -149,6 +232,18 @@ pub struct AntiCheat {
     /// `set_crawling`.
     crawl_budget: TokenBucket,
     crawling: bool,
+    /// ...and a crouched body's, at [`FASTEST_CROUCH`] of it. See
+    /// `set_crouching`.
+    crouch_budget: TokenBucket,
+    crouching: bool,
+    /// See [`AntiCheat::set_rooted`].
+    rooted_budget: TokenBucket,
+    rooted: bool,
+    /// The way the body faces, the yaw of the transform being judged
+    /// (`set_facing`); `None` until a client has said.
+    facing: Option<f32>,
+    /// See [`BACKING_SPEED`].
+    backing_budget: TokenBucket,
     /// Height gained since the last time the player was on the ground or
     /// descended.
     ascent_run: f32,
@@ -181,11 +276,23 @@ pub struct AntiCheat {
     /// full budget is waiting when they get down.
     mount_budget: TokenBucket,
 
+    /// **Where a teleport put this player, until a transform says they are
+    /// there** (`teleported_to`). See [`TELEPORT_FENCE`].
+    fence: Option<(f64, f64, f64)>,
+
     msg_bucket: TokenBucket,
     edit_bucket: TokenBucket,
     chunk_bucket: TokenBucket,
     transform_bucket: TokenBucket,
     chat_bucket: TokenBucket,
+    /// When the digging this player has been let do so far could have
+    /// been finished at the earliest; `None` before the first swing. See
+    /// [`AntiCheat::check_dig_time`].
+    dug_until: Option<Instant>,
+    /// Whether the server saw ground under the last transform it judged:
+    /// `None` when it could not tell or did not look. Taken by the fall
+    /// tracker (`take_ground_seen`).
+    ground_seen: Option<bool>,
 
     score: f32,
     last_decay: Instant,
@@ -222,11 +329,33 @@ pub struct AntiCheat {
 /// with its middle -- where the rider sits -- still over the lower ground; a
 /// rider's four corners there were over air, rising, and claiming ground,
 /// and the first scenario that rode at a step was put off its horse for it.
+/// [`ground_under`] at a position: whether a body `half` wide standing at
+/// `pos` has ground under it, as the flight check reads it.
+pub fn ground_seen_at(world: &crate::logic::world::World, pos: (f64, f64, f64), half: f32) -> Option<bool> {
+    ground_under(world, pos.0, pos.1, pos.2, half)
+}
+
+/// Whether a body is stopped by anything in this cell, as the collision
+/// both sides share gathers it (`geometry::for_each_block_box`): for what
+/// the cell's own id does not say -- see `ground_under`.
+fn stands_in_its_cell(world: &crate::logic::world::World, block: primitive_shared::types::BlockId, cell: (i32, i32, i32)) -> bool {
+    let mut any = false;
+    primitive_shared::geometry::for_each_block_box(
+        block,
+        cell.0,
+        cell.1,
+        cell.2,
+        |dx, dy, dz| world.cached_block(cell.0 + dx, cell.1 + dy, cell.2 + dz).unwrap_or(primitive_shared::types::BLOCK_AIR),
+        |_, _| any = true,
+    );
+    any
+}
 fn ground_under(world: &crate::logic::world::World, x: f64, y: f64, z: f64, half: f32) -> Option<bool> {
     let foot = (y - 0.1).floor() as i32;
     let mut known = false;
     for (dx, dz) in [(-half, -half), (half, -half), (-half, half), (half, half)] {
-        match world.cached_block((x + f64::from(dx)).floor() as i32, foot, (z + f64::from(dz)).floor() as i32) {
+        let cell = ((x + f64::from(dx)).floor() as i32, foot, (z + f64::from(dz)).floor() as i32);
+        match world.cached_block(cell.0, cell.1, cell.2) {
             // Anything solid under any corner is ground. A player with
             // one foot on a ledge is standing on it.
             //
@@ -246,8 +375,52 @@ fn ground_under(world: &crate::logic::world::World, x: f64, y: f64, z: f64, half
             {
                 return Some(true)
             }
+            // **...and whatever a body is stopped by in that cell without
+            // its id saying so**: the snow a tuft, a stool or a fence stands
+            // in, which is read off the snow round it (`drift::drift_in`),
+            // and the snow in a lip's hollow (`drift::fill_from`). "При
+            // попытке зайти на слой снега всё дёргается и меня кикает": the
+            // client walks on that snow and so does this server's own
+            // collision (`geometry::for_each_block_box`), but this probe
+            // asked the id alone, saw a tuft of grass, and called every step
+            // up onto a snowed meadow a flight -- a rubber band a step,
+            // eleven in half a minute where seven cells in ten hold a plant.
+            // Asked of the same boxes the body is, so the two cannot
+            // disagree about what is stood on.
+            Some(block) if stands_in_its_cell(world, block, cell) => return Some(true),
             Some(_) => known = true,
             None => {}
+        }
+    }
+    // **...and a body's legs, out over the next cell.** A body lies along its
+    // cell and out of it (`corpse`), and is stood on where it lies: a player
+    // on its head or its feet has air in the cell under them, and was a hover
+    // cheat for standing on a corpse.
+    if known {
+        let look = |x: i32, y: i32, z: i32| world.cached_block(x, y, z);
+        let drop = |x: i32, y: i32, z: i32, body: primitive_shared::types::BlockId| {
+            primitive_shared::geometry::standing_rest(body, |dx, dy, dz| {
+                world.cached_block(x + dx, y + dy, z + dz).unwrap_or(primitive_shared::types::BLOCK_AIR)
+            })
+        };
+        // ...and a carcass, out over the next cell the same way (`carcass`)
+        // -- asked of the whole footprint and not its corners, because a
+        // carcass is narrower than a player: a beaver lying along a row is a
+        // strip half a block wide that a player stands astride with all four
+        // corners over the grass either side of it.
+        let foot_box = ((x - f64::from(half), z - f64::from(half)), (x + f64::from(half), z + f64::from(half)));
+        for level in [foot, foot + 1] {
+            if primitive_shared::carcass::carcass_under(foot_box, level, look).is_some_and(|top| f64::from(top) > y - 0.15) {
+                return Some(true);
+            }
+        }
+        for (dx, dz) in [(-half, -half), (half, -half), (-half, half), (half, half)] {
+            let corner = (x + f64::from(dx), z + f64::from(dz));
+            for level in [foot, foot + 1] {
+                if primitive_shared::corpse::body_under(corner, level, look, drop).is_some_and(|top| f64::from(top) > y - 0.15) {
+                    return Some(true);
+                }
+            }
         }
     }
     known.then_some(false)
@@ -287,14 +460,24 @@ impl AntiCheat {
             move_budget: TokenBucket::new(cfg.max_horizontal_speed, 1.5, now),
             crawl_budget: TokenBucket::new(cfg.max_horizontal_speed * FASTEST_CRAWL, 1.5, now),
             crawling: false,
+            crouch_budget: TokenBucket::new(cfg.max_horizontal_speed * FASTEST_CROUCH, 1.5, now),
+            crouching: false,
+            rooted_budget: TokenBucket::new(cfg.max_horizontal_speed * ROOTED_SHARE, 1.5, now),
+            rooted: false,
+            facing: None,
+            backing_budget: TokenBucket::new(BACKING_SPEED, 1.5, now),
             msg_bucket: TokenBucket::new(cfg.max_messages_per_sec, 2.0, now),
             edit_bucket: TokenBucket::new(cfg.max_block_edits_per_sec, 2.0, now),
             chunk_bucket: TokenBucket::new(cfg.max_chunk_requests_per_sec, 3.0, now),
             transform_bucket: TokenBucket::new(cfg.max_transform_updates_per_sec, 2.0, now),
             chat_bucket: TokenBucket::new(cfg.max_chat_per_sec, 3.0, now),
+            dug_until: None,
+            ground_seen: None,
             cfg,
             view_distance_chunks,
+            wrap: primitive_shared::wrap::Wrap::PLANE,
             last_pos: Some(spawn),
+            fence: None,
             last_update: now,
             last_sequence: None,
             ascent_run: 0.0,
@@ -304,6 +487,27 @@ impl AntiCheat {
             total_violations: 0,
             last_reason: None,
         }
+    }
+
+    /// The same judge for a world that closes round a lap: a block a stride
+    /// east over the date line is a stride away, not a lap.
+    pub fn with_wrap(mut self, wrap: primitive_shared::wrap::Wrap) -> Self {
+        self.wrap = wrap;
+        self
+    }
+
+    /// How the world closes east to west, as this judge was told.
+    pub fn wrap(&self) -> primitive_shared::wrap::Wrap {
+        self.wrap
+    }
+
+    /// **The thresholds this player is judged by, to change.** For a Rust
+    /// mod's `judge_move` (`rustmod`): a mod that lets a body jump higher
+    /// raises the climb it may make in the air for the call it wraps, and
+    /// puts it back after. Each player has their own copy, so a mod may
+    /// also change one player's for good.
+    pub fn settings_mut(&mut self) -> &mut AntiCheatSettings {
+        &mut self.cfg
     }
 
     pub fn score(&self) -> f32 {
@@ -373,9 +577,31 @@ impl AntiCheat {
         if !x.is_finite() || !y.is_finite() || !z.is_finite() {
             return Verdict::Kick("non-finite position".to_string());
         }
-        let border = self.cfg.world_border;
-        if x.abs() > f64::from(border) || z.abs() > f64::from(border) || y < -256.0 || y > (CHUNK_SIZE_Y as f64 + 256.0) {
+        // **On a planet the border is the planet's**: x is kept in one lap
+        // (`primitive_shared::wrap`) and z runs from pole to pole, which on
+        // the Earth's lap is ten million blocks from the equator -- five
+        // times the plane's border, which kicked a player for walking to
+        // Africa. A lap either way is still a border a forged packet cannot
+        // pass, and no honest client comes near it.
+        let wrap = world.wrap();
+        let border = match wrap.circumference() {
+            Some(lap) => f64::from(self.cfg.world_border).max(f64::from(lap)),
+            None => f64::from(self.cfg.world_border),
+        };
+        if x.abs() > border || z.abs() > border || y < -256.0 || y > (CHUNK_SIZE_Y as f64 + 256.0) {
             return Verdict::Kick(format!("position outside world bounds ({x:.0},{y:.0},{z:.0})"));
+        }
+        // **A globe ends at its poles** (`Wrap::poles`): past the end of the
+        // polar tube there is no row of the planet, only the least ring
+        // repeated for as long as the lap border above lets z run -- a
+        // quarter of the equator's lap of ice that is nowhere on the ball.
+        // A wall, not a kick: the walk there is honest, and the player is
+        // put back where they stood, with nothing on the score -- as a move
+        // from before a teleport is (`fence`). Flying does not pass it.
+        if let Some((north, south)) = wrap.poles() {
+            if z < north || z > south {
+                return Verdict::Reject { reason: "past the pole".to_string(), correction: self.last_pos };
+            }
         }
 
         if !self.transform_bucket.take(1.0, now) {
@@ -390,6 +616,20 @@ impl AntiCheat {
             }
         }
         self.last_sequence = Some(sequence);
+
+        // **A transform from before the teleport is not a move.** See
+        // `TELEPORT_FENCE`: answered with the place the teleport named, as
+        // a correction, and nothing added to the score -- the client was
+        // honest, only late.
+        if let Some(fence) = self.fence {
+            if (wrap.kept_east_of(fence.0, Row::of(fence.2), x, Row::of(z)) as f32).hypot((z - fence.2) as f32) > TELEPORT_FENCE {
+                return Verdict::Reject {
+                    reason: "sent from before the teleport".to_string(),
+                    correction: Some(fence),
+                };
+            }
+            self.fence = None;
+        }
 
         let dt = now
             .saturating_duration_since(self.last_update)
@@ -417,7 +657,12 @@ impl AntiCheat {
         // The move in `f64` and only then narrowed: two positions a million
         // blocks out differ by a stride, and each alone has sixteenths
         // between its neighbours in `f32`.
-        let dx = (x - px) as f32;
+        //
+        // **East the short way round on a planet**: a step over the date line
+        // is from the east end of the range to the west end, a lap in the
+        // numbers and a stride on the ground. Measured the long way it was
+        // a teleport of forty million blocks and a kick at the seam.
+        let dx = wrap.kept_east_of(px, Row::of(pz), x, Row::of(z)) as f32;
         let dy = (y - py) as f32;
         let dz = (z - pz) as f32;
         let horizontal = (dx * dx + dz * dz).sqrt();
@@ -442,8 +687,12 @@ impl AntiCheat {
         // their own.
         let (budget, limit) = if self.mounted {
             (&mut self.mount_budget, MOUNTED_SPEED.max(self.cfg.max_horizontal_speed))
+        } else if self.rooted {
+            (&mut self.rooted_budget, self.cfg.max_horizontal_speed * ROOTED_SHARE)
         } else if self.crawling {
             (&mut self.crawl_budget, self.cfg.max_horizontal_speed * FASTEST_CRAWL)
+        } else if self.crouching {
+            (&mut self.crouch_budget, self.cfg.max_horizontal_speed * FASTEST_CROUCH)
         } else {
             (&mut self.move_budget, self.cfg.max_horizontal_speed)
         };
@@ -459,10 +708,28 @@ impl AntiCheat {
         // velocity (`physics::Player::current`, `running_water`), and a
         // modified client gains nothing it could not get by lying in the
         // river honestly.
-        let carried = if self.crawling { water_carries(world, x, y, z) * dt } else { 0.0 };
+        // A crouch wading a ford is carried the same way, and with its third
+        // of a walk's room it would meet the same correction a tick.
+        let carried = if self.crawling || self.rooted || self.crouching { water_carries(world, x, y, z) * dt } else { 0.0 };
         budget.refill(now);
         if !budget.take((horizontal - carried).max(0.0), now) {
             return self.flag(W_SPEED, format!("sustained speed above {limit:.1} b/s"));
+        }
+        // --- the sprint is forwards (`BACKING_SPEED`) ---
+        //
+        // A walker's only: a rider's horse turns under them, and a crawl and
+        // a rooted body are held far under a walk already.
+        if !self.mounted && !self.crawling && !self.rooted {
+            self.backing_budget.refill(now);
+            if let Some(yaw) = self.facing {
+                let ahead = dx * yaw.cos() + dz * yaw.sin();
+                if horizontal > 1e-3 && ahead <= BACKING_ARC_COS * horizontal {
+                    let drift = water_carries(world, x, y, z) * dt;
+                    if !self.backing_budget.take((horizontal - drift).max(0.0), now) {
+                        return self.flag(W_SPEED, format!("backing off above {BACKING_SPEED:.1} b/s"));
+                    }
+                }
+            }
         }
         // Where the ground and the water are looked for: the hooves, for a
         // rider (`set_mounted`). **A name of its own and not `y` shadowed**:
@@ -499,9 +766,12 @@ impl AntiCheat {
             .any(|offset| {
                 let height = probe_y + f64::from(*offset);
                 let (cx, cy, cz) = (x.floor() as i32, height.floor() as i32, z.floor() as i32);
-                world.cached_block(cx, cy, cz).is_some_and(|id| {
+                // Through the water a cell holds (`World::wet_block`), as the
+                // client's own swimming reads it: a body wading in a flooded
+                // campfire's ring is in the water, on both sides of the wire.
+                world.wet_block(cx, cy, cz).is_some_and(|id| {
                     let above = world
-                        .cached_block(cx, cy + 1, cz)
+                        .wet_block(cx, cy + 1, cz)
                         .unwrap_or(primitive_shared::types::BLOCK_AIR);
                     primitive_shared::fluid::covers_with_above(
                         id,
@@ -521,6 +791,7 @@ impl AntiCheat {
             primitive_shared::geometry::PLAYER_HALF_WIDTH
         };
         let below = ground_under(world, x, probe_y, z, half);
+        self.ground_seen = below;
 
         if in_water {
             // Buoyancy legitimately holds a player up and lets them
@@ -536,11 +807,44 @@ impl AntiCheat {
             if self.cfg.verify_ground && dy > 0.05 && below == Some(false) {
                 return self.flag(W_FAKE_GROUND, "claimed ground contact while ascending over air");
             }
-            self.ascent_run = 0.0;
+            // **Ground claimed over air is not ground for the climb** (the
+            // audit's B1). The flag above wants a rise of a twentieth a
+            // sample; a client that rose 0.049 a sample at forty a second
+            // said "standing" under it and climbed two blocks a second for
+            // as long as it liked, the run zeroed by every claim. Now the
+            // run is reset by ground the server can see, and over air it is
+            // carried net -- up and down together -- so a body bobbing on a
+            // raft's deck or stood on another player's head, which claims
+            // ground over air honestly, nets nothing, and a climb does.
+            if self.cfg.verify_ground && below == Some(false) {
+                self.ascent_run = (self.ascent_run + dy).max(0.0);
+                if self.ascent_run > self.cfg.max_airborne_ascent {
+                    self.ascent_run = 0.0;
+                    return self.flag(W_FLIGHT, "climbed over air while claiming to stand");
+                }
+            } else {
+                self.ascent_run = 0.0;
+            }
             self.airborne_since = None;
         } else {
             if dy < -0.05 {
-                self.ascent_run = 0.0; // any real fall resets the run
+                // **A drop takes back what it drops, and no more** (the
+                // audit's B1 again): the run was zeroed by any sample that
+                // fell a twentieth, so 3.9 blocks up, 0.06 down and 3.9 up
+                // again was a flight the four-block rule never saw. A hop
+                // still comes down as far as it went up and nets nought.
+                //
+                // **...unless it is coming down onto ground the server can
+                // see.** A player building a pillar under their own jump
+                // goes up a block and a quarter and down a quarter onto the
+                // block they laid, and the frame they land on is seldom one
+                // that is sent: netted, every hop left a block on the run
+                // and the fourth was a "flight"
+                // (`a_player_laying_blocks_under_their_own_jump_rises_no_higher_than_the_jump`).
+                // Ground a block and a half under the feet is a landing on
+                // the way; a body climbing in the open has none under it.
+                let landing = (0..=3).any(|step| ground_under(world, x, probe_y - 0.5 * f64::from(step), z, half) == Some(true));
+                self.ascent_run = if landing { 0.0 } else { (self.ascent_run + dy).max(0.0) };
                 // ...and the hover clock with it. **A player holding jump
                 // touches the ground for one frame a hop**, and the client
                 // sends a transform every few frames, so the landing is
@@ -579,6 +883,53 @@ impl AntiCheat {
         }
 
         self.last_pos = Some((x, y, z));
+        Verdict::Allow
+    }
+
+    /// **A swing at `was` with `tool` takes the time the game says it does**
+    /// (`dig::swing_seconds_made`), or near it: the slice it takes off, or the
+    /// block it breaks, is refused when it comes sooner than the digging
+    /// before it could have been done.
+    ///
+    /// The audit's B2: the server timed nothing, and a break arrived as a
+    /// `SetBlock` of air whenever the client sent one -- a modified client
+    /// quarried as fast as the edit rate let it, sixty blocks a second of
+    /// iron. The time is the client's own sum, read on the server's copy of
+    /// the cell and the hand.
+    ///
+    /// **A clock and not a per-swing stopwatch.** The digging so far is
+    /// owed until `dug_until`; each swing adds [`DIG_SHARE`] of its time, from
+    /// that point or from as long before now as the player could have been
+    /// working unseen -- [`DIG_BANK_SECONDS`], or the swing's own length --
+    /// and is let through while it would be finished within
+    /// [`DIG_LAG_SECONDS`] of now. Two swings that arrive together after a
+    /// lag spike pass, because the time before them was banked; a stream of
+    /// them faster than the tool runs out of bank in two seconds and is
+    /// refused swing by swing, and nothing it was refused is charged.
+    ///
+    /// Rejected: **a per-cell start, timed from `Digging`.** The figure's
+    /// flag names no cell -- it is a gesture for other people's screens --
+    /// and a cell named for this would be one more thing a client could lie
+    /// about. The clock needs nothing the client says but the swing itself.
+    pub fn check_dig_time(&mut self, seconds: f32) -> Verdict {
+        if !self.cfg.enabled || !seconds.is_finite() || seconds <= 0.0 {
+            return Verdict::Allow;
+        }
+        let now = Instant::now();
+        let cost = Duration::from_secs_f32(seconds * DIG_SHARE);
+        let bank = Duration::from_secs_f32(DIG_BANK_SECONDS.max(seconds * DIG_SHARE));
+        // **A player who has just come in has the whole bank**, not none
+        // of it: started at the join, the first break of anything slower
+        // than half a second was refused to anybody who swung in their
+        // first second -- which the race tests, on a fresh player every
+        // race, do every time.
+        let banked = now.checked_sub(bank).unwrap_or(now);
+        let start = self.dug_until.map_or(banked, |until| until.max(banked));
+        let finish = start + cost;
+        if finish > now + Duration::from_secs_f32(DIG_LAG_SECONDS) {
+            return self.flag(W_RATE_LIMIT, format!("dug faster than the tool can ({seconds:.2} s a swing)"));
+        }
+        self.dug_until = Some(finish);
         Verdict::Allow
     }
 
@@ -695,7 +1046,7 @@ impl AntiCheat {
             let ex = px;
             let ey = py + f64::from(EYE_HEIGHT);
             let ez = pz;
-            let dx = (f64::from(gx) + 0.5 - ex) as f32;
+            let dx = self.wrap.kept_east_of(ex, Row::of(ez), f64::from(gx) + 0.5, Row::of_block(gz)) as f32;
             let dy = (f64::from(gy) + 0.5 - ey) as f32;
             let dz = (f64::from(gz) + 0.5 - ez) as f32;
             let distance = (dx * dx + dy * dy + dz * dz).sqrt();
@@ -722,7 +1073,7 @@ impl AntiCheat {
             let player_chunk = ChunkPos::from_world(x, z);
             // +2 of slack: the player keeps moving while their request is
             // in flight.
-            if player_chunk.chebyshev_distance(pos) > self.view_distance_chunks + 2 {
+            if self.wrap.chunk_distance(player_chunk, pos) > self.view_distance_chunks + 2 {
                 return self.flag(
                     W_OUT_OF_RANGE_CHUNK,
                     "chunk request outside view distance",
@@ -805,6 +1156,15 @@ impl AntiCheat {
         self.move_budget.refill(now);
     }
 
+    /// The yaw the walker's next transform faces (`BACKING_SPEED`), in the
+    /// radians the look is sent in: ahead is `(cos, sin)` on x and z. A
+    /// client's non-finite yaw leaves the last one standing.
+    pub fn set_facing(&mut self, yaw: f32) {
+        if yaw.is_finite() {
+            self.facing = Some(yaw);
+        }
+    }
+
     pub fn is_mounted(&self) -> bool {
         self.mounted
     }
@@ -828,604 +1188,115 @@ impl AntiCheat {
         self.move_budget.refill(now);
     }
 
+    /// Crouched, or not (`ClientMessage::Crouch`): held to [`FASTEST_CROUCH`]
+    /// of the walker's limit while it is. Full on the way down, for the
+    /// crawl's reason: the stride a body was in when it bent its knees is
+    /// the burst the budget's second and a half absorbs. Mounted, crawling
+    /// and rooted are all asked first, so a flag left standing under a
+    /// rider or a downed body bills nothing it should not.
+    pub fn set_crouching(&mut self, crouching: bool) {
+        if self.crouching == crouching {
+            return;
+        }
+        self.crouching = crouching;
+        let now = Instant::now();
+        self.crouch_budget = TokenBucket::new(self.cfg.max_horizontal_speed * FASTEST_CROUCH, 1.5, now);
+        self.move_budget.refill(now);
+    }
+
+    /// Under more than a body can move with (`load::Burden::Immovable`), or
+    /// not. Judged against [`ROOTED_SHARE`] of a walker's limit, the way a
+    /// crawl is judged against its own; set by the server every time it
+    /// weighs the pack. A rider is not rooted -- the horse carries the load,
+    /// and the mounted budget is checked first.
+    pub fn set_rooted(&mut self, rooted: bool) {
+        if self.rooted == rooted {
+            return;
+        }
+        self.rooted = rooted;
+        let now = Instant::now();
+        self.rooted_budget = TokenBucket::new(self.cfg.max_horizontal_speed * ROOTED_SHARE, 1.5, now);
+        self.move_budget.refill(now);
+    }
+
+    /// **A knock the server handed out is not the player's running.** A blow
+    /// that throws its victim back (`combat::KNOCKBACK`, `fight::BOAR_SHOVE`)
+    /// moves a body a block and more that no key moved, and on top of a
+    /// sprint that is past the walker's budget -- a fighter driven back while
+    /// running at the other was corrected for speed, a rubber band in the
+    /// middle of every fight. So the server pays for what it caused: the
+    /// distance the shove can carry (`combat::shove_carries`) goes into every
+    /// budget, over the cap, to be spent by the moves that follow. Credited
+    /// and not exempted: the time after a blow is still measured, and a
+    /// client that turned the knock into a dash runs out of it in a stride.
+    pub fn credit_shove(&mut self, distance: f32) {
+        self.move_budget.credit(distance);
+        self.crawl_budget.credit(distance);
+        self.crouch_budget.credit(distance);
+        self.rooted_budget.credit(distance);
+        self.mount_budget.credit(distance);
+        self.backing_budget.credit(distance);
+    }
+
+    /// **Whether the last transform judged had ground under it that the
+    /// server could see**, once: `Some(false)` is a claim of ground the
+    /// world does not bear out. Taken rather than read, so a move judged by
+    /// a mod that never asks `check_transform` is not answered with the
+    /// ground under an older one.
+    ///
+    /// The audit's B1, its second half: the fall tracker (`Vitals::on_transform`)
+    /// counted a fall only while the client *said* it was in the air, and a
+    /// client that said "standing" all the way down a cliff landed from no
+    /// height at all. The flight check guards a climb; this is what guards a
+    /// drop.
+    pub fn take_ground_seen(&mut self) -> Option<bool> {
+        self.ground_seen.take()
+    }
+
     pub fn reset_to(&mut self, pos: (f64, f64, f64)) {
         self.last_pos = Some(pos);
         self.ascent_run = 0.0;
         self.airborne_since = None;
     }
+
+    /// `reset_to`, for a move the client is only *told* about -- `/tp`, a
+    /// plugin's or a scenario's teleport, sent as a `PositionCorrection` --
+    /// and so one the transforms already in the socket know nothing of.
+    /// Until a transform arrives within [`TELEPORT_FENCE`] of `pos`, any
+    /// other is from before it and is turned back there.
+    ///
+    /// Not every `reset_to` is one: a dismount, a seat or a raft's deck is
+    /// a move the client makes with the server, from the same rule, and
+    /// fencing those would correct the very step that agrees with it.
+    pub fn teleported_to(&mut self, pos: (f64, f64, f64)) {
+        self.reset_to(pos);
+        self.fence = Some(pos);
+    }
 }
+
+/// **How near the place a teleport named a transform has to be to be from
+/// after it**, in blocks across the ground.
+///
+/// A teleport is a message; the client's transforms are already on their
+/// way. The one sent from where the player *was* reached the judge after
+/// `reset_to` and was measured from the new place -- and a teleport of
+/// ten to eighteen blocks was a move the walker's budget (eighteen blocks
+/// of burst) could pay for: **accepted**, the server's player put back
+/// where they had been, and the client's first honest step from the new
+/// place then billed for the same distance again, flagged as sustained
+/// speed and corrected -- to the old place. The `/tp` was undone by the
+/// transform it raced. A scenario's set-down of fourteen blocks on a busy
+/// machine was where it was seen: the player stood back at the spawn and
+/// walked up the wrong hill. Past the budget the stale transform was
+/// refused and corrected to the new place, which was right, but scored as
+/// a cheat; past `max_teleport_distance` scored heavier still.
+///
+/// Four blocks is a sprint for the longest round trip a playable link has
+/// (half a second at eight blocks a second), and less than any teleport
+/// the race could undo: a shorter one is two short moves the budget pays
+/// for either way, and ends where it was sent.
+const TELEPORT_FENCE: f32 = 4.0;
 
 #[cfg(test)]
-mod tests {
-    // Cobblestone rather than stone: dressed stone stopped being
-    // placeable when it stopped being breakable by hand, and these
-    // tests need a block a player can actually put down.
-    use super::*;
-    use primitive_shared::types::{BLOCK_COBBLESTONE, BLOCK_WATER};
-
-    fn cfg() -> AntiCheatSettings {
-        AntiCheatSettings::default()
-    }
-
-    fn empty_world() -> World {
-        // No chunks cached => every `cached_block` is None => the
-        // world-aware checks stay neutral, which is what we want when
-        // testing the purely kinematic rules.
-        World::new(1, 64)
-    }
-
-    /// A world with a floor of cobble at y = 19 and one half-height
-    /// block -- a campfire -- standing on it at x = 1.
-    fn world_with_a_campfire() -> World {
-        use primitive_shared::types::{Chunk, ChunkPos, BLOCK_AIR, BLOCK_CAMPFIRE, CHUNK_VOLUME};
-        let world = World::new(1, 64);
-        let mut blocks = vec![BLOCK_AIR; CHUNK_VOLUME];
-        for z in 0..16 {
-            for x in 0..16 {
-                blocks[Chunk::index(x, 19, z)] = BLOCK_COBBLESTONE;
-            }
-        }
-        blocks[Chunk::index(1, 20, 1)] = BLOCK_CAMPFIRE;
-        world.insert(Chunk {
-            pos: ChunkPos::new(0, 0),
-            blocks,
-        });
-        world
-    }
-
-    /// A world with a floor of cobble at y = 19, sixteen blocks either way.
-    fn a_floor() -> World {
-        use primitive_shared::types::{Chunk, ChunkPos, BLOCK_AIR, CHUNK_VOLUME};
-        let world = World::new(1, 64);
-        for (cx, cz) in [(0, 0), (1, 0), (2, 0), (3, 0)] {
-            let mut blocks = vec![BLOCK_AIR; CHUNK_VOLUME];
-            for z in 0..16 {
-                for x in 0..16 {
-                    blocks[Chunk::index(x, 19, z)] = BLOCK_COBBLESTONE;
-                }
-            }
-            world.insert(Chunk { pos: ChunkPos::new(cx, cz), blocks });
-        }
-        world
-    }
-
-    /// Transforms of a saddle going along x at `speed` and up at `climb`
-    /// blocks a second, `n` of them about a twentieth of a second apart --
-    /// **placed by the time that really passed**, because a sleep on Windows
-    /// is a sixteenth of a second as often as a twentieth, and a path laid
-    /// out by the count of sleeps is a slower path than it says.
-    fn ride_along(ac: &mut AntiCheat, world: &World, speed: f32, climb: f32, n: u32) -> Vec<Verdict> {
-        let saddle = 20.0 + f64::from(primitive_shared::horse::RIDER_LIFT);
-        let start = Instant::now();
-        (1..=n)
-            .map(|i| {
-                std::thread::sleep(Duration::from_millis(50));
-                let t = start.elapsed().as_secs_f64();
-                let x = 1.5 + f64::from(speed) * t;
-                ac.check_transform(x, saddle + f64::from(climb) * t, 8.5, climb == 0.0, i, world)
-            })
-            .collect()
-    }
-
-    #[test]
-    fn a_galloping_rider_and_one_catching_up_with_the_servers_horse_are_inside_the_mounted_allowance() {
-        let world = a_floor();
-        let saddle = 20.0 + f64::from(primitive_shared::horse::RIDER_LIFT);
-        let mut riding = AntiCheat::new(cfg(), 8, (1.5, saddle, 8.5));
-        riding.set_mounted(true);
-        let gallop = primitive_shared::horse::GALLOP;
-        let verdicts = ride_along(&mut riding, &world, gallop, 0.0, 40);
-        assert!(verdicts.iter().all(Verdict::is_allowed), "a gallop was flagged: {:?}", riding.last_reason);
-        // A prediction a round trip ahead of the server's horse, catching up:
-        // faster than a walker is ever allowed, and a rider's slack.
-        let fast = cfg().max_horizontal_speed + 2.0;
-        assert!(fast < MOUNTED_SPEED);
-        let mut catching_up = AntiCheat::new(cfg(), 8, (1.5, saddle, 8.5));
-        catching_up.set_mounted(true);
-        let verdicts = ride_along(&mut catching_up, &world, fast, 0.0, 40);
-        assert!(verdicts.iter().all(Verdict::is_allowed), "a rider catching up was flagged: {:?}", catching_up.last_reason);
-    }
-
-    #[test]
-    fn a_rider_whose_saddle_climbs_into_the_sky_is_caught_as_a_flyer() {
-        let world = a_floor();
-        let saddle = 20.0 + f64::from(primitive_shared::horse::RIDER_LIFT);
-        let mut riding = AntiCheat::new(cfg(), 8, (1.5, saddle, 8.5));
-        riding.set_mounted(true);
-        // Two blocks a second upward at a trot, claiming no ground: a horse
-        // jumps a block and a quarter and comes down.
-        let verdicts = ride_along(&mut riding, &world, 6.0, 2.0, 60);
-        assert!(verdicts.iter().any(|v| !v.is_allowed()), "a flying rider was never caught");
-        // ...and one galloping at forty blocks a second is not on a horse.
-        let mut racing = AntiCheat::new(cfg(), 8, (1.5, saddle, 8.5));
-        racing.set_mounted(true);
-        let verdicts = ride_along(&mut racing, &world, 40.0, 0.0, 60);
-        assert!(verdicts.iter().any(|v| !v.is_allowed()), "a saddle at forty blocks a second passed");
-    }
-
-    #[test]
-    fn stepping_onto_a_campfire_is_not_a_flight_cheat() {
-        // **The bug this test exists for.** Half-height blocks arrived in
-        // 1.5 and with them, for the first time, something a player can
-        // step *onto*. The client raises the player before it moves them
-        // horizontally into the block's column -- so for a frame they are
-        // above the ground they are leaving, rising, and honestly
-        // reporting that they are standing on something. That is the
-        // exact signature of the flight cheat this check hunts, and
-        // every player who tried to stand on their own campfire was
-        // kicked for it.
-        //
-        // The player's centre is deliberately still over the *empty*
-        // column here: that is the frame that did it.
-        let world = world_with_a_campfire();
-        let mut ac = AntiCheat::new(cfg(), 8, (1.45, 20.0, 1.5));
-        std::thread::sleep(Duration::from_millis(20));
-        let verdict = ac.check_transform(1.45, 20.5, 1.5, true, 1, &world);
-        assert!(
-            verdict.is_allowed(),
-            "stepping onto a campfire was refused: {verdict:?}"
-        );
-        assert_eq!(ac.total_violations, 0);
-    }
-
-    #[test]
-    fn hovering_over_nothing_at_all_is_still_caught() {
-        // The other half: widening the probe to the whole footprint must
-        // not blind it. A player rising with air under every corner is
-        // the cheat, and is still flagged.
-        let world = world_with_a_campfire();
-        let mut ac = AntiCheat::new(cfg(), 8, (8.5, 24.0, 8.5));
-        std::thread::sleep(Duration::from_millis(20));
-        let verdict = ac.check_transform(8.5, 24.4, 8.5, true, 1, &world);
-        assert!(!verdict.is_allowed(), "a flight cheat was allowed");
-    }
-
-    #[test]
-    fn normal_walking_is_never_flagged() {
-        let world = empty_world();
-        let mut ac = AntiCheat::new(cfg(), 8, (0.0, 30.0, 0.0));
-        let mut x = 0.0f32;
-        for seq in 1..40u32 {
-            std::thread::sleep(Duration::from_millis(20));
-            x += 0.11; // ~5.5 b/s at 50 ms per update
-            let verdict = ac.check_transform(f64::from(x), 30.0, 0.0, true, seq, &world);
-            assert!(verdict.is_allowed(), "walking flagged: {verdict:?}");
-        }
-        assert_eq!(ac.total_violations, 0);
-    }
-
-    /// A granted flyer climbing steadily is doing what they were told
-    /// they may. Without the exemption this is the exact signature of
-    /// the cheat the module exists to catch, so the first thing a
-    /// flight mod would do is get its own players kicked.
-    #[test]
-    fn a_granted_flyer_is_not_flagged_for_flying() {
-        let world = empty_world();
-        let mut ac = AntiCheat::new(cfg(), 8, (0.0, 64.0, 0.0));
-        ac.set_flying(true);
-        let mut y = 64.0;
-        for sequence in 1..60 {
-            y += 0.5;
-            let verdict = ac.check_transform(0.0, y, 0.0, false, sequence, &world);
-            assert!(
-                verdict.is_allowed(),
-                "flagged at y={y}: {verdict:?}"
-            );
-        }
-        assert_eq!(ac.score(), 0.0, "a granted flyer collected violations");
-    }
-
-    /// ...and the exemption is withdrawn with the grant, rather than
-    /// leaving the player permanently unwatched.
-    #[test]
-    fn withdrawing_flight_puts_the_checks_back() {
-        let world = empty_world();
-        let mut ac = AntiCheat::new(cfg(), 8, (0.0, 64.0, 0.0));
-        ac.set_flying(true);
-        let mut y = 64.0;
-        for sequence in 1..20 {
-            y += 0.5;
-            ac.check_transform(0.0, y, 0.0, false, sequence, &world);
-        }
-        ac.set_flying(false);
-        assert!(!ac.is_flying());
-
-        // Now climb far enough to trip the ascent run.
-        let mut flagged = false;
-        for sequence in 20..200 {
-            y += 0.5;
-            if !ac.check_transform(0.0, y, 0.0, false, sequence, &world).is_allowed() {
-                flagged = true;
-                break;
-            }
-        }
-        assert!(flagged, "climbing was still unwatched after flight ended");
-    }
-
-    /// The exemption is not "the anti-cheat off". A position that is not
-    /// a number is a kick whoever sent it.
-    #[test]
-    fn a_flyer_is_still_held_to_the_things_that_are_never_negotiable() {
-        let world = empty_world();
-        let mut ac = AntiCheat::new(cfg(), 8, (0.0, 64.0, 0.0));
-        ac.set_flying(true);
-        assert!(matches!(
-            ac.check_transform(f64::from(f32::NAN), 64.0, 0.0, false, 1, &world),
-            Verdict::Kick(_)
-        ));
-        assert!(matches!(
-            ac.check_transform(0.0, 1.0e9, 0.0, false, 2, &world),
-            Verdict::Kick(_)
-        ));
-    }
-
-    #[test]
-    fn teleporting_across_the_map_is_caught() {
-        let world = empty_world();
-        let mut ac = AntiCheat::new(cfg(), 8, (0.0, 30.0, 0.0));
-        let verdict = ac.check_transform(5000.0, 30.0, 5000.0, true, 1, &world);
-        assert!(!verdict.is_allowed(), "teleport was allowed");
-        match verdict {
-            Verdict::Reject { correction, .. } => {
-                assert_eq!(correction, Some((0.0, 30.0, 0.0)), "must rubber-band back");
-            }
-            other => panic!("expected a rejection, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn a_crawling_body_is_held_to_a_crawl_and_a_walk_still_passes_on_its_feet() {
-        // Every crawl in the table is under the share the budget allows.
-        for cause in primitive_shared::downed::Cause::ALL {
-            if let Some(profile) = cause.profile() {
-                assert!(profile.crawl <= FASTEST_CRAWL, "{cause:?} crawls faster than the anticheat allows");
-            }
-        }
-        // Paced on the clock, as `sustained_speedhack_exhausts_the_budget`
-        // is and for its reason: a sleep is not a duration on a busy machine.
-        let world = empty_world();
-        let pace = 8.0f32; // a hurried walk, well inside a walker's twelve
-        let run = |crawling: bool| {
-            let mut ac = AntiCheat::new(cfg(), 8, (0.0, 30.0, 0.0));
-            ac.set_crawling(crawling);
-            let mut x = 0.0f32;
-            let begun = std::time::Instant::now();
-            let mut last = begun;
-            let mut seq = 0u32;
-            while begun.elapsed() < Duration::from_secs(4) {
-                std::thread::sleep(Duration::from_millis(20));
-                let now = std::time::Instant::now();
-                x += (pace * now.duration_since(last).as_secs_f32()).min(2.0);
-                last = now;
-                seq += 1;
-                if !ac.check_transform(f64::from(x), 30.0, 0.0, true, seq, &world).is_allowed() {
-                    return true;
-                }
-            }
-            false
-        };
-        assert!(!run(false), "a player on their feet was flagged at {pace} b/s");
-        assert!(run(true), "a downed body crawled at {pace} b/s and nothing noticed");
-    }
-
-    #[test]
-    fn a_downed_body_carried_by_running_water_is_not_pulled_back_upstream() {
-        // **The rubber band in the river.** A floor at y = 19, a wall at
-        // z = 7 and a row of full water at z = 8 spilling into the air at
-        // z = 9: every cell of the row is handing on four eighths a step,
-        // which carries a body at two blocks a second (`fluid::running`).
-        // The body goes along it at 5.5 -- over a crawl's 4.2, under the
-        // crawl plus the water -- and must not be put back; the same pace on
-        // the dry floor beside it still must.
-        use primitive_shared::types::{Chunk, ChunkPos, BLOCK_AIR, CHUNK_VOLUME};
-        let world = World::new(1, 64);
-        for cx in 0..4 {
-            let mut blocks = vec![BLOCK_AIR; CHUNK_VOLUME];
-            for z in 0..16 {
-                for x in 0..16 {
-                    blocks[Chunk::index(x, 19, z)] = BLOCK_COBBLESTONE;
-                }
-                blocks[Chunk::index(z, 20, 7)] = BLOCK_COBBLESTONE;
-                blocks[Chunk::index(z, 20, 8)] = BLOCK_WATER;
-            }
-            world.insert(Chunk { pos: ChunkPos::new(cx, 0), blocks });
-        }
-        assert!(water_carries(&world, 3.5, 20.0, 8.5) >= 1.9, "the test's water is not running");
-        let pace = 5.5f32;
-        assert!(pace > cfg().max_horizontal_speed * FASTEST_CRAWL);
-        let flagged = |z: f64| {
-            let mut ac = AntiCheat::new(cfg(), 8, (0.5, 20.0, z));
-            ac.set_crawling(true);
-            let mut x = 0.5f32;
-            let begun = std::time::Instant::now();
-            let mut last = begun;
-            let mut seq = 0u32;
-            // Six seconds: 1.3 b/s over the crawl has to outlast the budget's
-            // 6.3 blocks of burst before the dry run can be caught at all.
-            while begun.elapsed() < Duration::from_secs(6) {
-                std::thread::sleep(Duration::from_millis(20));
-                let now = std::time::Instant::now();
-                x += (pace * now.duration_since(last).as_secs_f32()).min(2.0);
-                last = now;
-                seq += 1;
-                if !ac.check_transform(f64::from(x), 20.0, z, true, seq, &world).is_allowed() {
-                    return Some(ac.last_reason.clone());
-                }
-            }
-            None
-        };
-        assert_eq!(flagged(8.5), None, "a body the water was carrying was put back");
-        assert!(flagged(4.5).is_some(), "the water's allowance reached a crawl on dry ground");
-    }
-
-    #[test]
-    fn sustained_speedhack_exhausts_the_budget() {
-        let world = empty_world();
-        let mut ac = AntiCheat::new(cfg(), 8, (0.0, 30.0, 0.0));
-        let mut x = 0.0f32;
-        let mut rejected = false;
-        // **Paced on the clock rather than on the sleep.** This moved two
-        // blocks per twenty-millisecond sleep and called that 100 b/s --
-        // which it is only while the sleep is twenty milliseconds. On a
-        // machine busy compiling, each sleep stretched towards 150 ms,
-        // the real speed fell to thirteen blocks a second against a
-        // legal twelve, the budget took fourteen seconds to drain and
-        // thirty-nine updates were six: the test went red with the rule
-        // working. Each step is now what 100 b/s covers in the time that
-        // actually passed, kept under the teleport distance so a long
-        // stall is still measured as speed and not flagged as a jump.
-        let mut last = std::time::Instant::now();
-        for seq in 1..400u32 {
-            std::thread::sleep(Duration::from_millis(20));
-            let now = std::time::Instant::now();
-            x += (100.0 * now.duration_since(last).as_secs_f32()).min(20.0);
-            last = now;
-            if !ac.check_transform(f64::from(x), 30.0, 0.0, true, seq, &world).is_allowed() {
-                rejected = true;
-                break;
-            }
-        }
-        assert!(rejected, "a 100 b/s speedhack was never flagged");
-    }
-
-    #[test]
-    fn a_lag_burst_is_tolerated() {
-        // Four updates arriving back-to-back after a stall: each covers a
-        // legal distance, they just arrive with almost no `dt` between
-        // them. A naive distance/dt check would kick here.
-        let world = empty_world();
-        let mut ac = AntiCheat::new(cfg(), 8, (0.0, 30.0, 0.0));
-        std::thread::sleep(Duration::from_millis(400));
-        let mut x = 0.0f32;
-        for seq in 1..5u32 {
-            x += 0.5;
-            assert!(
-                ac.check_transform(f64::from(x), 30.0, 0.0, true, seq, &world).is_allowed(),
-                "honest player punished for a lag burst"
-            );
-        }
-    }
-
-    #[test]
-    fn climbing_forever_while_airborne_is_flight() {
-        let world = empty_world();
-        let mut ac = AntiCheat::new(cfg(), 8, (0.0, 30.0, 0.0));
-        let mut y = 30.0f32;
-        let mut flagged = false;
-        for seq in 1..30u32 {
-            std::thread::sleep(Duration::from_millis(10));
-            y += 0.4;
-            if !ac.check_transform(0.0, f64::from(y), 0.0, false, seq, &world).is_allowed() {
-                flagged = true;
-                break;
-            }
-        }
-        assert!(flagged, "unbounded ascent was never flagged as flight");
-    }
-
-    /// A world with water filling y = 20..=40 in the chunk at the origin.
-    ///
-    /// The chunk has to be *cached* for `cached_block` to see it -- an
-    /// edit alone only goes into the overlay, and the anti-cheat
-    /// deliberately never generates terrain just to answer a question.
-    fn flooded_world() -> World {
-        let world = World::new(1, 64);
-        let chunk = world.generate(ChunkPos::new(0, 0));
-        world.insert(chunk);
-        for y in 20..=40 {
-            world.set_block(0, y, 0, BLOCK_WATER);
-        }
-        world
-    }
-
-    #[test]
-    fn swimming_upward_is_not_flight() {
-        // Regression guard for the whole water feature: buoyancy means a
-        // long climb with no ground contact, which is exactly the flight
-        // signature. Without the water check, adding swimming would have
-        // started kicking anyone who jumped in a lake.
-        let world = flooded_world();
-        let mut ac = AntiCheat::new(cfg(), 8, (0.5, 22.0, 0.5));
-        let mut y = 22.0f32;
-        for seq in 1..40u32 {
-            std::thread::sleep(Duration::from_millis(10));
-            y += 0.15; // steady swim upward
-            let verdict = ac.check_transform(0.5, f64::from(y), 0.5, false, seq, &world);
-            assert!(verdict.is_allowed(), "swimming flagged at y={y}: {verdict:?}");
-        }
-        assert_eq!(ac.total_violations, 0);
-    }
-
-    #[test]
-    fn claiming_to_swim_in_mid_air_is_still_flight() {
-        // The world decides, not the client: the same ascent away from
-        // the water must still be caught.
-        let world = flooded_world();
-        let mut ac = AntiCheat::new(cfg(), 8, (60.0, 22.0, 60.0));
-        let mut y = 22.0f32;
-        let mut flagged = false;
-        for seq in 1..40u32 {
-            std::thread::sleep(Duration::from_millis(10));
-            y += 0.15;
-            if !ac.check_transform(60.0, f64::from(y), 60.0, false, seq, &world).is_allowed() {
-                flagged = true;
-                break;
-            }
-        }
-        assert!(flagged, "ascent outside water should still be flight");
-    }
-
-    #[test]
-    fn an_ordinary_jump_is_not_flight() {
-        let world = empty_world();
-        let mut ac = AntiCheat::new(cfg(), 8, (0.0, 30.0, 0.0));
-        // Client physics: jump 8.0 m/s, gravity -22 => apex ~1.45 blocks.
-        let arc = [0.35, 0.30, 0.24, 0.16, 0.07, -0.07, -0.16, -0.24, -0.30, -0.35];
-        let mut y = 30.0f32;
-        for (i, dy) in arc.iter().enumerate() {
-            std::thread::sleep(Duration::from_millis(10));
-            y += dy;
-            let verdict = ac.check_transform(0.0, f64::from(y), 0.0, false, i as u32 + 1, &world);
-            assert!(verdict.is_allowed(), "a normal jump was flagged: {verdict:?}");
-        }
-    }
-
-    #[test]
-    fn reach_is_measured_from_the_last_known_position() {
-        let mut ac = AntiCheat::new(cfg(), 8, (0.0, 30.0, 0.0));
-        assert!(ac.check_block_edit(2, 30, 0, BLOCK_COBBLESTONE).is_allowed());
-        let far = ac.check_block_edit(400, 30, 0, BLOCK_COBBLESTONE);
-        assert!(!far.is_allowed(), "a 400-block reach was allowed");
-    }
-
-    #[test]
-    fn placing_an_impossible_block_is_refused() {
-        let mut ac = AntiCheat::new(cfg(), 8, (0.0, 30.0, 0.0));
-        assert!(!ac.check_block_edit(1, 30, 0, 60000).is_allowed(), "unknown id");
-        assert!(!ac.check_block_edit(1, 30, 0, BLOCK_WATER).is_allowed(), "water");
-        // Breaking (placing air) stays legal.
-        assert!(ac.check_block_edit(1, 30, 0, BLOCK_AIR).is_allowed());
-    }
-
-    #[test]
-    fn a_chest_may_be_put_down_facing_any_of_the_four_ways() {
-        // The client turns a chest toward whoever placed it, so the id
-        // that arrives carries a facing three times out of four. This
-        // refused all three of those, and each refusal was a quarter of
-        // a kick.
-        use primitive_shared::types::{faced, Facing, BLOCK_CHEST, BLOCK_KILN};
-        let mut ac = AntiCheat::new(cfg(), 8, (0.0, 30.0, 0.0));
-        for facing in [Facing::North, Facing::East, Facing::South, Facing::West] {
-            for kind in [BLOCK_CHEST, BLOCK_KILN] {
-                let verdict = ac.check_block_edit(1, 30, 0, faced(kind, facing));
-                assert!(
-                    verdict.is_allowed(),
-                    "a {kind} facing {facing:?} was refused: {verdict:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_rack_cannot_be_placed_with_a_hide_already_on_it() {
-        // What is on a rack is server state keyed by position; the bit
-        // in the id only says how to draw it. A client that set it would
-        // be drawing a skin it never had.
-        use primitive_shared::types::{faced, rack_with_hide, Facing, BLOCK_DRYING_RACK};
-        let mut ac = AntiCheat::new(cfg(), 8, (0.0, 30.0, 0.0));
-        let empty = faced(BLOCK_DRYING_RACK, Facing::South);
-        assert!(ac.check_block_edit(1, 30, 0, empty).is_allowed());
-        let loaded = rack_with_hide(empty, true);
-        assert!(!ac.check_block_edit(1, 30, 0, loaded).is_allowed());
-    }
-
-    #[test]
-    fn the_rack_refusal_names_the_fault_that_actually_happened() {
-        // `edit refused: {reason}` is what a player and an operator both
-        // read (see `net::connection`, which sends this string straight
-        // back over the wire). The check fires when the placed rack
-        // *claims a hide*, so a reason claiming the opposite -- "placed
-        // empty" -- tells whoever reads it the wrong story: it says the
-        // rack is missing something the client actually over-claimed.
-        use primitive_shared::types::{faced, rack_with_hide, Facing, BLOCK_DRYING_RACK};
-        let mut ac = AntiCheat::new(cfg(), 8, (0.0, 30.0, 0.0));
-        let loaded = rack_with_hide(faced(BLOCK_DRYING_RACK, Facing::South), true);
-        let Verdict::Reject { reason, .. } = ac.check_block_edit(1, 30, 0, loaded) else {
-            panic!("a loaded rack placement was not refused at all");
-        };
-        assert!(
-            !reason.contains("empty"),
-            "the rack was refused for claiming a hide, not for being empty: {reason:?}"
-        );
-    }
-
-    #[test]
-    fn a_slice_off_a_rock_is_let_through_and_an_invented_bite_is_not() {
-        // A dig writes a block id into the world on every swing, so it
-        // comes through the same door every other edit does -- and the
-        // question asked of it cannot be `is_placeable`: nobody puts down
-        // three quarters of a granite block, and an ore that cannot be
-        // placed at all would have made every swing at a vein a violation.
-        // What still has to hold is that the id names a real bite, which
-        // is what stops a client claiming the last quarter on the first
-        // swing or a bite on a block nobody quarries.
-        use primitive_shared::dig;
-        let mut ac = AntiCheat::new(cfg(), 8, (0.0, 30.0, 0.0));
-        let slice = dig::next_bite(primitive_shared::types::BLOCK_STONE, dig::Side::PosX).unwrap();
-        assert!(ac.check_block_edit(1, 30, 0, slice).is_allowed(), "an honest swing was refused");
-        // A face of six that names nothing, and a bite on planks. (Not on
-        // a log any more: on a log that bit is the water in it, and a wet
-        // log is a real placement -- `wet`, "Put down wet".)
-        assert!(!ac
-            .check_block_edit(1, 30, 0, primitive_shared::types::BLOCK_STONE | dig::DUG | (7 << primitive_shared::types::VARIANT_SHIFT))
-            .is_allowed());
-        assert!(!ac
-            .check_block_edit(1, 30, 0, primitive_shared::types::BLOCK_PLANKS | dig::DUG)
-            .is_allowed());
-        // ...and a dig across the valley is still a dig across the valley.
-        assert!(!ac.check_block_edit(400, 30, 400, slice).is_allowed(), "reach is not asked of a dig");
-    }
-
-    #[test]
-    fn chunk_requests_far_from_the_player_are_refused() {
-        let mut ac = AntiCheat::new(cfg(), 8, (0.0, 30.0, 0.0));
-        assert!(ac.check_chunk_request(ChunkPos::new(3, 3)).is_allowed());
-        assert!(!ac.check_chunk_request(ChunkPos::new(9999, 0)).is_allowed());
-    }
-
-    #[test]
-    fn flooding_block_edits_hits_the_rate_limit_then_the_kick_threshold() {
-        let mut ac = AntiCheat::new(cfg(), 8, (0.0, 30.0, 0.0));
-        let mut kicked = false;
-        for _ in 0..200 {
-            if let Verdict::Kick(_) = ac.check_block_edit(1, 30, 0, BLOCK_COBBLESTONE) {
-                kicked = true;
-                break;
-            }
-        }
-        assert!(kicked, "an unlimited edit flood never resulted in a kick");
-    }
-
-    #[test]
-    fn violations_decay_so_a_bad_second_is_survivable() {
-        let mut settings = cfg();
-        settings.violation_decay_per_sec = 100.0;
-        let mut ac = AntiCheat::new(settings, 8, (0.0, 30.0, 0.0));
-        let world = empty_world();
-        let _ = ac.check_transform(500.0, 30.0, 0.0, true, 1, &world); // teleport
-        assert!(ac.score() > 0.0);
-        std::thread::sleep(Duration::from_millis(120));
-        let _ = ac.check_message();
-        assert_eq!(ac.score(), 0.0, "score should have decayed back to zero");
-    }
-
-    #[test]
-    fn disabling_the_anticheat_allows_everything() {
-        let mut settings = cfg();
-        settings.enabled = false;
-        let mut ac = AntiCheat::new(settings, 8, (0.0, 30.0, 0.0));
-        let world = empty_world();
-        assert!(ac.check_transform(99999.0, 30.0, 0.0, false, 1, &world).is_allowed());
-        assert!(ac.check_block_edit(9999, 30, 0, BLOCK_COBBLESTONE).is_allowed());
-    }
-}
+#[path = "anticheat_tests.rs"]
+mod tests;

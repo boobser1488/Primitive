@@ -11,25 +11,18 @@
 //! vertex shader divides x by the aspect ratio. Y is up (NDC), so the bar
 //! sits at negative y.
 
-use bytemuck::{Pod, Zeroable};
-
 use primitive_shared::types::BlockId;
 
 use crate::engine::texture::{TextureManager, FACE_SOUTH, FACE_TOP};
 
-#[repr(C)]
-#[derive(Copy, Clone, Debug, Pod, Zeroable)]
-pub struct HotbarVertex {
-    pub position: [f32; 2],
-    pub uv: [f32; 2],
-    /// `UNTEXTURED` draws flat `tint` instead of sampling -- used for
-    /// the slot frames and the selection box.
-    pub tex_layer: u32,
-    pub tint: [f32; 4],
-}
+/// One corner of one quad of the interface: Bad Engine's `UiVertex`,
+/// under the name the renderer, the screens and the tests have always
+/// called it. Every screen emits these into one list, drawn by
+/// `hotbar.wgsl` in one call.
+pub type HotbarVertex = bad_engine_ui::UiVertex;
 
 /// Must match `UNTEXTURED` in hotbar.wgsl.
-pub const UNTEXTURED: u32 = u32::MAX;
+pub use bad_engine_ui::UNTEXTURED;
 
 /// The bar holds every placeable block. Keys 1-9 reach the first nine
 /// and 0 reaches the tenth, which is where the numeric row runs out --
@@ -52,9 +45,29 @@ pub const MAX_HOTBAR_VERTICES: usize = MAX_SLOTS * 16 * 6 + 256;
 /// Slot geometry. Public because the HUD draws stack counts and the
 /// health row relative to the bar, and two modules laying the same bar
 /// out from two sets of numbers is how they end up half a slot apart.
-pub const SLOT: f32 = 0.080;
+///
+/// **0.096, from 0.080 -- the pack's own square** (`inventory_screen::CELL`).
+/// "Сделай HUD больше, а то предметы немного не влазят в рамку." The
+/// picture was drawn over the whole slot, lip and all, so every item
+/// stood on the raised edge of its own square; the pack's squares inset
+/// theirs and the belt's did not. Inset now by [`ICON_INSET`], inside the
+/// lip, in a square a fifth bigger. The belt and the pack were already
+/// meant to be "the same ten squares", and now they are the same size too.
+///
+/// Why not bigger: at the top of INTERFACE SIZE a phone's thumb column
+/// has no room left to be lifted clear of a taller belt
+/// (`no_two_controls_are_drawn_on_top_of_one_another_at_any_interface_size`
+/// went red at 0.104 and at 0.088). The growth is paid for by
+/// [`BOTTOM`] moving down by as much, so the belt's top -- the line the
+/// thumbs are lifted clear of -- is exactly where it was.
+pub const SLOT: f32 = 0.096;
+/// How far a picture stands in from each side of its slot, as a share of
+/// the slot: just past the lip of the slot's picture, which is four of
+/// its thirty-two texels (`widgets::cell_inner`). See [`SLOT`].
+pub const ICON_INSET: f32 = 0.135;
 pub(crate) const GAP: f32 = 0.012;
-pub const BOTTOM: f32 = -0.94;
+/// -0.956, from -0.94, by exactly what [`SLOT`] grew: see there.
+pub const BOTTOM: f32 = -0.956;
 /// How far the backdrop reaches past the slots on every side.
 ///
 /// **Public because it is the bar's real edge.** The slots stop at
@@ -88,29 +101,31 @@ pub const RIGHT: f32 = -LEFT;
 /// where they should fail rather than the test suite.
 const _: () = assert!(BOTTOM > -1.0 && BOTTOM + SLOT < 1.0);
 const _: () = assert!(crate::logic::inventory::SLOTS >= MAX_SLOTS);
-pub(crate) const BACKDROP: [f32; 4] = [0.05, 0.06, 0.09, 0.72];
-/// The recess each slot sits in.
+/// The belt's board, and the gauges' beside it: the world material's panel
+/// a quarter darker and a fifth see-through.
 ///
-/// The bar used to be frames drawn straight over the world, so an empty
-/// slot was a rectangle of whatever happened to be behind it -- against
-/// a bright sky the frames vanished, and against a dark cave the icons
-/// did. A cell of its own under each one costs a quad and makes the bar
-/// legible over anything.
-const CELL_TOP: [f32; 4] = [0.03, 0.035, 0.05, 0.82];
-const CELL_BOTTOM: [f32; 4] = [0.09, 0.10, 0.13, 0.82];
-/// ...and a little brighter under the slot in hand, so the selection
-/// reads even where the frame is against something pale.
-const CELL_SELECTED_TOP: [f32; 4] = [0.14, 0.13, 0.07, 0.88];
-const CELL_SELECTED_BOTTOM: [f32; 4] = [0.24, 0.22, 0.11, 0.88];
-const FRAME: [f32; 4] = [0.75, 0.78, 0.83, 0.9];
-const FRAME_SELECTED: [f32; 4] = [1.0, 0.95, 0.55, 1.0];
+/// **Read from the sheet, not written here.** It was a blue-black of its
+/// own, chosen before the screens had a material, and once they did it
+/// was the one cold surface under a warm interface. A quarter darker
+/// than the panel because it stands over the sky, which is the
+/// brightest thing it is ever drawn on; see-through so the belt does
+/// not wall off the bottom of the view.
+pub(crate) fn backdrop() -> [f32; 4] {
+    let p = crate::ui::style::theme(crate::ui::style::Surface::World).panel;
+    [p[0] * 0.75, p[1] * 0.75, p[2] * 0.75, 0.80]
+}
+/// The recess each slot sits in: the charcoal theme's (`Theme::CHARCOAL`),
+/// a little see-through so the belt does not wall off the bottom of the
+/// view. The bar used to be frames drawn straight over the world, and an
+/// empty slot was a rectangle of whatever was behind it.
+const CELL_TOP: [f32; 4] = [0.0044, 0.0044, 0.0044, 0.85];
+/// ...and a lighter grey under the slot in hand, so the selection
+/// reads even where its ring is against something pale.
+const CELL_SELECTED_TOP: [f32; 4] = [0.0529, 0.0529, 0.0529, 0.90];
 
-/// The ring the skin draws round the square in hand.
-///
-/// The pack's own `HIGHLIGHT_SOURCE_RING`, at full alpha because the
-/// picture carries its own: one mark for one thing, and "this is the one
-/// I am holding" is the same thing on the belt as it is in the pack.
-pub(crate) const SELECTED_RING: [f32; 4] = [1.0, 0.85, 0.35, 1.0];
+/// The ring round the square in hand: the accent, the pack's own mark
+/// for "this one".
+pub(crate) const SELECTED_RING: [f32; 4] = crate::ui::widgets::ACCENT;
 const ICON_TINT: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
 const ICON_TINT_DIM: [f32; 4] = [0.72, 0.72, 0.72, 1.0];
 
@@ -145,35 +160,6 @@ fn push_quad(
 }
 
 /// Horizontal centre of slot `index` of `count`.
-/// The same quad, shaded from one colour at the top to another at the
-/// bottom. The vertex carries its own tint and the hardware
-/// interpolates it, so this costs exactly what a flat quad costs.
-fn push_gradient(
-    out: &mut Vec<HotbarVertex>,
-    x0: f32,
-    y0: f32,
-    x1: f32,
-    y1: f32,
-    top: [f32; 4],
-    bottom: [f32; 4],
-) {
-    for (position, tint) in [
-        ([x0, y0], bottom),
-        ([x1, y0], bottom),
-        ([x1, y1], top),
-        ([x0, y0], bottom),
-        ([x1, y1], top),
-        ([x0, y1], top),
-    ] {
-        out.push(HotbarVertex {
-            position,
-            uv: [0.0, 0.0],
-            tex_layer: UNTEXTURED,
-            tint,
-        });
-    }
-}
-
 pub fn slot_centre(index: usize, count: usize) -> f32 {
     let pitch = SLOT + GAP;
     let total = pitch * count as f32 - GAP;
@@ -237,31 +223,22 @@ pub fn build_into(
     selected: usize,
     out: &mut Vec<HotbarVertex>,
 ) {
-    use crate::ui::widgets::{Painter, Piece, Rect};
+    use crate::ui::widgets::{Painter, Rect};
 
     let count = MAX_SLOTS;
 
     let pitch = SLOT + GAP;
     let total = pitch * count as f32 - GAP;
-    // One painter for the whole bar, so the belt is drawn out of the
-    // same pictures the pack is. **The bar and the pack are the same
+    // One painter for the whole bar, so the belt is drawn the way the
+    // pack is. **The bar and the pack are the same
     // ten squares**, and while the bar drew its own gradient recess and
     // the pack drew a bevelled well they were visibly two different
     // interfaces stacked on one screen -- which is what the player was
     // looking at when he asked for this.
     let mut p = Painter::onto(textures.font, std::mem::take(out));
-    let backdrop = Rect::new(-total / 2.0 - PAD, BOTTOM - PAD, total / 2.0 + PAD, TOP);
-    if !p.nine(backdrop, Piece::Panel, BACKDROP, Some(crate::ui::widgets::FIELD_TILE)) {
-        push_quad(
-            &mut p.vertices,
-            backdrop.x0,
-            backdrop.y0,
-            backdrop.x1,
-            backdrop.y1,
-            UNTEXTURED,
-            BACKDROP,
-        );
-    }
+    let board = Rect::new(-total / 2.0 - PAD, BOTTOM - PAD, total / 2.0 + PAD, TOP);
+    // The panel's own face: a flat fill and a hairline (`Painter::slab`).
+    p.slab(board, backdrop());
 
     for index in 0..count {
         let centre = slot_centre(index, count);
@@ -273,59 +250,18 @@ pub fn build_into(
 
         let cell = Rect::new(x0, y0, x1, y1);
         // The recess, under everything else in the slot: the pack's own
-        // cell picture, or the gradient it was before there was one.
-        //
-        // **The pack's own colour too, which it was not.** The belt kept
-        // a near-black blue of its own (`CELL_TOP`/`CELL_BOTTOM`, the
-        // gradient's two ends) and multiplied the skin's picture by it,
-        // so the lip and the floor came out within a few bytes of each
-        // other: on a phone the belt was ten flat dark squares with a
-        // thin white outline round each, beside a pack made of cells
-        // with depth in them. Photographed and reported as "the skin has
-        // not been applied on the touch layer at all". `widgets::WELL`
-        // is what the pack's forty squares are tinted with, and the
-        // belt's ten are the same ten squares.
-        //
-        // **Through `Painter::cell_picture`, not through `stretched`**,
-        // and that is not tidiness either: that call is what says "this
-        // rectangle is a square of a grid", and the test that keeps text
-        // off the lip of a slot reads exactly those. Drawn as a bare
-        // picture, the belt's ten slots were invisible to it -- which is
-        // how the counts on the belt came to be sitting on their own
-        // edges while the same test watched the pack.
-        let skinned = p.cell_picture(cell, crate::ui::widgets::WELL);
-        if !skinned {
-            let (top, bottom) = if is_selected {
-                (CELL_SELECTED_TOP, CELL_SELECTED_BOTTOM)
-            } else {
-                (CELL_TOP, CELL_BOTTOM)
-            };
-            push_gradient(&mut p.vertices, x0, y0, x1, y1, top, bottom);
-        }
+        // cell (`Painter::cell`), so the belt's ten squares are the pack's
+        // ten squares -- and so the test that keeps a count off a slot's
+        // edge, which reads the cells a painter put down, sees these too.
+        // The selected slot keeps its tint even against a bright sky.
+        p.cell(cell, if is_selected { CELL_SELECTED_TOP } else { CELL_TOP });
 
-        // Which one is in hand: the pack's own mark for a chosen square,
-        // a ring of amber thread drawn *inside* the cell.
-        //
-        // **Not four quads around it any more.** The outline was drawn
-        // round every slot, selected or not, in a pale blue-grey a
-        // shade off white -- ten bright rectangles over the world, which
-        // is the one thing on the HUD that had no equivalent anywhere
-        // else in the interface. A ring inside the cell is what the pack
-        // marks a square with, so the belt now says "this one" the same
-        // way the pack does. The quads stay as the fallback where there
-        // is no skin, because there the cell has no lip of its own and
-        // an unframed one would not read as a square at all.
-        if skinned {
-            if is_selected {
-                let _ = p.cell_mark(cell, Piece::SlotSelected, SELECTED_RING);
-            }
-        } else {
-            let frame_colour = if is_selected { FRAME_SELECTED } else { FRAME };
-            let t = if is_selected { 0.008 } else { 0.004 };
-            push_quad(&mut p.vertices, x0 - t, y0 - t, x1 + t, y0, UNTEXTURED, frame_colour);
-            push_quad(&mut p.vertices, x0 - t, y1, x1 + t, y1 + t, UNTEXTURED, frame_colour);
-            push_quad(&mut p.vertices, x0 - t, y0, x0, y1, UNTEXTURED, frame_colour);
-            push_quad(&mut p.vertices, x1, y0, x1 + t, y1, UNTEXTURED, frame_colour);
+        // Which one is in hand: an amber ring *inside* the cell, the mark
+        // the pack gives a chosen square (`Painter::cell_ring`). Never a
+        // frame round every slot: ten bright outlines over the world was
+        // the one thing on the HUD with no equivalent anywhere else.
+        if is_selected {
+            p.cell_ring(cell, SELECTED_RING);
         }
 
         // An empty slot draws its frame and nothing else. Drawing a
@@ -335,7 +271,22 @@ pub fn build_into(
         };
         let layer = icon_layer(textures, block);
         let tint = if is_selected { ICON_TINT } else { ICON_TINT_DIM };
-        push_quad(&mut p.vertices, x0, y0, x1, y1, layer, icon_tint(block, tint));
+        // Inside the frame, not over it: see `ICON_INSET`.
+        let (x0, y0, x1, y1) = (x0 + SLOT * ICON_INSET, y0 + SLOT * ICON_INSET, x1 - SLOT * ICON_INSET, y1 - SLOT * ICON_INSET);
+        // **A plant dug up whole sits on its clod** -- the pack's own
+        // composite (`inventory_screen::item_picture`), drawn here with the
+        // belt's own quads: the plant raised and narrowed over the root clod,
+        // the plant taking the wilt's yellowing and the earth only the
+        // slot's shade.
+        let clod = textures.root_clod_layer();
+        if primitive_shared::garden::is_rooted(block) && clod != 0 {
+            use crate::ui::inventory_screen::{ROOTED_LIFT, ROOTED_SIDE};
+            let (w, h) = (x1 - x0, y1 - y0);
+            push_quad(&mut p.vertices, x0 + w * ROOTED_SIDE, y0 + h * ROOTED_LIFT, x1 - w * ROOTED_SIDE, y1, layer, icon_tint(block, tint));
+            push_quad(&mut p.vertices, x0, y0, x1, y1, clod, tint);
+        } else {
+            push_quad(&mut p.vertices, x0, y0, x1, y1, layer, icon_tint(block, tint));
+        }
 
         // The pack's marks, by the pack's function: a chipped corner for
         // the tool that needs the stone, a square for how well a thing was
@@ -345,7 +296,7 @@ pub fn build_into(
         let stack = inventory.slots().get(index).copied().flatten();
         crate::ui::inventory_screen::slot_marks(
             &mut p,
-            Rect::new(x0, y0, x1, y1),
+            cell,
             block,
             stack.map(|s| s.condition()),
             stack.and_then(|s| s.quality().band()),
@@ -376,6 +327,15 @@ pub fn icon_tint(block: primitive_shared::types::BlockId, slot: [f32; 4]) -> [f3
     if primitive_shared::types::is_poisoned(block) {
         return [slot[0] * 0.55, slot[1] * 0.95, slot[2] * 0.45, slot[3]];
     }
+    // ...and an arrow with paste on it, on the spear's terms: green, and
+    // paler as the doses run out (`arms::arrow_doses`), so a quiver of
+    // arrows pulled out of three deer says which ones have one hit left.
+    let doses = primitive_shared::arms::arrow_doses(block);
+    if doses > 0 {
+        let k = f32::from(doses) / f32::from(primitive_shared::arms::POISON_DOSES);
+        let (r, b) = (1.0 - 0.45 * k, 1.0 - 0.55 * k);
+        return [slot[0] * r, slot[1] * (1.0 - 0.05 * k), slot[2] * b, slot[3]];
+    }
     // **A steeled iron tool is faintly blue**, the colour a quenched edge
     // takes in the fire -- and the only way to tell it from a wrought one of
     // the same shape at a glance. The hardening lives in a variant bit
@@ -405,6 +365,14 @@ pub fn icon_tint(block: primitive_shared::types::BlockId, slot: [f32; 4]) -> [f3
     // because the whole picture takes it.
     if primitive_shared::wood::is_green(block) {
         return [slot[0] * 0.82, slot[1] * 0.92, slot[2] * 0.78, slot[3]];
+    }
+    // **A plant out of the ground yellows as it wilts** (`garden::life_left`),
+    // on top of the bar under it: the bar says how long, the colour says it
+    // at a glance across a hotbar, where a bush that has an hour left looks
+    // like one going brown and not like one freshly dug.
+    if primitive_shared::garden::is_rooted(block) {
+        let gone = 1.0 - primitive_shared::garden::life_left(block);
+        return [slot[0] * (1.0 - 0.10 * gone), slot[1] * (1.0 - 0.35 * gone), slot[2] * (1.0 - 0.55 * gone), slot[3]];
     }
     if let Some(head) = primitive_shared::types::spear_tint(block) {
         return [
@@ -603,6 +571,31 @@ impl Gestures {
         self.finger.is_some_and(|f| f.id == id)
     }
 
+    /// Whether a touch is the bar's to answer: the finger it is following,
+    /// or a new one landing on a slot. `slot_here` is the slot under the
+    /// touch, if any.
+    ///
+    /// **By where the finger began, never by where it is.** This used to be
+    /// "over a slot, or owned", asked of every event -- so a finger that
+    /// began on the stick, the camera or a button and merely *passed* over
+    /// the bar had its moves swallowed, and if it lifted there its lift
+    /// was swallowed too. The controls never heard it go: the player
+    /// walked on with no thumb on the glass, a held button stayed held,
+    /// and a camera finger stayed in the look area for good -- where, one
+    /// finger at a time being its rule, it refused every later tap, the
+    /// one that opens a workbench or a chest included. A slot under a
+    /// moving finger is not a reason to take it; a slot under a *landing*
+    /// one is (and a second finger landing while the bar is busy is still
+    /// taken, as the palm it is, so it presses nothing underneath).
+    pub fn claims(
+        &self,
+        phase: crate::platform::TouchPhase,
+        id: crate::platform::TouchId,
+        slot_here: Option<usize>,
+    ) -> bool {
+        self.owns(id) || (phase == crate::platform::TouchPhase::Started && slot_here.is_some())
+    }
+
     /// Every finger forgotten, for when the bar stops being touchable.
     pub fn release_all(&mut self) {
         self.finger = None;
@@ -610,267 +603,5 @@ impl Gestures {
 }
 
 #[cfg(test)]
-mod tests {
-    use crate::platform::{TouchPhase, TouchId};
-
-    fn moment(ms: u64) -> std::time::Instant {
-        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-        *START.get_or_init(std::time::Instant::now) + std::time::Duration::from_millis(ms)
-    }
-
-    /// The middle of a slot, in the space the bar is authored in.
-    fn on_slot(index: usize) -> (f32, f32) {
-        (slot_centre(index, MAX_SLOTS), BOTTOM + SLOT / 2.0)
-    }
-
-    const FINGER: TouchId = 1;
-
-    /// A tap on a slot chooses it.
-    #[test]
-    fn a_tap_on_the_bar_chooses_that_slot() {
-        let mut bar = Gestures::default();
-        let at = on_slot(3);
-        assert_eq!(
-            bar.handle(TouchPhase::Started, FINGER, Some(3), at, moment(0)),
-            Touched::Nothing,
-        );
-        assert_eq!(
-            bar.handle(TouchPhase::Ended, FINGER, Some(3), at, moment(80)),
-            Touched::Pick(3),
-        );
-    }
-
-    /// A slide along the bar steps the choice once, and only once.
-    ///
-    /// "One swipe, one step" is the rule this is built to: a bar that
-    /// keeps stepping while the finger travels is a bar nobody can land
-    /// on. The second and third moves of the same finger say nothing.
-    #[test]
-    fn a_slide_along_the_bar_steps_once_per_slide() {
-        for (direction, expected) in [(1.0f32, 1), (-1.0, -1)] {
-            let mut bar = Gestures::default();
-            let at = on_slot(4);
-            bar.handle(TouchPhase::Started, FINGER, Some(4), at, moment(0));
-            let far = (at.0 + direction * SLIDE * 1.5, at.1);
-            assert_eq!(
-                bar.handle(TouchPhase::Moved, FINGER, Some(4), far, moment(40)),
-                Touched::Step(expected),
-            );
-            let further = (at.0 + direction * SLIDE * 4.0, at.1);
-            assert_eq!(
-                bar.handle(TouchPhase::Moved, FINGER, Some(4), further, moment(80)),
-                Touched::Nothing,
-                "the same slide stepped twice",
-            );
-            // ...and the lift is not also a choice.
-            assert_eq!(
-                bar.handle(TouchPhase::Ended, FINGER, Some(4), further, moment(120)),
-                Touched::Nothing,
-                "a slide also chose a slot when it ended",
-            );
-        }
-    }
-
-    /// A flick up off the bar throws one out of that slot.
-    #[test]
-    fn a_flick_up_off_the_bar_throws_from_that_slot() {
-        let mut bar = Gestures::default();
-        let at = on_slot(2);
-        bar.handle(TouchPhase::Started, FINGER, Some(2), at, moment(0));
-        // The interface's y runs up the screen.
-        let up = (at.0, at.1 + SLIDE * 1.5);
-        assert_eq!(
-            bar.handle(TouchPhase::Moved, FINGER, Some(2), up, moment(40)),
-            Touched::Throw(2),
-        );
-        assert_eq!(
-            bar.handle(TouchPhase::Ended, FINGER, Some(2), up, moment(90)),
-            Touched::Nothing,
-            "a throw also chose the slot it came from",
-        );
-    }
-
-    /// A finger that rests on a slot eats what is in it.
-    ///
-    /// And having eaten, the lift does not also choose the slot: a
-    /// player watching their selection jump as they eat is watching a
-    /// second gesture they did not make.
-    #[test]
-    fn a_finger_resting_on_a_slot_eats_and_does_not_also_choose_it() {
-        let mut bar = Gestures::default();
-        let at = on_slot(1);
-        bar.handle(TouchPhase::Started, FINGER, Some(1), at, moment(0));
-        assert_eq!(bar.resting(moment(200)), Touched::Nothing, "ate before the hold was up");
-        assert_eq!(bar.resting(moment(500)), Touched::Eat(1));
-        assert_eq!(bar.resting(moment(700)), Touched::Nothing, "ate twice on one hold");
-        assert_eq!(
-            bar.handle(TouchPhase::Ended, FINGER, Some(1), at, moment(900)),
-            Touched::Nothing,
-        );
-    }
-
-    /// A slide beats a rest, however long the finger has been down.
-    ///
-    /// The failure this stops: a thumb that travels slowly along the bar
-    /// crosses the eating threshold on the way and eats instead of
-    /// stepping. Direction is what tells the gestures apart, and it is
-    /// tested before the clock is.
-    #[test]
-    fn a_slow_slide_steps_rather_than_eating() {
-        let mut bar = Gestures::default();
-        let at = on_slot(5);
-        bar.handle(TouchPhase::Started, FINGER, Some(5), at, moment(0));
-        let far = (at.0 + SLIDE * 1.5, at.1);
-        assert_eq!(
-            bar.handle(TouchPhase::Moved, FINGER, Some(5), far, moment(100)),
-            Touched::Step(1),
-        );
-        assert_eq!(
-            bar.resting(moment(9_000)),
-            Touched::Nothing,
-            "a finger that had already stepped went on to eat",
-        );
-    }
-
-    /// A touch that starts off the bar is not the bar's business.
-    #[test]
-    fn a_finger_that_lands_beside_the_bar_is_ignored() {
-        let mut bar = Gestures::default();
-        let beside = (0.0, BOTTOM + SLOT * 4.0);
-        bar.handle(TouchPhase::Started, FINGER, None, beside, moment(0));
-        assert_eq!(bar.resting(moment(900)), Touched::Nothing);
-        assert_eq!(
-            bar.handle(TouchPhase::Ended, FINGER, None, beside, moment(950)),
-            Touched::Nothing,
-        );
-    }
-
-    /// The system taking the finger away decides nothing.
-    #[test]
-    fn a_cancelled_touch_on_the_bar_chooses_nothing() {
-        let mut bar = Gestures::default();
-        let at = on_slot(7);
-        bar.handle(TouchPhase::Started, FINGER, Some(7), at, moment(0));
-        assert_eq!(
-            bar.handle(TouchPhase::Cancelled, FINGER, Some(7), at, moment(50)),
-            Touched::Nothing,
-        );
-        assert_eq!(bar.resting(moment(900)), Touched::Nothing);
-    }
-
-    /// Every slot is selected by tapping the middle of where it is
-    /// drawn.
-    ///
-    /// The one property that matters: `slot_at` has to be the exact
-    /// inverse of `slot_centre`. They are two expressions of one
-    /// layout, and when they disagree the bar selects the slot beside
-    /// the one under the finger -- which reads as the game ignoring
-    /// half the taps rather than as an arithmetic slip.
-    #[test]
-    fn a_slot_is_selected_where_it_is_drawn() {
-        for count in 1..=MAX_SLOTS {
-            for index in 0..count {
-                let x = slot_centre(index, count);
-                let y = BOTTOM + SLOT / 2.0;
-                assert_eq!(
-                    slot_at(x, y, count),
-                    Some(index),
-                    "slot {index} of {count} was not found at its own middle"
-                );
-            }
-        }
-    }
-
-    /// A tap that is not on the bar selects nothing.
-    ///
-    /// Not a formality: the bar sits over the world, and a tap above it
-    /// is a tap meant for the world. A `slot_at` that answered for the
-    /// whole screen would swallow every dig.
-    #[test]
-    fn a_tap_away_from_the_bar_selects_nothing() {
-        assert_eq!(slot_at(0.0, 0.5, MAX_SLOTS), None, "the middle of the screen");
-        assert_eq!(slot_at(0.0, -0.999, MAX_SLOTS), None, "below the bar");
-        assert_eq!(
-            slot_at(LEFT - 0.1, BOTTOM + SLOT / 2.0, MAX_SLOTS),
-            None,
-            "left of the bar"
-        );
-        // ...and the gap between two slots belongs to neither.
-        let gap = (slot_centre(0, MAX_SLOTS) + slot_centre(1, MAX_SLOTS)) / 2.0;
-        assert_eq!(slot_at(gap, BOTTOM + SLOT / 2.0, MAX_SLOTS), None);
-    }
-
-    use super::*;
-
-    #[test]
-    fn the_bar_is_centred_horizontally() {
-        let count = MAX_SLOTS;
-        let first = slot_centre(0, count);
-        let last = slot_centre(count - 1, count);
-        assert!(
-            (first + last).abs() < 1e-5,
-            "slots should be symmetric about x=0, got {first} and {last}"
-        );
-    }
-
-    #[test]
-    fn slots_do_not_overlap() {
-        let count = MAX_SLOTS;
-        for i in 1..count {
-            let gap = slot_centre(i, count) - slot_centre(i - 1, count) - SLOT;
-            assert!(gap > 0.0, "slots {} and {i} overlap", i - 1);
-        }
-    }
-
-    #[test]
-    fn the_bar_fits_on_screen() {
-        // NDC runs -1..1; with the aspect divide, x shrinks on a wide
-        // window, so checking the square case is the worst case.
-        let count = MAX_SLOTS;
-        let half = slot_centre(count - 1, count) + SLOT / 2.0;
-        assert!(half < 1.0, "hotbar is wider than the viewport: {half}");
-    }
-
-    #[test]
-    fn icon_quads_are_not_upside_down() {
-        // The top edge of the quad (larger y in NDC) must carry v = 0,
-        // the top of the image.
-        let mut quad = Vec::new();
-        push_quad(&mut quad, -0.1, -0.1, 0.1, 0.1, 3, ICON_TINT);
-        for vertex in &quad {
-            let expected_v = if vertex.position[1] > 0.0 { 0.0 } else { 1.0 };
-            assert_eq!(
-                vertex.uv[1], expected_v,
-                "vertex at y={} should have v={expected_v}",
-                vertex.position[1]
-            );
-        }
-    }
-
-    #[test]
-    fn a_full_bar_fits_in_the_vertex_budget() {
-        // 1 backdrop + per slot: the recess, 4 frame quads, 1 icon, and
-        // every mark at once -- quality 2, edge 4, wear 2.
-        let quads = 1 + MAX_SLOTS * (6 + 8);
-        assert!(
-            quads * 6 <= MAX_HOTBAR_VERTICES,
-            "{MAX_SLOTS} full slots need {} vertices but the budget is {MAX_HOTBAR_VERTICES}",
-            quads * 6
-        );
-    }
-
-    #[test]
-    fn the_hotbar_matches_the_inventory_it_draws() {
-        // The bar draws the inventory's *hotbar* slots -- the first ten
-        // of them. If the two disagreed, the number keys would point
-        // somewhere the player cannot see.
-        assert_eq!(MAX_SLOTS, crate::logic::inventory::HOTBAR_SLOTS);
-    }
-
-    #[test]
-    fn a_full_bar_still_fits_on_a_square_window() {
-        let count = MAX_SLOTS;
-        let half = slot_centre(count - 1, count) + SLOT / 2.0;
-        assert!(half < 1.0, "a full hotbar is wider than the viewport: {half}");
-    }
-}
+#[path = "hotbar_tests.rs"]
+mod tests;

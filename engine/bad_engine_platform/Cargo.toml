@@ -1,0 +1,112 @@
+[package]
+name = "bad_engine_platform"
+# The engine's own number, not the game's: it is a separate thing with a
+# separate history, and the day it leaves for its own repository it will
+# be versioned there. Anything that has to say which *game* it is -- the
+# crash log, the unpack stamp on a phone -- is told by the game
+# (`crash::Identity`, `android::Package`) rather than reading this.
+version = "0.1.0"
+edition.workspace = true
+license = "MIT"
+description = "Bad Engine's window, input, clipboard, console, crash log and Android glue over winit -- written by AI, review before serious use"
+readme = "README.md"
+publish = false
+
+[lib]
+name = "bad_engine_platform"
+path = "src/lib.rs"
+
+[dependencies]
+# `Key` is written into a game's settings file by variant name; see the
+# note on the enum.
+serde = { workspace = true }
+anyhow = { workspace = true }
+
+# winit, per platform, because the backends are not the same thing.
+#
+# A desktop gets X11 only: winit's default features pull in Wayland too,
+# whose dependency chain (wayland-scanner -> quick-xml, etc.) needed
+# newer Cargo-edition features than the toolchain this was built with
+# supports. X11-only is fine for this prototype, and irrelevant on
+# Windows/macOS where winit uses a different backend entirely -- drop
+# the restriction if you want Wayland on Linux and have a modern-enough
+# toolchain.
+#
+# Features are additive across target sections, so this cannot be one
+# entry with an extra feature: asking for `x11` in the shared table
+# would ask for it on Android too, where there is no X server to find.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+winit = { version = "0.29", default-features = false, features = ["rwh_06", "x11"] }
+
+# A desktop Unix's copy of the game's output for the developer console:
+# `pipe`, `dup` and `dup2`, the same three calls the phone's logcat pipe
+# makes. See `console::mirror`. Windows does it with kernel32 alone.
+[target.'cfg(all(unix, not(target_os = "android")))'.dependencies]
+libc = "0.2"
+
+# Android is not a smaller desktop: winit talks to an *activity*, not a
+# compositor, and the backend that does so is a feature rather than the
+# default.
+[target.'cfg(target_os = "android")'.dependencies]
+winit = { version = "0.29", default-features = false, features = [
+    "rwh_06",
+    # ## Why GameActivity and not NativeActivity
+    #
+    # This used to say `android-native-activity`, and the game could not
+    # be typed in. A `NativeActivity`'s content view is a plain `View`,
+    # so it does not implement `onCreateInputConnection` -- and a view
+    # with no input connection is described to the input method as
+    # `TYPE_NULL`. What a `TYPE_NULL` editor is sent is *key events*,
+    # not text.
+    #
+    # Key events carry keycodes, and **there is no keycode for `щ`**.
+    # The font in `engine::texture` declares ASCII, the whole of
+    # Cyrillic and Polish diacritics, and the interface ships in
+    # Russian: three of those four alphabets cannot be expressed as
+    # keycodes at all. That is not a bug to be tuned out of the
+    # NativeActivity path; it is the path being incapable.
+    #
+    # `GameActivity` is a real Java activity whose view *does* return an
+    # input connection -- GameTextInput's -- so the input method commits
+    # whole text rather than pressing keys at us. See
+    # `platform::winit_backend`'s `ime_text` for how the game reads it.
+    #
+    # The price is a Java class in the package, which is why
+    # `package-android.sh` now runs `d8` and the manifest says
+    # `hasCode="true"`. It is one 21 KB `classes.dex` and no Gradle.
+    #
+    # ## Why not `android-activity` 0.6
+    #
+    # Because winit 0.29 depends on 0.5, and the two crates must agree:
+    # winit's `EventLoopBuilder::with_android_app` takes *its own*
+    # `AndroidApp`, and a second copy of the glue in the graph is a
+    # second `ALooper`, a second input queue and a type mismatch at the
+    # one call site that matters. 0.6 arrives with winit 0.30, which is
+    # the `ApplicationHandler` rewrite of the whole event loop -- a
+    # migration that has nothing to do with typing Russian.
+    #
+    # So the version pair is decided by winit, and it decides the Java
+    # side too: android-activity 0.5.2 vendors GameActivity 2.0.2, and
+    # the `.aar` whose classes go in the package has to be that exact
+    # version. The C++ and the Java halves of GameActivity are one
+    # library split across two languages; mixing versions is a
+    # `NoSuchMethodError` on a background thread at startup. See
+    # `android/README-games-activity.txt`.
+    "android-game-activity",
+] }
+# For the two things that need a system call rather than a crate: the
+# pipe that carries the game's output to logcat, and `__android_log_write`
+# at the far end of it. See `platform::android::log_to_logcat`.
+libc = "0.2"
+
+# No `android-activity` or `ndk` entry here on purpose. winit already
+# depends on both, and naming them again is how you end up with two
+# versions in one graph and an `AndroidApp` that is not the `AndroidApp`
+# winit's own event loop will accept. The types come from
+# `winit::platform::android::activity` instead, which is winit's
+# re-export of exactly the version it was built against -- and a game
+# built on this crate gets the one it needs as `AndroidApp` from here,
+# so it has no reason to name either crate itself.
+
+[build-dependencies]
+bad_engine_build = { path = "../bad_engine_build" }

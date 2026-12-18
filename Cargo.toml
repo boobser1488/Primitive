@@ -31,10 +31,79 @@ members = [
     # репозитории и открывается на ходу, по имени файла. Иначе сборка
     # игры зависела бы от каталога, которого на чужой машине нет.
     "mods/dypt",
+    # **The Rust mods** (`docs/modding/rust-mods.md`): compiled against the game's own
+    # crates rather than against `primitive_modapi`, and in the workspace for
+    # the greeter's reason, which bites harder here -- a Rust mod touches the
+    # game's structures by name, so a renamed field breaks it, and it should
+    # break the build rather than a player's game. One each for a rule of
+    # the body on both ends, a block, a wire of its own, and a pass over
+    # the frame.
+    "mods/low_gravity",
+    "mods/marble_block",
+    "mods/ping_pong",
+    "mods/sepia",
+    # ServerGui+: a window with the whole server in it, for whoever sits at
+    # the server's machine. The one member that links egui; in the workspace
+    # so that a change to the server's operator API (`primitive_server::admin`)
+    # that breaks the panel breaks the build.
+    "mods/servergui",
+    # The checks every step of taking the engine out of the game must keep
+    # green (`docs/engine/bad_engine_plan.md`, step 0): the wire's bytes, the line
+    # nothing under `engine/` may cross, and what the frames and the bench
+    # were before anything moved. A member so that `cargo test --workspace`
+    # runs them with everything else -- a gate somebody has to remember to
+    # run is a gate that is not run.
+    "engine_gates",
+    # Bad Engine, a crate at a time (`docs/engine/bad_engine_plan.md`, section 3):
+    # in this workspace until step 11, so that a move that breaks the game
+    # breaks the build in the same commit. Step 1: the window, the input,
+    # the crash log and the Android glue -- the only crate naming winit.
+    "engine/bad_engine_platform",
+    # Step 2: the sound's machinery -- the device and its silent fallback,
+    # the mixer, the composer with no music in it, Vorbis and WAV. The
+    # only crate naming cpal.
+    "engine/bad_engine_audio",
+    # Step 3: the interface's machinery -- the vertex every screen emits,
+    # the widgets and the inverse of every one of them, text fields, the
+    # input method's mirror, key bindings and the style sheet by role, the
+    # font's metrics and atlas, and the rasteriser that paints a screen
+    # without a card. The screens themselves, the font sheet and the
+    # game's style sheet stayed in the game.
+    "engine/bad_engine_ui",
+    # Step 4: the core -- the block id, the chunk and where it is, its
+    # packed sections, the world's wrap, the stream framing, `hook!`, the
+    # adopted static and the layout fingerprint every engine crate now
+    # carries. Every block by name, and the stamp a mod loader reads,
+    # stayed in the game.
+    "engine/bad_engine_core",
+    "engine/bad_engine_build",
+    # Step 5: what a renderer stands on -- the camera, the frustum and the
+    # section walk, the vertex arena, GPU timing, frame capture, the
+    # atlas's split across arrays for GLES phones, a mod's pass over the
+    # frame, environment switches under the game's prefix, the device's
+    # flags and limits and the one test device. The renderer, its shaders,
+    # the colour grade and every switch naming what the game draws stayed.
+    "engine/bad_engine_render",
+    # Step 6: the block table -- one row of facts per id, filled by the
+    # game from its predicates (in the core) -- and the light, which reads
+    # it instead of the predicates (`bad_engine_voxel`). Which blocks hold
+    # light, and every exception the predicates argue, stayed in the game.
+    "engine/bad_engine_voxel",
+    # Step 10a: the authority's time and terrain -- the world's clock
+    # counted in ticks, the tick's grid and its pacer, and the pool terrain
+    # is made on, over a world the game implements. What a tick does, the
+    # message a clock reading is sent as, and the world itself stayed.
+    "engine/bad_engine_server",
+    # Step 10a-ii: the door -- the Noise handshake over the game's own
+    # messages (a trait names them) and the sealed records after it, and
+    # the keyring a client remembers servers by. Which messages are the
+    # handshake, the prologue's word and `Login` stayed.
+    "engine/bad_engine_net",
+    "engine/examples/cubes",
 ]
 
 [workspace.package]
-version = "1.5.2"
+version = "1.5.3"
 edition = "2021"
 license = "Apache-2.0 AND LicenseRef-Primitive-Assets"
 authors = ["Primitive"]
@@ -69,6 +138,30 @@ noise = "0.8"
 # `primitive_modapi::manifest` for why not TOML.
 libloading = "0.8"
 ron = "0.8"
+# The connection's encryption: the Noise protocol framework, one pattern
+# (`Noise_NX_25519_ChaChaPoly_BLAKE2s`), pure Rust. See
+# `bad_engine_net::secure` for why Noise and not TLS.
+#
+# **Not the default features**, and the reason is one word in snow's
+# manifest: its `std` feature names `ring/std` without a `?`, which turns
+# `ring` -- C and assembly, built by a C compiler for every target --
+# into a dependency of a crate that never calls it. On a phone that is a
+# second cross-compiler in the build for nothing. The four pieces named
+# here are the whole of the one pattern the game speaks.
+snow = { version = "0.10", default-features = false, features = [
+    "use-chacha20poly1305",
+    "use-blake2",
+    "use-curve25519",
+    "use-getrandom",
+] }
+# A server key's fingerprint and a device key's stored hash. The same
+# BLAKE2s snow already carries, so no second hash function is linked.
+blake2 = { version = "0.10", default-features = false }
+# Fresh randomness for keys, salts and device keys -- the version snow
+# already links, so the graph carries one.
+getrandom = "0.3"
+# Passwords, hashed with argon2id. See `bad_engine_server::credentials`.
+argon2 = "0.5"
 
 # Release builds are what players get, so they are tuned for the game
 # rather than for build time: one codegen unit and fat LTO across the
@@ -83,16 +176,131 @@ codegen-units = 1
 panic = "abort"
 strip = "symbols"
 
+# **The release for looking at, not for shipping**: `--profile quick`,
+# into `target/quick/`. Everything `release` is, but thin LTO over sixteen
+# codegen units -- and that is half the time: a one-line change in the
+# client rebuilt in 201-211 s against 416-438 s for `release`, because
+# fat LTO over one unit is the whole game optimised on *one* core (cargo
+# showed the client's link alone at 260-340 s, the CPU at 30% while it
+# ran). From nothing it is barely faster (793 s against 820-955), since
+# the dependencies are most of a clean build either way.
+#
+# For offscreen pictures, a scenario shot through the real renderer, a
+# look at the game at a playable speed -- anything that is not a package
+# and not a performance measurement. Floating point is the same code
+# either way (no fast-math anywhere), so a picture from `quick` is the
+# picture from `release`.
+#
+# **Why not simply make `release` this.** On the GTX 1050 Ti the two were
+# indistinguishable in the `night` bench (frame, sim, encode, and meshing
+# at 0.38 ms a chunk in both, three runs each, interleaved) -- but that
+# frame is the GPU's, the phone was not measured, and "a player cannot
+# be slowed down" is the rule. The day a phone says the same, this
+# becomes `release` and the comment above goes.
+[profile.quick]
+inherits = "release"
+lto = "thin"
+codegen-units = 16
+
+# **Line tables, not full debug info, for a plain `cargo build`.** Full
+# debug info is a PDB the size of the game written for every build and
+# read by nobody but a debugger. Line tables keep what a panic or a
+# backtrace prints -- file and line in every frame -- and drop the
+# variables. Measured on a quiet machine: a clean build 293 s -> 235 s,
+# a one-line change in the client 40-42 s -> 30-32 s, in the shared crate
+# 88 s -> 69 s, the target 2.55 GB -> 1.47 GB, a linker's peak memory
+# 1.9 GB -> 1.3 GB. Someone who wants to step through the game in a
+# debugger sets `CARGO_PROFILE_DEV_DEBUG=2`; the agents set it to 0, which
+# is faster still and stays theirs to choose.
+[profile.dev]
+debug = "line-tables-only"
+
 # The mesher and the lighting flood-fill are unusably slow unoptimised --
 # a debug build spends more time meshing one chunk than it has in a whole
-# frame. Optimising just the dependencies and the shared crate keeps
+# frame. Optimising the dependencies and the shared crate keeps
 # `cargo run` debuggable where the game logic lives while making it
 # playable.
+#
+# **The dependencies at 1, not 2.** At 2 a build from nothing spent most
+# of its time optimising wgpu: naga, wgpu-hal, wgpu-core and wgpu stand
+# one behind another on the way to the client, and that one chain was
+# 360 of the 555 seconds a clean `cargo build -p primitive_client` took
+# on four cores (`--timings`). At 1, with the macros below, the compiler
+# does 1106 CPU-seconds of work where it did 1892-2001, and the build is
+# a third shorter. The scenarios and the client's other tests did not
+# move outside the noise of a machine shared with other builds (both
+# measured, interleaved, see CHANGELOG): what is hot in them is the
+# shared crate, which stays at 2, and generic code from serde, glam or
+# hashbrown, which is compiled in the crate that uses it and not at the
+# dependency's level at all.
 [profile.dev.package."*"]
-opt-level = 2
+opt-level = 1
 
 [profile.dev.package.primitive_shared]
 opt-level = 2
+
+# **The engine core at the shared crate's level, for the shared crate's
+# reason.** `packed` is read by the lighting flood-fill, the mesher's
+# neighbourhood and the server's water once a cell, and until Bad Engine
+# step 4 it was compiled at 2 as part of `primitive_shared`. Left to `"*"`
+# above it would drop to 1 in every debug build and test the day it moved
+# -- a move that made the scenarios slower for no change in the code.
+[profile.dev.package.bad_engine_core]
+opt-level = 2
+
+# **The light at the level it was built at in the shared crate**, for the
+# core's reason above: the flood-fill moved here at Bad Engine step 6, and
+# at `"*"`'s 1 every scenario that streams terrain would have lit it slower
+# for no change in the code.
+[profile.dev.package.bad_engine_voxel]
+opt-level = 2
+
+# **The seal at the level it was built at in the shared crate**, for the
+# same reason: every frame of every scenario and server test goes through
+# `SecureWriter`/`SecureReader`, which were compiled at 2 as part of
+# `primitive_shared` until Bad Engine step 10a-ii. The password table that
+# moved with that step (`bad_engine_server::credentials`) needs nothing:
+# argon2's arithmetic is the `argon2` crate's, at `"*"`'s level as before.
+[profile.dev.package.bad_engine_net]
+opt-level = 2
+
+# **Code that only runs inside the compiler, unoptimised.** Proc macros
+# and `syn` are run, not shipped, and `"*"` above reaches them too --
+# cargo puts it ahead of `build-override`, so `build-override` cannot say
+# this. There are three `syn`s in the graph (1 for wgpu's COM macros, 2
+# for thiserror and dalek, 3 for serde, bytemuck and tokio), each a
+# minute and more to optimise at the head of every clean build, before
+# anything else can start. Unoptimised they build in seconds, and a
+# shared-crate rebuild -- which expands every `derive` again -- was not
+# measurably slower for it.
+#
+# Named one by one because that is the only way cargo offers. A name
+# that drops out of the graph is ignored without a word, and a new heavy
+# macro crate simply builds at 1 until it is added here.
+[profile.dev.package.syn]
+opt-level = 0
+[profile.dev.package.quote]
+opt-level = 0
+[profile.dev.package.proc-macro2]
+opt-level = 0
+[profile.dev.package.serde_derive]
+opt-level = 0
+[profile.dev.package.bytemuck_derive]
+opt-level = 0
+[profile.dev.package.tokio-macros]
+opt-level = 0
+[profile.dev.package.thiserror-impl]
+opt-level = 0
+[profile.dev.package.com_macros]
+opt-level = 0
+[profile.dev.package.com_macros_support]
+opt-level = 0
+[profile.dev.package.curve25519-dalek-derive]
+opt-level = 0
+[profile.dev.package.rhai_codegen]
+opt-level = 0
+[profile.dev.package.const-random-macro]
+opt-level = 0
 
 # Size over speed for the crates that only ever run at startup.
 #

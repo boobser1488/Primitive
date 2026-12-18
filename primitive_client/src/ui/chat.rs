@@ -45,13 +45,33 @@
 //! * **When a line was said.** Stamped with the *world's* clock rather
 //!   than the wall's -- see [`Chat::set_world_time`] for why that is a
 //!   decision and not a shortcut.
-//! * **That anything was said at all.** A line fades after twelve
+//! * **That anything was said at all.** A line fades after ten
 //!   seconds whether or not anybody read it. See [`Chat::unread`].
 //! * **Saying the same thing again.** The arrow keys walk back through
 //!   what was sent, which is mostly a way of fixing a mistyped command
 //!   without retyping the whole of it.
 //! * **Finding out what the commands are.** Typing `/` lists them. The
 //!   list is the *server's own* table -- see [`Chat::command_hint`].
+//!
+//! ## The second round: the keys and the page
+//!
+//! The owner's next words were "сделай чат удобнее, добавь сочетания
+//! клавиш" -- make it comfortable, give it shortcuts. What that came to:
+//!
+//! * **More ways in.** T opens the box and `/` opens it as a command line
+//!   (`keybinds::Action::Chat`, `Action::Command`, both rebindable);
+//!   Enter still opens it and is still not rebindable.
+//! * **The editing keys every text box has**: Ctrl+C, Ctrl+X and Ctrl+V
+//!   through `platform::clipboard`, Page Up and Page Down for the log a
+//!   page at a time, and Tab to finish a player's name or a command --
+//!   see [`Chat::complete`].
+//! * **A page rather than a stack of strips.** The open log stands on
+//!   one panel the width of the box, with a scroll bar down its right
+//!   edge, instead of a plate cut to each line's length; on a phone the
+//!   bar has a finger-sized button at each end ([`log_frame`]).
+//! * **Room between the lines**, and a long word that does not fit is
+//!   broken rather than run off the panel ([`wrap_columns`]).
+//! * **The clock is a setting, off.** See `ClientSettings::chat_timestamps`.
 //!
 //! And one thing that is deliberately not here: coloured names,
 //! avatars, reactions, a second panel for whispers. The game is one
@@ -78,9 +98,25 @@ const HISTORY: usize = 200;
 /// How many lines are on screen with the box closed.
 const VISIBLE_CLOSED: usize = 6;
 /// ...and open, where the point is to read what was said.
-const VISIBLE_OPEN: usize = 12;
+///
+/// Eleven, where it was twelve, and the rows are taller: twelve rows at
+/// the old pitch left two font pixels between one line's descenders and
+/// the next line's capitals, which is a wall of text rather than a log.
+/// Eleven at [`LINE_HEIGHT`] is the same height of screen, so the widget's
+/// [`EXTENT`] -- and therefore how big a phone draws it -- did not move.
+const VISIBLE_OPEN: usize = 11;
+/// How far the log moves for Page Up and Page Down: a screen, less two
+/// rows, so the line the eye was on is still there after the jump.
+const PAGE: i32 = VISIBLE_OPEN as i32 - 2;
+/// How far one press of a phone's scroll button moves the log. A few rows
+/// rather than a page: a thumb taps again far more cheaply than it finds
+/// its place on a page that jumped.
+pub const TAP_STEP: i32 = 3;
 /// How long a line stays on screen once the box is closed.
-const FADE_AFTER: Duration = Duration::from_secs(12);
+///
+/// Ten seconds, from twelve: long enough to read two lines said at once,
+/// and the badge (`unread`) is what keeps a missed line from being lost.
+const FADE_AFTER: Duration = Duration::from_secs(10);
 const FADE_LENGTH: f32 = 1.5;
 
 /// How many sent lines the box remembers, for the arrow keys.
@@ -105,8 +141,18 @@ const HINT_ROWS: usize = 4;
 /// sending something that arrives truncated.
 const MAX_INPUT: usize = primitive_shared::protocol::MAX_CHAT_LEN;
 
-const SCALE: f32 = 0.78;
-const LINE_HEIGHT: f32 = 0.040;
+/// The sheet's `overlay` role: text over the world with no panel under it.
+fn text_scale() -> f32 {
+    crate::ui::style::size(crate::ui::style::Text::Overlay)
+}
+/// One row of the log. The cell is 0.034 at the overlay size, so this is
+/// four font pixels of air between lines -- the sheet's own leading
+/// (`[rhythm] leading`), which is what every other screen's lines stand
+/// apart by. At 0.040 the chat was the one block of text in the game set
+/// solid.
+const LINE_HEIGHT: f32 = 0.044;
+/// How wide the scroll bar down the open log's right edge is.
+const SCROLLBAR: f32 = 0.008;
 /// Where the bottom line of the log sits, clear of the health gauge and
 /// the hotbar under it.
 const LOG_BOTTOM: f32 = -0.60;
@@ -150,6 +196,85 @@ pub fn keyboard_lift(touch: bool, typing: bool, scale: f32) -> f32 {
     ((widgets::KEYBOARD_TOP + CLEARANCE) - grown_bottom).max(0.0)
 }
 
+/// How much the chat is grown, and how far it is then moved -- across
+/// and up -- at interface size `scale` on a window this shape.
+///
+/// **The chat used to know about one neighbour: the keyboard.** It was
+/// grown about the bottom-left corner by as much as fitted there, and on
+/// a 4:3 window the open log reaches past the middle of the glass -- over
+/// the notice and the first minute's line that stand over the belt, and
+/// at a large size over the belt itself -- while on a narrow desktop it
+/// reached the gauges in the other corner, and on a phone it lay over the
+/// stick and SHIFT. The owner saw it as "everything runs into
+/// everything". So the chat steps right past the thumb controls in its
+/// corner, its bottom clears whatever it would otherwise reach across --
+/// the middle column (`hud::CENTRE_TOP` over the belt), the gauges' panel,
+/// the thumbs on the right, the keyboard -- and if, moved that far, it
+/// would leave the glass or meet the phone's gauges in the top-left, it
+/// is grown less until it fits. While a line is being typed the thumbs
+/// are not drawn (`frame::interface`), so they are not in its way.
+///
+/// **One function for the drawing and both hit-tests**, for
+/// [`keyboard_lift`]'s reason: what draws and what is pressed must be
+/// inverses, and the way to keep two of those in step is to have one
+/// number -- here, one pair.
+pub fn placement(aspect: f32, scale: f32, touch: bool, typing: bool) -> (f32, (f32, f32)) {
+    const GAP: f32 = 0.02;
+    let belt = crate::ui::hud::belt_growth(aspect, scale, touch);
+    let centre_half = crate::ui::hotbar::RIGHT * belt;
+    let centre_top = -1.0 + (crate::ui::hud::CENTRE_TOP + 1.0) * belt;
+    let gauges = crate::ui::hud::gauges_on_glass(aspect, scale, touch);
+    let thumbs = if touch && !typing { crate::ui::hud::thumbs_on_glass(aspect, scale) } else { Vec::new() };
+    let meet = |a: widgets::Rect, b: &widgets::Rect| a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
+    let at = |grown: f32, (dx, dy): (f32, f32)| {
+        widgets::Rect::new(
+            -aspect + dx,
+            -1.0 + (authored_bottom(touch) + 1.0) * grown + dy,
+            -aspect + dx + EXTENT.0 * grown,
+            -1.0 + EXTENT.1 * grown + dy,
+        )
+    };
+    let settle = |grown: f32| {
+        let mut shift = (0.0f32, keyboard_lift(touch, typing, grown));
+        for _ in 0..4 {
+            for thumb in thumbs.iter().filter(|t| t.centre_x() < 0.0) {
+                if meet(at(grown, shift), thumb) {
+                    shift.0 = shift.0.max(thumb.x1 + GAP + aspect);
+                }
+            }
+            let r = at(grown, shift);
+            let mut floor = f32::MIN;
+            if r.x1 > -centre_half - GAP {
+                floor = floor.max(centre_top + GAP);
+            }
+            // A desktop's gauges stand in the bottom-right corner; a phone's
+            // hang from the top-left and are a ceiling, below.
+            if let Some(g) = gauges.filter(|g| !touch && r.x1 > g.x0 - GAP) {
+                floor = floor.max(g.y1 + GAP);
+            }
+            for thumb in thumbs.iter().filter(|t| t.centre_x() >= 0.0 && r.x1 > t.x0 - GAP) {
+                floor = floor.max(thumb.y1 + GAP);
+            }
+            shift.1 += (floor - r.y0).max(0.0);
+        }
+        shift
+    };
+    let mut grown = widgets::Layout::for_screen(aspect, scale).with_touch(touch).fit_from_corner(EXTENT);
+    for _ in 0..30 {
+        let shift = settle(grown);
+        let r = at(grown, shift);
+        let mut ceiling = 1.0 - GAP;
+        if let Some(g) = gauges.filter(|g| touch && g.x0 < r.x1) {
+            ceiling = ceiling.min(g.y0 - GAP);
+        }
+        if r.y1 <= ceiling && r.x1 <= aspect - GAP {
+            return (grown, shift);
+        }
+        grown *= 0.94;
+    }
+    (grown, settle(grown))
+}
+
 /// The lowest point the widget draws, before it is grown.
 ///
 /// **Not the box: the buttons.** They are floored to a finger and
@@ -186,12 +311,35 @@ const INPUT_DROP: f32 = 0.010;
 /// tall enough for the open log's twelve lines plus the box under them.
 pub const EXTENT: (f32, f32) = (1.62, 0.90);
 
-const PLATE: [f32; 4] = [0.02, 0.03, 0.05, 0.62];
-const PLATE_OPEN: [f32; 4] = [0.02, 0.03, 0.05, 0.86];
-const INPUT_PLATE: [f32; 4] = [0.04, 0.05, 0.08, 0.92];
-const INPUT_EDGE: [f32; 4] = [0.45, 0.50, 0.60, 1.0];
+// The panel's charcoal and the control's 3:1 edge (`Theme::CHARCOAL`):
+// the chat was the menu's old blue-black, a cold box on a warm screen.
+const PLATE_OPEN: [f32; 4] = [0.0000, 0.0000, 0.0000, 0.86];
+const INPUT_PLATE: [f32; 4] = [0.0044, 0.0044, 0.0044, 0.92];
+const INPUT_EDGE: [f32; 4] = [0.1651, 0.1651, 0.1651, 1.0];
 /// Anything the server says in its own name.
-const SYSTEM: [f32; 4] = [0.72, 0.80, 0.95, 1.0];
+fn system() -> [f32; 4] {
+    crate::ui::style::ink(crate::ui::style::Ink::System)
+}
+/// The dark copy behind a shut log's letters. See `build_into`.
+const SHADOW: [f32; 4] = [0.0, 0.0, 0.0, 0.80];
+
+/// The colour every speaker's name is written in: the sheet's accent.
+fn name_ink() -> [f32; 4] {
+    crate::ui::style::ink(crate::ui::style::Ink::Accent)
+}
+
+/// Where the `<name>` a said line opens with ends, if this row opens one.
+///
+/// Only a bracket closing within a name's length counts, so a row that
+/// merely starts with a `<` someone typed is not coloured as a name.
+fn name_end(text: &str) -> Option<usize> {
+    if !text.starts_with('<') {
+        return None;
+    }
+    let close = text.find("> ")?;
+    (close <= 34).then_some(close + 1)
+}
+
 /// The player's own line, come back from the server.
 ///
 /// Warm against the cool blue the server speaks in, and never used for
@@ -204,7 +352,7 @@ const MINE: [f32; 4] = [0.96, 0.86, 0.58, 1.0];
 /// Quieter than any of the kinds of line: it is punctuation, and a
 /// timestamp that competes with the sentence beside it is a timestamp
 /// that has to be read past twelve times a screen.
-const QUIET: [f32; 4] = [0.48, 0.53, 0.60, 1.0];
+const QUIET: [f32; 4] = [0.5149, 0.5149, 0.5149, 1.0];
 
 /// What kind of line this is.
 ///
@@ -228,9 +376,9 @@ pub enum Kind {
 impl Kind {
     fn colour(self) -> [f32; 4] {
         match self {
-            Kind::Said => widgets::TEXT,
+            Kind::Said => widgets::ink::text(),
             Kind::Mine => MINE,
-            Kind::System => SYSTEM,
+            Kind::System => system(),
         }
     }
 
@@ -253,7 +401,7 @@ impl Kind {
 /// Dim, and behind the letters rather than over them: the box is a dark
 /// plate over the world already, and anything brighter here would be the
 /// loudest thing on the screen while somebody is typing into it.
-const SELECTION: [f32; 4] = [0.30, 0.40, 0.55, 0.85];
+const SELECTION: [f32; 4] = [0.7454, 0.7454, 0.7454, 0.35];
 
 /// One edit of the line being typed.
 ///
@@ -295,6 +443,7 @@ struct Row {
 
 #[derive(Default)]
 pub struct Chat {
+    pub(crate) selecting: bool,
     lines: VecDeque<Line>,
     /// `Some` while the box is open, holding what has been typed.
     ///
@@ -336,6 +485,31 @@ pub struct Chat {
     /// The cairn whose name the box is asking for, while it is -- see
     /// [`Chat::open_naming`]. `None` for an ordinary line to say.
     naming: Option<(i32, i32, i32)>,
+    /// Whether an open line carries the world's clock. A setting, handed
+    /// in once a frame -- see [`Chat::show_stamps`].
+    stamps: bool,
+    /// The players this client knows are on the server, for Tab.
+    names: Vec<String>,
+    /// A Tab walk under way, while the line is what the last Tab left.
+    completion: Option<Completion>,
+}
+
+/// Where Tab has got to in a list of names or commands.
+///
+/// **Kept rather than recomputed**, because the second Tab has to know
+/// what the *first* one was finishing: after `Ad` became `Ada`, the word
+/// before the caret is `Ada`, and a fresh search on that would offer
+/// `Ada` again rather than `Adam`, the name after it.
+struct Completion {
+    /// Where the word being finished starts, in bytes.
+    start: usize,
+    /// Where the candidate the last Tab put in ends.
+    end: usize,
+    candidates: Vec<String>,
+    index: usize,
+    /// The whole line as the last Tab left it. Any edit changes it, and
+    /// a line that is not this one is a walk that has ended.
+    left: String,
 }
 
 impl Chat {
@@ -349,9 +523,11 @@ impl Chat {
 
     /// Opens the box, empty.
     pub fn open(&mut self, now: Instant) {
+        self.selecting = false;
         self.input = Some(TextField::new());
         self.opened_at = Some(now);
         self.recall = None;
+        self.completion = None;
         // Opening is reading: the log is shown from the bottom, which
         // is where the newest line is, and nothing is unread any more.
         self.scroll = 0;
@@ -384,6 +560,7 @@ impl Chat {
 
     /// Closes it, throwing away whatever was half-typed.
     pub fn close(&mut self) {
+        self.selecting = false;
         self.naming = None;
         self.input = None;
         self.opened_at = None;
@@ -415,6 +592,7 @@ impl Chat {
     }
 
     pub fn type_char(&mut self, c: char) {
+        self.completion = None;
         let Some(input) = self.input.as_mut() else {
             return;
         };
@@ -445,6 +623,7 @@ impl Chat {
     /// typing, and two sets of rules for them is one set that gets
     /// forgotten.
     pub fn edit(&mut self, edit: Edit) {
+        self.completion = None;
         let Some(input) = self.input.as_mut() else {
             return;
         };
@@ -480,6 +659,7 @@ impl Chat {
         if self.input.is_none() || self.sent.is_empty() {
             return;
         }
+        self.completion = None;
         let last = self.sent.len() - 1;
         let next = match (self.recall, delta) {
             (None, d) if d < 0 => Some(last),
@@ -520,6 +700,153 @@ impl Chat {
         for c in text.chars() {
             self.type_char(c);
         }
+    }
+
+    /// Whether an open line carries the world's clock, from the setting.
+    ///
+    /// Handed in once a frame, as the world's time is, because the chat
+    /// has no business holding the settings -- and handed in rather than
+    /// passed to `build_into`, because every caller of that would then
+    /// have to know about a setting only this widget reads.
+    pub fn show_stamps(&mut self, on: bool) {
+        self.stamps = on;
+    }
+
+    /// A player this client now knows the name of, for Tab.
+    pub fn know_name(&mut self, name: &str) {
+        if !name.is_empty() && !self.names.iter().any(|known| known == name) {
+            self.names.push(name.to_string());
+        }
+    }
+
+    /// ...and one who has left, so Tab stops offering them.
+    pub fn forget_name(&mut self, name: &str) {
+        self.names.retain(|known| known != name);
+    }
+
+    /// Finishes the word before the caret: a command's name at the start
+    /// of a `/` line, a player's name anywhere else. Pressed again, it
+    /// walks on to the next candidate -- backwards with Shift.
+    ///
+    /// **One answer finishes the word and adds the space after it**, which
+    /// is where the next thing typed goes. Several put in the first and
+    /// leave the walk open rather than stopping at their common prefix,
+    /// which is what a shell does and the wrong thing here: names on a
+    /// game server share their first letters far more than files do, and
+    /// `/t` stopping at `/t` -- `/time`, `/tp` -- would be a Tab that did
+    /// nothing the player could see.
+    ///
+    /// Case is ignored in the match and kept from the candidate, so `ada`
+    /// becomes `Ada`: the server matches names exactly.
+    pub fn complete(&mut self, backward: bool) {
+        let Some(input) = self.input.as_ref() else {
+            return;
+        };
+        let text = input.text().to_string();
+        let (start, end, choice, unique) = match self.completion.as_mut() {
+            Some(walk) if walk.left == text => {
+                let count = walk.candidates.len();
+                walk.index = if backward { (walk.index + count - 1) % count } else { (walk.index + 1) % count };
+                (walk.start, walk.end, walk.candidates[walk.index].clone(), false)
+            }
+            _ => {
+                let caret = input.caret();
+                let start = text[..caret].rfind(' ').map_or(0, |at| at + 1);
+                let candidates = self.candidates(start == 0, &text[start..caret]);
+                let pick = if backward { candidates.last() } else { candidates.first() };
+                let Some(first) = pick.cloned() else {
+                    self.completion = None;
+                    return;
+                };
+                let unique = candidates.len() == 1;
+                let index = if backward { candidates.len() - 1 } else { 0 };
+                self.completion = Some(Completion { start, end: caret, candidates, index, left: String::new() });
+                (start, caret, first, unique)
+            }
+        };
+        let after = if unique && !text[end..].starts_with(' ') { " " } else { "" };
+        let line = format!("{}{choice}{after}{}", &text[..start], &text[end..]);
+        if line.chars().count() > MAX_INPUT {
+            self.completion = None;
+            return;
+        }
+        let mut field = TextField::with(line.clone());
+        field.place_caret(start + choice.len() + after.len());
+        self.input = Some(field);
+        self.recall = None;
+        if unique {
+            self.completion = None;
+        } else if let Some(walk) = self.completion.as_mut() {
+            walk.end = start + choice.len();
+            walk.left = line;
+        }
+    }
+
+    /// What Tab may offer for `typed`, in order.
+    fn candidates(&self, first_word: bool, typed: &str) -> Vec<String> {
+        let wanted = typed.to_lowercase();
+        let mut found: Vec<String> = if first_word && typed.starts_with('/') {
+            command_names()
+                .into_iter()
+                .filter(|name| name.to_lowercase().starts_with(&wanted))
+                .collect()
+        } else if typed.is_empty() {
+            // Nothing typed is not a question: a Tab in the middle of a
+            // sentence would otherwise drop somebody's name into it.
+            Vec::new()
+        } else {
+            self.names
+                .iter()
+                .filter(|name| name.to_lowercase().starts_with(&wanted))
+                .cloned()
+                .collect()
+        };
+        found.sort_by_key(|name| name.to_lowercase());
+        found.dedup();
+        found
+    }
+
+    /// The selected part of the line, for Ctrl+C. Nothing selected is
+    /// nothing copied, as in every text box: copying the whole line
+    /// unasked would overwrite whatever the player had on the clipboard.
+    pub fn copied(&self) -> Option<String> {
+        let input = self.input.as_ref()?;
+        let (low, high) = input.selection()?;
+        Some(input.text()[low..high].to_string())
+    }
+
+    /// ...and Ctrl+X: the same, taken out of the line.
+    pub fn cut(&mut self) -> Option<String> {
+        let taken = self.copied()?;
+        self.edit(Edit::Backspace { word: false });
+        Some(taken)
+    }
+
+    /// Ctrl+V: `text` typed in where the caret is, over any selection.
+    ///
+    /// **Through `type_char`, one character at a time**, so a paste obeys
+    /// the rules typing does -- the glyph filter and the length cap -- and
+    /// a line break pasted from somewhere else is a space rather than a
+    /// control character the server would refuse the whole line for.
+    pub fn paste(&mut self, text: &str) {
+        if self.input.is_none() {
+            return;
+        }
+        let mut last_space = false;
+        for c in text.chars() {
+            let c = if c.is_whitespace() { ' ' } else { c };
+            // A run of breaks and tabs is one space, not a gap.
+            if c == ' ' && last_space {
+                continue;
+            }
+            last_space = c == ' ';
+            self.type_char(c);
+        }
+    }
+
+    /// Page Up and Page Down. See [`PAGE`].
+    pub fn page(&mut self, older: bool) {
+        self.scroll_by(if older { PAGE } else { -PAGE });
     }
 
     /// Takes what was typed and closes the box.
@@ -564,6 +891,9 @@ impl Chat {
     /// own.
     pub fn said(&mut self, username: &str, mine: bool, text: &str, now: Instant) {
         let kind = if mine { Kind::Mine } else { Kind::Said };
+        if !mine {
+            self.know_name(username);
+        }
         self.add(kind, format!("<{username}> {text}"), now);
     }
 
@@ -575,6 +905,14 @@ impl Chat {
     }
 
     fn add(&mut self, kind: Kind, text: String, now: Instant) {
+        // Text that arrived from somebody else's keyboard: a tab or a
+        // line break in it is drawn as nothing by this font and would
+        // break the wrap's count of columns.
+        let text = if text.chars().any(char::is_control) {
+            text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+        } else {
+            text
+        };
         if kind.worth_noticing() && !self.is_typing() {
             self.unread += 1;
         }
@@ -740,6 +1078,7 @@ impl Chat {
         // where it was drawn. The server list had exactly this bug.
         self.scroll.hash(&mut h);
         self.unread.hash(&mut h);
+        self.stamps.hash(&mut h);
         if self.input.is_some() {
             self.caret_on(now).hash(&mut h);
         }
@@ -810,6 +1149,16 @@ impl Chat {
                 return Some(Tap::Leave);
             }
         }
+        // The log's own two buttons, from the same rectangles the drawing
+        // asks for -- see `log_frame`.
+        if let Some((older, newer)) = log_frame(aspect, touch).buttons {
+            if older.contains(at.0, at.1) {
+                return Some(Tap::Older);
+            }
+            if newer.contains(at.0, at.1) {
+                return Some(Tap::Newer);
+            }
+        }
         if typed.contains(at.0, at.1) {
             // **The exact inverse of what `build_into` draws**, and it
             // shares the arithmetic rather than repeating it: the same
@@ -819,9 +1168,9 @@ impl Chat {
             let left = typed.x0 + 0.010;
             let usable = typed.width() - 0.030;
             let text = input.text();
-            let (from, to) = widgets::window(text, input.caret(), SCALE, usable);
+            let (from, to) = widgets::window(text, input.caret(), text_scale(), usable);
             return Some(Tap::Caret(widgets::caret_in_run(
-                text, from, to, SCALE, left, at.0,
+                text, from, to, text_scale(), left, at.0,
             )));
         }
         None
@@ -829,12 +1178,23 @@ impl Chat {
 
     /// Puts the caret where a tap landed. See [`Tap::Caret`].
     pub fn place_caret(&mut self, at: usize) {
+        self.completion = None;
         if let Some(input) = self.input.as_mut() {
             input.place_caret(at);
             // The line is the player's own again: the next Up walks
             // from the end of what was sent rather than from wherever
             // the last recall had got to.
             self.recall = None;
+        }
+    }
+
+    pub fn drag_selection(&mut self, at: (f32, f32), aspect: f32, scale: f32, touch: bool) {
+        if !self.selecting { return; }
+        let (grown, shift) = placement(aspect, scale, touch, true);
+        let (x, _) = widgets::unscale_about((at.0 - shift.0, at.1 - shift.1), widgets::anchor::BOTTOM_LEFT(aspect), grown);
+        let row = input_row(aspect, touch).0;
+        if let Some(Tap::Caret(pos)) = self.tapped(aspect, touch, (x.clamp(row.x0, row.x1), (row.y0 + row.y1) * 0.5)) {
+            if let Some(input) = self.input.as_mut() { input.extend_to(pos); }
         }
     }
 
@@ -850,8 +1210,9 @@ impl Chat {
     /// reachable by any means -- there is nothing to scroll sideways.
     fn rows(&self, width: f32, open: bool, now: Instant) -> Vec<Row> {
         let mut out = Vec::new();
-        let columns = ((width - if open { stamp_width() } else { 0.0 })
-            / widgets::measure("x", SCALE).max(1e-4)) as usize;
+        let stamped = open && self.stamps;
+        let columns = ((width - if stamped { stamp_width() } else { 0.0 })
+            / widgets::measure("x", text_scale()).max(1e-4)) as usize;
         for line in self.lines.iter().rev() {
             let alpha = self.opacity(line, now);
             if alpha <= 0.0 {
@@ -860,7 +1221,7 @@ impl Chat {
             let colour = line.kind.colour();
             if !open {
                 out.push(Row {
-                    text: widgets::fit(&line.text, SCALE, width),
+                    text: widgets::fit(&line.text, text_scale(), width),
                     stamped: false,
                     stamp: line.stamp,
                     colour,
@@ -868,14 +1229,14 @@ impl Chat {
                 });
                 continue;
             }
-            let wrapped = widgets::wrap(&line.text, columns.max(8));
+            let wrapped = wrap_columns(&line.text, columns.max(8));
             // Backwards, because the caller draws upward: the last
             // wrapped row of a line is the one nearest the bottom of
             // the screen, and only the first carries the clock.
             for (index, text) in wrapped.iter().enumerate().rev() {
                 out.push(Row {
                     text: text.clone(),
-                    stamped: index == 0,
+                    stamped: stamped && index == 0,
                     stamp: line.stamp,
                     colour,
                     alpha,
@@ -897,11 +1258,27 @@ impl Chat {
         now: Instant,
         out: &mut Vec<HotbarVertex>,
     ) {
+        crate::ui::style::set_scope("chat");
         let mut p = Painter::onto(font, std::mem::take(out));
         let left = -aspect.max(0.1) + 0.03;
         let width = (aspect.max(0.1) * 2.0 - 0.06).min(1.6);
         let open = self.is_typing();
-        let plate = if open { PLATE_OPEN } else { PLATE };
+        let frame = log_frame(aspect, touch);
+        // What a row of writing may take: the whole width shut, and open
+        // the width less the scroll bar's column, so the end of a long
+        // line is never written under the bar or a phone's buttons.
+        let text_width = if open { frame.text_width } else { width - 0.02 };
+
+        // **One panel under the open log, not a plate under each line.**
+        // A plate cut to every line's length made the open log a ragged
+        // column of dark strips, each its own width -- the same "heavy
+        // boxes" the shut log lost, with the eye made to find the left
+        // edge of the writing again on every row. A page is one ground
+        // the width of the box, and it is the ground the scroll bar runs
+        // down. Drawn first, so everything else stands on it.
+        if open {
+            p.quad(frame.panel, PLATE_OPEN);
+        }
 
         // The hint first, because what is left after it is the log. It
         // stands between the log and the box -- beside the slash that
@@ -919,17 +1296,12 @@ impl Chat {
         };
         let mut y = LOG_BOTTOM;
         for line in hint.iter().rev() {
-            let text = widgets::fit(line, SCALE, width - 0.02);
-            let ink = widgets::ink_width(&text, SCALE);
-            p.quad(
-                Rect::new(left - 0.008, y - 0.006, left + ink + 0.010, y + LINE_HEIGHT - 0.008),
-                plate,
-            );
-            p.text(&text, left, y + widgets::cell_height(SCALE) - 0.004, SCALE, QUIET);
+            let text = widgets::fit(line, text_scale(), text_width);
+            p.text(&text, left, y + widgets::cell_height(text_scale()) - 0.004, text_scale(), QUIET);
             y += LINE_HEIGHT;
         }
 
-        let rows = self.rows(width - 0.02, open, now);
+        let rows = self.rows(text_width, open, now);
         let room = if open { VISIBLE_OPEN } else { VISIBLE_CLOSED }.saturating_sub(hint.len());
         // Two of the rows go to the markers when there is something the
         // other side of them, and they are counted before the view is
@@ -949,25 +1321,32 @@ impl Chat {
         // field.
         self.max_scroll.set(rows.len().saturating_sub(room.max(1)));
 
-        let indent = if open { stamp_width() } else { 0.0 };
+        let indent = if open && self.stamps { stamp_width() } else { 0.0 };
+        // **A shut log is letters with a shadow, not a stack of boxes.**
+        // Every line used to stand on a plate cut to its own length, so a
+        // glance at the chat over the world was a ragged column of dark
+        // bars -- the "heavy boxes" the owner asked to lose. A shut log
+        // is glanced at; a dark copy one font pixel down and right is
+        // what keeps a pale letter readable over snow or sky (the same
+        // argument as `Painter::label_in_two_tones`), and it costs one
+        // quad a glyph where a plate cost one a line plus the glance.
+        // An *open* log stands on the one panel drawn above.
+        let shadow_step = widgets::PIXEL * text_scale();
         let row_at = |p: &mut Painter, y: f32, text: &str, colour: [f32; 4], alpha: f32| {
-            let ink = widgets::ink_width(text, SCALE);
-            p.quad(
-                Rect::new(
-                    left - 0.008,
-                    y - 0.006,
-                    left + indent + ink + 0.010,
-                    y + LINE_HEIGHT - 0.008,
-                ),
-                dim(plate, alpha),
-            );
-            p.text(
-                text,
-                left + indent,
-                y + widgets::cell_height(SCALE) - 0.004,
-                SCALE,
-                dim(colour, alpha),
-            );
+            let top = y + widgets::cell_height(text_scale()) - 0.004;
+            let x = left + indent;
+            p.text(text, x + shadow_step, top - shadow_step, text_scale(), dim(SHADOW, alpha));
+            // A speaker's name in the one accent every name is written in,
+            // so a conversation reads as who-said-what at a glance; the
+            // words after it keep the ink that says whose line it is.
+            match name_end(text) {
+                Some(end) if colour != system() => {
+                    p.text(&text[..end], x, top, text_scale(), dim(name_ink(), alpha));
+                    let after = x + widgets::measure(&text[..end], text_scale());
+                    p.text(&text[end..], after, top, text_scale(), dim(colour, alpha));
+                }
+                _ => p.text(text, x, top, text_scale(), dim(colour, alpha)),
+            }
         };
 
         if more_below {
@@ -985,8 +1364,8 @@ impl Chat {
                 p.text(
                     &clock(row.stamp),
                     left,
-                    y + widgets::cell_height(SCALE) - 0.004,
-                    SCALE,
+                    y + widgets::cell_height(text_scale()) - 0.004,
+                    text_scale(),
                     dim(QUIET, row.alpha),
                 );
             }
@@ -997,6 +1376,35 @@ impl Chat {
         if more_above {
             let text = format!("^ {}", rows.len() - first - body);
             row_at(&mut p, y, &text, QUIET, 1.0);
+        }
+
+        // **Where in the log the page is**, as a bar down its right edge:
+        // the markers above say how many rows are hidden, and this says
+        // which end of the conversation the player is looking at without
+        // reading a number. Drawn whether or not there is anything to
+        // scroll -- a groove with no thumb is the answer "all of it".
+        if open {
+            p.quad(frame.track, TRACK);
+            if let Some(thumb) = thumb(frame.track, rows.len(), room, self.scroll) {
+                p.quad(thumb, THUMB);
+            }
+            // ...and on a phone, a finger's button at each end of it. A
+            // thumb drag scrolls already (the `Gesture::Scrolled` arm in
+            // `frame::events`), but a drag on a log is also how a phone
+            // player tries to *select* in it, and a target the size of a
+            // finger is what a thumb can find without looking.
+            if let Some((older, newer)) = frame.buttons {
+                let ceiling = self.max_scroll.get();
+                for (rect, label, live) in
+                    [(older, "^", self.scroll < ceiling), (newer, "v", self.scroll > 0)]
+                {
+                    let edge = if live { INPUT_EDGE } else { dim(INPUT_EDGE, 0.35) };
+                    p.quad(rect, INPUT_PLATE);
+                    p.border(rect, 0.003, edge);
+                    let scale = widgets::scale_to_fit(rect, label, 0.55);
+                    p.label_in(rect, label, scale, edge);
+                }
+            }
         }
 
         if let Some(input) = self.input.as_ref() {
@@ -1037,7 +1445,7 @@ impl Chat {
             // back into a long line.
             let text = input.text();
             let usable = box_rect.width() - 0.030;
-            let (from, to) = widgets::window(text, input.caret(), SCALE, usable);
+            let (from, to) = widgets::window(text, input.caret(), text_scale(), usable);
             let shown_text = &text[from..to];
             // The selection goes behind the writing rather than
             // inverting it: this font is one bitmap, and a knocked-out
@@ -1046,10 +1454,10 @@ impl Chat {
                 let low = low.clamp(from, to);
                 let high = high.clamp(from, to);
                 if high > low {
-                    let x0 = left + widgets::measure(&text[from..low], SCALE);
-                    let x1 = left + widgets::measure(&text[from..high], SCALE);
+                    let x0 = left + widgets::measure(&text[from..low], text_scale());
+                    let x1 = left + widgets::measure(&text[from..high], text_scale());
                     p.quad(
-                        Rect::new(x0, INPUT_Y - 0.004, x1, INPUT_Y + widgets::cell_height(SCALE)),
+                        Rect::new(x0, INPUT_Y - 0.004, x1, INPUT_Y + widgets::cell_height(text_scale())),
                         SELECTION,
                     );
                 }
@@ -1057,25 +1465,40 @@ impl Chat {
             p.text(
                 shown_text,
                 left,
-                INPUT_Y + widgets::cell_height(SCALE) - 0.002,
-                SCALE,
-                widgets::TEXT,
+                INPUT_Y + widgets::cell_height(text_scale()) - 0.002,
+                text_scale(),
+                widgets::ink::text(),
             );
+            // **An empty box says which keys it answers**, quietly and only
+            // until the first letter: Tab and the arrows do things nothing
+            // on screen announces, and a shortcut nobody has heard of is
+            // one nobody uses. Not on a phone, which has none of these
+            // keys and has the two buttons on the box instead.
+            if text.is_empty() && !touch && self.naming().is_none() {
+                let hint = widgets::fit(language.text(Msg::ChatKeysHint), text_scale(), usable - 0.02);
+                p.text(
+                    &hint,
+                    left + 0.014,
+                    INPUT_Y + widgets::cell_height(text_scale()) - 0.002,
+                    text_scale(),
+                    dim(QUIET, 0.8),
+                );
+            }
             // A block caret, blinking against the moment the box was
             // opened. The first version blinked against `now.elapsed()`
             // -- time since the instant that was passed *in*, which is
             // microseconds, so the caret was simply always on.
             if self.caret_on(now) {
                 let at = input.caret().clamp(from, to);
-                let x = left + widgets::measure(&text[from..at], SCALE);
+                let x = left + widgets::measure(&text[from..at], text_scale());
                 p.quad(
                     Rect::new(
                         x + 0.002,
                         INPUT_Y - 0.002,
                         x + 0.010,
-                        INPUT_Y + widgets::cell_height(SCALE),
+                        INPUT_Y + widgets::cell_height(text_scale()),
                     ),
-                    widgets::TEXT,
+                    widgets::ink::text(),
                 );
             }
         } else if self.unread() > 0 {
@@ -1087,7 +1510,7 @@ impl Chat {
             // conversation could happen behind a player's back with
             // nothing left to say it had.
             let text = format!("{}: {}", language.text(Msg::ChatUnread), self.unread());
-            let ink = widgets::ink_width(&text, SCALE);
+            let ink = widgets::ink_width(&text, text_scale());
             p.quad(
                 Rect::new(
                     left - 0.008,
@@ -1100,8 +1523,8 @@ impl Chat {
             p.text(
                 &text,
                 left,
-                INPUT_Y + widgets::cell_height(SCALE) - 0.004,
-                SCALE,
+                INPUT_Y + widgets::cell_height(text_scale()) - 0.004,
+                text_scale(),
                 MINE,
             );
         }
@@ -1122,7 +1545,7 @@ fn clock(minutes: u16) -> String {
 /// indent would put the last character of every long line off the end
 /// of the plate behind it.
 fn stamp_width() -> f32 {
-    widgets::measure("00:00 ", SCALE)
+    widgets::measure("00:00 ", text_scale())
 }
 
 /// What a finger on the chat box asked for.
@@ -1148,6 +1571,11 @@ pub enum Tap {
     Send,
     /// Close the box and throw the line away.
     Leave,
+    /// Move the log a few rows back into the past, or forward again: the
+    /// phone's buttons at the two ends of the scroll bar. See
+    /// [`log_frame`].
+    Older,
+    Newer,
     /// Put the caret at this byte offset in the line being typed.
     ///
     /// **The thing a person tries first on any text they can see.** The
@@ -1162,7 +1590,7 @@ pub enum Tap {
 /// The pair is deliberately not the same colour: they sit side by side,
 /// they are one glyph each, and a player about to send a message should
 /// not have to read a `>` against an `X` to find out which is which.
-const SEND_EDGE: [f32; 4] = [0.55, 0.85, 0.60, 1.0];
+const SEND_EDGE: [f32; 4] = crate::ui::widgets::ACCENT;
 
 /// Where the line being typed goes, and where the two buttons go.
 ///
@@ -1204,1089 +1632,129 @@ pub fn input_row(aspect: f32, touch: bool) -> (Rect, Option<(Rect, Rect)>) {
     (typed, Some((send, leave)))
 }
 
+/// The groove the open log's scroll bar runs in, and the bar itself.
+const TRACK: [f32; 4] = [1.0, 1.0, 1.0, 0.08];
+const THUMB: [f32; 4] = [0.5149, 0.5149, 0.5149, 0.85];
+
+/// Where the open log is drawn, and the controls that move it.
+pub struct LogFrame {
+    /// The one panel behind the open log.
+    pub panel: Rect,
+    /// How wide a row of writing may be, clear of the scroll column.
+    pub text_width: f32,
+    /// The groove the scroll bar runs in.
+    pub track: Rect,
+    /// On a phone, the buttons that move the log: (older, newer).
+    pub buttons: Option<(Rect, Rect)>,
+}
+
+/// The open log's rectangles, for the drawing and for the finger.
+///
+/// **One function for both**, for the reason [`input_row`] is one: the
+/// rule in CLAUDE.md that anything hit-tested is the exact inverse of
+/// what draws it is kept by both sides asking this for the same numbers.
+///
+/// On a phone the scroll column is a finger wide ([`widgets::FINGER_SIDE`])
+/// and stands over the send button, in the same column, so a thumb that
+/// knows where sending is knows where scrolling is. Its lower button is
+/// raised clear of the send button rather than drawn into it: the two are
+/// a finger each and would otherwise share a strip at the bottom of the log.
+pub fn log_frame(aspect: f32, touch: bool) -> LogFrame {
+    let left = -aspect.max(0.1) + 0.03;
+    let width = (aspect.max(0.1) * 2.0 - 0.06).min(1.6);
+    let panel = Rect::new(
+        left - 0.010,
+        LOG_BOTTOM - 0.008,
+        left + width,
+        LOG_BOTTOM + VISIBLE_OPEN as f32 * LINE_HEIGHT - 0.004,
+    );
+    let gap = 0.010;
+    if !touch {
+        let track = Rect::new(panel.x1 - 0.004 - SCROLLBAR, panel.y0 + 0.006, panel.x1 - 0.004, panel.y1 - 0.006);
+        return LogFrame { panel, text_width: width - 0.02 - SCROLLBAR - 0.012, track, buttons: None };
+    }
+    let side = widgets::tappable_when(LINE_HEIGHT, true);
+    let floor = input_row(aspect, true)
+        .1
+        .map_or(panel.y0, |(send, _)| send.y1 + gap)
+        .max(panel.y0);
+    let x = panel.x1 - side / 2.0;
+    let newer = Rect::centred(x, floor + side / 2.0, side, side);
+    let older = Rect::centred(x, panel.y1 - side / 2.0, side, side);
+    let track = Rect::new(x - SCROLLBAR / 2.0, newer.y1 + gap, x + SCROLLBAR / 2.0, older.y0 - gap);
+    LogFrame { panel, text_width: width - 0.02 - side - gap, track, buttons: Some((older, newer)) }
+}
+
+/// The scroll bar's thumb: as long as the share of the rows on screen,
+/// at the bottom of the groove for the newest and the top for the oldest.
+/// `None` when everything is on screen.
+fn thumb(track: Rect, total: usize, shown: usize, scroll: usize) -> Option<Rect> {
+    if shown == 0 || total <= shown {
+        return None;
+    }
+    let length = (track.height() * shown as f32 / total as f32).clamp(0.02, track.height());
+    let furthest = total - shown;
+    let along = scroll.min(furthest) as f32 / furthest as f32;
+    let y0 = track.y0 + (track.height() - length) * along;
+    Some(Rect::new(track.x0, y0, track.x1, y0 + length))
+}
+
+/// Breaks `text` into rows of at most `columns` characters, at spaces.
+///
+/// `widgets::wrap`'s rule with one difference that matters only here: **a
+/// word longer than a row is cut**, rather than left whole and run off the
+/// end of the panel. Everywhere else in the game the text is the game's
+/// own and has no such word; a chat line is whatever somebody pasted, and
+/// a link or a row of `aaaaaa` is exactly what gets pasted.
+fn wrap_columns(text: &str, columns: usize) -> Vec<String> {
+    let columns = columns.max(1);
+    let mut rows = Vec::new();
+    let mut current = String::new();
+    let mut length = 0;
+    for word in text.split(' ').filter(|word| !word.is_empty()) {
+        let mut word: Vec<char> = word.chars().collect();
+        if length > 0 && length + 1 + word.len() > columns {
+            rows.push(std::mem::take(&mut current));
+            length = 0;
+        }
+        // Only ever at the start of a row: a word this long did not fit
+        // after anything, so the row before it has just been closed.
+        while word.len() > columns {
+            let rest = word.split_off(columns);
+            rows.push(word.into_iter().collect());
+            word = rest;
+        }
+        if length > 0 {
+            current.push(' ');
+            length += 1;
+        }
+        current.extend(word.iter());
+        length += word.len();
+    }
+    if !current.is_empty() || rows.is_empty() {
+        rows.push(current);
+    }
+    rows
+}
+
+/// Every command's name as it is typed, `/` and all, from the server's own
+/// table. See [`Chat::command_hint`] for why that table and not a copy.
+fn command_names() -> Vec<String> {
+    let mut names: Vec<String> = primitive_server::logic::commands::HELP_TEXT
+        .iter()
+        .filter_map(|line| line.split_whitespace().next())
+        .filter(|name| name.starts_with('/'))
+        .map(str::to_string)
+        .collect();
+    names.dedup();
+    names
+}
+
 fn dim(colour: [f32; 4], alpha: f32) -> [f32; 4] {
     [colour[0], colour[1], colour[2], colour[3] * alpha]
 }
 
 
 #[cfg(test)]
-mod tests {
-    /// The screen the phone this was reported from has, held sideways.
-    const PHONE_ASPECT: f32 = 2712.0 / 1220.0;
-
-    /// Nothing a phone is typing into is under the keyboard typing
-    /// into it -- at any interface size.
-    ///
-    /// **The player's report, in their words: "ввод всё ещё не
-    /// работает... клавиатуре некуда встать, если поле ввода находится
-    /// низко".** The chat box is pinned to the bottom-left corner
-    /// because the log it belongs to is, and on a desktop that is the
-    /// corner nothing wants. On a phone it is the half of the glass a
-    /// keyboard stands on.
-    ///
-    /// Run through the whole pipeline the frame loop runs -- author,
-    /// grow about the corner, lift -- rather than against the authored
-    /// rectangles, because **the growth is what defeated the first fix**.
-    /// A box simply authored higher is pulled back toward the corner by
-    /// any scale under one, and the interface size is a setting: the
-    /// first version of this passed at 1.0 and put the box back under
-    /// the keyboard at 0.6.
-    ///
-    /// Checked against every vertex, not the box's own rectangle: the
-    /// two buttons are floored to a finger and hang below the row.
-    #[test]
-    fn a_phone_never_types_into_a_box_the_keyboard_is_standing_on() {
-        for step in 0..=14 {
-            let scale = 0.5 + step as f32 * 0.1;
-            let mut chat = Chat::new();
-            chat.note("кто-то что-то сказал", Instant::now());
-            chat.open(Instant::now());
-            for c in "привет".chars() {
-                chat.type_char(c);
-            }
-
-            let mut vertices = Vec::new();
-            chat.build_into(
-                FontAtlas::for_test(),
-                PHONE_ASPECT,
-                true,
-                Language::English,
-                Instant::now(),
-                &mut vertices,
-            );
-            assert!(!vertices.is_empty(), "the box drew nothing to check");
-            widgets::scale_about(
-                &mut vertices,
-                widgets::anchor::BOTTOM_LEFT(PHONE_ASPECT),
-                scale,
-            );
-            widgets::lift(&mut vertices, keyboard_lift(true, true, scale));
-
-            let lowest = vertices
-                .iter()
-                .map(|v| v.position[1])
-                .fold(f32::INFINITY, f32::min);
-            assert!(
-                lowest >= widgets::KEYBOARD_TOP - 1e-5,
-                "at an interface scale of {scale} the box reaches down to {lowest},                  and the keyboard starts at {}",
-                widgets::KEYBOARD_TOP,
-            );
-        }
-    }
-
-    /// A finger still lands on the button it is pointing at after the
-    /// box has been lifted.
-    ///
-    /// **The rule in CLAUDE.md, at the one place this change could have
-    /// broken it.** The lift goes on after the growth, so the inverse
-    /// has to come off before it -- and getting that order wrong misses
-    /// by the lift times the scale, which is most of a button. Both
-    /// sides call `keyboard_lift`, and this is what says so.
-    #[test]
-    fn the_send_button_is_pressed_where_the_lifted_box_draws_it() {
-        for step in 0..=14 {
-            let scale = 0.5 + step as f32 * 0.1;
-            let mut chat = Chat::new();
-            chat.open(Instant::now());
-            chat.type_char('o');
-
-            let (_, buttons) = input_row(PHONE_ASPECT, true);
-            let (send, _) = buttons.expect("a touch device gets buttons");
-            // Where that button ends up on the glass.
-            let corner = widgets::anchor::BOTTOM_LEFT(PHONE_ASPECT);
-            let lift = keyboard_lift(true, true, scale);
-            let on_glass = (
-                corner.0 + (send.centre_x() - corner.0) * scale,
-                corner.1 + (send.centre_y() - corner.1) * scale + lift,
-            );
-            // ...and back again, the way the frame loop does it.
-            let authored = widgets::unscale_about(
-                (on_glass.0, on_glass.1 - lift),
-                corner,
-                scale,
-            );
-            assert_eq!(
-                chat.tapped(PHONE_ASPECT, true, authored),
-                Some(Tap::Send),
-                "at an interface scale of {scale} the send button was not where it is drawn",
-            );
-        }
-    }
-
-    /// ...and a desktop, which has no keyboard, keeps its chat in the
-    /// corner it has always been in.
-    ///
-    /// The lift is for the one case that needs it. A box that floated
-    /// into the middle of the screen on a machine with a real keyboard
-    /// would be a fix for a phone charged to everybody else.
-    #[test]
-    fn a_desktop_chat_box_does_not_move_out_of_its_corner() {
-        assert_eq!(keyboard_lift(false, true, 1.0), 0.0);
-        assert_eq!(keyboard_lift(false, true, 0.6), 0.0);
-        // ...and neither does a phone with the box shut.
-        assert_eq!(keyboard_lift(true, false, 0.6), 0.0);
-        let (row, _) = input_row(PHONE_ASPECT, false);
-        assert!(
-            (row.y0 - (INPUT_Y - INPUT_DROP)).abs() < 1e-6,
-            "the desktop box moved to {}",
-            row.y0,
-        );
-    }
-
-    /// A player with no keyboard can both send a line and walk away
-    /// from one.
-    ///
-    /// **The hole this closes**: the chat button on the glass opened a
-    /// box that could be typed into and neither sent nor abandoned.
-    /// Sending was `Enter` and leaving was `Escape`, and a phone has
-    /// neither -- an input method's action key is usually "Done" and
-    /// frequently sends nothing a game can read at all. The player's
-    /// own words were "there is nothing to send messages with".
-    #[test]
-    fn a_player_with_no_keyboard_can_both_send_a_line_and_leave_without_sending() {
-        let mut chat = Chat::new();
-        chat.open(Instant::now());
-        chat.type_char('o');
-
-        let (_, buttons) = input_row(PHONE_ASPECT, true);
-        let (send, leave) = buttons.expect("a touch device gets buttons on the box");
-        assert_eq!(
-            chat.tapped(PHONE_ASPECT, true, (send.centre_x(), send.centre_y())),
-            Some(Tap::Send),
-        );
-        assert_eq!(
-            chat.tapped(PHONE_ASPECT, true, (leave.centre_x(), leave.centre_y())),
-            Some(Tap::Leave),
-        );
-        // The rest of the row is the line itself, and a tap there is a
-        // caret rather than nothing -- see `Tap::Caret`. What is still
-        // nothing is a tap that misses the row altogether: the log
-        // above it is read, not pressed.
-        assert!(matches!(
-            chat.tapped(PHONE_ASPECT, true, (-2.0, INPUT_Y)),
-            Some(Tap::Caret(_)),
-        ));
-        assert_eq!(chat.tapped(PHONE_ASPECT, true, (-2.0, LOG_BOTTOM)), None);
-    }
-
-    /// The buttons are only there while there is a line to do something
-    /// with.
-    ///
-    /// A control that answers a finger while it is not drawn is the
-    /// same fault as a button hit-tested through a shut wheel: the
-    /// player presses a piece of the world and something happens.
-    /// A tap on the line being typed puts the caret in it.
-    ///
-    /// The same property the form fields are held to, on the one text
-    /// box that is used while the world has the screen: the hit-test
-    /// walks the same string at the same size through the same window
-    /// as the drawing, so a tap between two letters lands between those
-    /// two letters.
-    #[test]
-    fn a_tap_on_the_typed_line_puts_the_caret_where_it_was_aimed() {
-        for aspect in [4.0f32 / 3.0, 16.0 / 9.0, PHONE_ASPECT] {
-            for touch in [false, true] {
-                let mut chat = Chat::new();
-                chat.open(now());
-                for c in "привет".chars() {
-                    chat.type_char(c);
-                }
-                let (typed, _) = input_row(aspect, touch);
-                let left = typed.x0 + 0.010;
-                let usable = typed.width() - 0.030;
-                let text = chat.typed_text().to_string();
-                let (from, to) = widgets::window(&text, text.len(), SCALE, usable);
-                assert_eq!((from, to), (0, text.len()), "the sample line did not fit");
-
-                for (index, c) in text.char_indices() {
-                    let end = index + c.len_utf8();
-                    let x0 = left + widgets::measure(&text[..index], SCALE);
-                    let x1 = left + widgets::measure(&text[..end], SCALE);
-                    let y = typed.centre_y();
-                    assert_eq!(
-                        chat.tapped(aspect, touch, (x0 + (x1 - x0) * 0.2, y)),
-                        Some(Tap::Caret(index)),
-                        "at aspect {aspect} a tap left of {c:?} missed",
-                    );
-                    assert_eq!(
-                        chat.tapped(aspect, touch, (x0 + (x1 - x0) * 0.8, y)),
-                        Some(Tap::Caret(end)),
-                        "at aspect {aspect} a tap right of {c:?} missed",
-                    );
-                }
-            }
-        }
-    }
-
-    /// ...and the caret that lands there is where the next character
-    /// goes.
-    #[test]
-    fn a_tapped_caret_is_where_the_next_character_is_typed() {
-        let mut chat = Chat::new();
-        chat.open(now());
-        for c in "helo".chars() {
-            chat.type_char(c);
-        }
-        let (typed, _) = input_row(1.78, false);
-        let left = typed.x0 + 0.010;
-        // Between the second and third letters.
-        let x = left + widgets::measure("hel", SCALE) - widgets::measure("l", SCALE) * 0.2;
-        let Some(Tap::Caret(at)) = chat.tapped(1.78, false, (x, typed.centre_y())) else {
-            panic!("a tap on the line did not answer with a caret");
-        };
-        chat.place_caret(at);
-        chat.type_char('l');
-        assert_eq!(chat.typed_text(), "hello");
-    }
-
-    /// The buttons still win where they overlap the line.
-    ///
-    /// They are drawn on top of the row, so a finger on one has to
-    /// reach the button rather than the text under it -- what is drawn
-    /// on top is what is pressed.
-    #[test]
-    fn the_send_button_still_beats_the_line_it_is_drawn_over() {
-        let mut chat = Chat::new();
-        chat.open(now());
-        chat.type_char('o');
-        let (_, buttons) = input_row(PHONE_ASPECT, true);
-        let (send, leave) = buttons.expect("a touch device gets buttons");
-        assert_eq!(
-            chat.tapped(PHONE_ASPECT, true, (send.centre_x(), send.centre_y())),
-            Some(Tap::Send),
-        );
-        assert_eq!(
-            chat.tapped(PHONE_ASPECT, true, (leave.centre_x(), leave.centre_y())),
-            Some(Tap::Leave),
-        );
-    }
-
-    #[test]
-    fn a_shut_chat_box_has_no_buttons_to_press() {
-        let chat = Chat::new();
-        assert!(!chat.is_typing());
-        let (_, buttons) = input_row(PHONE_ASPECT, true);
-        let (send, _) = buttons.expect("the rectangles exist even when nothing is typed");
-        assert_eq!(
-            chat.tapped(PHONE_ASPECT, true, (send.centre_x(), send.centre_y())),
-            None,
-            "a closed box answered a finger",
-        );
-    }
-
-    /// ...and they are not there at all where there is a keyboard.
-    ///
-    /// Two buttons nobody presses are two pieces of the chat log
-    /// covered up, and a player with Enter under their finger presses
-    /// Enter.
-    #[test]
-    fn a_desktop_chat_box_keeps_its_whole_width_for_the_line() {
-        let (typed, buttons) = input_row(PHONE_ASPECT, false);
-        assert!(buttons.is_none(), "a keyboard was given buttons it does not need");
-        let (touch_typed, _) = input_row(PHONE_ASPECT, true);
-        assert!(
-            typed.width() > touch_typed.width(),
-            "the buttons cost nothing, so they are not where they are drawn",
-        );
-    }
-
-    /// The line being typed never runs underneath the button that sends
-    /// it.
-    ///
-    /// The buttons are taken out of the row's width rather than added
-    /// to it -- so the widget still occupies exactly `EXTENT` -- and
-    /// the text has to be measured against what is left, not against
-    /// the row. Measured against the row, the end of a long line is
-    /// drawn under the `>` and the caret with it, which is exactly the
-    /// thing `tail_that_fits` exists to prevent at the other end.
-    #[test]
-    fn the_line_being_typed_never_runs_under_the_button_that_sends_it() {
-        for aspect in [1.33f32, 16.0 / 9.0, PHONE_ASPECT, 3.0] {
-            let (typed, buttons) = input_row(aspect, true);
-            let (send, leave) = buttons.expect("a touch device gets buttons");
-            assert!(
-                typed.x1 <= leave.x0,
-                "at aspect {aspect} the text box reaches {} and the buttons start at {}",
-                typed.x1,
-                leave.x0,
-            );
-            assert!(leave.x1 <= send.x0, "the two buttons overlap at aspect {aspect}");
-        }
-    }
-
-    /// Both buttons are at least a finger across.
-    ///
-    /// **The one measure of a finger this game has**, and it is a
-    /// fraction of the screen rather than a count of pixels -- see
-    /// `widgets::FINGER`. The input box is 0.046 tall, a third of that:
-    /// buttons the height of the box would have been about four
-    /// millimetres on the phone this was reported from, which is a
-    /// button that is drawn and cannot be pressed.
-    #[test]
-    fn the_buttons_on_the_chat_box_are_at_least_a_finger_across() {
-        for aspect in [1.33f32, 16.0 / 9.0, PHONE_ASPECT, 3.0] {
-            let (_, buttons) = input_row(aspect, true);
-            let (send, leave) = buttons.expect("a touch device gets buttons");
-            for (name, rect) in [("send", send), ("leave", leave)] {
-                assert!(
-                    rect.width() >= widgets::FINGER_SIDE - 1e-6
-                        && rect.height() >= widgets::FINGER_SIDE - 1e-6,
-                    "the {name} button is {}x{} at aspect {aspect}, under a finger",
-                    rect.width(),
-                    rect.height(),
-                );
-            }
-        }
-    }
-
-    use super::*;
-
-    fn now() -> Instant {
-        Instant::now()
-    }
-
-    #[test]
-    fn naming_a_cairn_is_not_a_line_said_and_an_empty_name_is_still_an_answer() {
-        let mut chat = Chat::new();
-        chat.open_naming((4, 70, -9), "old", now());
-        assert_eq!(chat.naming(), Some((4, 70, -9)));
-        assert_eq!(chat.typed_text(), "old", "the box did not hold the name the cairn has");
-        chat.set_typed_text("  the ford ");
-        assert_eq!(chat.submit(), Some("the ford".to_string()));
-        assert_eq!(chat.naming(), None);
-        // Up does not bring a cairn's name back as a line to say.
-        chat.open(now());
-        chat.recall(1);
-        assert_eq!(chat.typed_text(), "");
-        chat.close();
-        // Emptied and sent: the answer is "no name", not "nothing happened".
-        chat.open_naming((0, 0, 0), "x", now());
-        chat.set_typed_text("");
-        assert_eq!(chat.submit(), Some(String::new()));
-        // ...and leaving the box is leaving the name as it was.
-        chat.open_naming((0, 0, 0), "x", now());
-        chat.close();
-        assert_eq!(chat.naming(), None);
-    }
-
-    #[test]
-    fn a_closed_box_refuses_a_line_an_input_method_offers() {
-        // An Android input method is asked for its text once a frame
-        // and answers whatever it last held, including after the box
-        // has been closed. Taking that would reopen a chat line the
-        // player had already sent or abandoned -- and `is_typing` is
-        // what the rest of the game reads to decide who owns the
-        // keyboard, so the box would be filled and invisible.
-        let mut chat = Chat::new();
-        chat.set_typed_text("hello");
-        assert!(!chat.is_typing());
-        assert_eq!(chat.typed_text(), "");
-    }
-
-    #[test]
-    fn a_line_handed_in_by_an_input_method_obeys_the_rules_typing_does() {
-        // Same argument as `Menu::set_focused_text`: the glyph filter
-        // and the length cap live in `type_char`, and a phone is where
-        // an emoji keyboard is one tap away from the chat box.
-        let mut chat = Chat::new();
-        chat.open(now());
-        chat.set_typed_text("привет 🙂");
-        assert_eq!(chat.typed_text(), "привет ");
-    }
-
-    #[test]
-    fn typing_collects_printable_characters_only() {
-        let mut chat = Chat::new();
-        chat.open(Instant::now());
-        for c in "hi \u{7}there\n".chars() {
-            chat.type_char(c);
-        }
-        assert_eq!(chat.submit().as_deref(), Some("hi there"));
-        assert!(!chat.is_typing(), "submitting left the box open");
-    }
-
-    #[test]
-    fn chat_speaks_every_alphabet_the_font_does() {
-        // A player whose interface is in Russian can write it too; a
-        // character with no glyph (here, CJK) is still refused rather
-        // than sent as a box.
-        let mut chat = Chat::new();
-        chat.open(Instant::now());
-        for c in "привет 你 świecie".chars() {
-            chat.type_char(c);
-        }
-        assert_eq!(chat.submit().as_deref(), Some("привет  świecie"));
-    }
-
-    #[test]
-    fn nothing_is_typed_while_the_box_is_shut() {
-        // Otherwise every letter of ordinary play accumulates in a line
-        // that appears the moment the player opens chat.
-        let mut chat = Chat::new();
-        chat.type_char('w');
-        chat.type_char('a');
-        chat.open(Instant::now());
-        assert_eq!(chat.submit(), None, "keys pressed while walking became a message");
-    }
-
-    #[test]
-    fn an_empty_line_says_nothing() {
-        let mut chat = Chat::new();
-        chat.open(Instant::now());
-        assert_eq!(chat.submit(), None);
-        chat.open(Instant::now());
-        chat.type_char(' ');
-        chat.type_char(' ');
-        assert_eq!(chat.submit(), None, "whitespace was sent as a message");
-    }
-
-    #[test]
-    fn backspace_deletes_and_escape_throws_the_line_away() {
-        let mut chat = Chat::new();
-        chat.open(Instant::now());
-        for c in "helloo".chars() {
-            chat.type_char(c);
-        }
-        chat.edit(Edit::Backspace { word: false });
-        assert!(chat.is_typing());
-        chat.close();
-        assert!(!chat.is_typing());
-        chat.open(Instant::now());
-        assert_eq!(chat.submit(), None, "a cancelled line came back");
-    }
-
-    #[test]
-    fn a_line_is_capped_at_what_the_server_will_keep() {
-        // A message that arrives truncated is worse than one that could
-        // not be typed: the player watches it send and sees it cut.
-        let mut chat = Chat::new();
-        chat.open(Instant::now());
-        for _ in 0..(MAX_INPUT + 50) {
-            chat.type_char('x');
-        }
-        let sent = chat.submit().expect("something");
-        assert_eq!(sent.chars().count(), MAX_INPUT);
-    }
-
-    #[test]
-    fn the_log_keeps_the_most_recent_lines_and_drops_the_rest() {
-        let mut chat = Chat::new();
-        for i in 0..(HISTORY + 20) {
-            chat.said("someone", false, &format!("line {i}"), now());
-        }
-        assert_eq!(chat.lines.len(), HISTORY);
-        assert!(chat.lines.back().unwrap().text.contains(&format!("line {}", HISTORY + 19)));
-    }
-
-    #[test]
-    fn the_server_and_a_player_do_not_look_alike() {
-        // A player called "server" must not be able to pass for one.
-        let mut chat = Chat::new();
-        chat.note("the world is saving", now());
-        chat.said("server", false, "give me your things", now());
-        let system = &chat.lines[0];
-        let player = &chat.lines[1];
-        assert_eq!(system.kind, Kind::System);
-        assert_eq!(player.kind, Kind::Said);
-        assert!(player.text.starts_with("<server>"), "{}", player.text);
-    }
-
-    #[test]
-    fn old_lines_fade_out_when_the_box_is_closed_and_not_while_it_is_open() {
-        let mut chat = Chat::new();
-        let long_ago = Instant::now() - FADE_AFTER - Duration::from_secs(5);
-        chat.said("a", false, "old news", long_ago);
-        let stale = Line {
-            text: chat.lines[0].text.clone(),
-            at: long_ago,
-            kind: Kind::Said,
-            stamp: 0,
-        };
-
-        assert_eq!(chat.opacity(&stale, Instant::now()), 0.0, "a stale line stayed up");
-        chat.open(Instant::now());
-        assert_eq!(
-            chat.opacity(&stale, Instant::now()),
-            1.0,
-            "the log faded out while it was being read"
-        );
-    }
-
-    /// Draws the chat window to a PNG, for looking at.
-    ///
-    /// ```text
-    /// cargo test -p primitive_client --lib -- --ignored dump_the_chat
-    /// ```
-    #[test]
-    #[ignore = "diagnostic: writes a picture of the chat window"]
-    fn dump_the_chat_to_a_png() {
-        const WIDTH: u32 = 1600;
-        const HEIGHT: u32 = 900;
-
-        let mut chat = Chat::new();
-        let now = Instant::now();
-        // Every kind of line, with the world's clock moving under them.
-        // This is the half of the widget that cannot be checked any other
-        // way: whether a reply, somebody talking and the player's own line
-        // are actually told apart at a glance, or whether the colours have
-        // quietly become one.
-        chat.set_world_time(0.32);
-        chat.note("connected to grim.example.net", now);
-        chat.said("Shamkhan", false, "found a cave under the ridge", now);
-        chat.set_world_time(0.55);
-        chat.said("Ivan", false, "bring planks, mine went in the river", now);
-        chat.note("Ivan fell from a great height", now);
-        chat.set_world_time(0.71);
-        chat.said("Shamkhan", true, "/give stone 4", now);
-        chat.note("gave you 4 stone", now);
-        chat.said("Shamkhan", true, "/players", now);
-        chat.note("2 known player(s):", now);
-        if std::env::var("PRIMITIVE_CHAT_OPEN").is_ok() {
-            chat.open(Instant::now());
-            // `PRIMITIVE_CHAT_LINE=/t` is how the command hint is
-            // looked at: it only appears under a half-typed slash.
-            for c in std::env::var("PRIMITIVE_CHAT_LINE")
-                .unwrap_or_else(|_| "on my way with the planks".to_string())
-                .chars()
-            {
-                chat.type_char(c);
-            }
-        }
-
-        // **As a phone draws it**, which is the version with the send
-        // and leave buttons on the box: they are the half of this
-        // widget that cannot be checked any other way without a phone
-        // in your hand, and this dump is the way it is looked at.
-        let mut vertices = Vec::new();
-        chat.build_into(
-            FontAtlas::for_test(),
-            WIDTH as f32 / HEIGHT as f32,
-            true,
-            Language::English,
-            now,
-            &mut vertices,
-        );
-        let path = std::env::var("PRIMITIVE_UI_DUMP")
-            .unwrap_or_else(|_| "target/chat.png".to_string());
-        widgets::dump_to_png(&vertices, WIDTH, HEIGHT, &path);
-        println!("wrote {path}");
-    }
-
-    #[test]
-    fn the_key_moves_exactly_when_the_chat_does() {
-        // Rebuilds are driven by this key -- see the UI block in `main`
-        // -- so it has to hold still for an untouched log and move for
-        // anything a player would see.
-        let mut chat = Chat::new();
-        let at = Instant::now();
-        assert_eq!(chat.ui_key(at), chat.ui_key(at), "an idle key drifted");
-
-        let quiet = chat.ui_key(at);
-        chat.said("a", false, "hello", at);
-        let spoken = chat.ui_key(at);
-        assert_ne!(quiet, spoken, "a new line was invisible to the key");
-
-        chat.open(at);
-        let opened = chat.ui_key(at);
-        assert_ne!(spoken, opened, "opening the box was invisible");
-        chat.type_char('x');
-        assert_ne!(opened, chat.ui_key(at), "typing was invisible");
-    }
-
-    #[test]
-    fn fading_is_reported_while_a_line_fades_and_not_after() {
-        let mut chat = Chat::new();
-        let now = Instant::now();
-        chat.said("a", false, "hello", now);
-        assert!(!chat.is_fading(now), "a fresh line claimed to be fading");
-
-        let mid_fade = now + FADE_AFTER + Duration::from_millis(500);
-        assert!(chat.is_fading(mid_fade), "a fading line went unreported");
-
-        let long_gone = now + FADE_AFTER + Duration::from_secs(30);
-        assert!(!chat.is_fading(long_gone), "a dead log kept forcing rebuilds");
-    }
-
-    #[test]
-    fn a_quiet_game_pays_nothing_for_chat() {
-        // Asked once a frame. A game nobody is chatting in must not be
-        // laying out a log it is not going to draw.
-        let mut chat = Chat::new();
-        assert!(!chat.has_anything_to_draw(Instant::now()));
-
-        chat.said("a", false, "hello", Instant::now());
-        assert!(chat.has_anything_to_draw(Instant::now()));
-
-        // ...and once the last line has faded, back to nothing.
-        //
-        // **A note the server made, not something a person said.** A
-        // faded line somebody spoke leaves the unread badge behind and
-        // is therefore still worth drawing -- see the test below --
-        // which is a deliberate exception to "a quiet game pays
-        // nothing" rather than a hole in it: a game with a badge up is
-        // not a quiet one.
-        let mut stale = Chat::new();
-        let long_ago = Instant::now() - FADE_AFTER - Duration::from_secs(5);
-        stale.note("the world was saved", long_ago);
-        assert!(!stale.has_anything_to_draw(Instant::now()));
-        assert!(stale.build(FontAtlas::for_test(), 1.78, Instant::now()).is_empty());
-
-        // Except with the box open, where the log is what is being read.
-        stale.open(Instant::now());
-        assert!(stale.has_anything_to_draw(Instant::now()));
-    }
-
-    /// Everything that has been said can be read, not just the last
-    /// twelve lines of it.
-    ///
-    /// **The hole this closes.** The log kept its history and drew a
-    /// window onto the end of it, and there was no way to move the
-    /// window: the wheel changed what the player was holding, the
-    /// arrows did nothing, and a conversation that went past twelve
-    /// lines was gone. Two hundred lines with twelve reachable is not a
-    /// history, it is twelve lines and a leak.
-    #[test]
-    fn a_conversation_longer_than_the_window_can_still_be_read() {
-        let mut chat = Chat::new();
-        let now = now();
-        for i in 0..40 {
-            chat.said("someone", false, &format!("line {i}"), now);
-        }
-        chat.open(now);
-        let mut out = Vec::new();
-        chat.build_into(FontAtlas::for_test(), 1.78, false, Language::English, now, &mut out);
-
-        let bottom = fingerprint(&chat, now);
-        chat.scroll_by(5);
-        assert_eq!(chat.scroll, 5, "the wheel did not move the log");
-        assert_ne!(bottom, fingerprint(&chat, now), "the log was scrolled and did not move");
-
-        // ...and it stops at its own oldest row rather than scrolling
-        // into blank space above it, which is the failure every list in
-        // this game is held to not having.
-        for _ in 0..500 {
-            chat.scroll_by(1);
-        }
-        let far = chat.scroll;
-        assert!(far > 0 && far < 500, "the log overscrolled to {far}");
-        for _ in 0..500 {
-            chat.scroll_by(-1);
-        }
-        assert_eq!(chat.scroll, 0, "the log would not come back to the newest line");
-    }
-
-    /// A shut log is not scrolled, because out there the wheel is what
-    /// changes the block in the player's hand.
-    #[test]
-    fn a_shut_log_leaves_the_wheel_to_the_hotbar() {
-        let mut chat = Chat::new();
-        for i in 0..40 {
-            chat.said("someone", false, &format!("line {i}"), now());
-        }
-        chat.scroll_by(3);
-        assert_eq!(chat.scroll, 0, "a shut log took the wheel off the hotbar");
-    }
-
-    /// A line arriving while the log is scrolled up does not slide it.
-    ///
-    /// The player is reading something. A log that jumps a row every
-    /// time anybody speaks is a log you cannot finish a sentence in --
-    /// and in a fight, which is when the log fills fastest, it would be
-    /// unreadable exactly when it mattered.
-    #[test]
-    fn a_new_line_does_not_move_the_log_out_from_under_a_reader() {
-        let mut chat = Chat::new();
-        let now = now();
-        for i in 0..40 {
-            chat.said("someone", false, &format!("line {i}"), now);
-        }
-        chat.open(now);
-        let mut out = Vec::new();
-        chat.build_into(FontAtlas::for_test(), 1.78, false, Language::English, now, &mut out);
-        chat.scroll_by(4);
-
-        // The offset is kept in rows *from the bottom*, so holding the
-        // view still means moving it: one more row arrived underneath.
-        // Nothing in this log wraps, so a row is a line and the index
-        // of the line at the bottom of the window is the arithmetic
-        // below.
-        let looking_at = chat.lines.len() - 1 - chat.scroll;
-        chat.said("someone", false, "and another thing", now);
-        assert_eq!(
-            chat.lines.len() - 1 - chat.scroll,
-            looking_at,
-            "the line the reader was looking at moved when somebody spoke",
-        );
-    }
-
-    /// The three kinds of line are three different colours.
-    ///
-    /// There were four: a refusal had a red of its own. Refusals left the log
-    /// for the HUD's banner, because a log of one's own mistakes buried the
-    /// conversation, and what a player reads back here is people and
-    /// the server's replies -- which still must not look like each other.
-    #[test]
-    fn the_kinds_of_line_are_told_apart_by_their_ink() {
-        assert_ne!(Kind::System.colour(), Kind::Said.colour());
-        assert_ne!(Kind::Mine.colour(), Kind::Said.colour());
-        assert_ne!(Kind::Mine.colour(), Kind::System.colour());
-
-        let now = now();
-        let mut reply = Chat::new();
-        reply.note("gave you 4 stone", now);
-        let mut spoken = Chat::new();
-        spoken.said("Shamkhan", false, "gave you 4 stone", now);
-        assert_ne!(
-            fingerprint_colours(&reply, now),
-            fingerprint_colours(&spoken, now),
-            "the server's reply is drawn in the same ink as a person",
-        );
-    }
-
-    /// A player's own line is told apart from everybody else's by the
-    /// id on the wire, not by the name printed in it.
-    #[test]
-    fn two_players_with_one_name_do_not_share_a_colour() {
-        let mut chat = Chat::new();
-        let now = now();
-        chat.said("Ivan", true, "mine", now);
-        chat.said("Ivan", false, "not mine", now);
-        assert_eq!(chat.lines[0].kind, Kind::Mine);
-        assert_eq!(chat.lines[1].kind, Kind::Said);
-    }
-
-    /// Things said while nobody was reading are counted, and the count
-    /// outlives the fade.
-    ///
-    /// A line is off the glass twelve seconds after it arrives whether
-    /// or not anybody saw it. Without a badge the whole of a
-    /// conversation can happen behind a player's back with nothing left
-    /// on screen to say that it did.
-    #[test]
-    fn what_was_said_while_nobody_was_looking_is_counted() {
-        let mut chat = Chat::new();
-        let long_ago = Instant::now() - FADE_AFTER - Duration::from_secs(5);
-        chat.said("someone", false, "are you there", long_ago);
-        chat.said("someone", false, "hello?", long_ago);
-        assert_eq!(chat.unread(), 2);
-        // Faded out entirely, and still worth drawing -- the badge is
-        // the only thing left saying it happened.
-        assert!(chat.has_anything_to_draw(Instant::now()));
-        assert!(!chat.build(FontAtlas::for_test(), 1.78, Instant::now()).is_empty());
-
-        chat.open(Instant::now());
-        assert_eq!(chat.unread(), 0, "opening the box did not count as reading it");
-    }
-
-    /// The server's own notices are not counted as unread.
-    ///
-    /// Counting them would put a permanent badge on every singleplayer
-    /// world from the first second: the only thing that ever speaks
-    /// there is the server saying somebody joined, and a badge that is
-    /// always on is a badge nobody looks at.
-    #[test]
-    fn a_singleplayer_world_never_wears_an_unread_badge() {
-        let mut chat = Chat::new();
-        let now = now();
-        chat.note("player joined", now);
-        chat.note("the world was saved", now);
-        assert_eq!(chat.unread(), 0);
-    }
-
-    /// A line is stamped with the world's clock at the moment it
-    /// arrives, not at the moment it is drawn.
-    ///
-    /// Drawn-time would stamp the whole log with whatever time it is
-    /// now, which is a timestamp that is right once and wrong for every
-    /// line above it.
-    #[test]
-    fn a_line_carries_the_time_it_was_said_and_not_the_time_it_is_read() {
-        let mut chat = Chat::new();
-        chat.set_world_time(0.25); // six in the morning
-        chat.said("someone", false, "morning", now());
-        chat.set_world_time(0.75); // six in the evening
-        chat.said("someone", false, "evening", now());
-        assert_eq!(clock(chat.lines[0].stamp), "06:00");
-        assert_eq!(clock(chat.lines[1].stamp), "18:00");
-        // ...and nothing a clock can be handed produces a time that is
-        // not a time.
-        for t in [-3.5f32, 0.0, 0.999_999, 1.0, 7.25, f32::NAN, f32::INFINITY] {
-            chat.set_world_time(t);
-            let text = clock(chat.world_minutes);
-            assert_eq!(text.len(), 5, "time_of_day {t} produced {text:?}");
-            assert!(chat.world_minutes < 24 * 60, "time_of_day {t} left the day");
-        }
-    }
-
-    /// Typing a slash offers the commands, and the list is the server's
-    /// own.
-    ///
-    /// A copy of the command names here would be a second table with
-    /// nothing keeping it honest -- and the first command anybody added
-    /// would be missing from exactly one of the two. See
-    /// `Chat::command_hint`.
-    #[test]
-    fn a_slash_offers_the_commands_the_server_actually_has() {
-        let mut chat = Chat::new();
-        chat.open(now());
-        assert!(chat.command_hint().is_empty(), "an empty box offered commands");
-
-        chat.type_char('/');
-        assert!(!chat.command_hint().is_empty(), "a slash offered nothing");
-        assert!(chat.command_hint().len() <= HINT_ROWS);
-
-        for c in "ti".chars() {
-            chat.type_char(c);
-        }
-        let narrowed = chat.command_hint();
-        assert!(
-            narrowed.iter().all(|line| line.starts_with("/time")),
-            "typing /ti offered {narrowed:?}",
-        );
-
-        // Once there is an argument the hint is the usage line for the
-        // one command being typed, not a list to choose from.
-        chat.type_char('m');
-        chat.type_char('e');
-        chat.type_char(' ');
-        assert!(
-            chat.command_hint().iter().all(|line| line.starts_with("/time")),
-            "an argument widened the hint again",
-        );
-
-        // ...and ordinary talk is not a command.
-        let mut talking = Chat::new();
-        talking.open(now());
-        for c in "hello there".chars() {
-            talking.type_char(c);
-        }
-        assert!(talking.command_hint().is_empty());
-    }
-
-    /// The hint never costs more of the log than it is worth, and never
-    /// pushes anything off the bottom of the widget.
-    #[test]
-    fn the_command_hint_takes_its_rows_out_of_the_log_and_not_the_screen() {
-        let mut plain = Chat::new();
-        let mut hinting = Chat::new();
-        let now = now();
-        for i in 0..40 {
-            plain.said("someone", false, &format!("line {i}"), now);
-            hinting.said("someone", false, &format!("line {i}"), now);
-        }
-        plain.open(now);
-        hinting.open(now);
-        hinting.type_char('/');
-
-        let bottom = |chat: &Chat| {
-            let mut out = Vec::new();
-            chat.build_into(FontAtlas::for_test(), 1.78, false, Language::English, now, &mut out);
-            let top = out.iter().map(|v| v.position[1]).fold(f32::MIN, f32::max);
-            let low = out.iter().map(|v| v.position[1]).fold(f32::MAX, f32::min);
-            (low, top)
-        };
-        let (plain_low, plain_top) = bottom(&plain);
-        let (hint_low, hint_top) = bottom(&hinting);
-        assert!(
-            hint_low >= plain_low - 1e-4 && hint_top <= plain_top + 1e-4,
-            "the hint grew the widget: {hint_low}..{hint_top} against {plain_low}..{plain_top}",
-        );
-    }
-
-    /// The arrow keys bring back what was sent, and stop at both ends.
-    #[test]
-    fn the_arrows_bring_back_a_command_that_was_mistyped() {
-        let mut chat = Chat::new();
-        for line in ["/tp 812 74 -1290", "hello", "/time noon"] {
-            chat.open(now());
-            for c in line.chars() {
-                chat.type_char(c);
-            }
-            assert_eq!(chat.submit().as_deref(), Some(line));
-        }
-
-        chat.open(now());
-        chat.recall(-1);
-        assert_eq!(chat.typed_text(), "/time noon");
-        chat.recall(-1);
-        assert_eq!(chat.typed_text(), "hello");
-        chat.recall(-1);
-        assert_eq!(chat.typed_text(), "/tp 812 74 -1290");
-        // The front of the list is a wall, not a loop: a player holding
-        // Up expects to arrive at the oldest line and stay there.
-        chat.recall(-1);
-        assert_eq!(chat.typed_text(), "/tp 812 74 -1290");
-
-        chat.recall(1);
-        chat.recall(1);
-        assert_eq!(chat.typed_text(), "/time noon");
-        // ...and walking off the end empties the box, which is how you
-        // get a blank line back without pressing Escape and losing the
-        // box with it.
-        chat.recall(1);
-        assert_eq!(chat.typed_text(), "");
-    }
-
-    /// Saying the same thing twice running is one entry in the recall,
-    /// not two.
-    ///
-    /// Repeating yourself is common; pressing Up past three copies of
-    /// one command is not something anybody wants to do.
-    #[test]
-    fn the_same_line_twice_is_remembered_once() {
-        let mut chat = Chat::new();
-        for _ in 0..3 {
-            chat.open(now());
-            for c in "/list".chars() {
-                chat.type_char(c);
-            }
-            chat.submit();
-        }
-        assert_eq!(chat.sent.len(), 1);
-    }
-
-    /// Typing after recalling a line leaves the recall behind.
-    ///
-    /// Otherwise the next Up walks on from wherever the player had got
-    /// to and silently throws away what they had just written.
-    #[test]
-    fn editing_a_recalled_line_makes_it_the_players_own() {
-        let mut chat = Chat::new();
-        chat.open(now());
-        for c in "/list".chars() {
-            chat.type_char(c);
-        }
-        chat.submit();
-        chat.open(now());
-        chat.recall(-1);
-        chat.type_char('s');
-        assert_eq!(chat.typed_text(), "/lists");
-        chat.recall(-1);
-        assert_eq!(chat.typed_text(), "/list", "the walk did not start again from the end");
-    }
-
-    /// An open log wraps a long line instead of cutting it off.
-    ///
-    /// A cut sentence in a shut log can be read by opening it. A cut
-    /// sentence in an *open* one cannot be read at all -- there is
-    /// nothing to scroll sideways.
-    #[test]
-    fn an_open_log_wraps_a_long_line_and_a_shut_one_does_not() {
-        let mut chat = Chat::new();
-        let now = now();
-        chat.said("someone", false, &"a very long sentence ".repeat(12), now);
-        let shut = chat.rows(1.5, false, now);
-        assert_eq!(shut.len(), 1, "a shut log wrapped a line it should have cut");
-
-        chat.open(now);
-        let open = chat.rows(1.5, true, now);
-        assert!(open.len() > 1, "an open log cut a line it should have wrapped");
-        // Only the first row of a wrapped line carries the clock, so
-        // the timestamps stay a column.
-        assert_eq!(open.iter().filter(|row| row.stamped).count(), 1);
-        // ...and they are in drawing order, which is bottom-up: the
-        // stamped row is the topmost, so it comes last.
-        assert!(open.last().is_some_and(|row| row.stamped));
-    }
-
-    /// A fingerprint of where the chat draws, for the tests above.
-    fn fingerprint(chat: &Chat, now: Instant) -> Vec<u64> {
-        let mut out = Vec::new();
-        chat.build_into(FontAtlas::for_test(), 1.78, false, Language::English, now, &mut out);
-        out.iter()
-            .flat_map(|v| {
-                [
-                    (v.position[0] * 10_000.0) as i64 as u64,
-                    (v.position[1] * 10_000.0) as i64 as u64,
-                    (v.uv[0] * 10_000.0) as i64 as u64,
-                ]
-            })
-            .collect()
-    }
-
-    /// ...and of what colour it draws in.
-    fn fingerprint_colours(chat: &Chat, now: Instant) -> Vec<u64> {
-        let mut out = Vec::new();
-        chat.build_into(FontAtlas::for_test(), 1.78, false, Language::English, now, &mut out);
-        out.iter()
-            .flat_map(|v| v.tint.map(|c| (c * 10_000.0) as i64 as u64))
-            .collect()
-    }
-
-    #[test]
-    fn the_caret_blinks() {
-        // It blinked against `now.elapsed()` -- time since the instant
-        // passed *in*, which is microseconds -- so it was simply always
-        // on, and an empty box looked like one that was not listening.
-        let mut chat = Chat::new();
-        let opened = Instant::now();
-        chat.open(opened);
-        let count = |at: Instant| {
-            chat.build(FontAtlas::for_test(), 1.78, at).len()
-        };
-        let on = count(opened + Duration::from_millis(100));
-        let off = count(opened + Duration::from_millis(700));
-        assert!(on > off, "the caret never goes out ({on} vs {off})");
-        assert_eq!(
-            count(opened + Duration::from_millis(1_100)),
-            on,
-            "the caret never comes back"
-        );
-    }
-
-    #[test]
-    fn a_closed_chat_with_nothing_in_it_draws_nothing() {
-        let chat = Chat::new();
-        assert!(chat.build(FontAtlas::for_test(), 1.78, now()).is_empty());
-    }
-
-    #[test]
-    fn an_open_chat_draws_its_box_even_when_empty() {
-        let mut chat = Chat::new();
-        chat.open(Instant::now());
-        assert!(!chat.build(FontAtlas::for_test(), 1.78, now()).is_empty());
-    }
-
-    #[test]
-    fn the_widget_stays_off_the_hotbar_and_inside_the_window() {
-        let mut chat = Chat::new();
-        chat.open(Instant::now());
-        for i in 0..VISIBLE_OPEN + 4 {
-            chat.said("talker", false, &format!("message number {i} with some length"), now());
-        }
-        for c in "typing something quite long into the box".chars() {
-            chat.type_char(c);
-        }
-        // **And with the buttons on it.** They are floored at a
-        // finger, which is three times the height of the box they sit
-        // beside, so they stand proud of it in both directions -- and
-        // the hotbar is right underneath.
-        for (aspect, touch) in [1.0f32, 1.78, 2.4, PHONE_ASPECT]
-            .into_iter()
-            .flat_map(|aspect| [(aspect, false), (aspect, true)])
-        {
-            let mut vertices = Vec::new();
-            chat.build_into(
-                FontAtlas::for_test(),
-                aspect,
-                touch,
-                Language::English,
-                now(),
-                &mut vertices,
-            );
-            let (mut left, mut right) = (f32::MAX, f32::MIN);
-            let mut lowest = f32::MAX;
-            for v in &vertices {
-                left = left.min(v.position[0]);
-                right = right.max(v.position[0]);
-                lowest = lowest.min(v.position[1]);
-            }
-            assert!(left >= -aspect - 1e-3, "chat ran off the left edge at aspect {aspect}");
-            assert!(right <= aspect + 1e-3, "chat ran off the right edge at aspect {aspect}");
-            assert!(
-                lowest > crate::ui::hotbar::BOTTOM + crate::ui::hotbar::SLOT,
-                "chat overlaps the hotbar at aspect {aspect} (touch: {touch})"
-            );
-        }
-    }
-}
+#[path = "chat_tests.rs"]
+mod tests;

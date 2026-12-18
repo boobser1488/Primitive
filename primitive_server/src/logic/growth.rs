@@ -102,6 +102,12 @@
 //!   under open sky, with room round it, and it goes on the young tree's
 //!   clock like any sapling the world planted.
 //! - **Bare earth greens over** where turf touches it in the open.
+//! - **Mown turf grows back** (`garden::MOWN`), on a clock of its own like
+//!   the fallow's, and only in warm air.
+//!
+//! **A pot is its own earth** (`garden`): anything growing in one grows at
+//! the pace its feed gives it, faster fed and slower overfed, whatever the
+//! valley the pot stands in.
 //!
 //! What none of them may do is the rule the young tree already keeps: grow
 //! into a player's things. They fill air and nothing else, and they refuse a
@@ -382,7 +388,13 @@ pub fn fruit_sets_above_c(block: BlockId) -> Option<f32> {
     // ...and the dog rose, picked: its hips set with the berries' summer.
     if matches!(
         block_kind(block),
-        BLOCK_BILBERRY_BARE | BLOCK_STRAWBERRY_BARE | BLOCK_BARE_BUSH | primitive_shared::types::BLOCK_ROSEHIP_BARE
+        BLOCK_BILBERRY_BARE
+            | BLOCK_STRAWBERRY_BARE
+            | BLOCK_BARE_BUSH
+            | primitive_shared::types::BLOCK_ROSEHIP_BARE
+            // ...and the cloudberry, whose whole point is the north's short
+            // summer (`types::BLOCK_CLOUDBERRY`).
+            | primitive_shared::types::BLOCK_CLOUDBERRY_BARE
     ) {
         return Some(FRUIT_SET_C);
     }
@@ -398,6 +410,20 @@ pub fn fruit_sets_above_c(block: BlockId) -> Option<f32> {
     // hive that is not filling.
     if primitive_shared::bees::is_hive(block) && ripens_into(block).is_some() {
         return Some(primitive_shared::bees::BEES_FLY_C);
+    }
+    // ...and a prickly pear, a pad at a time in warm air and into flower only
+    // in hot (`opuntia::grows_above_c`): the second line is its season. Asked
+    // here and not as a crop -- a frost does not kill a clump, it takes its
+    // fruit (`frost_takes_the_berries`).
+    if let Some(needs) = primitive_shared::opuntia::grows_above_c(block) {
+        return Some(needs);
+    }
+    // ...and milk setting in a barrel, which the frost holds and does not
+    // spoil (`dairy::SETS_ABOVE_C`). Here and not as a crop for the apple's
+    // reason: a crop is watered and killed by the frost, and a barrel of
+    // milk is neither.
+    if block_kind(block) == primitive_shared::types::BLOCK_BARREL_RENNET {
+        return Some(primitive_shared::dairy::SETS_ABOVE_C);
     }
     (block == BLOCK_APPLE_LEAVES_PICKED).then_some(FRUIT_SET_C)
 }
@@ -419,7 +445,8 @@ pub const GREEN_UP_C: f32 = 5.0;
 /// half a sowing a second is tried -- most refused by the crowd, the ground or
 /// the roll landing on a plant. A cut patch a few strides across has only its
 /// rim to be sown from, a few dozen of those plants, and fills in over an
-/// hour or so of play beside it. Four would fill it while a player stood and
+/// hour or so of play beside it -- once its stubble has grown back, since
+/// nothing is sown into mown turf (`spread`). Four would fill it while a player stood and
 /// watched, which reads as the grass undoing the scythe; four hundred would
 /// leave it bare for a session, which reads as grass that does not grow.
 const SPREAD_ONE_IN: f32 = 40.0;
@@ -523,6 +550,8 @@ fn ripening_seconds(block: BlockId) -> Option<f32> {
         BLOCK_BILBERRY_BARE | BLOCK_STRAWBERRY_BARE => REGROW_SECONDS,
         // ...and the dog rose, on the bush's clock.
         primitive_shared::types::BLOCK_ROSEHIP_BARE => REGROW_SECONDS,
+        // ...and the cloudberry.
+        primitive_shared::types::BLOCK_CLOUDBERRY_BARE => REGROW_SECONDS,
         // **A mussel is the slowest thing that comes back here**, and it is
         // the bush's clock multiplied rather than a number of its own, so
         // that the property which has to hold -- a mussel comes back slower
@@ -539,6 +568,18 @@ fn ripening_seconds(block: BlockId) -> Option<f32> {
         }
         BLOCK_FIREWEED | BLOCK_CATTAIL | BLOCK_NETTLE | BLOCK_BRACKEN => REGROW_SECONDS,
         primitive_shared::types::BLOCK_ARUNDO => REGROW_SECONDS,
+        // **A prickly pear, a pad on the bush's clock**, counted only in warm
+        // air (`fruit_sets_above_c`): a cutting is a grown clump in three of
+        // the bush's waits, most of a desert summer's week of play, and a
+        // grown clump flowers and fruits in two more -- the same wait a bush
+        // makes for its berries, on a plant that also has to be grown first.
+        primitive_shared::types::BLOCK_CACTUS => REGROW_SECONDS,
+        // Milk with rennet in it, setting: half a day at the default day
+        // length (`dairy::SETS_IN_DAYS`), counted only above freezing
+        // (`fruit_sets_above_c`).
+        primitive_shared::types::BLOCK_BARREL_RENNET => {
+            primitive_shared::types::DEFAULT_DAY_SECONDS * primitive_shared::dairy::SETS_IN_DAYS
+        }
         // **Millet ripens in six tenths of wheat's time**, which is the
         // other half of its bargain: it wants warm air (`min_growing_c`),
         // and in warm air it is the quick crop. Not half -- a grain that
@@ -608,6 +649,8 @@ const SAMPLE_RADIUS: f32 = 20.0;
 /// One thing on the clock.
 #[derive(Debug, Clone, Copy)]
 struct Ripening {
+    /// The exact plant and stage that earned this progress.
+    block: BlockId,
     /// Seconds of growing left, at full pace.
     left: f32,
     /// How many seconds of growing each second is worth, as of the last
@@ -619,6 +662,14 @@ struct Ripening {
     /// fill on the flat clock whatever the weather -- see
     /// `the_ground_does_not_hurry_what_the_world_planted_itself`.
     look_in: f32,
+    /// Seconds this crop has stood in a drought with no water near it
+    /// (`drought::PARCHED_SECONDS`). Back to nought the first look that
+    /// finds water -- a jug carried out in the afternoon is the afternoon
+    /// saved -- and the crop withers when it runs out.
+    parched: f32,
+    /// Seconds since the last look: what a thirsty crop has been thirsty
+    /// for when the next one finds it so.
+    since_look: f32,
 }
 
 /// What a look at a growing crop found.
@@ -626,21 +677,45 @@ struct Ripening {
 enum Look {
     /// Growing, at this pace until the next look.
     Growing(f32),
+    /// Growing at this pace, in a drought, with no water near it: the
+    /// parched clock runs (`Ripening::parched`).
+    Thirsty(f32),
+    /// Too cold to grow, but still dry. Pause both clocks.
+    Dormant,
+    /// Park the stage until its chunk is available again.
+    Unloaded,
     /// Killed by frost where it stands.
     Frozen,
-    /// Nothing to look after any more: harvested, dug up, built over, or
-    /// in a chunk nobody has loaded. The sample finds it again if it
-    /// comes back.
+    /// Harvested, dug up, built over or replaced by another plant.
     Gone,
 }
 
 /// Looks at one growing crop: is it still there, is it frozen, and how
 /// fast is it growing.
-fn look(world: &dyn BlockWorld, soil: &dyn Soil, at: Cell) -> Look {
+// Sample nearby shade on the growth clock, not every tick. A single
+// canopy slows photosynthesis; a solid roof stops it. Don't count a
+// prickly pear's own upper pads as a roof.
+fn growing_light(world: &dyn BlockWorld, (x, y, z): Cell) -> f32 {
+    let mut light = 1.0;
+    for dy in 1..=8 {
+        let Some(b) = world.block(x, y + dy, z) else { break };
+        if b == BLOCK_AIR || block_kind(b) == primitive_shared::types::BLOCK_CACTUS {
+            continue;
+        }
+        if is_leafy(b) || is_branch(b) {
+            light = 0.55;
+        } else if primitive_shared::types::is_opaque(b) {
+            return 0.0;
+        }
+    }
+    light
+}
+
+fn look(world: &dyn BlockWorld, soil: &dyn Soil, at: Cell, expected: BlockId) -> Look {
     let Some(here) = world.block(at.0, at.1, at.2) else {
-        return Look::Gone;
+        return Look::Unloaded;
     };
-    if ripens_into(here).is_none() {
+    if here != expected || ripens_into(here).is_none() {
         return Look::Gone;
     }
     // **A picked apple tree asks the air and nothing else** -- no water,
@@ -651,6 +726,12 @@ fn look(world: &dyn BlockWorld, soil: &dyn Soil, at: Cell) -> Look {
         let warm = soil
             .air_c(at.0, at.1, at.2)
             .is_some_and(|air| air.is_finite() && air >= needs);
+        if warm && block_kind(here) == primitive_shared::types::BLOCK_CACTUS {
+            let light = growing_light(world, at);
+            // Pads can establish in partial shade, but flowers need direct sun.
+            let flowering = needs >= primitive_shared::opuntia::FLOWERS_C;
+            return Look::Growing(if flowering && light < 1.0 { 0.0 } else { light });
+        }
         return Look::Growing(if warm { 1.0 } else { 0.0 });
     }
     // **A mussel bed asks the sea bed round it and nothing else.** No air
@@ -668,22 +749,65 @@ fn look(world: &dyn BlockWorld, soil: &dyn Soil, at: Cell) -> Look {
     let Some(needs) = min_growing_c(here) else {
         return Look::Growing(1.0);
     };
-    let Some(air) = soil.air_c(at.0, at.1, at.2).filter(|c| c.is_finite()) else {
-        return Look::Growing(0.0);
-    };
+    let air = soil.air_c(at.0, at.1, at.2).filter(|c| c.is_finite());
     // Frost first: air below the frost line is also below every crop's
     // minimum, and a crop in it has to die rather than merely wait. The
     // line is the crop's own (`frost_kills_at_c`).
-    if air <= frost_kills_at_c(here) {
+    if air.is_some_and(|c| c <= frost_kills_at_c(here)) {
         return Look::Frozen;
     }
-    if air < needs {
+    if air.is_none_or(|c| c < needs) {
+        if world.drought(at.0, at.1, at.2) >= primitive_shared::drought::DROUGHT && !watered(world, at.0, at.1 - 1, at.2) {
+            return Look::Dormant;
+        }
         return Look::Growing(0.0);
     }
+    let light = growing_light(world, at);
     if watered(world, at.0, at.1 - 1, at.2) {
-        Look::Growing(1.0)
+        return Look::Growing(light);
+    }
+    // **A drought on a field with no water near it** (`drought`): from the
+    // signs on, slower than a dry field already is, by as much again as the
+    // drought is hard -- a field in a dry spell gives less -- and from the
+    // drought proper, thirsty, which is a field that dies if nobody waters
+    // it within the afternoon. A watered field does not notice: the river
+    // is what a drought is a reason to farm beside.
+    let severity = world.drought(at.0, at.1, at.2);
+    let pace = light / (DRY_FIELD_FACTOR * (1.0 + severity.clamp(0.0, 1.0)));
+    if severity >= primitive_shared::drought::DROUGHT {
+        Look::Thirsty(pace)
     } else {
-        Look::Growing(1.0 / DRY_FIELD_FACTOR)
+        Look::Growing(pace)
+    }
+}
+
+// Old worlds have four columns, without the plant identity. Preserve
+// those timers until the corresponding cell is first seen.
+#[derive(Clone, Copy)]
+struct SavedClock {
+    block: Option<BlockId>,
+    seconds: f32,
+}
+
+impl SavedClock {
+    fn parse(line: &str) -> Option<(Cell, Self)> {
+        let mut fields = line.split_whitespace();
+        let cell = (fields.next()?.parse().ok()?, fields.next()?.parse().ok()?, fields.next()?.parse().ok()?);
+        let seconds: f32 = fields.next()?.parse().ok()?;
+        let block = fields.next().map(str::parse).transpose().ok()?;
+        (fields.next().is_none() && seconds.is_finite() && seconds >= 0.0).then_some((cell, Self { block, seconds }))
+    }
+
+    fn row(self, (x, y, z): Cell) -> String {
+        let seconds = self.seconds;
+        match self.block {
+            Some(block) => format!("{x} {y} {z} {seconds} {block}\n"),
+            None => format!("{x} {y} {z} {seconds}\n"),
+        }
+    }
+
+    fn for_block(self, block: BlockId) -> Option<f32> {
+        self.block.is_none_or(|saved| saved == block).then_some(self.seconds)
     }
 }
 
@@ -713,6 +837,35 @@ pub struct Growth {
     /// after a restart and starts it over, which costs a player at most one
     /// fallow's wait -- and the flag itself is in the block, which is saved.
     resting: HashMap<Cell, f32>,
+    /// Mown turf -> seconds until it has grown back
+    /// (`garden::MOWN_REGROW_SECONDS`). Its own map for the fallow's reason,
+    /// and not saved for it either: the bit is in the block, and the sample
+    /// finds a mown cell again after a restart and starts its wait over.
+    mown: HashMap<Cell, f32>,
+    /// Crop -> how long it had stood thirsty in a drought, read back from the
+    /// save and waiting for the sample to find the crop again
+    /// (`Ripening::parched`, `load_parched`).
+    ///
+    /// **Saved, unlike the fallow and the mown turf**, and for a reason those
+    /// do not have: their waits only cost a player time if they are lost,
+    /// and a lost thirst *gives* a field time. A restart halfway through a
+    /// drought used to hand every dry field a fresh afternoon -- on a small
+    /// server with a friend, a button that put the drought off. Not derived
+    /// from the drought's calendar instead, because the calendar knows when
+    /// the drought began and not when the field was last watered; a field
+    /// watered an hour before the restart would have come back as dry as one
+    /// nobody had touched.
+    parched_carry: HashMap<Cell, SavedClock>,
+    /// Crop, sapling or bush -> the seconds of its stage it still had to
+    /// grow, read back from the save and waiting for the sample to find it
+    /// again (`Ripening::left`, `load_ripening`).
+    ///
+    /// **Saved, because a stage is longer than a sitting.** The stage is
+    /// in the block and its clock was only in memory, so every restart
+    /// began the stage again: a sapling's forty minutes (`TREE_STAGE_SECONDS`)
+    /// never ran out for a player who played in half-hours, and a field
+    /// sown before a quit was a field sown again after it.
+    left_carry: HashMap<Cell, SavedClock>,
     rng: Rng,
 }
 
@@ -730,6 +883,9 @@ impl Growth {
             watching: Vec::new(),
             young: HashMap::new(),
             resting: HashMap::new(),
+            mown: HashMap::new(),
+            parched_carry: HashMap::new(),
+            left_carry: HashMap::new(),
             rng: Rng::from_clock(),
         }
     }
@@ -741,6 +897,78 @@ impl Growth {
             rng: Rng::seeded(seed),
             ..Self::new()
         }
+    }
+
+    /// Writes every field's thirst in a drought (`Ripening::parched`, and
+    /// what is still waiting to be found again after the last restart), a
+    /// line a crop, to `parched.txt`. Text for `upheaval.txt`'s reason. A
+    /// world with no thirsty field writes nothing -- and clears the file, so
+    /// the end of a drought is not undone by the last save made during it.
+    pub fn save_parched(&self, dir: &std::path::Path) -> std::io::Result<usize> {
+        let mut rows: Vec<_> = self
+            .ripening
+            .iter()
+            .filter(|(_, r)| r.parched > 0.0)
+            .map(|(&c, r)| (c, SavedClock { block: Some(r.block), seconds: r.parched }))
+            .chain(self.parched_carry.iter().map(|(&c, &p)| (c, p)))
+            .collect();
+        rows.sort_by_key(|(c, _)| *c);
+        let path = dir.join("parched.txt");
+        if rows.is_empty() {
+            crate::stores::unput(&path)?;
+            return Ok(0);
+        }
+        std::fs::create_dir_all(dir)?;
+        let text: String = rows.iter().map(|&(cell, clock)| clock.row(cell)).collect();
+        crate::stores::put(&path, text)?;
+        Ok(rows.len())
+    }
+
+    /// Reads them back, to be handed to each crop as the sample finds it.
+    /// A missing file is no field thirsty.
+    pub fn load_parched(&mut self, dir: &std::path::Path) -> std::io::Result<usize> {
+        let text = match std::fs::read_to_string(dir.join("parched.txt")) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(e) => return Err(e),
+        };
+        self.parched_carry.extend(text.lines().filter_map(SavedClock::parse).filter(|(_, clock)| clock.seconds > 0.0));
+        Ok(self.parched_carry.len())
+    }
+
+    /// Writes how much of its stage every growing thing has left, a line
+    /// each, to `ripening.txt`, beside the thirst and on the same terms
+    /// (`save_parched`). See `left_carry` for why.
+    pub fn save_ripening(&self, dir: &std::path::Path) -> std::io::Result<usize> {
+        let mut rows: Vec<_> = self
+            .ripening
+            .iter()
+            .filter(|(_, r)| r.left.is_finite())
+            .map(|(&c, r)| (c, SavedClock { block: Some(r.block), seconds: r.left.max(0.0) }))
+            .chain(self.left_carry.iter().map(|(&c, &l)| (c, l)))
+            .collect();
+        rows.sort_by_key(|(c, _)| *c);
+        let path = dir.join("ripening.txt");
+        if rows.is_empty() {
+            crate::stores::unput(&path)?;
+            return Ok(0);
+        }
+        std::fs::create_dir_all(dir)?;
+        let text: String = rows.iter().map(|&(cell, clock)| clock.row(cell)).collect();
+        crate::stores::put(&path, text)?;
+        Ok(rows.len())
+    }
+
+    /// Reads them back, to be handed to each thing as the sample finds it.
+    /// A missing file is nothing part-grown.
+    pub fn load_ripening(&mut self, dir: &std::path::Path) -> std::io::Result<usize> {
+        let text = match std::fs::read_to_string(dir.join("ripening.txt")) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(e) => return Err(e),
+        };
+        self.left_carry.extend(text.lines().filter_map(SavedClock::parse));
+        Ok(self.left_carry.len())
     }
 
     /// How many things are waiting to grow. Reported in `/stats`.
@@ -785,44 +1013,72 @@ impl Growth {
         }
         let sown = self.sample(world, soil);
 
-        let mut grown = self.grow_young_trees(world, dt);
+        let mut grown = self.grow_young_trees(world, soil, dt);
         grown.extend(self.rest_furrows(world, dt));
+        grown.extend(self.regrow_turf(world, soil, dt));
         grown.extend(sown);
         if self.ripening.is_empty() {
             return grown;
         }
 
         let mut ready = Vec::new();
-        let mut frozen = Vec::new();
+        // Killed where it stands -- by a frost or by a drought -- and left as
+        // dead stalks in the furrow.
+        let mut withered = Vec::new();
         // The generator is borrowed apart from the map so the closure can
         // jitter the next look while `retain` holds the map.
         let rng = &mut self.rng;
         self.ripening.retain(|&at, growing| {
             growing.look_in -= dt;
+            growing.since_look += dt;
             if growing.look_in <= 0.0 {
-                match look(world, soil, at) {
-                    Look::Growing(pace) => growing.pace = pace,
-                    Look::Frozen => {
-                        frozen.push(at);
+                let since = std::mem::take(&mut growing.since_look);
+                match look(world, soil, at, growing.block) {
+                    Look::Dormant => growing.pace = 0.0,
+                    Look::Unloaded => {
+                        let block = Some(growing.block);
+                        self.left_carry.insert(at, SavedClock { block, seconds: growing.left });
+                        if growing.parched > 0.0 {
+                            self.parched_carry.insert(at, SavedClock { block, seconds: growing.parched });
+                        }
                         return false;
                     }
-                    Look::Gone => return false,
+                    Look::Growing(pace) => {
+                        growing.pace = pace;
+                        growing.parched = 0.0;
+                    }
+                    Look::Thirsty(pace) => {
+                        growing.pace = pace;
+                        growing.parched += since;
+                        if growing.parched >= primitive_shared::drought::PARCHED_SECONDS {
+                            withered.push(at);
+                            return false;
+                        }
+                    }
+                    Look::Frozen => {
+                        withered.push(at);
+                        return false;
+                    }
+                    Look::Gone => {
+                        self.pending.push(at);
+                        return false;
+                    }
                 }
                 growing.look_in =
                     LOOK_SECONDS * rng.range(1.0 - REGROW_JITTER, 1.0 + REGROW_JITTER);
             }
             growing.left -= dt * growing.pace;
-            if growing.left > 0.0 {
+            if growing.left > 0.0 || growing.pace == 0.0 {
                 return true;
             }
-            ready.push(at);
+            ready.push((at, growing.block));
             false
         });
 
-        let mut changes: Vec<BlockChange> = frozen
+        let mut changes: Vec<BlockChange> = withered
             .into_iter()
             .filter_map(|(x, y, z)| {
-                // Still in its furrow. A frozen crop whose field was dug
+                // Still in its furrow. A dead crop whose field was dug
                 // away in the same instant is not worth dead stalks
                 // hanging in the air; the collapse pass has it.
                 let under = world.block(x, y - 1, z)?;
@@ -839,14 +1095,22 @@ impl Growth {
             })
             .collect();
 
-        for (x, y, z) in ready {
+        for ((x, y, z), expected) in ready {
             // Still the thing that was growing, and still standing on
             // something that can hold what it grows into. Between the
             // deadline being set and now, a player may have dug the
             // ground out from under it or built a wall through it, and
             // writing a bush over whatever is there instead would be
             // worse than losing the bush.
-            let Some(here) = world.block(x, y, z) else { continue };
+            let Some(here) = world.block(x, y, z) else {
+                // Nests and other flat clocks have no periodic look.
+                self.left_carry.insert((x, y, z), SavedClock { block: Some(expected), seconds: 0.0 });
+                continue;
+            };
+            if here != expected {
+                self.pending.push((x, y, z));
+                continue;
+            }
             let Some(grown) = ripens_into(here) else { continue };
             let Some(under) = world.block(x, y - 1, z) else { continue };
             if !can_grow_on(grown, under) {
@@ -957,7 +1221,45 @@ impl Growth {
             .collect()
     }
 
-    fn grow_young_trees(&mut self, world: &dyn BlockWorld, dt: f32) -> Vec<BlockChange> {
+    /// Runs the mown turf's clock: a mown turf whose wait is up grows back,
+    /// **in warm air and under open air only** -- the same warmth the wild's
+    /// sowing asks ([`GREEN_UP_C`]), and nothing laid over it but air or a
+    /// plant. A turf due in the cold waits another look and asks again, so a
+    /// meadow cut in the autumn is stubble until the spring; one with a
+    /// floor laid over it comes off the clock, and the sample finds it again
+    /// if the floor goes.
+    fn regrow_turf(&mut self, world: &dyn BlockWorld, soil: &dyn Soil, dt: f32) -> Vec<BlockChange> {
+        let mut due = Vec::new();
+        self.mown.retain(|&at, left| {
+            *left -= dt;
+            if *left > 0.0 {
+                return true;
+            }
+            due.push(at);
+            false
+        });
+        let mut grown = Vec::new();
+        for (x, y, z) in due {
+            let Some(here) = world.block(x, y, z) else { continue };
+            if !primitive_shared::garden::is_mown(here) {
+                continue;
+            }
+            let Some(over) = world.block(x, y + 1, z) else { continue };
+            if !(over == BLOCK_AIR || is_cross(over)) {
+                continue;
+            }
+            if !warm_enough(soil, (x, y + 1, z)) {
+                self.mown.insert((x, y, z), LOOK_SECONDS * 4.0);
+                continue;
+            }
+            let back = primitive_shared::garden::regrown(here);
+            world.set(x, y, z, back);
+            grown.push(BlockChange { global_x: x, global_y: y, global_z: z, block_id: back });
+        }
+        grown
+    }
+
+    fn grow_young_trees(&mut self, world: &dyn BlockWorld, soil: &dyn Soil, dt: f32) -> Vec<BlockChange> {
         let mut ready = Vec::new();
         self.young.retain(|&at, left| {
             *left -= dt;
@@ -969,10 +1271,17 @@ impl Growth {
         });
         let mut changes = Vec::new();
         for at in ready {
-            changes.extend(grow_young_tree(world, at));
+            // **A prickly pear grows only in warm air** -- the pads' own line
+            // (`opuntia::PAD_GROWS_C`): a stage that came due on a cold night
+            // waits for the next wait rather than growing.
+            let cold = is_opuntia_root(world, at)
+                && !soil.air_c(at.0, at.1, at.2).is_some_and(|air| air.is_finite() && air >= primitive_shared::opuntia::PAD_GROWS_C);
+            if !cold {
+                changes.extend(grow_young_tree(world, at));
+            }
             if young_root(world, at) {
                 let jitter = self.rng.range(1.0 - REGROW_JITTER, 1.0 + REGROW_JITTER);
-                self.young.insert(at, TREE_STAGE_SECONDS * jitter);
+                self.young.insert(at, tree_stage_seconds(world, at) * jitter);
             }
         }
         changes
@@ -980,9 +1289,6 @@ impl Growth {
 
     /// Puts a cell on the clock if it grows and is not on it already.
     fn consider(&mut self, world: &dyn BlockWorld, soil: &dyn Soil, at: Cell) {
-        if self.ripening.contains_key(&at) {
-            return;
-        }
         // A cell nobody has loaded says nothing. Dropping it rather than
         // re-queueing is deliberate: the sample will find it again once
         // somebody is standing near enough for it to matter, and a queue
@@ -991,13 +1297,21 @@ impl Growth {
         let Some(block) = world.block(at.0, at.1, at.2) else {
             return;
         };
+        if let Some(previous) = self.ripening.get(&at) {
+            if previous.block == block {
+                return;
+            }
+            self.ripening.remove(&at);
+        }
+        let carried_left = self.left_carry.remove(&at);
+        let carried_thirst = self.parched_carry.remove(&at).and_then(|saved| saved.for_block(block));
         // A young tree's root goes on its own clock. Asked first and by the
         // blocks round it, because the same twig high in a crown is only
         // wood.
         if is_branch(block) && young_root(world, at) {
             if !self.young.contains_key(&at) {
                 let jitter = self.rng.range(1.0 - REGROW_JITTER, 1.0 + REGROW_JITTER);
-                self.young.insert(at, TREE_STAGE_SECONDS * jitter);
+                self.young.insert(at, tree_stage_seconds(world, at) * jitter);
             }
             return;
         }
@@ -1013,6 +1327,16 @@ impl Growth {
         // doubled the queue for the one edit in thousands that is a reaping.
         let furrow = if block == BLOCK_AIR { (at.0, at.1 - 1, at.2) } else { at };
         let ground = if furrow == at { Some(block) } else { world.block(furrow.0, furrow.1, furrow.2) };
+        // **Mown turf goes on its own clock** and grows back (`garden`): the
+        // cell itself, or the turf under an empty cell -- a tuft pulled is an
+        // edit to the cell over the turf, and the mow it left is under it.
+        if ground.is_some_and(primitive_shared::garden::is_mown) {
+            if !self.mown.contains_key(&furrow) {
+                let jitter = self.rng.range(1.0 - REGROW_JITTER, 1.0 + REGROW_JITTER);
+                self.mown.insert(furrow, primitive_shared::garden::MOWN_REGROW_SECONDS * jitter);
+            }
+            return;
+        }
         if ground.is_some_and(primitive_shared::wildfire::is_tired) {
             if !self.resting.contains_key(&furrow)
                 && world.block(furrow.0, furrow.1 + 1, furrow.2) == Some(BLOCK_AIR)
@@ -1061,7 +1385,18 @@ impl Growth {
         // The water and the air are *not* read here, unlike the soil,
         // because unlike the soil they change under a field that is
         // already growing -- see `look`.
-        let soil_factor = if crop {
+        // **A pot is its own earth** (`garden`): what grows in one grows at
+        // the pace its feed gives it -- faster fed, slower overfed -- and not
+        // at the pace of the valley the pot happens to stand in, which is a
+        // hut's floor's business and not the plant's. Everything in a pot,
+        // the bush as well as the crop: a pot fed for its berries is the
+        // point of feeding it.
+        let pot = world
+            .block(at.0, at.1 - 1, at.2)
+            .filter(|&under| block_kind(under) == primitive_shared::types::BLOCK_PLANTER);
+        let soil_factor = if let Some(pot) = pot {
+            primitive_shared::garden::growth_factor(primitive_shared::garden::fertility(pot))
+        } else if crop {
             // ...and whether ash was dug into it, read when the deadline is
             // set for the soil's reason. See `wildfire::ASH_DRESSING_FACTOR`.
             let dressed = world
@@ -1082,13 +1417,26 @@ impl Growth {
         self.ripening.insert(
             at,
             Ripening {
-                left: seconds * jitter * soil_factor,
+                block,
+                // A known stage keeps its original jitter. Only legacy rows
+                // lack an identity and need the fresh-stage cap.
+                left: {
+                    let fresh = seconds * jitter * soil_factor;
+                    match carried_left {
+                        Some(saved) if saved.block == Some(block) => saved.seconds,
+                        Some(saved) if saved.block.is_none() => saved.seconds.min(fresh),
+                        _ => fresh,
+                    }
+                },
                 // A crop is looked at before it grows at all: its first
                 // look is due now, in this same step, so a seed sown
                 // into a frost withers the tick it is noticed instead of
                 // growing for fifteen seconds first.
                 pace: if looked_after { 0.0 } else { 1.0 },
                 look_in: if looked_after { 0.0 } else { f32::INFINITY },
+                // A thirst carried over a restart, if this crop had one.
+                parched: carried_thirst.unwrap_or(0.0),
+                since_look: 0.0,
             },
         );
     }
@@ -1136,6 +1484,15 @@ impl Growth {
         let Some(here) = world.block(at.0, at.1, at.2) else {
             return Vec::new();
         };
+        // **A shrub lifts onto a stem**, now and then, before it is asked to
+        // spread: the roll's lowest share is the lift's (`LIFT_ONE_IN`).
+        if primitive_shared::opuntia::lifts(here) && roll * LIFT_ONE_IN < 1.0 {
+            let lifted = lift_a_shrub(world, soil, at);
+            if !lifted.is_empty() {
+                self.pending.push(at);
+                return lifted;
+            }
+        }
         if offspring(here).is_some() {
             if roll * SPREAD_ONE_IN < 1.0 {
                 return self.spread(world, soil, at).into_iter().collect();
@@ -1145,7 +1502,13 @@ impl Growth {
                 return self.seed_tree(world, soil, at);
             }
         } else if here == BLOCK_DIRT && roll * TURF_ONE_IN < 1.0 {
-            return green_up(world, soil, at).into_iter().collect();
+            let greened = green_up(world, soil, at);
+            // Its stubble on the mown clock at once, rather than whenever
+            // the sample next happens on it (`green_up`).
+            if greened.is_some() {
+                self.pending.push(at);
+            }
+            return greened.into_iter().collect();
         }
         Vec::new()
     }
@@ -1176,6 +1539,16 @@ impl Growth {
         if !can_grow_on(child, under) {
             return None;
         }
+        // **Nothing seeds itself into stubble** (`garden::MOWN`). A tuft may
+        // grow on mown turf -- a player may plant one there, and a mown pen
+        // still grazes -- but the wild sowing into it put the tufts back on
+        // a cut strip within minutes, long before the turf's own clock had
+        // grown the blades: the grass that "appears by itself" on ground the
+        // player had just cleared. The meadow comes back first, on
+        // `MOWN_REGROW_SECONDS`, and its plants after it.
+        if primitive_shared::garden::is_mown(under) {
+            return None;
+        }
         // A cattail keeps to the water's edge, as the generator plants it:
         // its ground rule would take the whole bank up the hill.
         if matches!(block_kind(child), BLOCK_CATTAIL | primitive_shared::types::BLOCK_ARUNDO)
@@ -1184,6 +1557,9 @@ impl Growth {
             return None;
         }
         if built_near(world, at) || crowded(world, at, child) {
+            return None;
+        }
+        if block_kind(child) == primitive_shared::types::BLOCK_CACTUS && !room_for_a_pad(world, at, under) {
             return None;
         }
         let fits = match (wants, sky_over(world, at)) {
@@ -1377,8 +1753,25 @@ fn offspring(here: BlockId) -> Option<(BlockId, Wants)> {
         BLOCK_FERN => (BLOCK_FERN, Wants::Shade),
         BLOCK_BILBERRY | BLOCK_BILBERRY_BARE => (BLOCK_BILBERRY_BARE, Wants::Shade),
         BLOCK_BRACKEN => (plant_shoot(BLOCK_BRACKEN), Wants::Either),
-        kind @ (BLOCK_FIREWEED | BLOCK_NETTLE | BLOCK_CATTAIL | primitive_shared::types::BLOCK_ARUNDO) => {
-            (plant_shoot(kind), Wants::Open)
+        kind @ (BLOCK_FIREWEED
+        | BLOCK_NETTLE
+        | BLOCK_CATTAIL
+        | primitive_shared::types::BLOCK_ARUNDO
+        | primitive_shared::types::BLOCK_HIGH_GRASS) => (plant_shoot(kind), Wants::Open),
+        // The third round spreads as the herbs do: in the open, each on the
+        // ground `can_grow_on` gives it -- the steppe's, the stream's, the
+        // desert's, the bog's.
+        kind @ (primitive_shared::types::BLOCK_WORMWOOD
+        | primitive_shared::types::BLOCK_HORSETAIL
+        | primitive_shared::types::BLOCK_CAMELTHORN) => (kind, Wants::Open),
+        primitive_shared::types::BLOCK_CLOUDBERRY | primitive_shared::types::BLOCK_CLOUDBERRY_BARE => {
+            (primitive_shared::types::BLOCK_CLOUDBERRY_BARE, Wants::Open)
+        }
+        // **A grown prickly pear drops a pad**, which roots where it lies: on
+        // the sand beside it, or up on a clump of its own (`spread` keeps the
+        // stand to a clump). A pad that is still growing has none to spare.
+        primitive_shared::types::BLOCK_CACTUS if primitive_shared::opuntia::is_grown(here) => {
+            (primitive_shared::opuntia::CUTTING, Wants::Open)
         }
         _ => return None,
     })
@@ -1387,7 +1780,8 @@ fn offspring(here: BlockId) -> Option<(BlockId, Wants)> {
 /// The ground cover that thins only by the crowd, not by its kind: grass,
 /// flowers and ferns are what a patch is made of. See `KIN`.
 fn is_ground_cover(id: BlockId) -> bool {
-    matches!(block_kind(id), BLOCK_TALL_GRASS | BLOCK_DRY_GRASS | BLOCK_FERN) || primitive_shared::types::is_flower(id)
+    matches!(block_kind(id), BLOCK_TALL_GRASS | BLOCK_DRY_GRASS | BLOCK_FERN | primitive_shared::types::BLOCK_HIGH_GRASS)
+        || primitive_shared::types::is_flower(id)
 }
 
 /// One plant for the `KIN` count, whichever state it is in.
@@ -1396,6 +1790,7 @@ fn kin_of(id: BlockId) -> BlockId {
         BLOCK_BILBERRY_BARE => BLOCK_BILBERRY,
         BLOCK_STRAWBERRY_BARE => BLOCK_STRAWBERRY,
         primitive_shared::types::BLOCK_ROSEHIP_BARE => primitive_shared::types::BLOCK_ROSEHIP_BUSH,
+        primitive_shared::types::BLOCK_CLOUDBERRY_BARE => primitive_shared::types::BLOCK_CLOUDBERRY,
         kind => kind,
     }
 }
@@ -1439,6 +1834,47 @@ fn crowded(world: &dyn BlockWorld, at: Cell, child: BlockId) -> bool {
     (-2..=2).any(|cz| (-2..=2).any(|cx| patch(cx, cz) >= CROWD))
 }
 
+/// How many cells of prickly pear one stand may be, counted in the box
+/// `KIN_REACH` across and a level either side of the new pad.
+///
+/// **Five**: a clump of three or four cells, and a pad on top -- a stand a
+/// player walks round, not a hedge across the erg. `crowded` does not count
+/// it (a clump is not a cross), so it is counted here.
+const OPUNTIA_STAND: usize = 5;
+
+/// How tall a stand of prickly pear grows, in cells.
+const OPUNTIA_TALLEST: i32 = 3;
+
+/// Whether a pad dropped at `at`, onto `under`, may root: on the sand beside
+/// a clump, or on the crown of a grown clump with fewer than
+/// `OPUNTIA_TALLEST - 1` cells of stand under it -- and not into a stand
+/// that is already `OPUNTIA_STAND` cells.
+fn room_for_a_pad(world: &dyn BlockWorld, at: Cell, under: BlockId) -> bool {
+    use primitive_shared::types::BLOCK_CACTUS;
+    if block_kind(under) == BLOCK_CACTUS {
+        if !primitive_shared::opuntia::is_grown(under) {
+            return false;
+        }
+        let stacked = (1..OPUNTIA_TALLEST)
+            .take_while(|dy| world.block(at.0, at.1 - dy, at.2).is_some_and(|b| block_kind(b) == BLOCK_CACTUS))
+            .count() as i32;
+        if stacked >= OPUNTIA_TALLEST - 1 {
+            return false;
+        }
+    }
+    let mut stand = 0;
+    for dy in -1..=1 {
+        for dz in -KIN_REACH..=KIN_REACH {
+            for dx in -KIN_REACH..=KIN_REACH {
+                stand += usize::from(
+                    world.block(at.0 + dx, at.1 + dy, at.2 + dz).is_some_and(|b| block_kind(b) == BLOCK_CACTUS),
+                );
+            }
+        }
+    }
+    stand < OPUNTIA_STAND
+}
+
 /// Whether this is something a player put there.
 ///
 /// **Anything that is not the world's own ground, water, wood or growth.**
@@ -1471,6 +1907,7 @@ fn is_built(id: BlockId) -> bool {
             | BLOCK_SAND
             | BLOCK_SNOW
             | BLOCK_ICE
+            | primitive_shared::types::BLOCK_ICE_SHEET
             | BLOCK_GRAVEL
             | BLOCK_CLAY
             | BLOCK_MUD
@@ -1487,6 +1924,9 @@ fn is_built(id: BlockId) -> bool {
             | BLOCK_BIRCH_LOG
             | primitive_shared::types::BLOCK_FIR_LOG
             | primitive_shared::types::BLOCK_SAXAUL_LOG
+            // A prickly pear is the desert's own growth, not a build: called
+            // one, it refused every pad it dropped beside itself.
+            | primitive_shared::types::BLOCK_CACTUS
     )
 }
 
@@ -1549,6 +1989,17 @@ fn frost_takes_the_berries(world: &dyn BlockWorld, soil: &dyn Soil, at: Cell) ->
         BLOCK_BERRY_BUSH => BLOCK_BARE_BUSH,
         BLOCK_BILBERRY => BLOCK_BILBERRY_BARE,
         BLOCK_STRAWBERRY => BLOCK_STRAWBERRY_BARE,
+        primitive_shared::types::BLOCK_CLOUDBERRY => primitive_shared::types::BLOCK_CLOUDBERRY_BARE,
+        // ...and a prickly pear's fruit, and its flowers: a frost takes both,
+        // and the clump stands bare until a hot spell flowers it again.
+        primitive_shared::types::BLOCK_CACTUS
+            if matches!(
+                primitive_shared::opuntia::stage(world.block(at.0, at.1, at.2)?),
+                Some(primitive_shared::opuntia::Stage::Flowering | primitive_shared::opuntia::Stage::Fruiting)
+            ) =>
+        {
+            primitive_shared::opuntia::at_stage(primitive_shared::opuntia::Stage::Grown)
+        }
         // **Not the dog rose.** Its hips hang on through the frost -- they
         // are sweeter after one -- and that is the whole of what the bush is
         // for: the one fruit a winter walk can still find
@@ -1587,12 +2038,20 @@ fn green_up(world: &dyn BlockWorld, soil: &dyn Soil, at: Cell) -> Option<BlockCh
     if !beside_turf || built_near(world, at) || sky_over(world, at) != Sky::Open || !warm_enough(soil, at) {
         return None;
     }
-    world.set(at.0, at.1, at.2, BLOCK_GRASS);
+    // **Stubble first, not a meadow.** This laid whole turf, and the mesher
+    // grows its full knee-high blades on whole turf the frame it arrives: a
+    // patch dug bare, or a flood plain the water had just left, stood as
+    // earth for a while and then was a finished meadow in one frame -- "трава
+    // появляется сама". Earth greening over is a short green first; the turf
+    // goes on the mown clock (`consider`, `MOWN_REGROW_SECONDS`) from here,
+    // and the blades come when that is up.
+    let green = primitive_shared::garden::mown(BLOCK_GRASS).unwrap_or(BLOCK_GRASS);
+    world.set(at.0, at.1, at.2, green);
     Some(BlockChange {
         global_x: at.0,
         global_y: at.1,
         global_z: at.2,
-        block_id: BLOCK_GRASS,
+        block_id: green,
     })
 }
 
@@ -1627,9 +2086,76 @@ fn young_root(world: &dyn BlockWorld, (x, y, z): Cell) -> bool {
         .filter(|&b| block_kind(b) != primitive_shared::types::BLOCK_PALM_TRUNK)
         .and_then(branch_width)
         .is_some_and(|width| width < GROWN_FOOT)
-        && world
-            .block(x, y - 1, z)
-            .is_some_and(|under| matches!(block_kind(under), BLOCK_GRASS | BLOCK_DIRT))
+        && world.block(x, y - 1, z).is_some_and(|under| {
+            matches!(block_kind(under), BLOCK_GRASS | BLOCK_DIRT)
+                // ...and a prickly pear's on the sand it grew in.
+                || (is_opuntia_root(world, (x, y, z))
+                    && matches!(primitive_shared::ground::as_common(under), BLOCK_SAND | BLOCK_SANDY_SOIL))
+        })
+}
+
+/// Whether the piece at a cell is a prickly pear's wood (`opuntia`, "the
+/// tree").
+fn is_opuntia_root(world: &dyn BlockWorld, (x, y, z): Cell) -> bool {
+    world
+        .block(x, y, z)
+        .and_then(primitive_shared::types::piece_log)
+        .is_some_and(|log| log == primitive_shared::types::BLOCK_CACTUS_LOG)
+}
+
+/// How long a young tree at a root waits between shapes, in seconds.
+///
+/// **A prickly pear twice an oak's**: a shrub that became a tree in an
+/// evening would be a farm for cactus wood, and an opuntia is a slow plant --
+/// the pads come fast, the trunk takes years. Counted only in warm air
+/// besides (`grow_young_trees`), so in a desert's winter it does not grow.
+fn tree_stage_seconds(world: &dyn BlockWorld, at: Cell) -> f32 {
+    if is_opuntia_root(world, at) {
+        TREE_STAGE_SECONDS * OPUNTIA_TREE_SLOWER
+    } else {
+        TREE_STAGE_SECONDS
+    }
+}
+
+/// See [`tree_stage_seconds`].
+const OPUNTIA_TREE_SLOWER: f32 = 2.0;
+
+/// One sampled bare shrub in how many lifts onto a stem, if it may.
+///
+/// **Rare**: the sampler touches a shrub near a player every half-minute or
+/// so, so at four hundred a shrub watched over lifts in a few hours of play,
+/// and a stand of shrubs turns into a stand of young trees over days. A shrub
+/// a player planted is a tree only if they wait for it.
+const LIFT_ONE_IN: f32 = 400.0;
+
+/// A grown shrub on the sand lifted onto a stem of wood: the tree's stage 0
+/// (`opuntia::tree_cells`), rooted where the shrub stood, the clump on top of
+/// the stem. Only under open sky, in warm air, with the cell over it free;
+/// says what changed, and nothing if it did not.
+///
+/// Rejected: *the shrub's ripening clock* (`types::ripens_into`). That table
+/// turns one cell into one cell, and this is two -- the stem where the clump
+/// was and the clump a cell up -- which is the young tree's kind of change.
+fn lift_a_shrub(world: &dyn BlockWorld, soil: &dyn Soil, (x, y, z): Cell) -> Vec<BlockChange> {
+    let (Some(here), Some(under), Some(over)) = (world.block(x, y, z), world.block(x, y - 1, z), world.block(x, y + 1, z)) else {
+        return Vec::new();
+    };
+    let on_sand = matches!(primitive_shared::ground::as_common(under), BLOCK_SAND | BLOCK_SANDY_SOIL);
+    let warm = soil.air_c(x, y, z).is_some_and(|air| air.is_finite() && air >= primitive_shared::opuntia::PAD_GROWS_C);
+    if !primitive_shared::opuntia::lifts(here) || !on_sand || over != BLOCK_AIR || !warm || sky_over(world, (x, y + 1, z)) != Sky::Open {
+        return Vec::new();
+    }
+    let rise = ground_rise(world, (x, y, z));
+    let Some(cells) = primitive_shared::opuntia::tree_cells(0, young_tree_variant(x, z), rise) else {
+        return Vec::new();
+    };
+    let mut changes = Vec::new();
+    for ((dx, dy, dz), id) in cells {
+        let at = (x + dx, y - 1 + dy, z + dz);
+        world.set(at.0, at.1, at.2, id);
+        changes.push(BlockChange { global_x: at.0, global_y: at.1, global_z: at.2, block_id: id });
+    }
+    changes
 }
 
 /// Grows the young tree rooted at `(x, y, z)` into its next shape, if there
@@ -1665,18 +2191,27 @@ fn grow_young_tree(world: &dyn BlockWorld, (x, y, z): Cell) -> Vec<BlockChange> 
     // The ground round the root, for the limbs. See `ground_rise`.
     let rise = ground_rise(world, (x, y, z));
     // The leaf of the wood whose bark the foot is in: a birch's, a willow's.
-    let bark_leaves = world
-        .block(x, y, z)
-        .and_then(primitive_shared::types::piece_log)
-        .and_then(primitive_shared::wood::wood_of)
-        .map_or(BLOCK_LEAVES, |wood| wood.leaves);
+    // ...and a prickly pear's wood wears pads (`opuntia`, "the tree").
+    let opuntia = is_opuntia_root(world, (x, y, z));
+    let bark_leaves = if opuntia {
+        primitive_shared::types::BLOCK_CACTUS
+    } else {
+        world
+            .block(x, y, z)
+            .and_then(primitive_shared::types::piece_log)
+            .and_then(primitive_shared::wood::wood_of)
+            .map_or(BLOCK_LEAVES, |wood| wood.leaves)
+    };
+    // The shapes to read the stem against: every tree's stem but the prickly
+    // pear's is the oak's in any leaf, and the prickly pear's are its own.
+    let shapes = if opuntia { bark_leaves } else { BLOCK_LEAVES };
     let Some(stage) = (0..TREE_STAGES - 1).find(|&s| {
-        tree_stage_cells(s, variant, BLOCK_LEAVES, rise).is_some_and(|cells| stem_of(&cells) == (stem, foot))
+        tree_stage_cells(s, variant, shapes, rise).is_some_and(|cells| stem_of(&cells) == (stem, foot))
     }) else {
         return Vec::new();
     };
     let place = |(dx, dy, dz): (i32, i32, i32)| (x + dx, y - 1 + dy, z + dz);
-    let Some(old) = tree_stage_cells(stage, variant, BLOCK_LEAVES, rise) else {
+    let Some(old) = tree_stage_cells(stage, variant, shapes, rise) else {
         return Vec::new();
     };
     // The leaf it grows: whatever leaf its present shape wears, so an apple
@@ -1698,6 +2233,11 @@ fn grow_young_tree(world: &dyn BlockWorld, (x, y, z): Cell) -> Vec<BlockChange> 
     ) else {
         return Vec::new();
     };
+    // **A clump of pads is the shape's whatever its season**: one in flower
+    // or fruit where the old shape had a bare one is still the old shape's,
+    // to be grown over or taken away -- compared as ids, a clump in fruit was
+    // a foreign block in the tree's way and the tree never grew again.
+    let same = |a: BlockId, b: BlockId| a == b || (block_kind(a) == primitive_shared::types::BLOCK_CACTUS && block_kind(b) == primitive_shared::types::BLOCK_CACTUS);
     // Later cells win, as they do when a tree is written: wood over leaf.
     let old: HashMap<Cell, BlockId> = old.into_iter().map(|(at, id)| (place(at), id)).collect();
     let new: HashMap<Cell, BlockId> = new.into_iter().map(|(at, id)| (place(at), id)).collect();
@@ -1709,7 +2249,7 @@ fn grow_young_tree(world: &dyn BlockWorld, (x, y, z): Cell) -> Vec<BlockChange> 
         if !is_branch(id) {
             continue;
         }
-        let ours = old.get(&(px, py, pz)).is_some_and(|&was| was == there);
+        let ours = old.get(&(px, py, pz)).is_some_and(|&was| same(was, there));
         if !(there == BLOCK_AIR || is_leafy(there) || is_cross(there) || ours) {
             return Vec::new();
         }
@@ -1736,7 +2276,7 @@ fn grow_young_tree(world: &dyn BlockWorld, (x, y, z): Cell) -> Vec<BlockChange> 
         });
     };
     for (&at, &id) in &old {
-        if !new.contains_key(&at) && world.block(at.0, at.1, at.2) == Some(id) {
+        if !new.contains_key(&at) && world.block(at.0, at.1, at.2).is_some_and(|there| same(id, there)) {
             put(at, BLOCK_AIR);
         }
     }
@@ -1754,1328 +2294,5 @@ fn grow_young_tree(world: &dyn BlockWorld, (x, y, z): Cell) -> Vec<BlockChange> 
 }
 
 #[cfg(test)]
-mod tests {
-    use std::cell::Cell as Shared;
-
-    use primitive_shared::types::{
-        BLOCK_APPLE_LEAVES_FRUIT, BLOCK_BERRY_BUSH, BLOCK_COTTON_RIPE, BLOCK_DIRT, BLOCK_FARMLAND,
-        BLOCK_GRASS, BLOCK_ICE, is_birch_wood, BLOCK_STONE, BLOCK_WATER, BLOCK_WHEAT_RIPE, ALL_BLOCK_IDS,
-    };
-
-    use super::*;
-    use crate::logic::falling::tests::TestWorld;
-
-    const AT: Cell = (5, 21, 5);
-
-    #[test]
-    fn everything_that_grows_back_and_is_not_a_crop_keeps_the_bushs_clock() {
-        // **The default arm is the crop's**, and a thing that ripens
-        // without being named in `ripening_seconds` falls into it without
-        // a word: the robbed nest did, and refilled on a field's fifteen
-        // minutes for as long as nests existed, while the comment on
-        // `ripens_into` promised the bush's half hour. So the rule is asked
-        // of the whole table rather than of the ones somebody remembered.
-        for &(id, _) in ALL_BLOCK_IDS.iter() {
-            if ripens_into(id).is_none() || is_crop(id) {
-                continue;
-            }
-            // **The mussel bed is the one thing slower than the bush**, and
-            // it is named here rather than let through, because "slower than
-            // the bush" is the whole of what a shore is worth
-            // (`shore::REGROW_STEPS`): if it ever falls back to the default
-            // arm, a stripped headland fills in half an hour and a coast
-            // stops being a place to walk.
-            if primitive_shared::shore::is_bed(id) {
-                assert_eq!(
-                    ripening_seconds(id),
-                    Some(REGROW_SECONDS * primitive_shared::shore::REGROW_STEPS as f32),
-                    "a mussel came back at a berry's pace"
-                );
-                continue;
-            }
-            assert_eq!(
-                ripening_seconds(id),
-                Some(REGROW_SECONDS),
-                "{} grows back on a crop's clock",
-                primitive_shared::types::block_name(id)
-            );
-        }
-    }
-
-    /// A stripped mussel bed on the floor of the shallows with water over it,
-    /// and whatever `beside` is in the cell a block away.
-    fn a_bare_bed_with(beside: BlockId) -> TestWorld {
-        let world = TestWorld::default();
-        for dz in -4..=4 {
-            for dx in -4..=4 {
-                world.put(AT.0 + dx, AT.1, AT.2 + dz, BLOCK_STONE);
-                world.put(AT.0 + dx, AT.1 + 1, AT.2 + dz, BLOCK_WATER);
-            }
-        }
-        world.put(AT.0, AT.1, AT.2, primitive_shared::shore::bed_holding(0));
-        world.put(AT.0 + 2, AT.1 + 1, AT.2, beside);
-        world
-    }
-
-    #[test]
-    fn a_stripped_mussel_bed_fills_a_mussel_at_a_time_and_a_starfish_beside_it_stops_it_dead() {
-        // **The other half of the mechanic**, and the half no unit test of
-        // `shore` can reach: whether the growth pass looks at a bed at all,
-        // what clock it puts it on, and whether it reads the sea bed round it
-        // before it lets one fill. See `look`.
-        let step_a_day = |world: &TestWorld| {
-            let mut growth = Growth::seeded(3);
-            growth.on_block_changed(AT.0, AT.1, AT.2);
-            growth.step(world, &EvenSoil, 0.0, 64);
-            // Twice the wait for one mussel, jitter and all.
-            let wait = REGROW_SECONDS * primitive_shared::shore::REGROW_STEPS as f32;
-            for _ in 0..8 {
-                growth.step(world, &EvenSoil, wait * 0.3, 64);
-            }
-            primitive_shared::shore::mussels_in(world.get(AT.0, AT.1, AT.2))
-        };
-        let quiet = a_bare_bed_with(BLOCK_WATER);
-        let grown = step_a_day(&quiet);
-        assert!(grown > 0, "a bare bed left alone for days grew nothing");
-        // ...and one at a time: a rock that came back full in one step would
-        // make the walk along the headland pointless.
-        assert!(
-            grown < primitive_shared::shore::BED_FULL || primitive_shared::shore::BED_FULL == 1,
-            "a bed refilled all at once"
-        );
-
-        let worked = a_bare_bed_with(primitive_shared::types::BLOCK_STARFISH);
-        assert_eq!(step_a_day(&worked), 0, "a starfish two blocks off did not stop the bed");
-    }
-
-    /// A sapling the generator would have planted at `AT`, on a lawn with
-    /// room all round it.
-    fn world_with_a_sapling() -> TestWorld {
-        let world = TestWorld::default();
-        for dz in -7..=7 {
-            for dx in -7..=7 {
-                world.put(AT.0 + dx, AT.1 - 1, AT.2 + dz, BLOCK_GRASS);
-            }
-        }
-        let variant = young_tree_variant(AT.0, AT.2);
-        for ((dx, dy, dz), id) in tree_stage_cells(0, variant, BLOCK_LEAVES, |_, _| 0).unwrap() {
-            world.put(AT.0 + dx, AT.1 - 1 + dy, AT.2 + dz, id);
-        }
-        world
-    }
-
-    fn stem_at(world: &TestWorld) -> (usize, u8) {
-        let stem = (0..20).take_while(|&dy| is_branch(world.get(AT.0, AT.1 + dy, AT.2))).count();
-        (stem, branch_width(world.get(AT.0, AT.1, AT.2)).unwrap_or(0))
-    }
-
-    #[test]
-    fn a_sapling_grows_its_next_shape_after_a_trees_wait_and_not_before() {
-        let world = world_with_a_sapling();
-        let mut growth = Growth::seeded(11);
-        let planted = stem_at(&world);
-        growth.on_block_changed(AT.0, AT.1, AT.2);
-        growth.step(&world, &EvenSoil, 0.0, 64);
-        // Under the soonest the jitter allows: nothing yet.
-        growth.step(&world, &EvenSoil, TREE_STAGE_SECONDS * 0.7, 64);
-        assert_eq!(stem_at(&world), planted, "a sapling grew before its time");
-        // Past the latest: a taller stem on a wider foot.
-        let changes = growth.step(&world, &EvenSoil, TREE_STAGE_SECONDS * 0.6, 64);
-        let grown = stem_at(&world);
-        assert!(
-            grown.0 > planted.0 && grown.1 >= planted.1,
-            "a sapling of {planted:?} is {grown:?} after a whole stage"
-        );
-        assert!(!changes.is_empty(), "the tree grew and nobody was told");
-    }
-
-    #[test]
-    fn a_sapling_left_long_enough_becomes_a_grown_tree_and_stops() {
-        let world = world_with_a_sapling();
-        let mut growth = Growth::seeded(12);
-        growth.on_block_changed(AT.0, AT.1, AT.2);
-        growth.step(&world, &EvenSoil, 0.0, 64);
-        for _ in 0..(TREE_STAGES as usize + 2) {
-            growth.step(&world, &EvenSoil, TREE_STAGE_SECONDS * 1.3, 64);
-        }
-        let (stem, foot) = stem_at(&world);
-        assert!(foot >= GROWN_FOOT, "after every stage the tree stands on a foot of {foot}, {stem} tall");
-        assert!(growth.young.is_empty(), "a grown tree is still on the clock");
-        // Grown means grown: another long wait changes nothing.
-        let before = stem_at(&world);
-        growth.on_block_changed(AT.0, AT.1, AT.2);
-        growth.step(&world, &EvenSoil, 0.0, 64);
-        growth.step(&world, &EvenSoil, TREE_STAGE_SECONDS * 3.0, 64);
-        assert_eq!(stem_at(&world), before, "a grown tree grew again");
-    }
-
-    #[test]
-    fn a_sapling_under_a_roof_waits_rather_than_growing_through_it() {
-        let world = world_with_a_sapling();
-        // A slab of stone five above the ground, over the whole lawn: the
-        // next shape's stem would have to go through it.
-        for dz in -7..=7 {
-            for dx in -7..=7 {
-                world.put(AT.0 + dx, AT.1 + 4, AT.2 + dz, BLOCK_STONE);
-            }
-        }
-        let planted = stem_at(&world);
-        let mut growth = Growth::seeded(13);
-        growth.on_block_changed(AT.0, AT.1, AT.2);
-        growth.step(&world, &EvenSoil, 0.0, 64);
-        for _ in 0..4 {
-            growth.step(&world, &EvenSoil, TREE_STAGE_SECONDS * 1.3, 64);
-        }
-        assert_eq!(stem_at(&world), planted, "a sapling grew into a roof");
-        assert_eq!(world.get(AT.0, AT.1 + 4, AT.2), BLOCK_STONE, "the roof was eaten");
-    }
-
-    /// Ground of a stated quality, for the fertility tests, under the
-    /// even soil's mild air.
-    struct Ground(f32);
-
-    impl Soil for Ground {
-        fn growth_factor(&self, _gx: i32, _gz: i32) -> f32 {
-            self.0
-        }
-
-        fn air_c(&self, _gx: i32, _gy: i32, _gz: i32) -> Option<f32> {
-            Some(EvenSoil::AIR_C)
-        }
-    }
-
-    /// Ordinary ground under air of a stated temperature, which a test
-    /// may change between steps -- a cold night, and then the morning.
-    struct Air(Shared<f32>);
-
-    impl Air {
-        fn at(degrees: f32) -> Self {
-            Air(Shared::new(degrees))
-        }
-    }
-
-    impl Soil for Air {
-        fn growth_factor(&self, _gx: i32, _gz: i32) -> f32 {
-            1.0
-        }
-
-        fn air_c(&self, _gx: i32, _gy: i32, _gz: i32) -> Option<f32> {
-            Some(self.0.get())
-        }
-    }
-
-    /// Where the channel runs: two cells along from the crop, level with
-    /// the tilled earth, which is well inside `WATER_REACH`.
-    const CHANNEL: Cell = (AT.0 + 2, AT.1 - 1, AT.2);
-
-    /// A crop standing in tilled earth, with or without the channel.
-    fn field(crop: BlockId, water: bool) -> TestWorld {
-        let world = TestWorld::default();
-        world.put(AT.0, AT.1 - 1, AT.2, BLOCK_FARMLAND);
-        world.put(AT.0, AT.1, AT.2, crop);
-        if water {
-            world.put(CHANNEL.0, CHANNEL.1, CHANNEL.2, BLOCK_WATER);
-        }
-        world
-    }
-
-    /// A seed planted in watered earth.
-    fn world_with_a_planted_seed() -> TestWorld {
-        field(BLOCK_SEEDS, true)
-    }
-
-    /// Notices the crop, then lets `seconds` go by in forty ticks -- small
-    /// enough that the looks inside them happen, which one giant step
-    /// would not show.
-    fn grow_for(growth: &mut Growth, world: &TestWorld, soil: &dyn Soil, seconds: f32) -> Vec<BlockChange> {
-        growth.on_block_changed(AT.0, AT.1, AT.2);
-        let mut changes = growth.step(world, soil, 0.0, 64);
-        for _ in 0..40 {
-            changes.extend(growth.step(world, soil, seconds / 40.0, 64));
-        }
-        changes
-    }
-
-    fn here(world: &TestWorld) -> BlockId {
-        world.get(AT.0, AT.1, AT.2)
-    }
-
-    #[test]
-    fn a_crop_on_river_silt_beats_the_same_crop_on_thin_ground() {
-        // **What fertility is worth, as one comparison.** The same seed
-        // in the same weather, in two soils: the good one is ready and
-        // the poor one is not. If this ever comes out equal, fertility
-        // has become a number with no effect -- which is exactly what a
-        // mechanic like this decays into.
-        let plant = |factor: f32| {
-            let world = world_with_a_planted_seed();
-            let mut growth = Growth::seeded(7);
-            growth.on_block_changed(AT.0, AT.1, AT.2);
-            growth.step(&world, &Ground(factor), 0.0, 64);
-            // A stage and a bit: enough for ordinary ground and for
-            // rich, not enough for thin.
-            growth.step(&world, &Ground(factor), CROP_STAGE_SECONDS * 1.2, 64);
-            world.get(AT.0, AT.1, AT.2)
-        };
-        assert_eq!(
-            plant(primitive_shared::worldgen::Fertility::Rich.growth_factor()),
-            BLOCK_WHEAT,
-            "a crop on rich ground did not come up"
-        );
-        assert_eq!(
-            plant(primitive_shared::worldgen::Fertility::Poor.growth_factor()),
-            BLOCK_SEEDS,
-            "thin ground grew a crop as fast as silt"
-        );
-    }
-
-    #[test]
-    fn ash_dug_into_thin_ground_grows_a_crop_as_fast_as_ordinary_ground_and_is_spent_on_the_harvest() {
-        // The same poor ground twice, once dressed with ash: after a stage
-        // and a bit the dressed seed is up and the plain one is not. Then
-        // it ripens, and the furrow under the ripe crop is plain earth.
-        let plant = |ash: bool| {
-            let world = world_with_a_planted_seed();
-            if ash {
-                let under = world.get(AT.0, AT.1 - 1, AT.2);
-                world.put(AT.0, AT.1 - 1, AT.2, primitive_shared::wildfire::dressed(under).unwrap());
-            }
-            let ground = Ground(1.5);
-            let mut growth = Growth::seeded(7);
-            growth.on_block_changed(AT.0, AT.1, AT.2);
-            growth.step(&world, &ground, 0.0, 64);
-            growth.step(&world, &ground, CROP_STAGE_SECONDS * 1.2, 64);
-            (world.get(AT.0, AT.1, AT.2), world, growth)
-        };
-        assert_eq!(plant(false).0, BLOCK_SEEDS, "thin ground came up without ash");
-        let (up, world, mut growth) = plant(true);
-        assert_eq!(up, BLOCK_WHEAT, "ash did nothing for thin ground");
-        assert!(primitive_shared::wildfire::is_dressed(world.get(AT.0, AT.1 - 1, AT.2)), "the ash was spent before the harvest");
-        for _ in 0..4 {
-            growth.step(&world, &Ground(1.5), CROP_STAGE_SECONDS, 64);
-        }
-        assert_eq!(world.get(AT.0, AT.1, AT.2), BLOCK_WHEAT_RIPE);
-        assert!(
-            !primitive_shared::wildfire::is_dressed(world.get(AT.0, AT.1 - 1, AT.2)),
-            "the dressing outlived the harvest it fed"
-        );
-    }
-
-    #[test]
-    fn a_furrow_cropped_without_ash_is_slower_until_it_has_lain_fallow() {
-        // Ripen a crop on plain ground: the furrow under it is tired.
-        let world = world_with_a_planted_seed();
-        let ground = Ground(1.0);
-        let mut growth = Growth::seeded(7);
-        growth.on_block_changed(AT.0, AT.1, AT.2);
-        growth.step(&world, &ground, 0.0, 64);
-        for _ in 0..4 {
-            growth.step(&world, &ground, CROP_STAGE_SECONDS, 64);
-        }
-        assert_eq!(here(&world), BLOCK_WHEAT_RIPE);
-        let under = world.get(AT.0, AT.1 - 1, AT.2);
-        assert!(primitive_shared::wildfire::is_tired(under), "a harvest off undressed ground left it fresh");
-
-        // The same seed sown again straight away is behind one sown in rested
-        // ground after a stage and a bit.
-        let sow_on = |furrow: BlockId| {
-            let world = world_with_a_planted_seed();
-            world.put(AT.0, AT.1 - 1, AT.2, furrow);
-            let mut growth = Growth::seeded(7);
-            growth.on_block_changed(AT.0, AT.1, AT.2);
-            growth.step(&world, &ground, 0.0, 64);
-            growth.step(&world, &ground, CROP_STAGE_SECONDS * 1.2, 64);
-            here(&world)
-        };
-        assert_eq!(sow_on(primitive_shared::wildfire::rested(under)), BLOCK_WHEAT);
-        assert_eq!(sow_on(under), BLOCK_SEEDS, "a tired furrow grew as fast as a rested one");
-
-        // Reaped and left bare, it rests -- after the fallow, not before.
-        world.put(AT.0, AT.1, AT.2, BLOCK_AIR);
-        growth.on_block_changed(AT.0, AT.1, AT.2);
-        growth.step(&world, &ground, 0.0, 64);
-        growth.step(&world, &ground, FALLOW_SECONDS * 0.5, 64);
-        assert!(primitive_shared::wildfire::is_tired(world.get(AT.0, AT.1 - 1, AT.2)), "rested in half the fallow");
-        growth.step(&world, &ground, FALLOW_SECONDS, 64);
-        assert!(
-            !primitive_shared::wildfire::is_tired(world.get(AT.0, AT.1 - 1, AT.2)),
-            "a bare furrow never rested"
-        );
-    }
-
-    #[test]
-    fn the_ground_does_not_hurry_what_the_world_planted_itself() {
-        // A bush and a nest are the world's own larder, and they fill
-        // on the flat clock wherever they stand: a hedgerow that came
-        // back faster in a good valley would be a rule with no way to
-        // notice it and nothing to decide about.
-        let world = TestWorld::default();
-        world.put(AT.0, AT.1 - 1, AT.2, BLOCK_GRASS);
-        world.put(AT.0, AT.1, AT.2, BLOCK_BARE_BUSH);
-        let mut rich = Growth::seeded(11);
-        rich.on_block_changed(AT.0, AT.1, AT.2);
-        rich.step(&world, &Ground(0.1), 0.0, 64);
-        assert_eq!(
-            world.get(AT.0, AT.1, AT.2),
-            BLOCK_BARE_BUSH,
-            "the bush filled the instant it was queued"
-        );
-        rich.step(&world, &Ground(0.1), REGROW_SECONDS * 0.5, 64);
-        assert_eq!(
-            world.get(AT.0, AT.1, AT.2),
-            BLOCK_BARE_BUSH,
-            "the best ground in the world hurried a wild bush"
-        );
-    }
-
-    #[test]
-    fn a_planted_seed_becomes_a_crop_and_then_a_harvest() {
-        // Two stages, one machine. The bush was the only thing that grew
-        // when this file was written, and its answer was written into
-        // three separate places here; the crop is the second thing, and
-        // it goes through the same path because that answer moved to
-        // `types::ripens_into`.
-        let world = world_with_a_planted_seed();
-        let mut growth = Growth::new();
-        growth.on_block_changed(AT.0, AT.1, AT.2);
-        growth.step(&world, &EvenSoil, 0.0, 64);
-        assert_eq!(growth.ripening(), 1, "a planted seed is not growing");
-
-        let changes = growth.step(&world, &EvenSoil, CROP_STAGE_SECONDS * 2.0, 64);
-        assert_eq!(changes.len(), 1);
-        assert_eq!(world.get(AT.0, AT.1, AT.2), BLOCK_WHEAT, "the seed did not come up");
-
-        // ...and the second stage goes the same way.
-        growth.on_block_changed(AT.0, AT.1, AT.2);
-        growth.step(&world, &EvenSoil, 0.0, 64);
-        growth.step(&world, &EvenSoil, CROP_STAGE_SECONDS * 2.0, 64);
-        assert_eq!(world.get(AT.0, AT.1, AT.2), BLOCK_WHEAT_RIPE, "it never ripened");
-
-        // Ripe is the end of it: a field left standing does not turn
-        // into anything else.
-        growth.on_block_changed(AT.0, AT.1, AT.2);
-        growth.step(&world, &EvenSoil, 0.0, 64);
-        assert_eq!(growth.ripening(), 0, "ripe wheat is still on the clock");
-    }
-
-    /// The test above tells the machine about the new stage by hand, and
-    /// the game never did: nothing that writes a grown crop reports the
-    /// change, so a field came up green and then waited for somebody to
-    /// walk within reach of the sample before its second stage started.
-    /// A player who sowed and went to the hills came back to stalks.
-    #[test]
-    fn a_crop_that_came_up_goes_on_ripening_without_being_told() {
-        let world = world_with_a_planted_seed();
-        let mut growth = Growth::new();
-        growth.on_block_changed(AT.0, AT.1, AT.2);
-        growth.step(&world, &EvenSoil, 0.0, 64);
-        growth.step(&world, &EvenSoil, CROP_STAGE_SECONDS * 2.0, 64);
-        assert_eq!(world.get(AT.0, AT.1, AT.2), BLOCK_WHEAT, "the seed did not come up");
-
-        // Nobody says anything, and nobody is standing near it.
-        growth.step(&world, &EvenSoil, 0.0, 64);
-        growth.step(&world, &EvenSoil, CROP_STAGE_SECONDS * 2.0, 64);
-        assert_eq!(world.get(AT.0, AT.1, AT.2), BLOCK_WHEAT_RIPE, "the field stopped at green stalks");
-    }
-
-    #[test]
-    fn a_cotton_field_goes_from_seed_to_bolls_through_the_same_machine() {
-        // The second crop, and it is two rows in `ripens_into` and one in
-        // `min_growing_c` -- nothing in this file had to learn its name
-        // to grow it. If this goes red and the wheat test above does not,
-        // one of those rows is missing.
-        let world = field(BLOCK_COTTON_SEEDS, true);
-        let mut growth = Growth::seeded(3);
-        grow_for(&mut growth, &world, &EvenSoil, CROP_STAGE_SECONDS * 1.3);
-        assert_eq!(here(&world), BLOCK_COTTON_PLANT, "the cotton seed did not come up");
-        grow_for(&mut growth, &world, &EvenSoil, CROP_STAGE_SECONDS * 1.3);
-        assert_eq!(here(&world), BLOCK_COTTON_RIPE, "the cotton never opened its bolls");
-        growth.on_block_changed(AT.0, AT.1, AT.2);
-        growth.step(&world, &EvenSoil, 0.0, 64);
-        assert_eq!(growth.ripening(), 0, "ripe cotton is still on the clock");
-    }
-
-    #[test]
-    fn a_field_with_no_water_near_it_grows_two_and_a_half_times_slower() {
-        // **The river, as one comparison.** The same seed, the same
-        // soil, the same air; one has a channel beside it. A stage and a
-        // third brings the watered one up and leaves the dry one in the
-        // ground -- and the dry one is slow, not barren: given its two
-        // and a half times, it comes up too.
-        let grow = |water: bool, seconds: f32| {
-            let world = field(BLOCK_SEEDS, water);
-            let mut growth = Growth::seeded(7);
-            grow_for(&mut growth, &world, &EvenSoil, seconds);
-            here(&world)
-        };
-        assert_eq!(grow(true, CROP_STAGE_SECONDS * 1.3), BLOCK_WHEAT, "a watered field did not come up");
-        assert_eq!(
-            grow(false, CROP_STAGE_SECONDS * 1.3),
-            BLOCK_SEEDS,
-            "a field with no water near it grew as fast as one beside a channel"
-        );
-        assert_eq!(
-            grow(false, CROP_STAGE_SECONDS * DRY_FIELD_FACTOR * 1.3),
-            BLOCK_WHEAT,
-            "a dry field never grew at all -- dry is meant to be slow, not barren"
-        );
-    }
-
-    #[test]
-    fn water_reaches_four_blocks_across_and_one_below_the_field_and_no_further() {
-        // What a player has to be able to count on the ground. Earth at
-        // the level of `AT` minus one, and water put down in one place
-        // at a time.
-        let wet = |dx: i32, dy: i32, dz: i32, what: BlockId| {
-            let world = TestWorld::default();
-            world.put(AT.0 + dx, AT.1 - 1 + dy, AT.2 + dz, what);
-            watered(&world, AT.0, AT.1 - 1, AT.2)
-        };
-        assert!(wet(1, 0, 0, BLOCK_WATER), "a channel beside the furrow did not water it");
-        assert!(wet(4, 0, 4, BLOCK_WATER), "the corner of the reach is dry -- it is a square, not a circle");
-        assert!(wet(-4, -1, 0, BLOCK_WATER), "a river a step below its bank did not water the bank");
-        assert!(!wet(5, 0, 0, BLOCK_WATER), "water five blocks off reached the field");
-        assert!(!wet(0, -2, 1, BLOCK_WATER), "water two below the field reached it");
-        assert!(!wet(1, 0, 0, BLOCK_ICE), "a frozen channel watered a field");
-        assert!(!wet(1, 0, 0, BLOCK_STONE));
-    }
-
-    #[test]
-    fn a_field_whose_channel_is_filled_in_slows_down() {
-        // The water is looked at while the crop grows, not only when it
-        // was sown: a player who fills the channel in has changed the
-        // field, and a crop that kept the river's pace for the rest of
-        // its stage would be a crop that remembered water it no longer
-        // had.
-        let world = world_with_a_planted_seed();
-        let mut growth = Growth::seeded(7);
-        growth.on_block_changed(AT.0, AT.1, AT.2);
-        growth.step(&world, &EvenSoil, 0.0, 64);
-        world.put(CHANNEL.0, CHANNEL.1, CHANNEL.2, BLOCK_DIRT);
-        for _ in 0..40 {
-            growth.step(&world, &EvenSoil, CROP_STAGE_SECONDS * 1.3 / 40.0, 64);
-        }
-        assert_eq!(
-            here(&world),
-            BLOCK_SEEDS,
-            "the field kept a river's pace after its water was filled in"
-        );
-    }
-
-    #[test]
-    fn a_crop_in_air_too_cold_for_it_waits_and_then_carries_on() {
-        // **Cold stops the clock; it does not reset it.** Three whole
-        // stages of air a degree above freezing -- below wheat's four,
-        // above the frost -- and the seed has not moved but is still
-        // growing. Then the morning comes, and what is left of the stage
-        // is all that is left: it does not start again from the sowing.
-        let world = world_with_a_planted_seed();
-        let air = Air::at(1.0);
-        let mut growth = Growth::seeded(7);
-        grow_for(&mut growth, &world, &air, CROP_STAGE_SECONDS * 3.0);
-        assert_eq!(here(&world), BLOCK_SEEDS, "wheat grew in air colder than it can grow in");
-        assert_eq!(growth.ripening(), 1, "a cold night took the crop off the clock");
-
-        air.0.set(EvenSoil::AIR_C);
-        for _ in 0..40 {
-            growth.step(&world, &air, CROP_STAGE_SECONDS * 1.3 / 40.0, 64);
-        }
-        assert_eq!(here(&world), BLOCK_WHEAT, "the warm morning did not pick up where the night stopped");
-    }
-
-    #[test]
-    fn cotton_wants_warmer_air_than_wheat_does() {
-        // The decision cotton exists to make, as temperatures: a cool
-        // day in the meadow grows wheat and does nothing for cotton, and
-        // a warm one grows both.
-        let grow = |crop: BlockId, degrees: f32| {
-            let world = field(crop, true);
-            let mut growth = Growth::seeded(9);
-            grow_for(&mut growth, &world, &Air::at(degrees), CROP_STAGE_SECONDS * 1.3);
-            here(&world)
-        };
-        assert_eq!(grow(BLOCK_SEEDS, 10.0), BLOCK_WHEAT, "wheat would not grow on a cool day");
-        assert_eq!(grow(BLOCK_COTTON_SEEDS, 10.0), BLOCK_COTTON_SEEDS, "cotton grew on a cool day");
-        assert_eq!(grow(BLOCK_COTTON_SEEDS, 24.0), BLOCK_COTTON_PLANT, "cotton would not grow on a warm one");
-    }
-
-    #[test]
-    fn millet_sits_out_a_day_wheat_grows_on_and_outruns_wheat_on_a_hot_one() {
-        // Millet's whole bargain as two temperatures: the meadow's cool day
-        // grows wheat and leaves millet in the furrow, and on a hot day the
-        // millet comes up in the time the wheat is still a seed.
-        use primitive_shared::types::{BLOCK_MILLET, BLOCK_MILLET_PLANT};
-        let grow = |crop: BlockId, degrees: f32, seconds: f32| {
-            let world = field(crop, true);
-            let mut growth = Growth::seeded(9);
-            grow_for(&mut growth, &world, &Air::at(degrees), seconds);
-            here(&world)
-        };
-        assert_eq!(grow(BLOCK_MILLET, 10.0, CROP_STAGE_SECONDS * 1.3), BLOCK_MILLET, "millet grew on a cool day");
-        assert_eq!(grow(BLOCK_SEEDS, 10.0, CROP_STAGE_SECONDS * 1.3), BLOCK_WHEAT, "wheat would not grow on a cool day");
-        let quick = CROP_STAGE_SECONDS * 0.8;
-        assert_eq!(grow(BLOCK_MILLET, 24.0, quick), BLOCK_MILLET_PLANT, "millet was no quicker than wheat");
-        assert_eq!(grow(BLOCK_SEEDS, 24.0, quick), BLOCK_SEEDS, "wheat kept up with millet");
-    }
-
-    #[test]
-    fn frost_withers_a_growing_crop_and_spares_a_ripe_one() {
-        // Every stage that is still growing dies in a frost and leaves
-        // its dead stalks standing, told to the clients like any other
-        // change -- and the dead stalks are on no clock of their own.
-        for crop in [BLOCK_SEEDS, BLOCK_WHEAT, BLOCK_COTTON_SEEDS, BLOCK_COTTON_PLANT] {
-            let name = primitive_shared::types::block_name(crop);
-            let world = field(crop, true);
-            let mut growth = Growth::seeded(5);
-            growth.on_block_changed(AT.0, AT.1, AT.2);
-            let changes = growth.step(&world, &Air::at(frost_kills_at_c(crop) - 1.0), 0.0, 64);
-            assert_eq!(here(&world), BLOCK_WITHERED_CROP, "{name} lived through a frost");
-            assert_eq!(changes.len(), 1, "the frost was not sent to anybody");
-            assert_eq!(changes[0].block_id, BLOCK_WITHERED_CROP);
-            growth.on_block_changed(AT.0, AT.1, AT.2);
-            growth.step(&world, &EvenSoil, 0.0, 64);
-            assert_eq!(growth.ripening(), 0, "the dead stalks of {name} are growing");
-        }
-
-        // A harvest already in is not a crop still growing.
-        for ripe in [BLOCK_WHEAT_RIPE, BLOCK_COTTON_RIPE] {
-            let world = field(ripe, true);
-            let mut growth = Growth::seeded(5);
-            grow_for(&mut growth, &world, &Air::at(FROST_C - 10.0), CROP_STAGE_SECONDS * 2.0);
-            assert_eq!(
-                here(&world),
-                ripe,
-                "frost took a ripe {} that was waiting to be reaped",
-                primitive_shared::types::block_name(ripe)
-            );
-        }
-
-        // ...and a cold night that stays above the line is a night, not
-        // a frost.
-        let world = world_with_a_planted_seed();
-        let mut growth = Growth::seeded(5);
-        grow_for(&mut growth, &world, &Air::at(FROST_C + 0.5), CROP_STAGE_SECONDS);
-        assert_eq!(here(&world), BLOCK_SEEDS, "a chilly night above the frost line killed a crop");
-    }
-
-    #[test]
-    fn wheat_lives_through_a_frost_that_blackens_cotton_and_millet() {
-        let frost = Air::at(-3.0);
-        for (crop, survives) in [
-            (BLOCK_SEEDS, true),
-            (BLOCK_WHEAT, true),
-            (BLOCK_COTTON_SEEDS, false),
-            (BLOCK_COTTON_PLANT, false),
-            (primitive_shared::types::BLOCK_MILLET, false),
-            (primitive_shared::types::BLOCK_MILLET_PLANT, false),
-        ] {
-            let world = field(crop, true);
-            let mut growth = Growth::seeded(5);
-            growth.on_block_changed(AT.0, AT.1, AT.2);
-            growth.step(&world, &frost, 0.0, 64);
-            let name = primitive_shared::types::block_name(crop);
-            if survives {
-                assert_eq!(here(&world), crop, "{name} died in three degrees of frost");
-            } else {
-                assert_eq!(here(&world), BLOCK_WITHERED_CROP, "{name} lived through three degrees of frost");
-            }
-        }
-        // Every warm crop dies no lower than the default line, and wheat no
-        // higher: the table only ever moves a crop the way its season says.
-        assert!(frost_kills_at_c(BLOCK_COTTON_PLANT) > FROST_C);
-        assert!(frost_kills_at_c(BLOCK_WHEAT) < FROST_C);
-    }
-
-    #[test]
-    fn every_stage_of_a_sown_crop_says_what_warmth_it_needs() {
-        // `is_crop` is the warmth table, so a crop added without a row in
-        // it would be a crop that ignores the water, the soil and the
-        // frost alike. Anything that ripens and stands in tilled earth
-        // and nowhere wilder is a sown crop; every one of those needs a
-        // row, and nothing else may have one.
-        for &(id, name) in ALL_BLOCK_IDS {
-            let sown = ripens_into(id).is_some()
-                && can_grow_on(id, BLOCK_FARMLAND)
-                && !can_grow_on(id, BLOCK_GRASS);
-            assert_eq!(
-                sown,
-                min_growing_c(id).is_some(),
-                "{name} is {}a sown crop and {} a warmth it needs",
-                if sown { "" } else { "not " },
-                if min_growing_c(id).is_some() { "has" } else { "has no" },
-            );
-        }
-    }
-
-    #[test]
-    fn a_crop_whose_field_was_dug_out_does_not_grow() {
-        // The same guard the bush has: between the deadline being set
-        // and it coming due, a player may have taken the ground away.
-        let world = world_with_a_planted_seed();
-        let mut growth = Growth::new();
-        growth.on_block_changed(AT.0, AT.1, AT.2);
-        growth.step(&world, &EvenSoil, 0.0, 64);
-        world.put(AT.0, AT.1 - 1, AT.2, BLOCK_STONE);
-        let changes = growth.step(&world, &EvenSoil, CROP_STAGE_SECONDS * 2.0, 64);
-        assert!(changes.is_empty(), "it grew out of bare rock");
-        assert_eq!(world.get(AT.0, AT.1, AT.2), BLOCK_SEEDS);
-    }
-
-    #[test]
-    fn a_raided_hive_fills_again_a_comb_at_a_time_in_warm_air_and_not_in_the_cold() {
-        use primitive_shared::bees::{hive_holding, honey_in, HIVE_FULL};
-        // Hung in air on a trunk beside it, as the generator hangs one: the
-        // cell under a hive is where the bees go in, and it must still fill.
-        let three_waits = REGROW_SECONDS * (1.0 + REGROW_JITTER) * 3.3;
-        for (air, fills) in [(20.0, true), (5.0, false)] {
-            let world = TestWorld::default();
-            world.put(AT.0 + 1, AT.1, AT.2, BLOCK_LOG);
-            world.put(AT.0, AT.1, AT.2, hive_holding(0));
-            let mut growth = Growth::seeded(9);
-            // One wait: some honey and not all of it -- the comb at a time.
-            grow_for(&mut growth, &world, &Air::at(air), REGROW_SECONDS * (1.0 + REGROW_JITTER) * 1.05);
-            if fills {
-                assert!(
-                    (1..HIVE_FULL).contains(&honey_in(here(&world))),
-                    "one wait left a hive holding {}",
-                    honey_in(here(&world))
-                );
-            }
-            grow_for(&mut growth, &world, &Air::at(air), three_waits);
-            let honey = honey_in(here(&world));
-            if fills {
-                assert_eq!(honey, HIVE_FULL, "a raided hive did not fill in a warm season");
-            } else {
-                assert_eq!(honey, 0, "a hive filled while its bees could not fly");
-            }
-        }
-    }
-
-    /// A picked apple leaf in a canopy: more leaves under it, and nothing
-    /// that is soil or water anywhere near.
-    fn world_with_a_picked_apple_tree() -> TestWorld {
-        let world = TestWorld::default();
-        world.put(AT.0, AT.1 - 1, AT.2, BLOCK_APPLE_LEAVES);
-        world.put(AT.0, AT.1, AT.2, BLOCK_APPLE_LEAVES_PICKED);
-        world
-    }
-
-    #[test]
-    fn a_picked_apple_tree_fruits_again_after_the_bushs_time_and_not_before() {
-        // The two halves of "comes back": not while the clock is still
-        // running, even at the soonest the jitter allows, and by the
-        // latest it allows, fruit -- told to the clients like any other
-        // change.
-        let world = world_with_a_picked_apple_tree();
-        let mut growth = Growth::seeded(21);
-        growth.on_block_changed(AT.0, AT.1, AT.2);
-        growth.step(&world, &EvenSoil, 0.0, 64);
-        assert_eq!(growth.ripening(), 1, "a picked apple leaf is not on the clock");
-
-        let soonest = REGROW_SECONDS * (1.0 - REGROW_JITTER) * 0.99;
-        for _ in 0..40 {
-            growth.step(&world, &EvenSoil, soonest / 40.0, 64);
-        }
-        assert_eq!(
-            here(&world),
-            BLOCK_APPLE_LEAVES_PICKED,
-            "the apples were back before the bush's clock could have run"
-        );
-
-        let rest = (REGROW_SECONDS * (1.0 + REGROW_JITTER) - soonest) * 1.05;
-        let mut changes = Vec::new();
-        for _ in 0..40 {
-            changes.extend(growth.step(&world, &EvenSoil, rest / 40.0, 64));
-        }
-        assert_eq!(here(&world), BLOCK_APPLE_LEAVES_FRUIT, "the picked tree never fruited again");
-        assert_eq!(changes.len(), 1, "the fruit was not sent to anybody");
-        assert_eq!(changes[0].block_id, BLOCK_APPLE_LEAVES_FRUIT);
-    }
-
-    #[test]
-    fn a_picked_apple_tree_waits_out_the_cold_and_is_not_killed_by_frost() {
-        // A winter's worth of hard frost: no fruit, no dead stalks, and
-        // still on the clock. Then a cool day that is no frost but below
-        // the fruit's warmth, which is still a wait. Then summer.
-        let world = world_with_a_picked_apple_tree();
-        let air = Air::at(FROST_C - 8.0);
-        let mut growth = Growth::seeded(22);
-        grow_for(&mut growth, &world, &air, REGROW_SECONDS * 3.0);
-        assert_eq!(
-            here(&world),
-            BLOCK_APPLE_LEAVES_PICKED,
-            "a picked apple tree fruited in a frost, or withered in one"
-        );
-        assert_eq!(growth.ripening(), 1, "a winter took the tree off the clock");
-
-        air.0.set(FRUIT_SET_C - 1.0);
-        grow_for(&mut growth, &world, &air, REGROW_SECONDS * 3.0);
-        assert_eq!(here(&world), BLOCK_APPLE_LEAVES_PICKED, "apples set in air too cool to set them");
-
-        air.0.set(EvenSoil::AIR_C);
-        grow_for(&mut growth, &world, &air, REGROW_SECONDS * 1.3);
-        assert_eq!(here(&world), BLOCK_APPLE_LEAVES_FRUIT, "the summer did not bring the apples back");
-    }
-
-    #[test]
-    fn an_apple_leaf_that_never_bore_fruit_never_will() {
-        // **The count a tree is grown with is the count it keeps.** The
-        // sample walks the canopy round a player a cell at a time, and
-        // when every bare apple leaf ripened it turned a tree of six
-        // apples into a tree of forty. Told about the cell and sampled
-        // round it for a long while, a plain leaf stays a leaf.
-        let world = TestWorld::default();
-        world.put(AT.0, AT.1, AT.2, BLOCK_APPLE_LEAVES);
-        let mut growth = Growth::seeded(23);
-        growth.watch(vec![(AT.0 as f32, AT.1 as f32, AT.2 as f32)]);
-        growth.on_block_changed(AT.0, AT.1, AT.2);
-        for _ in 0..400 {
-            growth.step(&world, &EvenSoil, REGROW_SECONDS * 0.05, 64);
-        }
-        assert_eq!(growth.ripening(), 0, "a plain apple leaf went on the clock");
-        assert_eq!(here(&world), BLOCK_APPLE_LEAVES, "a plain apple leaf grew apples");
-    }
-
-    fn world_with_a_picked_bush() -> TestWorld {
-        let world = TestWorld::default();
-        world.put(AT.0, AT.1 - 1, AT.2, BLOCK_GRASS);
-        world.put(AT.0, AT.1, AT.2, BLOCK_BARE_BUSH);
-        world
-    }
-
-    /// Runs enough ticks for anything with a deadline to reach it.
-    fn wait_it_out(growth: &mut Growth, world: &TestWorld) -> Vec<BlockChange> {
-        let mut changes = Vec::new();
-        for _ in 0..40 {
-            changes.extend(growth.step(world, &EvenSoil, REGROW_SECONDS * 0.1, 64));
-        }
-        changes
-    }
-
-    #[test]
-    fn a_picked_bush_fills_again() {
-        let world = world_with_a_picked_bush();
-        let mut growth = Growth::seeded(1);
-        growth.on_block_changed(AT.0, AT.1, AT.2);
-
-        // Not immediately: a bush that came back the moment you picked
-        // it would make the berries a button rather than a place.
-        let soon = growth.step(&world, &EvenSoil, 1.0, 64);
-        assert!(soon.is_empty(), "it came back at once");
-        assert_eq!(world.get(AT.0, AT.1, AT.2), BLOCK_BARE_BUSH);
-
-        let changes = wait_it_out(&mut growth, &world);
-        assert_eq!(changes.len(), 1, "it never came back");
-        assert_eq!(changes[0].block_id, BLOCK_BERRY_BUSH);
-        assert_eq!(world.get(AT.0, AT.1, AT.2), BLOCK_BERRY_BUSH);
-        assert_eq!(growth.ripening(), 0);
-    }
-
-    #[test]
-    fn a_hedgerow_does_not_ripen_in_lockstep() {
-        // Twenty bushes picked in one sweep have to come back over a
-        // spread of time, or a world reads as a spreadsheet.
-        let world = TestWorld::default();
-        let mut growth = Growth::seeded(4242);
-        for i in 0..20 {
-            world.put(i, 20, 0, BLOCK_GRASS);
-            world.put(i, 21, 0, BLOCK_BARE_BUSH);
-            growth.on_block_changed(i, 21, 0);
-        }
-        growth.step(&world, &EvenSoil, 0.05, 64);
-        assert_eq!(growth.ripening(), 20);
-
-        // Step in slices and count how many distinct slices produced a
-        // bush. If they were all on the same deadline this is one.
-        let mut slices_with_a_bush = 0;
-        for _ in 0..40 {
-            if !growth.step(&world, &EvenSoil, REGROW_SECONDS * 0.05, 64).is_empty() {
-                slices_with_a_bush += 1;
-            }
-        }
-        assert!(
-            slices_with_a_bush > 2,
-            "all twenty came back in {slices_with_a_bush} slice(s)"
-        );
-    }
-
-    #[test]
-    fn the_sample_finds_a_bush_nobody_told_it_about() {
-        // The restart case, and the reason the sample exists: a bush
-        // picked before a shutdown would otherwise stay bare forever.
-        let world = world_with_a_picked_bush();
-        let mut growth = Growth::seeded(7);
-        growth.watch(vec![(AT.0 as f32, AT.1 as f32, AT.2 as f32)]);
-
-        // No notification at any point -- only the sample. Three
-        // minutes of ticks: the sample is a safety net rather than a
-        // search, and finding one particular cell in the volume around
-        // a player is meant to take a while.
-        for _ in 0..4000 {
-            growth.step(&world, &EvenSoil, 0.05, 64);
-            if growth.ripening() > 0 {
-                break;
-            }
-        }
-        assert_eq!(growth.ripening(), 1, "the sample never found it");
-    }
-
-    #[test]
-    fn a_hard_frost_strips_every_berry_and_the_cold_keeps_it_bare() {
-        // The winter as a hunter's season: a bush, a bilberry and a
-        // strawberry in full fruit, a frost, and a player standing among
-        // them. Everything drops, and nothing comes back while it is cold.
-        let world = TestWorld::default();
-        let plants = [
-            (0, BLOCK_BERRY_BUSH, BLOCK_BARE_BUSH),
-            (1, BLOCK_BILBERRY, BLOCK_BILBERRY_BARE),
-            (2, BLOCK_STRAWBERRY, BLOCK_STRAWBERRY_BARE),
-        ];
-        for (x, fruit, _) in plants {
-            world.put(x, 20, 0, BLOCK_GRASS);
-            world.put(x, 21, 0, fruit);
-        }
-        let mut growth = Growth::seeded(11);
-        growth.watch(vec![(1.0, 21.0, 0.0)]);
-        let frost = Air::at(FROST_C - 1.0);
-        for _ in 0..6000 {
-            growth.step(&world, &frost, 0.05, 64);
-        }
-        for (x, fruit, bare) in plants {
-            assert_eq!(world.get(x, 21, 0), bare, "{fruit} kept its berries through a frost");
-        }
-        // A whole regrowth in the cold, and still bare.
-        for _ in 0..40 {
-            growth.step(&world, &frost, REGROW_SECONDS * 0.1, 64);
-        }
-        for (x, _, bare) in plants {
-            assert_eq!(world.get(x, 21, 0), bare, "a berry set again in the frost");
-        }
-    }
-
-    #[test]
-    fn the_frost_leaves_the_rose_hips() {
-        // The same frost that strips a berry bush beside it: the dog rose
-        // keeps its hips, which is what it is for.
-        use primitive_shared::types::BLOCK_ROSEHIP_BUSH;
-        let world = TestWorld::default();
-        world.put(0, 20, 0, BLOCK_GRASS);
-        world.put(0, 21, 0, BLOCK_BERRY_BUSH);
-        world.put(1, 20, 0, BLOCK_GRASS);
-        world.put(1, 21, 0, BLOCK_ROSEHIP_BUSH);
-        let mut growth = Growth::seeded(13);
-        growth.watch(vec![(0.5, 21.0, 0.0)]);
-        let frost = Air::at(FROST_C - 1.0);
-        for _ in 0..6000 {
-            growth.step(&world, &frost, 0.05, 64);
-        }
-        assert_eq!(world.get(0, 21, 0), BLOCK_BARE_BUSH, "the frost missed the berry bush, so it proved nothing");
-        assert_eq!(world.get(1, 21, 0), BLOCK_ROSEHIP_BUSH, "the frost took the rose hips");
-    }
-
-    #[test]
-    fn a_picked_dog_rose_fruits_again_in_warm_air() {
-        use primitive_shared::types::{BLOCK_ROSEHIP_BARE, BLOCK_ROSEHIP_BUSH};
-        let world = TestWorld::default();
-        world.put(AT.0, AT.1 - 1, AT.2, BLOCK_GRASS);
-        world.put(AT.0, AT.1, AT.2, BLOCK_ROSEHIP_BARE);
-        let mut growth = Growth::seeded(14);
-        growth.on_block_changed(AT.0, AT.1, AT.2);
-        wait_it_out(&mut growth, &world);
-        assert_eq!(world.get(AT.0, AT.1, AT.2), BLOCK_ROSEHIP_BUSH, "a picked dog rose never set hips again");
-    }
-
-    #[test]
-    fn a_cool_night_above_the_frost_line_leaves_the_berries_alone() {
-        let world = TestWorld::default();
-        world.put(0, 20, 0, BLOCK_GRASS);
-        world.put(0, 21, 0, BLOCK_BERRY_BUSH);
-        let mut growth = Growth::seeded(12);
-        growth.watch(vec![(0.0, 21.0, 0.0)]);
-        let chilly = Air::at(FROST_C + 3.0);
-        for _ in 0..6000 {
-            growth.step(&world, &chilly, 0.05, 64);
-        }
-        assert_eq!(world.get(0, 21, 0), BLOCK_BERRY_BUSH, "a bush dropped its berries above freezing");
-    }
-
-    #[test]
-    fn the_sample_costs_nothing_when_nobody_is_playing() {
-        // An empty server must not be doing block reads in a loop.
-        let world = world_with_a_picked_bush();
-        let mut growth = Growth::seeded(7);
-        for _ in 0..100 {
-            growth.step(&world, &EvenSoil, 0.05, 64);
-        }
-        assert_eq!(growth.ripening(), 0, "the sample ran with nobody watching");
-    }
-
-    #[test]
-    fn a_bush_that_was_dug_up_does_not_come_back() {
-        // Between the deadline and the moment it fires, a player can dig
-        // the ground out or build through the cell. Writing a bush over
-        // whatever is there instead is worse than losing the bush.
-        let world = world_with_a_picked_bush();
-        let mut growth = Growth::seeded(3);
-        growth.on_block_changed(AT.0, AT.1, AT.2);
-        growth.step(&world, &EvenSoil, 0.05, 64);
-        assert_eq!(growth.ripening(), 1);
-
-        world.put(AT.0, AT.1, AT.2, BLOCK_STONE);
-        let changes = wait_it_out(&mut growth, &world);
-        assert!(changes.is_empty(), "a bush grew inside a block of stone");
-        assert_eq!(world.get(AT.0, AT.1, AT.2), BLOCK_STONE);
-    }
-
-    #[test]
-    fn a_bush_left_hanging_in_the_air_does_not_come_back() {
-        let world = world_with_a_picked_bush();
-        let mut growth = Growth::seeded(3);
-        growth.on_block_changed(AT.0, AT.1, AT.2);
-        growth.step(&world, &EvenSoil, 0.05, 64);
-        // The soil under it is gone.
-        world.put(AT.0, AT.1 - 1, AT.2, BLOCK_STONE);
-        let changes = wait_it_out(&mut growth, &world);
-        assert!(changes.is_empty(), "a bush ripened on bare rock");
-    }
-
-    #[test]
-    fn nothing_but_a_bare_bush_is_ever_queued() {
-        let world = TestWorld::default();
-        world.put(0, 20, 0, BLOCK_DIRT);
-        world.put(0, 21, 0, BLOCK_BERRY_BUSH); // already full
-        world.put(1, 21, 0, BLOCK_STONE);
-        let mut growth = Growth::seeded(1);
-        growth.on_block_changed(0, 21, 0);
-        growth.on_block_changed(1, 21, 0);
-        growth.on_block_changed(9, 9, 9); // air
-        growth.step(&world, &EvenSoil, 0.05, 64);
-        assert_eq!(growth.ripening(), 0);
-    }
-
-    #[test]
-    fn the_queue_respects_its_budget() {
-        let world = TestWorld::default();
-        let mut growth = Growth::seeded(1);
-        for i in 0..5000 {
-            growth.on_block_changed(i, 30, 0);
-        }
-        growth.step(&world, &EvenSoil, 0.05, 32);
-        assert_eq!(growth.pending(), 5000 - 32);
-    }
-
-    /// Turf a cell under `AT` and out to `size` either way, under open sky.
-    fn a_lawn(size: i32) -> TestWorld {
-        let world = TestWorld::default();
-        for dz in -size..=size {
-            for dx in -size..=size {
-                world.put(AT.0 + dx, AT.1 - 1, AT.2 + dz, BLOCK_GRASS);
-            }
-        }
-        world
-    }
-
-    /// Asks the plant at `from` to sow `times` times, and says what came up.
-    fn sow(growth: &mut Growth, world: &TestWorld, soil: &dyn Soil, from: Cell, times: usize) -> Vec<BlockChange> {
-        (0..times).filter_map(|_| growth.spread(world, soil, from)).collect()
-    }
-
-    #[test]
-    fn a_tuft_of_grass_sows_the_open_turf_round_it() {
-        let world = a_lawn(4);
-        world.put(AT.0, AT.1, AT.2, BLOCK_TALL_GRASS);
-        let mut growth = Growth::seeded(31);
-        let sown = sow(&mut growth, &world, &EvenSoil, AT, 400);
-        assert!(!sown.is_empty(), "four hundred tries and the grass sowed nothing");
-        for change in &sown {
-            assert_eq!(change.block_id, BLOCK_TALL_GRASS);
-            assert!(
-                (change.global_x - AT.0).abs() <= SPREAD_REACH && (change.global_z - AT.2).abs() <= SPREAD_REACH,
-                "grass sowed itself {} columns off",
-                (change.global_x - AT.0).abs().max((change.global_z - AT.2).abs())
-            );
-            assert_eq!(world.get(change.global_x, change.global_y - 1, change.global_z), BLOCK_GRASS);
-        }
-    }
-
-    #[test]
-    fn a_cut_meadow_fills_in_over_an_evening_and_stops_short_of_a_lawn() {
-        // **What `CROWD` promises, as a field.** One tuft in the middle of a
-        // bare lawn thirteen wide, and every plant asked to sow over and over:
-        // the patch fills, and no five-by-five of it ever holds more than
-        // `CROWD` -- so the thirteen-by-thirteen, which nine such patches
-        // cover, holds nine times that at most. Never a carpet a player cannot
-        // see the ground through.
-        let world = a_lawn(6);
-        world.put(AT.0, AT.1, AT.2, BLOCK_TALL_GRASS);
-        let mut growth = Growth::seeded(32);
-        for _ in 0..60 {
-            for dz in -6..=6 {
-                for dx in -6..=6 {
-                    let at = (AT.0 + dx, AT.1, AT.2 + dz);
-                    if world.get(at.0, at.1, at.2) == BLOCK_TALL_GRASS {
-                        growth.spread(&world, &EvenSoil, at);
-                    }
-                }
-            }
-        }
-        let tufts = (-6..=6)
-            .flat_map(|dz| (-6..=6).map(move |dx| (dx, dz)))
-            .filter(|&(dx, dz)| world.get(AT.0 + dx, AT.1, AT.2 + dz) == BLOCK_TALL_GRASS)
-            .count();
-        assert!(tufts >= 169 / 8, "a whole season of sowing left {tufts} tufts on 169 cells of turf");
-        assert!(tufts <= 9 * CROWD as usize, "the meadow grew into a lawn: {tufts} tufts on 169 cells");
-        // ...and the promise itself, patch by patch.
-        for cz in -4..=4 {
-            for cx in -4..=4 {
-                let patch = (-2..=2)
-                    .flat_map(|dz| (-2..=2).map(move |dx| (dx, dz)))
-                    .filter(|&(dx, dz)| world.get(AT.0 + cx + dx, AT.1, AT.2 + cz + dz) == BLOCK_TALL_GRASS)
-                    .count();
-                assert!(patch <= CROWD as usize, "a five-by-five of the meadow holds {patch} tufts");
-            }
-        }
-    }
-
-    #[test]
-    fn nothing_is_sown_under_a_roof_beside_a_players_floor_or_into_a_frost() {
-        let tuft = || {
-            let world = a_lawn(4);
-            world.put(AT.0, AT.1, AT.2, BLOCK_TALL_GRASS);
-            world
-        };
-        // A slab of stone overhead: a cave, a house.
-        let roofed = tuft();
-        for dz in -4..=4 {
-            for dx in -4..=4 {
-                roofed.put(AT.0 + dx, AT.1 + 3, AT.2 + dz, BLOCK_STONE);
-            }
-        }
-        let mut growth = Growth::seeded(33);
-        assert!(sow(&mut growth, &roofed, &EvenSoil, AT, 400).is_empty(), "grass grew under a roof");
-
-        // Planks laid in the turf round the tuft: nothing comes up against them.
-        let floored = tuft();
-        let planks = [(1, 1), (-2, 0), (0, -2), (2, -1)];
-        for (dx, dz) in planks {
-            floored.put(AT.0 + dx, AT.1 - 1, AT.2 + dz, primitive_shared::types::BLOCK_PLANKS);
-        }
-        for change in sow(&mut growth, &floored, &EvenSoil, AT, 400) {
-            for (dx, dz) in planks {
-                assert!(
-                    (change.global_x - AT.0 - dx).abs() > 1 || (change.global_z - AT.2 - dz).abs() > 1,
-                    "grass came up against a player's floor at ({}, {})",
-                    change.global_x,
-                    change.global_z
-                );
-            }
-        }
-
-        // A hard frost: not a blade.
-        let frozen = tuft();
-        assert!(sow(&mut growth, &frozen, &Air::at(0.0), AT, 400).is_empty(), "grass was sown in a frost");
-    }
-
-    #[test]
-    fn a_fern_spreads_in_the_shade_of_a_canopy_and_grass_does_not() {
-        // The forest floor's rule, from the growth side: what the generator
-        // plants under a wood is what grows back there.
-        let shaded = |plant: BlockId| {
-            let world = a_lawn(4);
-            for dz in -6..=6 {
-                for dx in -6..=6 {
-                    world.put(AT.0 + dx, AT.1 + 5, AT.2 + dz, BLOCK_LEAVES);
-                }
-            }
-            world.put(AT.0, AT.1, AT.2, plant);
-            let mut growth = Growth::seeded(34);
-            sow(&mut growth, &world, &EvenSoil, AT, 400).len()
-        };
-        assert_eq!(shaded(BLOCK_TALL_GRASS), 0, "grass spread under a closed canopy");
-        assert!(shaded(BLOCK_FERN) > 0, "a fern would not spread in the shade it lives in");
-        // ...and a fern in the open stays where it is.
-        let world = a_lawn(4);
-        world.put(AT.0, AT.1, AT.2, BLOCK_FERN);
-        let mut growth = Growth::seeded(35);
-        assert!(sow(&mut growth, &world, &EvenSoil, AT, 400).is_empty(), "a fern spread into full sun");
-    }
-
-    #[test]
-    fn a_berry_sows_a_picked_shrub_and_a_stand_stays_a_stand() {
-        let world = a_lawn(4);
-        world.put(AT.0, AT.1, AT.2, BLOCK_STRAWBERRY);
-        let mut growth = Growth::seeded(36);
-        let sown = sow(&mut growth, &world, &EvenSoil, AT, 2000);
-        assert!(!sown.is_empty(), "a wild strawberry never spread");
-        assert!(sown.iter().all(|c| c.block_id == BLOCK_STRAWBERRY_BARE), "a sown strawberry came up in fruit");
-        assert!(sown.len() < KIN, "one strawberry sowed a patch of {} -- a larder, not a find", sown.len() + 1);
-    }
-
-    #[test]
-    fn a_nettle_shoot_grows_into_two_cells_and_waits_under_a_ceiling() {
-        use primitive_shared::types::{plant_shoot, PLANT_TOP};
-        let open = a_lawn(1);
-        open.put(AT.0, AT.1, AT.2, plant_shoot(BLOCK_NETTLE));
-        let mut growth = Growth::seeded(37);
-        let changes = grow_for(&mut growth, &open, &EvenSoil, REGROW_SECONDS * 1.4);
-        assert_eq!(here(&open), BLOCK_NETTLE, "the shoot never grew");
-        assert_eq!(open.get(AT.0, AT.1 + 1, AT.2), BLOCK_NETTLE | PLANT_TOP, "a nettle grew without its upper half");
-        assert!(changes.iter().any(|c| c.block_id == BLOCK_NETTLE | PLANT_TOP), "the upper half was not sent");
-
-        let under = a_lawn(1);
-        under.put(AT.0, AT.1, AT.2, plant_shoot(BLOCK_NETTLE));
-        under.put(AT.0, AT.1 + 1, AT.2, BLOCK_STONE);
-        let mut growth = Growth::seeded(38);
-        grow_for(&mut growth, &under, &EvenSoil, REGROW_SECONDS * 1.4);
-        assert_eq!(here(&under), plant_shoot(BLOCK_NETTLE), "a shoot under a stone grew anyway");
-        assert_eq!(under.get(AT.0, AT.1 + 1, AT.2), BLOCK_STONE, "a nettle grew through a stone");
-
-        // ...and not in the cold: a shoot comes up in spring.
-        let cold = a_lawn(1);
-        cold.put(AT.0, AT.1, AT.2, plant_shoot(BLOCK_NETTLE));
-        let mut growth = Growth::seeded(39);
-        grow_for(&mut growth, &cold, &Air::at(GREEN_UP_C - 3.0), REGROW_SECONDS * 3.0);
-        assert_eq!(here(&cold), plant_shoot(BLOCK_NETTLE), "a shoot grew in air too cold to green in");
-    }
-
-    #[test]
-    fn a_picked_bilberry_fruits_again_in_warm_air_and_waits_out_the_cold() {
-        let world = a_lawn(1);
-        world.put(AT.0, AT.1, AT.2, BLOCK_BILBERRY_BARE);
-        let air = Air::at(FRUIT_SET_C - 2.0);
-        let mut growth = Growth::seeded(40);
-        grow_for(&mut growth, &world, &air, REGROW_SECONDS * 2.0);
-        assert_eq!(here(&world), BLOCK_BILBERRY_BARE, "bilberries set in air too cool for fruit");
-        air.0.set(EvenSoil::AIR_C);
-        grow_for(&mut growth, &world, &air, REGROW_SECONDS * 1.4);
-        assert_eq!(here(&world), BLOCK_BILBERRY, "a picked bilberry never fruited again");
-    }
-
-    #[test]
-    fn a_tree_drops_a_seedling_into_a_gap_and_the_seedling_grows_in_its_parents_bark() {
-        // A birch leaf high over a wide lawn: the seedling that comes up is a
-        // birch sapling standing on turf under open sky, it is on the young
-        // tree's clock at once, and it grows into a birch.
-        let world = a_lawn(10);
-        let leaf = (AT.0, AT.1 + 9, AT.2);
-        world.put(leaf.0, leaf.1, leaf.2, BLOCK_BIRCH_LEAVES);
-        let mut growth = Growth::seeded(41);
-        let mut planted = Vec::new();
-        for _ in 0..50 {
-            planted = growth.seed_tree(&world, &EvenSoil, leaf);
-            if !planted.is_empty() {
-                break;
-            }
-        }
-        let foot = planted
-            .iter()
-            .filter(|c| is_branch(c.block_id))
-            .min_by_key(|c| c.global_y)
-            .expect("fifty tries and no seedling in an open lawn");
-        let root = (foot.global_x, foot.global_y, foot.global_z);
-        assert_eq!(world.get(root.0, root.1 - 1, root.2), BLOCK_GRASS, "a seedling rooted in something but turf");
-        assert!(planted.iter().filter(|c| is_branch(c.block_id)).all(|c| is_birch_wood(c.block_id)), "a birch dropped an oak");
-        assert!(young_root(&world, root), "the seedling is not a young tree the clock can grow");
-
-        growth.step(&world, &EvenSoil, 0.0, 64);
-        for _ in 0..(TREE_STAGES as usize + 2) {
-            growth.step(&world, &EvenSoil, TREE_STAGE_SECONDS * 1.3, 64);
-        }
-        let foot = world.get(root.0, root.1, root.2);
-        assert!(
-            branch_width(foot).is_some_and(|w| w >= GROWN_FOOT) && is_birch_wood(foot),
-            "the seedling grew into {} and not a grown birch",
-            primitive_shared::types::block_name(foot)
-        );
-    }
-
-    #[test]
-    fn a_seedling_never_comes_up_under_the_crowns_or_in_a_frost() {
-        let world = a_lawn(10);
-        for dz in -10..=10 {
-            for dx in -10..=10 {
-                world.put(AT.0 + dx, AT.1 + 9, AT.2 + dz, BLOCK_LEAVES);
-            }
-        }
-        let mut growth = Growth::seeded(42);
-        for _ in 0..200 {
-            assert!(growth.seed_tree(&world, &EvenSoil, (AT.0, AT.1 + 9, AT.2)).is_empty(), "a seedling grew in deep shade");
-        }
-        let open = a_lawn(10);
-        open.put(AT.0, AT.1 + 9, AT.2, BLOCK_LEAVES);
-        for _ in 0..200 {
-            assert!(growth.seed_tree(&open, &Air::at(0.0), (AT.0, AT.1 + 9, AT.2)).is_empty(), "a seedling grew in a frost");
-        }
-    }
-
-    #[test]
-    fn bare_earth_beside_turf_greens_in_the_open_and_not_indoors() {
-        let dug = (AT.0, AT.1 - 1, AT.2);
-        let world = a_lawn(2);
-        world.put(dug.0, dug.1, dug.2, BLOCK_DIRT);
-        assert!(green_up(&world, &EvenSoil, dug).is_some(), "a dug patch in a meadow never greened");
-        assert_eq!(world.get(dug.0, dug.1, dug.2), BLOCK_GRASS);
-
-        let indoors = a_lawn(2);
-        indoors.put(dug.0, dug.1, dug.2, BLOCK_DIRT);
-        indoors.put(AT.0, AT.1 + 2, AT.2, primitive_shared::types::BLOCK_PLANKS);
-        assert!(green_up(&indoors, &EvenSoil, dug).is_none(), "an earth floor under a roof grew turf");
-
-        let alone = TestWorld::default();
-        alone.put(dug.0, dug.1, dug.2, BLOCK_DIRT);
-        assert!(green_up(&alone, &EvenSoil, dug).is_none(), "earth with no turf beside it greened out of nothing");
-    }
-
-    #[test]
-    fn a_birch_sapling_grows_into_a_birch_in_white_bark() {
-        let world = TestWorld::default();
-        for dz in -7..=7 {
-            for dx in -7..=7 {
-                world.put(AT.0 + dx, AT.1 - 1, AT.2 + dz, BLOCK_GRASS);
-            }
-        }
-        let variant = young_tree_variant(AT.0, AT.2);
-        for ((dx, dy, dz), id) in tree_stage_cells(0, variant, BLOCK_BIRCH_LEAVES, |_, _| 0).unwrap() {
-            world.put(AT.0 + dx, AT.1 - 1 + dy, AT.2 + dz, id);
-        }
-        // Every leaf picked off first: the bark alone has to say "birch".
-        for dy in 0..8 {
-            for dz in -2..=2 {
-                for dx in -2..=2 {
-                    if world.get(AT.0 + dx, AT.1 + dy, AT.2 + dz) == BLOCK_BIRCH_LEAVES {
-                        world.put(AT.0 + dx, AT.1 + dy, AT.2 + dz, BLOCK_AIR);
-                    }
-                }
-            }
-        }
-        let mut growth = Growth::seeded(43);
-        growth.on_block_changed(AT.0, AT.1, AT.2);
-        growth.step(&world, &EvenSoil, 0.0, 64);
-        for _ in 0..(TREE_STAGES as usize + 2) {
-            growth.step(&world, &EvenSoil, TREE_STAGE_SECONDS * 1.3, 64);
-        }
-        let foot = world.get(AT.0, AT.1, AT.2);
-        assert!(branch_width(foot).is_some_and(|w| w >= GROWN_FOOT), "a birch sapling stopped growing");
-        let oak = (0..20)
-            .flat_map(|dy| (-4..=4).flat_map(move |dz| (-4..=4).map(move |dx| (dx, dy, dz))))
-            .filter(|&(dx, dy, dz)| {
-                let b = world.get(AT.0 + dx, AT.1 + dy, AT.2 + dz);
-                is_branch(b) && !is_birch_wood(b)
-            })
-            .count();
-        assert_eq!(oak, 0, "a birch grew {oak} pieces of oak");
-    }
-
-    #[test]
-    fn one_bush_is_only_queued_once() {
-        // A player who clicks a bare bush repeatedly must not be able to
-        // pile up deadlines for it -- or, worse, reset the one it has.
-        let world = world_with_a_picked_bush();
-        let mut growth = Growth::seeded(9);
-        for _ in 0..50 {
-            growth.on_block_changed(AT.0, AT.1, AT.2);
-        }
-        growth.step(&world, &EvenSoil, 0.05, 64);
-        assert_eq!(growth.ripening(), 1);
-    }
-}
+#[path = "growth_tests.rs"]
+mod tests;

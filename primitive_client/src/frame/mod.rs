@@ -64,22 +64,50 @@
 //! no version of -- the patch of world behind the menus, and the editor
 //! for the controls on the glass.
 //!
-//! ## What is still in `lib.rs`, and why
+//! ## The helpers the phases share
+//!
+//! Six modules here are not phases but what phases (and `run`, and the
+//! scenarios) call -- they lived in `lib.rs` until it passed ten
+//! thousand lines, and `lib.rs` still glob-re-exports them, so a caller
+//! says `crate::aimed_block` as it always did:
+//!
+//! * [`view`] -- what a frame derives before it draws: the eye, the hand
+//!   shown, the frame's parameters, the rebuild clocks, the interface's key;
+//! * [`controls`] -- the cursor, the keys, the text fields, the steering,
+//!   and what the screens send;
+//! * [`aiming`] -- what the crosshair is on, and the break, dig, blow and
+//!   placement aimed at it;
+//! * [`gestures`] -- which one thing a right click is, and the meal and the
+//!   cut that take time;
+//! * [`arrivals`] -- `drain_network` and what each message turns into;
+//! * [`meshing`] -- chunks from arrival to the GPU, which [`streaming`]
+//!   calls in its order.
+//!
+//! ## What is still in `lib.rs` and `event_loop.rs`, and why
 //!
 //! The parts that need the window, the swapchain, the tokio runtime or
 //! the event loop's own `exit`: opening a session, tearing one down,
 //! acquiring and presenting. Those are not frame phases; they are what a
-//! frame is hosted by.
+//! frame is hosted by. `run`, the loop itself, is `event_loop.rs`; the
+//! entry points and the session's opening are `lib.rs`.
 
+pub mod aiming;
+pub mod arms;
+pub mod arrivals;
 pub mod body;
+pub mod console;
+pub mod controls;
 pub mod effects;
 pub mod events;
+pub mod gestures;
 pub mod hands;
 pub mod interact;
 pub mod interface;
 pub mod menu_frame;
+pub mod meshing;
 pub mod readout;
 pub mod scene;
 pub mod screens;
 pub mod sound;
 pub mod streaming;
+pub mod view;

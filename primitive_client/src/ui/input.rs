@@ -1,18 +1,23 @@
-use std::collections::HashSet;
+//! What the player is holding down, and what that means in this game.
+//!
+//! Which keys are held and which went down this frame -- the press edge a
+//! jump fires on -- is Bad Engine's (`bad_engine_ui::input::Keys`). What
+//! is here is what the keys and the pointer *mean* to this game: the
+//! square of the belt a number picks, the button held to mine, the thumb
+//! on the stick, the rein and the shield.
+
 use crate::platform::Key as KeyCode;
+
+use bad_engine_ui::input::Keys;
 
 use crate::logic::inventory::HOTBAR_SLOTS;
 
 #[derive(Default)]
 pub struct InputState {
-    pressed: HashSet<KeyCode>,
+    /// The keys held, and the ones that went down this frame.
+    keys: Keys,
     pub mouse_dx: f32,
     pub mouse_dy: f32,
-    /// Keys that went down this frame. Kept as a set rather than one
-    /// jump flag because "was this action just pressed" is a question
-    /// every rebindable action can ask, and hard-coding Space meant
-    /// rebinding jump left the old key still jumping.
-    pressed_this_frame: HashSet<KeyCode>,
     pub mouse_grabbed: bool,
     /// Which hotbar slot is selected. What is *in* that slot is the
     /// inventory's business -- it changes as the player mines, and input
@@ -26,6 +31,34 @@ pub struct InputState {
     /// because the rod is wound back for as long as it is down: see
     /// `logic::fishing::Hold`.
     pub using: bool,
+    /// A thumb on the act button as the careful dig, at something it digs up
+    /// (`platform::touch::Touch::is_uprooting`): the sprint key and the
+    /// left button, held, as one finger. Always false on a desktop, where the
+    /// keys themselves are read.
+    pub uprooting: bool,
+    /// **A thumb on the act button as WORK**, at something worked by holding
+    /// -- a pestle, a dasher (`platform::touch::Touch::is_working`). The use
+    /// button held, on glass, where a press is only ever a tap and `using`
+    /// is never set (`frame::events::use_button`). Always false on a
+    /// desktop, where the button itself is read.
+    pub working: bool,
+    /// The rein key is down because a thumb is on the act button as the
+    /// rein or the bags (`frame::events::act_on_the_glass`), and is let up
+    /// when the thumb is (`frame::events::thumb_off_the_rein`). Never set on
+    /// a desktop, where the key itself is read.
+    pub rein_thumb: bool,
+    /// **A whistle from the glass this frame**: the chat button held past
+    /// `touch::WHISTLE_HOLD` (`Touch::take_whistle`). An edge, cleared at
+    /// the frame's end, read beside the whistle key.
+    pub whistle_thumb: bool,
+    /// **The use button is a tap on glass**: a press with no release ever
+    /// coming (`touch::Touch::take_place`), so `using` is never set and the
+    /// press is `use_tapped` instead. Set by the use button's own event
+    /// (`frame::events::use_button`), from the touch controls' setting.
+    pub glass: bool,
+    /// A tap of the use button on glass this frame: an edge, cleared at the
+    /// frame's end. See `glass`.
+    pub use_tapped: bool,
     /// Where a thumb is pushing, if there is a thumb.
     ///
     /// `(right, forward)`, each in -1..=1, and `None` on anything with
@@ -37,27 +70,28 @@ pub struct InputState {
     ///
     /// See `wish_direction`, which prefers this when it is there.
     pub stick: Option<(f32, f32)>,
+    /// A key put down by a gesture that has no release coming -- a flick
+    /// of a square off the bar, which is the drop key (`hotbar_gesture_event`)
+    /// -- and let up again at the frame's end. **The drop key is read as a
+    /// level now** (`logic::arms::Arms::step`: held, it charges a throw),
+    /// and a press nobody ever let go of was a throw charged for ever.
+    pub let_up: Option<KeyCode>,
 }
 
 impl InputState {
     pub fn set_key(&mut self, code: KeyCode, is_pressed: bool) {
         if is_pressed {
-            if !self.pressed.contains(&code) {
-                self.pressed_this_frame.insert(code);
-            }
             if let Some(slot) = hotbar_slot_for(code) {
                 if slot < HOTBAR_SLOTS {
                     self.hotbar_slot = slot;
                 }
             }
-            self.pressed.insert(code);
-        } else {
-            self.pressed.remove(&code);
         }
+        self.keys.set(code, is_pressed);
     }
 
     pub fn is_down(&self, code: KeyCode) -> bool {
-        self.pressed.contains(&code)
+        self.keys.is_down(code)
     }
 
     /// Whether the key bound to an action is held.
@@ -67,7 +101,7 @@ impl InputState {
     /// a player on a non-QWERTY layout is not walking forward with the
     /// key labelled Z.
     pub fn action_down(&self, binds: &crate::ui::keybinds::Keybinds, action: crate::ui::keybinds::Action) -> bool {
-        binds.key(action).is_some_and(|key| self.is_down(key))
+        self.keys.action_down(binds, action)
     }
 
     /// Whether the key bound to an action went down this frame.
@@ -79,9 +113,7 @@ impl InputState {
         binds: &crate::ui::keybinds::Keybinds,
         action: crate::ui::keybinds::Action,
     ) -> bool {
-        binds
-            .key(action)
-            .is_some_and(|key| self.pressed_this_frame.contains(&key))
+        self.keys.action_pressed(binds, action)
     }
 
     /// Moves the selection across the hotbar.
@@ -150,8 +182,7 @@ impl InputState {
     /// isn't focused, so without this the player comes back still
     /// walking forward into whatever they were walking into.
     pub fn release_all(&mut self) {
-        self.pressed.clear();
-        self.pressed_this_frame.clear();
+        self.keys.release_all();
         self.mouse_dx = 0.0;
         self.mouse_dy = 0.0;
         // A thumb that was on the glass when the window went does not
@@ -161,13 +192,19 @@ impl InputState {
         // so a player who alt-tabs mid-swing would come back still
         // mining whatever they were pointed at.
         self.breaking = false;
+        self.rein_thumb = false;
     }
 
     /// Call once per frame after consuming mouse_dx/dy and the jump flag.
     pub fn end_frame(&mut self) {
         self.mouse_dx = 0.0;
         self.mouse_dy = 0.0;
-        self.pressed_this_frame.clear();
+        self.keys.end_frame();
+        self.use_tapped = false;
+        self.whistle_thumb = false;
+        if let Some(key) = self.let_up.take() {
+            self.keys.release(key);
+        }
     }
 }
 
@@ -177,138 +214,11 @@ impl InputState {
 /// "send what I am pointing at to slot 3", and two tables would be two
 /// tables to keep in step.
 pub fn hotbar_slot_for(code: KeyCode) -> Option<usize> {
-    match code {
-        KeyCode::Digit1 => Some(0),
-        KeyCode::Digit2 => Some(1),
-        KeyCode::Digit3 => Some(2),
-        KeyCode::Digit4 => Some(3),
-        KeyCode::Digit5 => Some(4),
-        KeyCode::Digit6 => Some(5),
-        KeyCode::Digit7 => Some(6),
-        KeyCode::Digit8 => Some(7),
-        KeyCode::Digit9 => Some(8),
-        // The numeric row wraps to 0 for the tenth slot, the way the
-        // key itself sits on the keyboard.
-        KeyCode::Digit0 => Some(9),
-        _ => None,
-    }
+    // The number row, in the order it sits on the keyboard: `0` is the
+    // tenth square.
+    bad_engine_ui::input::number_row(code)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    use crate::ui::keybinds::{Action, Keybinds};
-
-    #[test]
-    fn jump_only_fires_on_the_press_edge() {
-        let binds = Keybinds::default();
-        let mut input = InputState::default();
-        input.set_key(binds.key(Action::Jump).unwrap(), true);
-        assert!(input.action_pressed(&binds, Action::Jump));
-        input.end_frame();
-        // Holding the key down must not re-trigger without a release.
-        input.set_key(binds.key(Action::Jump).unwrap(), true);
-        assert!(!input.action_pressed(&binds, Action::Jump));
-    }
-
-    #[test]
-    fn rebinding_moves_the_action_and_frees_the_old_key() {
-        // The failure this guards against: a hard-coded key that keeps
-        // working after the player has bound the action elsewhere.
-        let mut binds = Keybinds::default();
-        binds.bind(Action::Jump, KeyCode::KeyG);
-
-        let mut input = InputState::default();
-        input.set_key(KeyCode::Space, true);
-        assert!(!input.action_pressed(&binds, Action::Jump), "the old key still jumps");
-        assert!(!input.action_down(&binds, Action::Jump));
-
-        input.set_key(KeyCode::KeyG, true);
-        assert!(input.action_pressed(&binds, Action::Jump));
-        assert!(input.action_down(&binds, Action::Jump));
-    }
-
-    #[test]
-    fn zero_selects_the_tenth_slot() {
-        // The tenth slot was reachable only with the wheel until 0 was
-        // bound, which is not where a player looks for it.
-        let mut input = InputState::default();
-        input.set_key(KeyCode::Digit0, true);
-        assert_eq!(input.hotbar_slot, 9);
-    }
-
-    #[test]
-    fn number_keys_pick_a_slot() {
-        let mut input = InputState::default();
-        assert_eq!(input.hotbar_slot, 0);
-        input.set_key(KeyCode::Digit3, true);
-        assert_eq!(input.hotbar_slot, 2);
-    }
-
-    #[test]
-    fn cycling_wraps_in_both_directions() {
-        let mut input = InputState::default();
-        input.cycle_hotbar(false);
-        assert_eq!(input.hotbar_slot, HOTBAR_SLOTS - 1);
-        input.cycle_hotbar(true);
-        assert_eq!(input.hotbar_slot, 0);
-    }
-
-    #[test]
-    fn cycling_visits_empty_slots_too() {
-        // The wheel and the number keys have to agree on where slot 5
-        // is, and the number keys cannot skip.
-        let mut input = InputState::default();
-        for expected in 1..HOTBAR_SLOTS {
-            input.cycle_hotbar(true);
-            assert_eq!(input.hotbar_slot, expected);
-        }
-    }
-
-    #[test]
-    fn the_wheel_never_leaves_the_bar() {
-        // The bug: the wheel wrapped over all forty inventory slots, so
-        // scrolling past the tenth selected storage. The highlight left
-        // the bar entirely, and the server -- which clamps the selection
-        // to the bar -- spent a different block from the one the client
-        // had checked it was carrying.
-        let mut input = InputState::default();
-        for _ in 0..(crate::logic::inventory::SLOTS * 3) {
-            input.cycle_hotbar(true);
-            assert!(
-                input.hotbar_slot < HOTBAR_SLOTS,
-                "the wheel selected slot {}, which the bar does not draw",
-                input.hotbar_slot
-            );
-        }
-        for _ in 0..(crate::logic::inventory::SLOTS * 3) {
-            input.cycle_hotbar(false);
-            assert!(input.hotbar_slot < HOTBAR_SLOTS);
-        }
-    }
-
-    #[test]
-    fn the_bound_sprint_key_sprints() {
-        let binds = Keybinds::default();
-        let mut input = InputState::default();
-        assert!(!input.action_down(&binds, Action::Sprint));
-        input.set_key(binds.key(Action::Sprint).unwrap(), true);
-        assert!(input.action_down(&binds, Action::Sprint));
-        input.set_key(binds.key(Action::Sprint).unwrap(), false);
-        assert!(!input.action_down(&binds, Action::Sprint));
-    }
-
-    #[test]
-    fn losing_focus_stops_the_sprint_and_the_swing() {
-        // Key-up never arrives while the window is unfocused, so a
-        // player who alt-tabs mid-stride would come back still running.
-        let binds = Keybinds::default();
-        let mut input = InputState::default();
-        input.set_key(binds.key(Action::Sprint).unwrap(), true);
-        input.breaking = true;
-        input.release_all();
-        assert!(!input.action_down(&binds, Action::Sprint));
-        assert!(!input.breaking);
-    }
-}
+#[path = "input_tests.rs"]
+mod tests;

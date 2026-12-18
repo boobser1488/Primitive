@@ -1,0 +1,57 @@
+[package]
+name = "servergui"
+version = "1.0.0"
+edition = "2021"
+license = "Apache-2.0 AND LicenseRef-Primitive-Assets"
+publish = false
+
+# **ServerGui+**: a window with the whole server in it, for the person sitting
+# at the server's machine. A Rust mod (`docs/modding/rust-mods.md`), server
+# side only, so it is built against the server alone and never against the
+# client -- see `README.md` here for how to turn it on.
+[lib]
+name = "servergui"
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[features]
+# The dedicated server's build of this mod, for the `low_gravity` reason:
+# `primitive_server.exe` is built with `plugins` and the client's server
+# without it, their `Context`s differ, and the stamp refuses a library built
+# for the other one. This mod is for a dedicated server first, so this is
+# the build to put beside `primitive_server.exe`.
+dedicated = ["primitive_server/plugins"]
+
+[dependencies]
+primitive_server = { path = "../../primitive_server", default-features = false, features = ["mods"] }
+primitive_shared = { path = "../../primitive_shared" }
+# **egui through eframe, 0.27.2, pinned**, and no other version will do
+# without a cost: it is the last eframe on winit 0.29 and wgpu 0.19, the two
+# the game already builds (`engine/bad_engine_platform`, the renderer), so the
+# window and its card add egui itself and nothing heavy beside it. A later
+# eframe brings a second winit and a second wgpu into the workspace -- the
+# two longest crates of a clean build, built twice. Only this crate depends
+# on it: the client and the shared crate never see egui.
+#
+# The `wgpu` painter rather than eframe's default `glow` one: glow would add
+# glutin and its platform glue to the build, wgpu is already in it. The
+# defaults are off for the same reason, and for one more -- `accesskit`
+# would pull a screen reader's bridge into a server.
+eframe = { version = "=0.27.2", default-features = false, features = ["wgpu", "default_fonts", "x11", "wayland"] }
+# eframe hands over winit's event-loop builder and does not re-export the
+# trait that says "any thread"; the version eframe already resolves to, so
+# nothing new is built. See `window::run`.
+winit = { version = "0.29", default-features = false }
+# The preflight's one wait on wgpu (`window::preflight`); eframe links it
+# already.
+pollster = "0.3"
+# The mod's own switch and the plugins' manifests.
+toml = { workspace = true }
+
+[dev-dependencies]
+# The panels photographed without a window: egui's own triangles drawn by
+# its own wgpu painter into a texture, written out as PNG -- the version
+# the game already links.
+image = { version = "0.24", default-features = false, features = ["png"] }
+# A real server started in a test, with the mod in it and no display.
+tokio = { workspace = true }

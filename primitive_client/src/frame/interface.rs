@@ -76,14 +76,23 @@ pub fn build(
     body: hud::BodyGauges,
     input: &input::InputState,
     entities: &entities::Entities,
+    whistles: &ui::whistle::Whistles,
     riding: &logic::riding::Riding,
     stamina: &stamina::Stamina,
     sleep: &logic::posture::Sleep,
     rod_hold: &logic::fishing::Hold,
+    // How far the bow is drawn, if it is, and how far a throw has been
+    // wound back (`Arms::throw_charge`): both drawn on the rod's gauge.
+    bow_draw: Option<f32>,
+    throw_charge: Option<f32>,
     fishing_float: Option<logic::fishing::Float>,
+    // «E — поднять», while the crosshair is on a thing a hand can take
+    // (`interact::pick_up_hint`, which says when).
+    pick_up_hint: Option<&str>,
     touch: &platform::touch::Touch,
     journal: &ui::journal::Journal,
     chat: &chat::Chat,
+    console: &crate::console::Console,
     death: &death::DeathScreen,
     chest_screen: &chest_screen::ChestScreen,
     station_screen: &station_screen::StationScreen,
@@ -118,7 +127,43 @@ pub fn build(
     });
     let debug_panel_shown =
         info.is_some() && debug_stats.console_enabled && debug_panel_allowed;
+    // **What the sky says about north, read every frame and shown only once
+    // the eye has rested on it** (`hud::Attention::sky_hint`). Read here,
+    // ahead of the key, because whether the look has stayed on the sky is a
+    // question about every frame, not only the ones that rebuild.
+    let sky_reading = {
+        let eye = camera.position.floor();
+        logic::bearing::read_sky(&logic::bearing::SkyView {
+            look: camera.forward(),
+            to_sun: -sky.sun_direction(),
+            to_moon: -sky.moon_direction(),
+            moon_lit: primitive_shared::moon::illumination(sky.world_days()),
+            overcast: sky.overcast(),
+            open_sky: light.sky(eye.x as i32, eye.y as i32, eye.z as i32)
+                >= primitive_shared::types::MAX_LIGHT,
+        })
+    };
+    let sky_alpha = hud_attention.sky_hint(now, sky_reading.is_some());
+    // **The gauge at the crosshair, read once and used twice**: on the key
+    // and in the drawing, so the two cannot disagree about it. See
+    // `hud::LineGauge` for what not keying on it looked like.
+    let line_gauge = hud::LineGauge::reading(
+        rod_hold.charge(),
+        bow_draw,
+        throw_charge,
+        fishing_float
+            .filter(|float| float.phase == logic::fishing::Phase::Fighting)
+            .map(|float| float.strain),
+    );
+    // **The whole load, as the pace reads it** (`frame::body`): the pack
+    // and what is worn. The HUD's overloaded row is the pace's reason
+    // written down, so it is read off the same sum.
+    let carried_kg = inventory.total_weight() + equipment.weight();
+    // The whistles heard, where they are from this eye (`ui::whistle`).
+    let whistle_marks = whistles.marks(camera.position, camera.yaw);
+    crate::ui::style::poll();
     let key = UiKey {
+        style: crate::ui::style::generation(),
         in_game: true,
         aspect: graphics.aspect().to_bits(),
         loading: loading.is_some(),
@@ -136,8 +181,10 @@ pub fn build(
         notice: notice_drawn
             .map(|(text, fade)| (text_fingerprint(text), fade >= 1.0)),
         chat: chat.ui_key(now),
+        console: console.ui_key(now),
         inventory_screen: inventory_screen.ui_key(),
         wounds: wounds_fingerprint(&body.injuries),
+        readings: [body.hydration.to_bits(), body.fatigue.to_bits(), body.temperature_c.to_bits(), carried_kg.to_bits()],
         chest_screen: chest_screen.ui_key(),
         station_screen: station_screen.ui_key(),
         death: death.ui_key(),
@@ -148,10 +195,18 @@ pub fn build(
         ),
         debug_panel: debug_panel_shown,
         hud_hidden,
+        touch: if touch_controls { touch.ui_key() } else { 0 },
         menu: paused.then(|| {
             menu.ui_key(&menu_context(settings, worlds, graphics, None))
         }),
         language: settings.language,
+        detailed_numbers: settings.detailed_numbers,
+        // Drawn or not, and settled or still coming in: the fade itself
+        // is time alone, and is `ui_animating`'s.
+        sky_hint: sky_reading.filter(|_| sky_alpha > 0.0).map(|r| (r, sky_alpha >= 1.0)),
+        line_gauge,
+        pick_up_hint: pick_up_hint.map(text_fingerprint),
+        whistles: whistle_marks_key(&whistle_marks),
     };
     // The parts that change with no event behind them,
     // for which time is the only trigger there is.
@@ -161,9 +216,19 @@ pub fn build(
         || debug_panel_shown
         // A meter that is killing the player flashes.
         || hud::alarming(nourishment, breath, body)
+        // ...and the sky's line, while it comes in.
+        || (sky_alpha > 0.0 && sky_alpha < 1.0)
         // ...and so does the red of a body on the ground,
-        // whose clock is counting down on it.
-        || body.downed.is_some();
+        // whose clock is counting down on it, and the red
+        // still easing in or out (`ui::downed::Red`).
+        || body.downed.is_some()
+        || body.red.is_moving()
+        // ...and a load, whose planet turns and whose tip changes on the
+        // clock alone (`ui::tips`, `orbit::paint_loading`).
+        || loading.is_some()
+        // ...and a whistle's mark, which fades on the clock and turns with
+        // the view (`ui::whistle`).
+        || whistles.is_showing();
     // **A running bar every frame, not at the animation
     // rate.** The marker is what a blow is timed against,
     // and one drawn a thirtieth of a second stale is a
@@ -188,6 +253,10 @@ pub fn build(
     let ui_aspect = graphics.aspect();
     let ui_scale = graphics.ui_scale();
     let layout = widgets::Layout::for_screen(ui_aspect, ui_scale);
+    // Where the player put the gauges' panel, before anything asks where it
+    // is (`hud::published_arrangement`): the gauges, the chat and the belt
+    // are laid out from a window's shape alone.
+    hud::publish_arrangement(settings.touch_layout);
     if loading.is_none() {
         // The dark a sleeper's screen goes, first, so the
         // hotbar, the gauges and the thumb controls are all
@@ -208,10 +277,10 @@ pub fn build(
         ui::downed::build_into(
             graphics.textures.font,
             body.downed,
+            body.red,
             settings.language,
             ui_aspect,
             ui_scale,
-            now,
             ui_vertices,
         );
         let hud_from = ui_vertices.len();
@@ -222,13 +291,10 @@ pub fn build(
             input.hotbar_slot,
             ui_vertices,
         );
-        // Stack counts and the health bar sit on top of
-        // the bar, so they are appended after it.
-        hud::build_into(
+        // Stack counts and the gauges sit on top of the
+        // bar, so they are appended after it.
+        let gauges = hud::build_into(
             graphics.textures.font,
-            health,
-            max_health,
-            recent_health,
             // **On a horse the strip is the horse's wind**:
             // the rider is not spending their own, and the
             // number that decides whether the next stretch
@@ -239,9 +305,12 @@ pub fn build(
             nourishment,
             body,
             inventory,
+            carried_kg,
+            settings.language,
             notice_drawn,
             hud_attention,
             now,
+            ui_aspect,
             ui_vertices,
         );
         // **The first minute**: one line over the belt,
@@ -252,15 +321,33 @@ pub fn build(
         // (`Journal::first_minute`), so it cannot disagree
         // with either, and it costs nothing at all for
         // anybody who has ever held a flake.
-        if journal.first_minute(inventory) {
+        //
+        // **...and then where the recipe book is**, on the same
+        // plate, until it has been opened once
+        // (`ui::hints::first_minutes`, which says why the two
+        // take turns rather than standing together).
+        let mut first_minute_from = None;
+        if let Some(line) = ui::hints::first_minutes(
+            journal,
+            inventory,
+            settings.language,
+            &settings.keybinds,
+            touch_controls,
+        ) {
+            first_minute_from = Some(ui_vertices.len());
+            // Told the window, so the line is never under a
+            // pixel a font pixel on a small one -- grown by
+            // the belt's growth below, so judged at that size.
+            let size = graphics.size;
             let mut painter = widgets::Painter::onto(
                 graphics.textures.font,
                 std::mem::take(ui_vertices),
+            )
+            .on_screen(
+                widgets::Screen::new(size.width, size.height)
+                    .grown_by(hud::belt_growth(ui_aspect, ui_scale, touch_controls)),
             );
-            hud::first_minute_line(
-                &mut painter,
-                settings.language.text(ui::lang::Msg::StepStone),
-            );
+            hud::first_minute_line(&mut painter, &line);
             *ui_vertices = painter.into_vertices();
         }
         // The bar and its gauges are one thing pinned to
@@ -268,11 +355,37 @@ pub fn build(
         // and upward -- the HUD is laid out against
         // `hotbar::BOTTOM` and would come apart from it
         // otherwise.
+        //
+        // ...all but the gauges, which are a panel of their own and grow
+        // about their own corner -- on a phone that is the top left, and
+        // grown about the bottom they would leave the screen. See
+        // `hud::gauge_panel`.
+        //
+        // The belt by as much as fits beside the gauges (`hud::belt_growth`),
+        // which is the same number the finger on the belt is asked by.
+        let belt_growth = hud::belt_growth(ui_aspect, ui_scale, touch_controls);
         widgets::scale_about(
-            &mut ui_vertices[bar_from..],
+            &mut ui_vertices[bar_from..gauges.range.start],
             widgets::anchor::BOTTOM(ui_aspect),
-            ui_scale,
+            belt_growth,
         );
+        widgets::scale_about(&mut ui_vertices[gauges.range.clone()], gauges.anchor, gauges.growth(ui_scale));
+        widgets::scale_about(
+            &mut ui_vertices[gauges.range.end..],
+            widgets::anchor::BOTTOM(ui_aspect),
+            belt_growth,
+        );
+        // **...and the first minutes' line no wider than the thumbs leave
+        // it.** It grew with the belt, and the belt is a finger a square on
+        // a phone now (`hud::belt_scale`): on the owner's phone the line
+        // about the recipe book ran under the stick at one end and into
+        // PACK at the other. Shrunk back about the same anchor, so the two
+        // growths compose to the one that fits.
+        if let Some(from) = first_minute_from {
+            let line = &mut ui_vertices[from..];
+            let fits = hud::first_minute_growth(ui_aspect, ui_scale, touch_controls, line);
+            widgets::scale_about(line, widgets::anchor::BOTTOM(ui_aspect), fits / belt_growth);
+        }
 
         // **The line**: the rod being wound back, or the
         // strain on a fish. Pinned to the crosshair with the
@@ -280,21 +393,38 @@ pub fn build(
         // the body, and for the sail's reason: it is being
         // read exactly when nothing is wrong, so it must not
         // fade with them. See `hud::line_gauge`.
-        if rod_hold.charge().is_some()
-            || fishing_float.is_some_and(|float| float.phase == logic::fishing::Phase::Fighting)
-        {
+        // **...and the bow being drawn, on the same gauge**: a string drawn
+        // back is a rod wound back, the same question -- how hard will this
+        // go -- asked of the same place on the screen, so a player who has
+        // learnt one has learnt the other. **...and a throw held back**,
+        // for the third time the same question: how far will this go.
+        if line_gauge.is_drawn() {
             let from = ui_vertices.len();
             let mut painter = widgets::Painter::onto(
                 graphics.textures.font,
                 std::mem::take(ui_vertices),
             );
-            hud::line_gauge(
-                &mut painter,
-                rod_hold.charge(),
-                fishing_float
-                    .filter(|float| float.phase == logic::fishing::Phase::Fighting)
-                    .map(|float| float.strain),
+            hud::line_gauge(&mut painter, line_gauge);
+            *ui_vertices = painter.into_vertices();
+            widgets::scale_about(
+                &mut ui_vertices[from..],
+                widgets::anchor::CENTRE(ui_aspect),
+                ui_scale,
             );
+        }
+        // **...and under it, what the hand would do with the thing in the
+        // crosshair** (`hud::pick_up_hint`): pinned to the crosshair and
+        // grown about it with the gauge, so the two keep their gap at every
+        // interface size. Told the window, for the sky's line's reason.
+        if let Some(line) = pick_up_hint {
+            let from = ui_vertices.len();
+            let size = graphics.size;
+            let mut painter = widgets::Painter::onto(
+                graphics.textures.font,
+                std::mem::take(ui_vertices),
+            )
+            .on_screen(widgets::Screen::new(size.width, size.height).grown_by(ui_scale));
+            hud::pick_up_hint(&mut painter, line);
             *ui_vertices = painter.into_vertices();
             widgets::scale_about(
                 &mut ui_vertices[from..],
@@ -340,10 +470,12 @@ pub fn build(
         // sky's reading is a look and not an instrument.
         {
             let from = ui_vertices.len();
+            let size = graphics.size;
             let mut painter = widgets::Painter::onto(
                 graphics.textures.font,
                 std::mem::take(ui_vertices),
-            );
+            )
+            .on_screen(widgets::Screen::new(size.width, size.height).grown_by(ui_scale));
             let held_compass = inventory
                 .block_in(input.hotbar_slot)
                 .is_some_and(|held| primitive_shared::types::block_kind(held) == primitive_shared::types::BLOCK_WATER_COMPASS);
@@ -355,17 +487,7 @@ pub fn build(
                     if sailing { hud::COMPASS_BESIDE_SAIL } else { 0.0 },
                 );
             }
-            let eye = camera.position.floor();
-            let reading = logic::bearing::read_sky(&logic::bearing::SkyView {
-                look: camera.forward(),
-                to_sun: -sky.sun_direction(),
-                to_moon: -sky.moon_direction(),
-                moon_lit: primitive_shared::moon::illumination(sky.world_days()),
-                overcast: sky.overcast(),
-                open_sky: light.sky(eye.x as i32, eye.y as i32, eye.z as i32)
-                    >= primitive_shared::types::MAX_LIGHT,
-            });
-            if let Some(reading) = reading {
+            if let Some(reading) = sky_reading {
                 use logic::bearing::{Guide, Side};
                 use ui::lang::Msg;
                 let by = settings.language.text(match reading.guide {
@@ -379,7 +501,7 @@ pub fn build(
                     Side::Behind => Msg::NorthBehind,
                     Side::Left => Msg::NorthLeft,
                 });
-                hud::sky_hint(&mut painter, &format!("{by}: {north}"));
+                hud::sky_hint(&mut painter, &format!("{by}: {north}"), sky_alpha);
             }
             *ui_vertices = painter.into_vertices();
             widgets::scale_about(
@@ -389,13 +511,33 @@ pub fn build(
             );
         }
 
+        // **Where a whistle came from**, at the edge of the view
+        // (`ui::whistle`): over the gauges and under the thumbs, which are
+        // what a player is pressing while they turn toward it.
+        ui::whistle::build_into(graphics.textures.font, &whistle_marks, ui_aspect, ui_vertices);
+
+        // **The centre dot, for a player who asked for one**
+        // (`hud::centre_dot`): after the HUD's mark, so Tab and an open
+        // screen take it away with the rest (`hud_from` below), and not
+        // under the pause menu, which is not aimed with.
+        if settings.centre_dot && !paused {
+            let mut painter = widgets::Painter::onto(graphics.textures.font, std::mem::take(ui_vertices));
+            hud::centre_dot(&mut painter, layout.physical());
+            *ui_vertices = painter.into_vertices();
+        }
+
         // The thumb controls, over the HUD and under
         // everything that can be opened: a player with
         // their pack open is not steering. Never drawn
         // on a desktop -- see `is_touch_primary`. (The
         // compass to a bag that stood here is gone; the way
         // back is the map's -- see `ui::journal`.)
+        //
+        // ...and not while a line is being typed: the keyboard is up, the
+        // fingers are on it, and the chat box steps over to where SHIFT
+        // and the stick were (`chat::placement`).
         if touch_controls
+            && !chat.is_typing()
             && !paused
             && !inventory_screen.open
             && !chest_screen.is_open()
@@ -407,9 +549,19 @@ pub fn build(
                 graphics.textures.font,
                 std::mem::take(ui_vertices),
             );
-            hud::touch_controls(&mut painter, touch.layout(), |control| {
+            // As see-through as the player asked (`ClientSettings::
+            // button_opacity`), and pressed where they are whatever that is.
+            hud::touch_controls_faded(&mut painter, touch.layout(), |control| {
                 touch.is_held(control)
-            }, settings.language);
+            }, touch.stick_thumb(), settings.language, settings.button_opacity);
+            // CHAT held past the whistle's half second says so
+            // (`touch::WHISTLE_HOLD`): the word over the button, so a thumb
+            // that meant to chat sees why the box did not open.
+            if let Some((slot, true)) = touch.whistle_hold() {
+                if let Some(button) = touch.layout().buttons.get(slot).filter(|b| b.shown) {
+                    hud::whistle_on_the_glass(&mut painter, touch.layout().size, button, settings.language);
+                }
+            }
             *ui_vertices = painter.into_vertices();
         }
 
@@ -421,12 +573,42 @@ pub fn build(
         if hud_hidden && !touch_controls {
             ui_vertices.truncate(hud_from);
         }
+        // **...and while a screen is open over the world**: the pack, a
+        // chest, a station, the book or the death screen. They used to be
+        // drawn over the belt and the gauges, grown about the middle while
+        // the HUD grew about the bottom and its corners, and at a large
+        // interface size the two met -- the belt's squares showing through
+        // the pack's floor, the gauges across a chest's corner. The pack
+        // and a chest carry the belt as a row of their own and the pack
+        // the body's readings; a station and the book are worked, not
+        // walked in. The thumb controls above already step aside.
+        let a_screen_is_open = inventory_screen.open
+            || chest_screen.is_open()
+            || station_screen.is_open()
+            || journal.is_open()
+            || death.is_open();
+        if a_screen_is_open {
+            ui_vertices.truncate(hud_from);
+        }
 
         // Chat sits over the HUD and under the
         // inventory: it is readable while playing, and
         // it is not what a player opening their pack is
         // looking at.
-        if chat.has_anything_to_draw(now) {
+        //
+        // Gone entirely in a photographed run, and on the
+        // environment flag rather than on Tab: a mod that
+        // greets the player writes three lines the moment
+        // a world opens, and every picture taken for the
+        // shop page came back with them across the grass.
+        // Tab must not do this -- a player who hid their
+        // bars is still being talked to.
+        // The log is put away under an open screen too, for the same
+        // reason; a line being typed is the one thing that stays.
+        if chat.has_anything_to_draw(now)
+            && (!a_screen_is_open || chat.is_typing())
+            && !crate::engine::capture::hud_hidden_by_env(crate::engine::opt::ENV)
+        {
             let from = ui_vertices.len();
             chat.build_into(
                 graphics.textures.font,
@@ -442,23 +624,18 @@ pub fn build(
             );
             // Pinned to the bottom-left: the box is
             // typed there and the log fills upward
-            // from it.
-            let grown = layout.fit_from_corner(chat::EXTENT);
+            // from it -- grown and then lifted clear of
+            // the belt's column, the gauges and a phone's
+            // keyboard (`chat::placement`). The hit-tests
+            // in `frame::events` undo the same two numbers
+            // from the same call.
+            let (grown, shift) = chat::placement(ui_aspect, ui_scale, touch_controls, chat.is_typing());
             widgets::scale_about(
                 &mut ui_vertices[from..],
                 widgets::anchor::BOTTOM_LEFT(ui_aspect),
                 grown,
             );
-            // ...and then up, clear of the on-screen
-            // keyboard, which the corner it is pinned to
-            // knows nothing about. See
-            // `chat::keyboard_lift`: the hit-test below
-            // subtracts the same number, and it is the
-            // same call so the two cannot drift.
-            widgets::lift(
-                &mut ui_vertices[from..],
-                chat::keyboard_lift(touch_controls, chat.is_typing(), grown),
-            );
+            widgets::shift(&mut ui_vertices[from..], shift);
         }
 
         // The inventory sits over the HUD, and the pause
@@ -501,6 +678,7 @@ pub fn build(
                     nourishment,
                     stamina: stamina.fraction(),
                     body,
+                    detailed: settings.detailed_numbers,
                 },
                 // What the path tab is drawn from:
                 // what this player has held, and what
@@ -589,6 +767,48 @@ pub fn build(
             );
         }
     }
+    if loading.is_some() && !paused {
+        // **While the first chunks arrive**: the planet, if this world was
+        // just looked at from orbit or is being opened, turning above the
+        // bar the overlay draws at the middle of the screen, and a tip
+        // under it. Over the overlay's dim, which is drawn before this
+        // layer (`renderer`), so neither is dimmed.
+        let mut painter = widgets::Painter::onto(graphics.textures.font, std::mem::take(ui_vertices));
+        let seconds = ui::tips::clock();
+        if let Some(orbit) = menu.orbit.as_ref() {
+            ui::orbit::paint_loading(
+                &mut painter,
+                orbit,
+                widgets::Rect::new(-ui_aspect, 0.06, ui_aspect, 0.98),
+                seconds as f32,
+            );
+        }
+        // The last stage of a new world's making, named as the ones
+        // before it were on the connecting screen (`Msg::MakingChunks`):
+        // just under the overlay's bar, which is its share.
+        let (line, scale) = widgets::fit_line(
+            settings.language.text(ui::lang::Msg::MakingChunks),
+            layout.at(0.75),
+            (ui_aspect * 1.6).min(2.4),
+        );
+        painter.text_centred(&line, 0.0, -0.036, scale, widgets::ink::faded());
+        let tip = ui::tips::tip_at(seconds, 0);
+        ui::tips::paint(
+            &mut painter,
+            tip,
+            settings.language,
+            0.0,
+            -0.12,
+            (ui_aspect * 1.6).min(2.4),
+            layout.at(0.85),
+        );
+        *ui_vertices = painter.into_vertices();
+    }
+    // **The white of coming back**, over the HUD and any
+    // loading bar alike: the player is alive again, so
+    // every screen under it is back, and the white is
+    // the light returning to all of it. See `ui::death`.
+    death.flash_into(graphics.textures.font, ui_vertices);
     if let Some(info) = info
         .as_ref()
         .filter(|_| debug_stats.console_enabled && debug_panel_allowed)
@@ -601,12 +821,16 @@ pub fn build(
         // fits itself to the window instead -- see
         // `debug::panel_into`.
         ui::debug::panel_into(
-            &debug_stats.overlay_lines(info),
+            &debug_stats.overlay_lines(info, ui::debug::may_know_position(journal.is_operator())),
             ui_aspect,
             graphics.textures.font,
             ui_vertices,
         );
     }
+    // The developer console over everything in the world, the F3 panel
+    // included: it is what has the keyboard while it is open. Under the
+    // pause menu, which has the keyboard when it is up.
+    crate::console::draw::build_into(console, graphics.textures.font, layout, settings.language, now, ui_vertices);
     if paused {
         // Laid out rather than scaled -- see the menu
         // built for the title screen above.
@@ -618,4 +842,17 @@ pub fn build(
     } // ui_rebuilt
 
     ui_rebuilt
+}
+
+/// The whistles' marks as `UiKey` keeps them: each one's bearing to a
+/// hundredth of a radian and its fade to a sixty-fourth, which is finer
+/// than a mark can be seen to move.
+fn whistle_marks_key(marks: &[ui::whistle::Mark]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for mark in marks {
+        ((mark.bearing * 100.0).round() as i32).hash(&mut h);
+        ((mark.alpha * 64.0).round() as i32).hash(&mut h);
+    }
+    h.finish()
 }

@@ -38,13 +38,13 @@
 //! both, and the search field is drawn only where there are keys to type
 //! into it with.
 
-use primitive_shared::crafting::{has_ingredients, Heat, Recipe, Shortfall, Station, RECIPES};
+use primitive_shared::crafting::{count_for, feasibility, Feasibility, Heat, Recipe, Shortfall, Station, RECIPES};
 use primitive_shared::discovery::{Discovered, Knowledge};
 use primitive_shared::inventory::Inventory;
 use primitive_shared::types::{block_kind, block_name, BlockId, BLOCK_BLOOMERY, BLOCK_CAMPFIRE, BLOCK_KILN};
 
 use crate::engine::texture::FaceLayers;
-use crate::ui::inventory_screen::{icon_layer, textured};
+use crate::ui::inventory_screen::item_picture;
 use crate::ui::lang::{Language, Msg};
 use crate::ui::widgets::{self, Painter, Rect};
 
@@ -154,22 +154,24 @@ pub fn entries(discovered: &Discovered, filter: Filter, query: &str) -> Vec<Entr
 // hit-testing.
 
 const GAP: f32 = 0.014;
-const FILTER_WIDTH: f32 = 0.30;
 
 fn chip_height() -> f32 {
     widgets::tappable(0.075)
 }
 
-/// How tall one row of the list is.
+/// Height of an illustrated index tile.
 pub fn row_height() -> f32 {
-    widgets::tappable(0.08)
+    widgets::tappable(0.19)
 }
 
 /// Where a filter button is.
 pub fn filter_rect(filter: Filter, body: Rect) -> Rect {
     let index = FILTERS.iter().position(|f| *f == filter).unwrap_or(0) as f32;
-    let x0 = body.x0 + index * (FILTER_WIDTH + GAP);
-    Rect::new(x0, body.y1 - chip_height(), x0 + FILTER_WIDTH, body.y1)
+    let n = FILTERS.len() as f32;
+    let search = if widgets::touch_layout() { 0.0 } else { (body.width() * 0.26).max(0.34) };
+    let width = (body.width() - search - GAP * (n - 1.0)) / n;
+    let x0 = body.x0 + index * (width + GAP);
+    Rect::new(x0, body.y1 - chip_height(), x0 + width, body.y1)
 }
 
 /// Where the search field is: the rest of the filter row.
@@ -191,16 +193,31 @@ pub fn detail_rect(body: Rect) -> Rect {
     Rect::new(list.x1 + GAP * 2.0, body.y0, body.x1, list.y1)
 }
 
-/// How many rows fit.
+fn columns(body: Rect) -> usize {
+    ((list_rect(body).width() - 0.10) / 0.38).floor().max(1.0) as usize
+}
+
+pub(super) fn turn_rect(body: Rect, next: bool) -> Rect {
+    let page = list_rect(body);
+    let width = (page.width() * 0.24).clamp(0.16, 0.32);
+    let x = if next { page.x1 - width - 0.04 } else { page.x0 + 0.04 };
+    Rect::new(x, page.y0 + 0.035, x + width, page.y0 + 0.035 + chip_height())
+}
+
+/// Number of illustrated recipes per page.
 pub fn visible_rows(body: Rect) -> usize {
-    ((list_rect(body).height() / row_height()).floor() as usize).max(1)
+    let height = list_rect(body).y1 - turn_rect(body, false).y1 - 0.05;
+    columns(body) * ((height / row_height()).floor() as usize).max(1)
 }
 
 /// Where the row in `place` on screen is.
 pub fn row_rect(place: usize, body: Rect) -> Rect {
     let list = list_rect(body);
-    let y1 = list.y1 - place as f32 * row_height();
-    Rect::new(list.x0, y1 - row_height() + 0.004, list.x1, y1)
+    let cols = columns(body);
+    let width = (list.width() - 0.10) / cols as f32;
+    let x = list.x0 + 0.045 + (place % cols) as f32 * width;
+    let y1 = list.y1 - 0.04 - (place / cols) as f32 * row_height();
+    Rect::new(x, y1 - row_height() + GAP, x + width - GAP, y1)
 }
 
 /// Which row on screen a point is over.
@@ -217,10 +234,13 @@ pub fn filter_at(at: (f32, f32), body: Rect) -> Option<Filter> {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RecipeBook {
     filter: Filter,
-    query: String,
+    pub(super) query: super::field::TextField,
     scroll: usize,
     /// Into `RECIPES`. `None` reads out the first row.
     selected: Option<usize>,
+    /// Whether a row's odds are a percentage or a word (`ui::words`,
+    /// `ClientSettings::detailed_numbers`). Set by the journal every frame.
+    pub detailed: bool,
 }
 
 /// The longest search worth typing. Past this the field would run under
@@ -230,40 +250,50 @@ const QUERY_LIMIT: usize = 24;
 impl RecipeBook {
     #[cfg(test)]
     pub fn query(&self) -> &str {
-        &self.query
+        self.query.text()
     }
 
     pub fn type_char(&mut self, c: char) {
-        if c.is_control() || self.query.chars().count() >= QUERY_LIMIT {
+        if c.is_control() || (self.query.chars() >= QUERY_LIMIT && self.query.selection().is_none()) {
             return;
         }
-        self.query.push(c);
+        self.query.insert(c);
         self.scroll = 0;
     }
 
-    pub fn backspace(&mut self) {
-        self.query.pop();
-        self.scroll = 0;
+    pub(super) fn edit_query(&mut self, edit: super::menu::Edit) {
+        let len = self.query.text().len();
+        edit.apply(&mut self.query);
+        if self.query.text().len() != len { self.scroll = 0; }
     }
 
-    /// Scrolls by whole rows, stopping at both ends.
+    /// Each wheel gesture turns one page.
     pub fn scroll_by(&mut self, rows: i32, discovered: &Discovered, body: Rect) {
-        let total = entries(discovered, self.filter, &self.query).len();
-        let last = total.saturating_sub(visible_rows(body));
-        self.scroll = (self.scroll as i64 + rows as i64).clamp(0, last as i64) as usize;
+        let total = entries(discovered, self.filter, self.query.text()).len();
+        let last = total.saturating_sub(1) / visible_rows(body);
+        self.scroll = (self.scroll.min(last) as i64 + i64::from(rows)).clamp(0, last as i64) as usize;
     }
 
     /// A press at `at`. Answers whether it changed anything.
     pub fn click(&mut self, at: (f32, f32), discovered: &Discovered, body: Rect) -> bool {
         if let Some(filter) = filter_at(at, body) {
-            let changed = filter != self.filter;
+            let changed = filter != self.filter || self.scroll != 0;
             self.filter = filter;
             self.scroll = 0;
             return changed;
         }
+        for next in [false, true] {
+            if turn_rect(body, next).contains(at.0, at.1) {
+                let old = self.scroll;
+                self.scroll_by(if next { 1 } else { -1 }, discovered, body);
+                return old != self.scroll;
+            }
+        }
         if let Some(place) = row_at(at, body) {
-            let rows = entries(discovered, self.filter, &self.query);
-            if let Some(entry) = rows.get(self.scroll + place) {
+            let rows = entries(discovered, self.filter, self.query.text());
+            let size = visible_rows(body);
+            let page = self.scroll.min(rows.len().saturating_sub(1) / size);
+            if let Some(entry) = rows.get(page * size + place) {
                 let changed = self.selected != Some(entry.index);
                 self.selected = Some(entry.index);
                 return changed;
@@ -273,8 +303,8 @@ impl RecipeBook {
     }
 
     /// Everything `paint` reads that belongs to the book.
-    pub fn key(&self) -> (Filter, &str, usize, Option<usize>) {
-        (self.filter, &self.query, self.scroll, self.selected)
+    pub fn key(&self) -> impl std::hash::Hash + '_ {
+        (self.filter, self.query.text(), self.query.caret(), self.query.selection(), self.scroll, self.selected)
     }
 
     /// Draws the book into `body`.
@@ -293,70 +323,121 @@ impl RecipeBook {
 
         for filter in FILTERS {
             let rect = filter_rect(filter, body);
-            p.button(rect, language.text(filter.label()), hovered(rect) || self.filter == filter, true);
-            if self.filter == filter {
-                p.border(rect, 0.004, ACCENT);
-            }
+            let active = self.filter == filter;
+            p.quad(rect, if active { [0.34, 0.085, 0.034, 1.0] } else if hovered(rect) {
+                [0.24, 0.124, 0.055, 1.0]
+            } else { [0.115, 0.057, 0.026, 1.0] });
+            p.border(rect, 0.004, if active { [0.92, 0.55, 0.17, 1.0] } else { [0.42, 0.24, 0.10, 1.0] });
+            let (name, size) = widgets::fit_line(language.text(filter.label()), widgets::size::caption(), rect.width() - 0.018);
+            p.label_in(rect, &name, size, [1.0, 0.86, 0.58, 1.0]);
         }
+        // **Inside the wells the writing is on a dark material**, whatever
+        // the page is. The book lies on paper (`style::Surface::Reading`),
+        // so every ink asked for below came out in the paper's dark inks --
+        // brown names on a near-black well, a count nobody could read
+        // ("в рецептах проблемы с цветом элементов"). The buttons above are
+        // drawn on the paper and keep its inks; the paper's state is put
+        // back for whatever the page draws after the book.
+        let on_paper = crate::ui::style::writing_on_light();
+        crate::ui::style::writing_on(false);
         if !widgets::touch_layout() {
             let field = search_rect(body);
             if field.width() > 0.2 {
-                p.well(field, WELL);
-                let (text, colour) = if self.query.is_empty() {
-                    (language.text(Msg::RecipesSearch).to_string(), widgets::TEXT_DIM)
-                } else {
-                    (format!("{}_", self.query), widgets::TEXT)
-                };
-                p.label_left(field, &widgets::fit(&text, widgets::size::BODY, field.width() - 0.04), 0.02, widgets::size::BODY, colour);
+                p.text_field(field, &self.query, language.text(Msg::RecipesSearch), true, true);
             }
         }
+        crate::ui::style::writing_on(true);
+        self.paint_wells(p, layers, inventory, discovered, body, cursor, language);
+        crate::ui::style::writing_on(on_paper);
+    }
 
-        let rows = entries(discovered, self.filter, &self.query);
+    #[allow(clippy::too_many_arguments)] // `paint`'s own arguments
+    fn paint_wells(
+        &self,
+        p: &mut Painter,
+        layers: &FaceLayers,
+        inventory: &Inventory,
+        discovered: &Discovered,
+        body: Rect,
+        cursor: Option<(f32, f32)>,
+        language: Language,
+    ) {
+        let hovered = |rect: Rect| cursor.is_some_and(|(x, y)| rect.contains(x, y));
+        let rows = entries(discovered, self.filter, self.query.text());
         let list = list_rect(body);
-        p.well(list, WELL);
+        let pane = detail_rect(body);
+        let size = visible_rows(body);
+        let pages = rows.len().div_ceil(size).max(1);
+        let page = self.scroll.min(pages - 1);
+        let rows = &rows[page * size..rows.len().min((page + 1) * size)];
+        crate::ui::style::writing_on(true);
+        for (leaf, texture) in [(list, widgets::Piece::BookLeft), (pane, widgets::Piece::BookRight)] {
+            if !p.mark(leaf, texture) {
+                p.quad(leaf, [0.82, 0.70, 0.49, 1.0]);
+            }
+            p.border(leaf, 0.008, [0.23, 0.095, 0.032, 1.0]);
+        }
+        p.quad(Rect::new(list.x1, list.y0, pane.x0, list.y1), [0.13, 0.064, 0.028, 1.0]);
+        for fraction in [0.14, 0.36, 0.64, 0.86] {
+            let y = list.y0 + list.height() * fraction;
+            p.quad(Rect::new(list.x1 - 0.016, y - 0.006, pane.x0 + 0.016, y + 0.006), [0.62, 0.37, 0.13, 1.0]);
+        }
+        let prev = turn_rect(body, false);
+        let next = turn_rect(body, true);
+        for (rect, label, enabled) in [(prev, "<", page > 0), (next, ">", page + 1 < pages)] {
+            if enabled {
+                p.quad(rect, if hovered(rect) { HOVER } else { CHOSEN });
+            }
+            p.border(rect, 0.004, if enabled { HEADING } else { [0.41, 0.29, 0.15, 0.45] });
+            p.label_in(rect, label, widgets::size::body(), if enabled { HEADING } else { widgets::ink::faded() });
+        }
+        p.label_in(Rect::new(prev.x1, prev.y0, next.x0, prev.y1), &format!("{} / {pages}", page + 1), widgets::size::body(), HEADING);
         if rows.is_empty() {
+            let (x, y) = (pane.centre_x(), pane.centre_y());
+            let _ = p.mark(Rect::new(x - 0.15, y - 0.15, x + 0.15, y + 0.15), widgets::Piece::BookOpen);
             let message = if discovered.is_empty() { Msg::RecipesEmpty } else { Msg::RecipesNoMatch };
-            let lines = widgets::wrap(language.text(message), ((list.width() - 0.08) / widgets::measure("m", widgets::size::BODY)).max(8.0) as usize);
+            let lines = widgets::wrap(language.text(message), ((list.width() - 0.08) / widgets::measure("m", widgets::size::body())).max(8.0) as usize);
             for (n, line) in lines.iter().enumerate() {
-                p.text(line, list.x0 + 0.04, list.y1 - 0.06 - n as f32 * 0.06, widgets::size::BODY, widgets::TEXT_DIM);
+                p.text(line, list.x0 + 0.04, list.y1 - 0.06 - n as f32 * 0.06, widgets::size::body(), widgets::ink::faded());
             }
         }
         let chosen = self
             .selected
             .and_then(|index| rows.iter().find(|entry| entry.index == index))
-            .or_else(|| rows.get(self.scroll))
+            .or_else(|| rows.first())
             .copied();
-        for (place, entry) in rows.iter().skip(self.scroll).take(visible_rows(body)).enumerate() {
+        for (place, entry) in rows.iter().enumerate() {
             let rect = row_rect(place, body);
             let recipe = &RECIPES[entry.index];
             let lead = matches!(entry.knowledge, Knowledge::Lead { .. });
             if Some(entry.index) == chosen.map(|c| c.index) {
                 p.quad(rect, CHOSEN);
-                p.border(rect, 0.003, ACCENT);
+                p.border(rect, 0.005, HEADING);
+                p.quad(Rect::new(rect.x0, rect.y0, rect.x0 + 0.012, rect.y1), BAD);
             } else if hovered(rect) {
                 p.quad(rect, HOVER);
+            } else {
+                p.quad(rect, [1.0, 0.86, 0.55, 0.24]);
+                p.border(rect, 0.002, [0.32, 0.16, 0.06, 0.36]);
             }
-            let side = rect.height() - 0.02;
-            let icon = Rect::new(rect.x0 + 0.012, rect.y0 + 0.01, rect.x0 + 0.012 + side, rect.y1 - 0.01);
-            textured(p, icon, icon_layer(layers, recipe.output.0), tint(recipe.output.0, lead));
-            let makeable = !lead && has_ingredients(inventory, recipe);
+            let half = rect.height().min(rect.width()) * 0.32;
+            let icon = Rect::new(rect.centre_x() - half, rect.y1 - 0.01 - half * 2.0, rect.centre_x() + half, rect.y1 - 0.01);
+            item_picture(p, icon, layers, recipe.output.0, tint(recipe.output.0, lead));
+            let makeable = !lead && feasibility(inventory, recipe, EVERYWHERE) == Feasibility::Ready;
             let count = if lead { "?".to_string() } else { format!("x{}", recipe.output.1) };
-            let count_width = widgets::measure(&count, widgets::size::NOTE) + 0.02;
-            let name_room = rect.width() - side - 0.05 - count_width;
-            let name_colour = if lead { widgets::TEXT_DIM } else { widgets::TEXT };
-            let name_rect = Rect::new(icon.x1 + 0.02, rect.y0, rect.x1, rect.y1);
-            p.label_left(name_rect, &widgets::fit(&crate::ui::names::recipe(recipe.name, language), widgets::size::BODY, name_room), 0.0, widgets::size::BODY, name_colour);
-            let count_rect = Rect::new(rect.x1 - count_width, rect.y0, rect.x1 - 0.01, rect.y1);
-            p.label_in(count_rect, &count, widgets::size::NOTE, if makeable { GOOD } else { widgets::TEXT_DIM });
+            let count_rect = Rect::new(icon.x1, icon.y0, rect.x1, icon.y1);
+            p.label_in(count_rect, &count, widgets::size::note(), if makeable { GOOD } else { widgets::ink::faded() });
+            let caption = Rect::new(rect.x0, rect.y0, rect.x1, icon.y0);
+            let name = crate::ui::names::recipe(recipe.name, language);
+            let (label, scale) = widgets::fit_line(&name, widgets::size::note(), caption.width() - 0.018);
+            p.label_in(caption, &label, scale, if makeable { GOOD } else { widgets::ink::text() });
         }
 
-        let pane = detail_rect(body);
         if pane.width() < 0.4 {
             return;
         }
-        p.well(pane, WELL);
         if let Some(entry) = chosen {
-            read_out(p, layers, inventory, discovered, &RECIPES[entry.index], entry.knowledge, pane, language);
+            read_out(p, layers, inventory, discovered, &RECIPES[entry.index], entry.knowledge, pane, language, self.detailed);
         }
     }
 }
@@ -400,13 +481,12 @@ fn station_msg(station: Station) -> Msg {
     }
 }
 
-const ACCENT: [f32; 4] = [0.95, 0.72, 0.30, 1.0];
-const WELL: [f32; 4] = [0.08, 0.075, 0.07, 0.96];
-const CHOSEN: [f32; 4] = [0.22, 0.18, 0.11, 1.0];
-const HOVER: [f32; 4] = [0.16, 0.15, 0.14, 1.0];
-const GOOD: [f32; 4] = [0.55, 0.85, 0.45, 1.0];
-const BAD: [f32; 4] = [0.95, 0.45, 0.38, 1.0];
-const HEADING: [f32; 4] = [0.95, 0.72, 0.30, 1.0];
+// Dark inks on the two parchment leaves.
+const CHOSEN: [f32; 4] = [0.80, 0.52, 0.20, 1.0];
+const HOVER: [f32; 4] = [0.95, 0.85, 0.62, 1.0];
+const GOOD: [f32; 4] = [0.028, 0.14, 0.025, 1.0];
+const BAD: [f32; 4] = [0.32, 0.025, 0.012, 1.0];
+const HEADING: [f32; 4] = [0.21, 0.075, 0.018, 1.0];
 
 /// The tint an icon is drawn in: the garment's material where it has one
 /// (see `hotbar::icon_tint`), and greyed for a lead, whose picture is a
@@ -431,34 +511,38 @@ fn read_out(
     knowledge: Knowledge,
     pane: Rect,
     language: Language,
+    detailed: bool,
 ) {
     let missing = match knowledge {
         Knowledge::Lead { missing } => Some(missing),
         _ => None,
     };
-    let left = pane.x0 + 0.04;
-    let room = pane.width() - 0.08;
-    let mut top = pane.y1 - 0.03;
+    let left = pane.x0 + 0.09;
+    let room = pane.width() - 0.13;
+    let mut top = pane.y1 - 0.06;
 
     // What it makes.
     let big = 0.12;
-    textured(p, Rect::new(left, top - big, left + big, top), icon_layer(layers, recipe.output.0), tint(recipe.output.0, false));
+    item_picture(p, Rect::new(left, top - big, left + big, top), layers, recipe.output.0, tint(recipe.output.0, false));
     let title = format!("{} x{}", crate::ui::names::recipe(recipe.name, language), recipe.output.1);
-    p.text(&widgets::fit(&title, widgets::size::TITLE, room - big - 0.03), left + big + 0.03, top - 0.03, widgets::size::TITLE, widgets::TEXT);
+    let (title, scale) = widgets::fit_line(&title, widgets::size::title(), room - big - 0.03);
+    p.text(&title, left + big + 0.03, top - 0.03, scale, HEADING);
     if missing.is_some() {
         p.text(
-            &widgets::fit(language.text(Msg::RecipeLead), widgets::size::NOTE, room - big - 0.03),
+            &widgets::fit(language.text(Msg::RecipeLead), widgets::size::note(), room - big - 0.03),
             left + big + 0.03,
             top - 0.085,
-            widgets::size::NOTE,
-            widgets::TEXT_DIM,
+            widgets::size::note(),
+            widgets::ink::faded(),
         );
     }
     top -= big + 0.04;
+    p.quad(Rect::new(left, top + 0.015, pane.x1 - 0.04, top + 0.020), HEADING);
 
     let line = 0.072;
     let heading = |p: &mut Painter, text: Msg, top: &mut f32| {
-        p.text(language.text(text), left, *top, widgets::size::CAPTION, HEADING);
+        let (label, size) = widgets::fit_line(language.text(text), widgets::size::caption(), room);
+        p.text(&label, left, *top, size, HEADING);
         *top -= 0.055;
     };
 
@@ -483,53 +567,51 @@ fn read_out(
     for &(block, need) in recipe.inputs {
         let icon = Rect::new(left, top - line + 0.012, left + line - 0.012, top);
         if Some(block_kind(block)) == missing {
-            p.well(icon, [0.03, 0.03, 0.03, 1.0]);
-            p.label_in(icon, "?", widgets::size::BODY, BAD);
-            p.text(language.text(Msg::RecipeNotFound), icon.x1 + 0.025, top - 0.018, widgets::size::BODY, widgets::TEXT_DIM);
+            p.border(icon, 0.003, BAD);
+            p.label_in(icon, "?", widgets::size::body(), BAD);
+            let (text, size) = widgets::fit_line(language.text(Msg::RecipeNotFound), widgets::size::body(), room - line - 0.025);
+            p.text(&text, icon.x1 + 0.025, top - 0.018, size, widgets::ink::faded());
         } else {
-            textured(p, icon, icon_layer(layers, block), tint(block, false));
+            item_picture(p, icon, layers, block, tint(block, false));
             // **A tool counts at any rung of its ladder.** Counted by the
             // id in the row, a player who had replaced their flint chisel
             // with a bronze one read "flint chisel 0/1" in red and was
             // being told to go back to the stone age. `shortfall` asks the
             // question the craft path asks (`tool_slot`), so the two agree.
-            let is_the_tool = primitive_shared::crafting::used_tool(recipe) == Some(block);
-            let have = if is_the_tool {
-                if short.contains(&Shortfall::Tool(block)) { 0 } else { need }
-            } else {
-                inventory.count(block)
-            };
+            // Count accepted variants and substitutes even for a lead, where
+            // the shortfall list is deliberately hidden.
+            let have = count_for(inventory, recipe, block);
             let tally = format!("{have}/{need}");
-            let tally_width = widgets::measure(&tally, widgets::size::BODY);
-            p.text(
-                &widgets::fit(&crate::ui::names::block(block, language), widgets::size::BODY, room - line - tally_width - 0.06),
-                icon.x1 + 0.025,
-                top - 0.018,
-                widgets::size::BODY,
-                widgets::TEXT,
-            );
-            p.text(&tally, pane.x1 - 0.04 - tally_width, top - 0.018, widgets::size::BODY, if have >= need { GOOD } else { BAD });
+            let tally_width = widgets::measure(&tally, widgets::size::body());
+            let (name, scale) = widgets::fit_line(&crate::ui::names::block(block, language), widgets::size::body(), room - line - tally_width - 0.06);
+            p.text(&name, icon.x1 + 0.025, top - 0.018, scale, widgets::ink::text());
+            p.text(&tally, pane.x1 - 0.04 - tally_width, top - 0.018, widgets::size::body(), if have >= need { GOOD } else { BAD });
         }
         top -= line;
     }
     top -= 0.02;
 
-    heading(p, Msg::RecipeWhere, &mut top);
-    let station_block = match recipe.station {
-        Station::Hands => None,
-        Station::Heat => Some(BLOCK_CAMPFIRE),
-        Station::Forge => Some(BLOCK_KILN),
-        Station::Bloomery => Some(BLOCK_BLOOMERY),
-        Station::Bench | Station::Mason | Station::Wheel | Station::Leather => recipe.station.workshop_block(),
-    };
-    let mut text_left = left;
-    if let Some(block) = station_block {
-        let icon = Rect::new(left, top - line + 0.012, left + line - 0.012, top);
-        textured(p, icon, icon_layer(layers, block), tint(block, false));
-        text_left = icon.x1 + 0.025;
+    // Where it is made, while the pane has room for the heading and its
+    // row -- which a pane grown to a phone's size (`Journal::set_growth`)
+    // does not always, and wrote the row over its own floor.
+    if top - 0.055 - line > pane.y0 {
+        heading(p, Msg::RecipeWhere, &mut top);
+        let station_block = match recipe.station {
+            Station::Hands => None,
+            Station::Heat => Some(BLOCK_CAMPFIRE),
+            Station::Forge => Some(BLOCK_KILN),
+            Station::Bloomery => Some(BLOCK_BLOOMERY),
+            Station::Bench | Station::Mason | Station::Wheel | Station::Leather => recipe.station.workshop_block(),
+        };
+        let mut text_left = left;
+        if let Some(block) = station_block {
+            let icon = Rect::new(left, top - line + 0.012, left + line - 0.012, top);
+            item_picture(p, icon, layers, block, tint(block, false));
+            text_left = icon.x1 + 0.025;
+        }
+        p.text(&widgets::fit(language.text(station_msg(recipe.station)), widgets::size::body(), pane.x1 - 0.04 - text_left), text_left, top - 0.018, widgets::size::body(), widgets::ink::text());
+        top -= line + 0.02;
     }
-    p.text(&widgets::fit(language.text(station_msg(recipe.station)), widgets::size::BODY, pane.x1 - 0.04 - text_left), text_left, top - 0.018, widgets::size::BODY, widgets::TEXT);
-    top -= line + 0.02;
 
     // **How hot, said in the colour a smith reads.** "In a lit kiln" is
     // where to stand and not how far to push the fire, and a player whose
@@ -546,7 +628,7 @@ fn read_out(
                 language.text(Msg::RecipeHeat),
                 language.text(crate::ui::chest_screen::glow_msg(glow)),
             );
-            p.text(&widgets::fit(&text, widgets::size::BODY, room), left, top, widgets::size::BODY, widgets::TEXT_DIM);
+            p.text(&widgets::fit(&text, widgets::size::body(), room), left, top, widgets::size::body(), widgets::ink::faded());
             top -= 0.06;
         }
     }
@@ -558,34 +640,44 @@ fn read_out(
     // A row refused for want of a tool has no missing *ingredient* at all,
     // and used to reach the player as the single word "no".
     let rest: Vec<&Shortfall> = short.iter().filter(|s| !matches!(s, Shortfall::Ingredient { .. })).collect();
-    if !rest.is_empty() && top - line > pane.y0 {
+    if !rest.is_empty() && top - 0.105 > pane.y0 {
         heading(p, Msg::RecipeMissing, &mut top);
         for item in rest {
             if top - 0.05 < pane.y0 {
                 break;
             }
-            p.text(&widgets::fit(&shortfall_text(*item, language), widgets::size::BODY, room), left, top, widgets::size::BODY, BAD);
+            p.text(&widgets::fit(&shortfall_text(*item, language), widgets::size::body(), room), left, top, widgets::size::body(), BAD);
             top -= 0.05;
         }
         top -= 0.02;
     }
 
-    if !recipe.returns.is_empty() && top - line > pane.y0 {
+    // Room for the heading *and* its row: asked for the row alone, a
+    // pane grown to a phone's size (`Journal::set_growth`) wrote the
+    // heading and then the row under the pane's own floor.
+    if !recipe.returns.is_empty() && top - 0.055 - line > pane.y0 {
         heading(p, Msg::RecipeKept, &mut top);
-        let mut x = left;
-        for &(block, _) in recipe.returns {
+        let cell = room / recipe.returns.len() as f32;
+        for (index, &(block, _)) in recipe.returns.iter().enumerate() {
+            let x = left + index as f32 * cell;
             let icon = Rect::new(x, top - line + 0.012, x + line - 0.012, top);
-            textured(p, icon, icon_layer(layers, block), tint(block, false));
+            item_picture(p, icon, layers, block, tint(block, false));
             let name = crate::ui::names::block(block, language);
-            p.text(&name, icon.x1 + 0.02, top - 0.018, widgets::size::BODY, widgets::TEXT);
-            x = icon.x1 + 0.06 + widgets::measure(&name, widgets::size::BODY);
+            let (name, scale) = widgets::fit_line(&name, widgets::size::body(), cell - line - 0.025);
+            p.text(&name, icon.x1 + 0.02, top - 0.018, scale, widgets::ink::text());
         }
         top -= line + 0.02;
     }
 
     if recipe.failure > 0.0 && top - 0.05 > pane.y0 {
-        let text = format!("{} ({}%)", language.text(Msg::RecipeMayFail), (recipe.failure * 100.0).round() as u32);
-        p.text(&widgets::fit(&text, widgets::size::NOTE, room), left, top, widgets::size::NOTE, BAD);
+        // The odds in a word unless the numbers were asked for: "can go
+        // wrong: down to luck" is what a knapper knows. See `ui::words`.
+        let text = if detailed {
+            format!("{} ({}%)", language.text(Msg::RecipeMayFail), (recipe.failure * 100.0).round() as u32)
+        } else {
+            format!("{}: {}", language.text(Msg::RecipeMayFail), language.text(crate::ui::words::chance(recipe.failure)))
+        };
+        p.text(&widgets::fit(&text, widgets::size::note(), room), left, top, widgets::size::note(), BAD);
         top -= 0.06;
     }
 
@@ -599,7 +691,7 @@ fn read_out(
     // skipped), for the reason the whole book exists: knowing what a thing
     // is for is knowledge, and printing the iron age on the first evening
     // turns the ladder into a shopping list.
-    if top - 0.05 <= pane.y0 {
+    if top - 0.11 <= pane.y0 {
         return;
     }
     heading(p, Msg::RecipeUsedFor, &mut top);
@@ -612,19 +704,19 @@ fn read_out(
             continue;
         }
         let icon = Rect::new(left, top - 0.05, left + 0.044, top - 0.006);
-        textured(p, icon, icon_layer(layers, into.output.0), tint(into.output.0, false));
+        item_picture(p, icon, layers, into.output.0, tint(into.output.0, false));
         p.text(
-            &widgets::fit(&crate::ui::names::recipe(into.name, language), widgets::size::BODY, room - 0.07),
+            &widgets::fit(&crate::ui::names::recipe(into.name, language), widgets::size::body(), room - 0.07),
             icon.x1 + 0.02,
             top,
-            widgets::size::BODY,
-            widgets::TEXT,
+            widgets::size::body(),
+            widgets::ink::text(),
         );
         top -= 0.055;
         named += 1;
     }
     if named == 0 {
-        p.text(&widgets::fit(language.text(Msg::RecipeUsedForNothing), widgets::size::BODY, room), left, top, widgets::size::BODY, widgets::TEXT_DIM);
+        p.text(&widgets::fit(language.text(Msg::RecipeUsedForNothing), widgets::size::body(), room), left, top, widgets::size::body(), widgets::ink::faded());
     }
 }
 
@@ -637,185 +729,5 @@ fn read_out(
 const EVERYWHERE: Heat = Heat { fire: true, kiln: true, bloomery: true, workshops: 0b1111 };
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use primitive_shared::types::{BLOCK_BRONZE_INGOT, BLOCK_COPPER_INGOT, BLOCK_LOG, BLOCK_TIN_INGOT};
-
-    fn body(aspect: f32) -> Rect {
-        crate::ui::journal::body_rect(aspect)
-    }
-
-    fn index_making(output: BlockId) -> usize {
-        RECIPES.iter().position(|r| r.output.0 == output).expect("a recipe")
-    }
-
-    fn holding(kinds: &[BlockId]) -> Discovered {
-        Discovered::from_kinds(kinds.iter().copied())
-    }
-
-    /// Everything bronze asks for except the tin.
-    fn one_find_from_bronze() -> Discovered {
-        let bronze = &RECIPES[index_making(BLOCK_BRONZE_INGOT)];
-        holding(
-            &bronze
-                .inputs
-                .iter()
-                .map(|&(block, _)| block_kind(block))
-                .filter(|&kind| kind != BLOCK_TIN_INGOT)
-                .collect::<Vec<_>>(),
-        )
-    }
-
-    #[test]
-    fn a_player_who_has_held_nothing_has_an_empty_book() {
-        assert!(entries(&Discovered::new(), Filter::All, "").is_empty());
-    }
-
-    #[test]
-    fn a_log_in_the_pack_puts_planks_in_the_book() {
-        let rows = entries(&holding(&[BLOCK_LOG]), Filter::All, "");
-        let planks = RECIPES.iter().position(|r| r.name == "planks").expect("planks");
-        assert!(rows.contains(&Entry { index: planks, knowledge: Knowledge::Known }), "{rows:?}");
-    }
-
-    #[test]
-    fn what_is_known_is_listed_before_what_is_only_a_lead() {
-        let rows = entries(&one_find_from_bronze(), Filter::All, "");
-        let first_lead = rows.iter().position(|e| matches!(e.knowledge, Knowledge::Lead { .. }));
-        if let Some(first_lead) = first_lead {
-            assert!(
-                rows[first_lead..].iter().all(|e| matches!(e.knowledge, Knowledge::Lead { .. })),
-                "a known recipe was listed among the leads"
-            );
-        }
-    }
-
-    #[test]
-    fn the_search_finds_a_recipe_by_what_it_makes_and_never_by_what_is_missing() {
-        let hands = one_find_from_bronze();
-        assert!(hands.has_held(BLOCK_COPPER_INGOT));
-        let bronze = index_making(BLOCK_BRONZE_INGOT);
-        let found = |query: &str| entries(&hands, Filter::All, query).iter().any(|e| e.index == bronze);
-        assert!(found("bronze"), "bronze could not be found by name");
-        assert!(!found("tin"), "the search gave away what bronze is missing");
-    }
-
-    #[test]
-    fn a_filter_lists_only_its_own_station() {
-        let everything = Discovered::from_kinds(RECIPES.iter().flat_map(|r| r.inputs.iter().map(|&(b, _)| b)));
-        for (filter, station) in [
-            (Filter::Hands, Station::Hands),
-            (Filter::Fire, Station::Heat),
-            (Filter::Kiln, Station::Forge),
-            (Filter::Bloomery, Station::Bloomery),
-        ] {
-            let rows = entries(&everything, filter, "");
-            assert!(!rows.is_empty(), "{filter:?} lists nothing");
-            assert!(rows.iter().all(|e| RECIPES[e.index].station == station), "{filter:?} let another station in");
-        }
-        let workshops = entries(&everything, Filter::Workshops, "");
-        for station in Station::WORKSHOPS {
-            assert!(workshops.iter().any(|e| RECIPES[e.index].station == station), "the workshop chip hides {station:?}");
-        }
-        assert!(
-            workshops.iter().all(|e| Station::WORKSHOPS.contains(&RECIPES[e.index].station)),
-            "the workshop chip let a hand or a fire row in"
-        );
-        assert_eq!(entries(&everything, Filter::All, "").len(), RECIPES.len());
-    }
-
-    #[test]
-    fn every_row_and_every_filter_is_pressed_where_it_is_drawn() {
-        for aspect in [1.0, 4.0 / 3.0, 16.0 / 9.0, 2712.0 / 1220.0] {
-            let body = body(aspect);
-            for filter in FILTERS {
-                let rect = filter_rect(filter, body);
-                assert_eq!(filter_at((rect.centre_x(), rect.centre_y()), body), Some(filter), "aspect {aspect}");
-                assert!(rect.x1 <= body.x1 + 1e-4, "{filter:?} ran off a window of aspect {aspect}");
-            }
-            for place in 0..visible_rows(body) {
-                let rect = row_rect(place, body);
-                assert_eq!(row_at((rect.centre_x(), rect.centre_y()), body), Some(place), "aspect {aspect}");
-                assert!(rect.y0 >= body.y0 - 1e-4, "row {place} fell out of the book at aspect {aspect}");
-                assert!(rect.y1 <= filter_rect(Filter::All, body).y0, "row {place} is under the filters");
-            }
-        }
-    }
-
-    #[test]
-    fn a_phone_gets_rows_and_filters_a_finger_tall() {
-        widgets::as_a_phone(|| {
-            assert!(row_height() >= widgets::FINGER_SIDE - 1e-5);
-            assert!(filter_rect(Filter::All, body(2712.0 / 1220.0)).height() >= widgets::FINGER_SIDE - 1e-5);
-        });
-    }
-
-    #[test]
-    fn clicking_a_row_reads_that_recipe_out() {
-        let hands = holding(&[BLOCK_LOG]);
-        let mut book = RecipeBook::default();
-        let body = body(16.0 / 9.0);
-        let rect = row_rect(0, body);
-        book.click((rect.centre_x(), rect.centre_y()), &hands, body);
-        assert_eq!(book.selected, entries(&hands, Filter::All, "").first().map(|e| e.index));
-    }
-
-    /// **A refusal is never a blank line**, in any language, for any row.
-    /// The point of naming what is missing is lost the moment one of the
-    /// answers comes out empty, and the one that used to was the worst of
-    /// them: a row short of a *tool* has no missing ingredient at all and
-    /// the pack's list answered it with the word "no".
-    #[test]
-    fn every_way_a_recipe_can_be_refused_says_something_in_every_language() {
-        let empty = Inventory::new();
-        for &language in Language::ALL {
-            for recipe in RECIPES {
-                let short = primitive_shared::crafting::shortfall(&empty, recipe, primitive_shared::crafting::Heat::NONE);
-                assert!(!short.is_empty(), "{} refuses silently", recipe.name);
-                for item in short {
-                    let said = shortfall_text(item, language);
-                    assert!(!said.trim().is_empty(), "{} said nothing about {item:?} in {language:?}", recipe.name);
-                }
-            }
-        }
-    }
-
-    /// The detail pane, drawn for the one player it was written for: hands
-    /// that have held everything and a pack that holds nothing, so every
-    /// section is on the page at once -- what it takes, where, how hot,
-    /// what is missing, and what the thing is then good for.
-    #[test]
-    fn a_recipe_a_player_cannot_make_is_still_read_out_in_full() {
-        let everything = Discovered::from_kinds(RECIPES.iter().flat_map(|r| r.inputs.iter().map(|&(b, _)| b)));
-        let smelt = index_making(BLOCK_COPPER_INGOT);
-        let book = RecipeBook { selected: Some(smelt), ..Default::default() };
-        for aspect in [1.0, 16.0 / 9.0, 2712.0 / 1220.0] {
-            let mut p = Painter::onto_themed(
-                crate::engine::texture::FontAtlas::for_test(),
-                Vec::new(),
-                widgets::Theme::DARK,
-            );
-            book.paint(
-                &mut p,
-                &FaceLayers::empty_for_test(),
-                &Inventory::new(),
-                &everything,
-                body(aspect),
-                None,
-                Language::Russian,
-            );
-            assert!(!p.into_vertices().is_empty(), "the book drew nothing at aspect {aspect}");
-        }
-    }
-
-    #[test]
-    fn scrolling_stops_at_both_ends_of_the_list() {
-        let everything = Discovered::from_kinds(RECIPES.iter().flat_map(|r| r.inputs.iter().map(|&(b, _)| b)));
-        let body = body(16.0 / 9.0);
-        let mut book = RecipeBook::default();
-        book.scroll_by(-5, &everything, body);
-        assert_eq!(book.scroll, 0);
-        book.scroll_by(10_000, &everything, body);
-        assert_eq!(book.scroll, RECIPES.len() - visible_rows(body));
-    }
-}
+#[path = "recipe_book_tests.rs"]
+mod tests;

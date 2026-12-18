@@ -13,12 +13,14 @@ use std::time::Duration;
 use primitive_server::settings::ServerSettings;
 use primitive_server::RunOptions;
 use primitive_shared::net::{read_message, write_message};
-use primitive_shared::protocol::{ClientMessage, ServerMessage, PROTOCOL_VERSION};
+use primitive_shared::protocol::{ClientMessage, ServerMessage};
 use primitive_shared::types::{
     BLOCK_APPLE, BLOCK_APPLE_LEAVES_FRUIT, BLOCK_APPLE_LEAVES_PICKED, BLOCK_CAMPFIRE,
     BLOCK_CAMPFIRE_LIT, BLOCK_COOKED_MEAT, BLOCK_FLINT, BLOCK_RAW_MEAT,
 };
-use tokio::net::TcpStream;
+
+/// A sealed connection: what every client speaks since protocol sixty.
+type Sealed = primitive_shared::secure::SecureStream<tokio::net::TcpStream>;
 
 fn test_settings() -> ServerSettings {
     ServerSettings {
@@ -40,22 +42,15 @@ fn test_settings() -> ServerSettings {
 }
 
 struct Client {
-    socket: TcpStream,
+    socket: Sealed,
     spawn: (f32, f32, f32),
 }
 
 impl Client {
     async fn connect(address: &str) -> Self {
-        let mut socket = TcpStream::connect(address).await.expect("connect");
-        write_message(
-            &mut socket,
-            &ClientMessage::Hello {
-                protocol_version: PROTOCOL_VERSION,
-                username: "forager".to_string(),
-            },
-        )
+        let (mut socket, _) = primitive_shared::secure::connect(address, &primitive_shared::secure::Login::named("forager"))
         .await
-        .expect("hello");
+        .expect("connect");
 
         let spawn = match read_message::<_, ServerMessage>(&mut socket)
             .await
@@ -352,7 +347,8 @@ async fn a_fire_is_struck_alight_and_the_nodule_it_was_struck_with_is_spent() {
         })
         .await
         .expect("the fire never lit");
-    assert_eq!(lit, BLOCK_CAMPFIRE_LIT);
+    // By kind: a fire just struck is a small one (`campfire::Flame::Kindling`).
+    assert_eq!(primitive_shared::types::block_kind(lit), BLOCK_CAMPFIRE_LIT);
 
     // **The nodule is spent on the fire it lit** -- "after striking fire
     // the flint should break". It used to be kept, on the argument that a

@@ -126,6 +126,17 @@ fn grove(x: i32, y: i32, z: i32) -> Option<BlockId> {
 /// Where the gale's pool is centred: in front of the wood.
 const GALE_PLAYER: Vec3 = Vec3::new(15.0, 4.0, 13.0);
 
+/// For `PARTICLE_SCENE=body`: a dead player's body lies in these cells, three
+/// blocks in front of the standing player, and a fight's blood falls on it.
+/// The body itself is the actor pass's to draw (`player_model::append_lying`)
+/// and this tool has none, so what the picture shows is where the marks lie:
+/// on the grass, or on the roof of the half-height cube the body is to the
+/// rules -- a red disc in the air at the height of its hip, which is the
+/// "горизонтальная капля, застревая в руках и ногах" of the owner's report.
+fn body_cell(x: i32, y: i32, z: i32) -> bool {
+    std::env::var("PARTICLE_SCENE").as_deref() == Ok("body") && y == 4 && (3..=6).contains(&x) && (3..=5).contains(&z)
+}
+
 fn scene() -> ChunkManager {
     let gale = std::env::var("PARTICLE_SCENE").as_deref() == Ok("gale");
     let mut chunks = ChunkManager::new(16);
@@ -137,8 +148,11 @@ fn scene() -> ChunkManager {
                 for x in 0..CHUNK_SIZE_X {
                     for y in 0..12 {
                         let (wx, wy, wz) = (cx * CHUNK_SIZE_X as i32 + x as i32, y as i32, cz * CHUNK_SIZE_Z as i32 + z as i32);
-                        blocks[Chunk::index(x, y, z)] =
-                            gale.then(|| grove(wx, wy, wz)).flatten().unwrap_or_else(|| cell(wx, wy, wz));
+                        blocks[Chunk::index(x, y, z)] = if body_cell(wx, wy, wz) {
+                            primitive_shared::types::BLOCK_CORPSE
+                        } else {
+                            gale.then(|| grove(wx, wy, wz)).flatten().unwrap_or_else(|| cell(wx, wy, wz))
+                        };
                     }
                 }
             }
@@ -161,6 +175,10 @@ fn timeline(chunks: &ChunkManager) -> Particles {
         // then, and another a moment before it, whose drops are in the air.
         if frame == at(2.0) || frame == at(SHOT_AT - 0.12) {
             particles.blood(STRUCK);
+        }
+        // The last blows of a fight, on the body they made.
+        if body_cell(4, 4, 4) && [0.6, 1.0, 1.4, 1.8, 2.2, 2.6, 3.0].iter().any(|&t| frame == at(t)) {
+            particles.blood(Vec3::new(4.8, 4.9, 4.2));
         }
         if frame == at(SHOT_AT - 0.10) {
             particles.block_broken((7, 4, 6), BLOCK_STONE);
@@ -211,6 +229,8 @@ fn gale(chunks: &ChunkManager, light: &LightMap) -> crate::engine::breeze::Breez
             wind: primitive_shared::raft::Wind { toward: std::f32::consts::PI - 0.3, strength: 0.8 },
             world_time: autumn,
             wet: false,
+            layers: None,
+            worldgen: None,
         };
         breeze.update(&air, 1.0 / 60.0);
     }
@@ -279,6 +299,7 @@ fn what_particles_look_like_where_they_are() {
     std::fs::create_dir_all(&out).expect("output directory");
     let scene_gale = std::env::var("PARTICLE_SCENE").as_deref() == Ok("gale");
     let tag = if scene_gale { "gale".to_string() } else { std::env::var("PARTICLE_TAG").unwrap_or_else(|_| "shot".to_string()) };
+    let tag = if body_cell(4, 4, 4) { format!("body_{tag}") } else { tag };
     let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
     let textures = TextureManager::load(device, queue, assets, 16).expect("textures load");
     let layers = textures.face_layers();
@@ -305,7 +326,7 @@ fn what_particles_look_like_where_they_are() {
                 continue;
             }
             let (vertex_block, index_block) =
-                arena.upload(device, queue, &buffers.vertices, &buffers.indices).expect("the scene fits the arena");
+                arena.upload_terrain(device, queue, &buffers.vertices, &buffers.indices).expect("the scene fits the arena");
             let count = buffers.indices.len() as u32;
             let min = [(cx * CHUNK_SIZE_X as i32) as f32, 0.0, (cz * CHUNK_SIZE_Z as i32) as f32];
             meshes.push((
@@ -316,8 +337,10 @@ fn what_particles_look_like_where_they_are() {
                     num_indices: count,
                     solid_indices: buffers.solid_index_count.min(count),
                     leaf_end: buffers.leaf_end.min(count),
+                    twig_from: buffers.twig_from.min(count),
                     sprite_end: buffers.sprite_end.min(count),
                     leaves_solid: buffers.leaves_solid,
+                    shines: buffers.shines,
                     solid_groups: buffers.solid_groups.map(|end| end.min(count)),
                     up_faces_from: buffers.up_faces_from,
                     down_faces_to: buffers.down_faces_to,
@@ -403,7 +426,10 @@ fn what_particles_look_like_where_they_are() {
         alpha_mode: wgpu::CompositeAlphaMode::Auto,
         view_formats: vec![],
     };
-    let look = LookPipelines::new(device, &config, &terrain_layout, &sky_layout, wgpu::MultisampleState::default(), quality, crate::engine::texture::AtlasSplit::ONE);
+    // The water's own layout and pictures, at the sky's step: see
+    // `reflection::for_a_tool`.
+    let (water_layout, water) = crate::engine::reflection::for_a_tool(device, &globals_layout, &texture_layout, FORMAT);
+    let look = LookPipelines::new(device, &config, &terrain_layout, &sky_layout, &water_layout, wgpu::MultisampleState::default(), quality, crate::engine::texture::AtlasSplit::ONE, None);
     // `GraphicsState::new`'s particle pipeline, down to the depth write. Its
     // layout there is the interface's, whose two groups are these two.
     let particle_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -556,7 +582,7 @@ fn what_particles_look_like_where_they_are() {
             textures.flame_layer() as f32,
             crate::engine::texture::FLAME_FRAMES as f32,
             crate::engine::texture::FLAME_FPS,
-            (crate::engine::texture::FLAME_FRAMES * crate::engine::texture::FLAME_SHEETS) as f32,
+            crate::engine::texture::ANIMATED_LAYERS as f32,
         ];
         let (sun_colour, fill) = (sky.sun_color_for(quality), sky.fill_color_for(quality));
         globals.sun_color = [sun_colour.x, sun_colour.y, sun_colour.z, 0.0];
@@ -589,6 +615,9 @@ fn what_particles_look_like_where_they_are() {
             )
         });
         let mut encoder = device.create_command_encoder(&Default::default());
+        if let Some(dome) = &look.sky_dome_pipeline {
+            water.take_sky(&mut encoder, dome, &globals_bind, &cloud_bind);
+        }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("particle repro main pass"),
@@ -624,6 +653,7 @@ fn what_particles_look_like_where_they_are() {
             // rest, as `render` draws them.
             for (stage, range) in [(0, 0..behind_water), (1, behind_water..pi.len() as u32)] {
                 if stage == 1 {
+                    pass.set_bind_group(2, &water.bind_group, &[]);
                     chunk.draw(&mut pass, &look.transparent_pipeline, |mesh| (mesh.sprite_end, mesh.num_indices));
                 }
                 if let Some((vertices, indices)) = particle_buffers.as_ref().filter(|_| !range.is_empty()) {

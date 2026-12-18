@@ -94,6 +94,8 @@ pub enum Choice {
     Across { up: bool },
     /// Tip a jug out: the right click with empty hands.
     Empty,
+    /// Break a jug's seal (`seal`): the same right click, on a sealed one.
+    Unseal,
 }
 
 impl Choice {
@@ -112,7 +114,7 @@ impl Choice {
             // `All`, which is what it reads as.
             Choice::More if held + 1 >= count => Portion::Whole,
             Choice::More => Portion::Exactly(held + 1),
-            Choice::Across { .. } | Choice::Empty => return None,
+            Choice::Across { .. } | Choice::Empty | Choice::Unseal => return None,
         })
     }
 }
@@ -134,12 +136,14 @@ const AIR: f32 = 0.012;
 /// What the caption is written at: the tooltip's size, because it is the
 /// tooltip -- a finger has no hover, and this is where it reads what it
 /// is holding.
-const CAPTION_SCALE: f32 = widgets::size::NOTE;
+fn caption_scale() -> f32 {
+    widgets::size::note()
+}
 
 /// How tall the caption band is: a line of the tooltip's text and a
 /// little air under it.
 fn caption_band() -> f32 {
-    widgets::cell_height(CAPTION_SCALE) + 0.010
+    widgets::cell_height(caption_scale()) + 0.010
 }
 
 /// The bar, laid out: the plate, where the caption is written, and every
@@ -307,8 +311,8 @@ impl Bar {
         language: Language,
     ) {
         p.deep_panel(self.plate);
-        let caption = widgets::fit(caption, CAPTION_SCALE, self.caption_width);
-        p.text(&caption, self.caption.0, self.caption.1, CAPTION_SCALE, widgets::INK);
+        let caption = widgets::fit(caption, caption_scale(), self.caption_width);
+        p.text(&caption, self.caption.0, self.caption.1, caption_scale(), widgets::ink::text());
         for (choice, rect) in &self.buttons {
             let label = match choice {
                 Choice::One => "1",
@@ -319,6 +323,7 @@ impl Bar {
                 Choice::Across { up: true } => "^",
                 Choice::Across { up: false } => "v",
                 Choice::Empty => language.text(Msg::PourOut),
+                Choice::Unseal => language.text(Msg::Unseal),
             };
             // The amount in force is the button drawn pressed in: a latch,
             // which is what a choice that stays chosen looks like.
@@ -344,8 +349,8 @@ impl Bar {
         if let (Some(readout), Some((portion, count))) = (self.readout, amount) {
             p.well(readout, widgets::WELL);
             let shown = portion.of(count).to_string();
-            let scale = widgets::fitted_scale(&shown, widgets::size::BODY, readout.width() - 0.03, 0.6);
-            p.label_in(readout, &shown, scale, widgets::ACCENT);
+            let scale = widgets::fitted_scale(&shown, widgets::size::body(), readout.width() - 0.03, 0.6);
+            p.label_in(readout, &shown, scale, widgets::ink::accent());
         }
     }
 }

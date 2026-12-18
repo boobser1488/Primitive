@@ -1,0 +1,87 @@
+# The interface's style sheet: the one an interface wears until a game
+# hands over its own (`style::set_builtin`).
+#
+# One place where "a title", "body text", "the accent" and "a page to
+# read" are decided, read by every screen -- what CSS is to a web page.
+# See `style.rs` beside this file for why it is this and not CSS itself.
+#
+# These are the numbers of the charcoal look `widgets::Theme::CHARCOAL`
+# describes. A game that ships its own sheet with other numbers says so
+# once, at startup; this one is what the engine's own tests draw with.
+#
+# A desktop game that is running re-reads this file within a second of
+# it being saved. A file that does not parse is reported on the console
+# and ignored; the game keeps the sheet it had.
+#
+# Sizes are multiples of the font's own pixel (a 16x16 cell, ten to the
+# advance -- the same width a letter always had). Distances
+# are in interface units: the screen is 2.0 tall, and x runs from
+# -aspect to +aspect. Colours are "#rrggbb" (or "#rrggbbaa"), sRGB, as
+# a colour picker gives them.
+
+# ---- the type scale: what each kind of text is written at ----
+[type]
+display = 3.0      # the game's name, and a menu screen's own name
+title = 1.05       # the one word naming a panel: INVENTORY, ANVIL, RULES
+heading = 1.0      # a heading inside a pane
+body = 0.90        # anything read as language -- the default
+caption = 0.80     # the small word naming a group of slots
+note = 0.72        # a second line: a status, a reason, a tooltip
+count = 0.70       # the number in a slot's corner (three digits fit)
+overlay = 0.78     # text over the world with no panel: chat, notices
+
+# ---- the rhythm: how lines stand under each other ----
+[rhythm]
+leading = 4.33         # font pixels of air between two lines (keeps the old pitch)
+title_air = 2.0        # font pixels between a panel title and its rule
+title_to_body = 26.7   # font pixels from a title's baseline to the first line under it
+
+# ---- spacing ----
+[space]
+pad = 0.030            # inside a panel's frame
+gap = 0.014            # between two things in a column or a row
+button_text = 0.018    # either side of a button's label
+
+# ---- colours, by what they mean ----
+[colour]
+text = "#f0f0f0"          # body text
+faded = "#bebebe"          # secondary text
+accent = "#e0e0e0"          # selection and focus
+danger = "#f08a73"          # something is wrong: 7.2:1
+good = "#9bd38c"            # something is working: 10:1
+gold = "#f5f5f5"          # game title
+system = "#cecece"          # a line from the server or the client
+
+# ...and the same roles on paper, the one light material: dark inks.
+[colour.on_light]
+text = "#291f16"
+faded = "#4d4235"
+accent = "#6f290d"
+danger = "#7c1d16"
+good = "#164516"
+
+# ---- what each kind of screen is drawn on ----
+# charcoal: neutral black, grey edges, silver selection -- the interface.
+# The textured ones are kept for a sheet that wants them:
+# stone: the old slab      dark: the old menu    paper: parchment, dark ink
+# leather: tanned hide      metal: iron plate     clay: stone and fired clay
+# wood: carved wood, bone inlay. Every screen is charcoal, the reading
+# ones included: a light page in a dark interface is a second interface
+# (see style.rs, "Charcoal").
+[material]
+menu = "charcoal"
+world = "charcoal"
+reading = "charcoal"
+bag = "charcoal"
+system = "charcoal"
+
+# ---- per-element overrides ----
+# Keyed by the element's id, "<screen>.<element>". The editor shows the
+# id of whatever is clicked. Every field is optional:
+#
+# [element."main.open_worlds"]
+# offset = [0.0, -0.02]   # moved, in interface units
+# size = [0.1, 0.0]       # grown, width and height, about its centre
+# scale = 1.1             # its text bigger
+# colour = "#ffffff"      # its text in this colour
+# hidden = true           # not drawn and not pressable

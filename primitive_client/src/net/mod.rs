@@ -15,3 +15,21 @@
 
 pub mod network;
 pub mod remote_players;
+// **What this device remembers about servers**, Bad Engine's since step
+// 10a-ii (`bad_engine_net::trust`): it reads nothing of the game. Kept
+// under its old name, so `net::trust::Keyring` is where it was.
+pub use bad_engine_net::trust;
+
+#[cfg(test)]
+mod tests {
+    /// **The keyring is its own file, never the settings or the server
+    /// list**: those are the two a player pastes into a bug report or
+    /// carries to another machine, and a password in either would travel
+    /// with them. The file's name is the engine's now; which files are the
+    /// game's to show is not, so the check stayed here.
+    #[test]
+    fn the_keyring_is_not_the_settings_file_or_the_server_list() {
+        assert_ne!(super::trust::KEYRING_PATH, "client_settings.toml");
+        assert_ne!(super::trust::KEYRING_PATH, "servers.toml");
+    }
+}

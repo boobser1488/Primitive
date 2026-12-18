@@ -124,8 +124,34 @@ fn or_readable(row: Option<&'static Name>, id: &str, language: Language) -> Cow<
 /// What `block` is called in `language`. Variants share their kind's
 /// name, as `types::block_name` has them.
 pub fn block(block: BlockId, language: Language) -> Cow<'static, str> {
-    identified(block_name(block), language)
+    let name = identified(block_name(block), language);
+    // **A dyed garment says its colour after its name** (`dye`): "Wool
+    // tunic (blue)". After and in brackets, not before as an adjective,
+    // because Russian and Polish would have to agree it with the garment's
+    // gender -- a table of every garment by every colour by every gender for
+    // one word in a tooltip.
+    match primitive_shared::dye::dye_of(block) {
+        Some(dye) => Cow::Owned(format!("{name} ({})", colour(dye, language))),
+        None => name,
+    }
 }
+
+/// What a dye's colour is called after a garment's name, in brackets. See
+/// [`block`].
+pub fn colour(dye: primitive_shared::dye::Dye, language: Language) -> &'static str {
+    COLOURS.iter().find(|row| row.id == dye.name()).map_or(dye.name(), |row| row.in_language(language))
+}
+
+/// The six colours, by `Dye::name`, as a dyed garment's name ends. A noun
+/// phrase in Russian and Polish ("цвет: синий") so it needs no gender.
+const COLOURS: &[Name] = &[
+    Name { id: "ochre", en: "ochre", simple: "red-brown", ru: "цвет: охра", pl: "kolor: ochra" },
+    Name { id: "black", en: "black", simple: "black", ru: "цвет: чёрный", pl: "kolor: czarny" },
+    Name { id: "blue", en: "blue", simple: "blue", ru: "цвет: синий", pl: "kolor: niebieski" },
+    Name { id: "yellow", en: "yellow", simple: "yellow", ru: "цвет: жёлтый", pl: "kolor: żółty" },
+    Name { id: "brown", en: "brown", simple: "brown", ru: "цвет: бурый", pl: "kolor: brązowy" },
+    Name { id: "red", en: "red", simple: "red", ru: "цвет: красный", pl: "kolor: czerwony" },
+];
 
 /// The same, from the identifier -- for the screens that hold a name
 /// rather than an id (the give menu's rows and its "given" line).
@@ -212,6 +238,13 @@ fn rules_label(block: BlockId) -> Option<&'static str> {
         .or_else(|| primitive_shared::clay::label(block))
         .or_else(|| primitive_shared::wood::seasoning_label(block))
         .or_else(|| primitive_shared::ferment::label(block))
+        .or_else(|| primitive_shared::garden::label(block))
+        // ...and what a sealed jug is stopped with (`seal`), the one thing
+        // its picture says and its name does not.
+        .or_else(|| primitive_shared::seal::label(block))
+        // ...and the resin a smoked haunch tastes of (`smoking::BITTER`),
+        // which its picture does not show and its worth does.
+        .or_else(|| primitive_shared::smoking::label(block))
 }
 
 /// The tooltip's first line for a stack: name, condition, count, weight.
@@ -335,6 +368,19 @@ const ANIMALS: &[Name] = &[
     Name { id: "duck", en: "duck", simple: "duck", ru: "утка", pl: "kaczka" },
     Name { id: "frog", en: "frog", simple: "frog", ru: "лягушка", pl: "żaba" },
     Name { id: "elk_calf", en: "elk calf", simple: "young moose", ru: "лосёнок", pl: "łosiątko" },
+    // The squirrel, the turtle, the six snakes and the ostrich. See
+    // `Species::Squirrel`. The snakes by the names a person on the ground uses
+    // -- "уж", not "обыкновенный уж" -- because telling them apart by sight
+    // is the whole of what knowing them is.
+    Name { id: "squirrel", en: "squirrel", simple: "squirrel", ru: "белка", pl: "wiewiórka" },
+    Name { id: "turtle", en: "turtle", simple: "turtle", ru: "черепаха", pl: "żółw" },
+    Name { id: "grass snake", en: "grass snake", simple: "harmless snake", ru: "уж", pl: "zaskroniec" },
+    Name { id: "adder", en: "adder", simple: "venomous snake", ru: "гадюка", pl: "żmija" },
+    Name { id: "sand viper", en: "sand viper", simple: "sand snake", ru: "рогатая гадюка", pl: "żmija rogata" },
+    Name { id: "cobra", en: "cobra", simple: "hooded snake", ru: "кобра", pl: "kobra" },
+    Name { id: "python", en: "python", simple: "giant snake", ru: "питон", pl: "pyton" },
+    Name { id: "rat snake", en: "rat snake", simple: "fast snake", ru: "полоз", pl: "wąż zbożowy" },
+    Name { id: "ostrich", en: "ostrich", simple: "big running bird", ru: "страус", pl: "struś" },
 ];
 
 /// How an animal killed somebody, in each language, keyed by `Species::name`:
@@ -354,6 +400,14 @@ const DEATHS: &[Name] = &[
     Name { id: "crab", en: "was nipped by a crab", simple: "a crab pinched you and you died", ru: "укушен крабом", pl: "uszczypnięty przez kraba" },
     // A cow elk with her calf behind her. See `Species::Elk`.
     Name { id: "elk", en: "was trampled by an elk", simple: "a moose killed you", ru: "затоптан лосем", pl: "stratowany przez łosia" },
+    // The snakes that bite and the bird that kicks. A bite's venom kills on
+    // the illness clock and says so there; these are the blows.
+    Name { id: "adder", en: "was bitten by an adder", simple: "an adder bit you", ru: "укушен гадюкой", pl: "ukąszony przez żmiję" },
+    Name { id: "sand viper", en: "was bitten by a sand viper", simple: "a sand snake bit you", ru: "укушен рогатой гадюкой", pl: "ukąszony przez żmiję rogatą" },
+    Name { id: "cobra", en: "was bitten by a cobra", simple: "a cobra bit you", ru: "укушен коброй", pl: "ukąszony przez kobrę" },
+    Name { id: "python", en: "was squeezed to death by a python", simple: "a giant snake crushed you", ru: "задушен питоном", pl: "uduszony przez pytona" },
+    Name { id: "rat snake", en: "was bitten by a rat snake", simple: "a snake bit you", ru: "искусан полозом", pl: "pogryziony przez węża" },
+    Name { id: "ostrich", en: "was kicked to death by an ostrich", simple: "an ostrich kicked you", ru: "забит страусом", pl: "zakopany na śmierć przez strusia" },
 ];
 
 /// How anything that is not an animal killed somebody, keyed by the
@@ -380,6 +434,11 @@ const CAUSES: &[Name] = &[
     Name { id: "burned to death", en: "burned to death", simple: "you burned", ru: "сгорел заживо", pl: "spłonął żywcem" },
     Name { id: "bled to death", en: "bled to death", simple: "you lost too much blood", ru: "истёк кровью", pl: "wykrwawił się" },
     Name { id: "ate something they should not have", en: "ate something they should not have", simple: "you ate something bad", ru: "съел то, чего есть не стоило", pl: "zjadł coś, czego nie powinien" },
+    // Every illness's death, a pond's, a raw kidney's and a mushroom's: it
+    // had no row, and the test below did not know to look for "drank".
+    Name { id: "drank bad water", en: "drank bad water", simple: "you got sick and died", ru: "умер от болезни", pl: "zmarł z choroby" },
+    // ...and a snake's venom, the cobra's two minutes after the bite.
+    Name { id: "died of a snake's venom", en: "died of a snake's venom", simple: "a snake's poison killed you", ru: "умер от змеиного яда", pl: "zmarł od jadu węża" },
     Name { id: "ran into sharpened stakes", en: "ran into sharpened stakes", simple: "you ran onto sharp stakes", ru: "напоролся на заострённые колья", pl: "nadział się na zaostrzone pale" },
     Name { id: "was crushed by a falling tree", en: "was crushed by a falling tree", simple: "a falling tree hit you", ru: "раздавлен упавшим деревом", pl: "przygnieciony przez padające drzewo" },
     Name { id: "was crushed by falling rock", en: "was crushed by falling rock", simple: "falling rock hit you", ru: "раздавлен обвалом камня", pl: "przygnieciony przez spadające skały" },
@@ -387,6 +446,7 @@ const CAUSES: &[Name] = &[
     Name { id: "was buried under falling earth", en: "was buried under falling earth", simple: "falling earth buried you", ru: "погребён под осыпью", pl: "zasypany przez osuwającą się ziemię" },
     Name { id: "was struck by lightning", en: "was struck by lightning", simple: "lightning hit you", ru: "убит молнией", pl: "rażony piorunem" },
     Name { id: "was stung by nettles", en: "was stung by nettles", simple: "nettles stung you", ru: "изжален крапивой", pl: "poparzony przez pokrzywy" },
+    Name { id: "was pricked by a prickly pear", en: "was pricked by a prickly pear", simple: "a cactus pricked you", ru: "исколот опунцией", pl: "pokłuty przez opuncję" },
     Name { id: "was stung to death by bees", en: "was stung to death by bees", simple: "bees stung you", ru: "зажален пчёлами насмерть", pl: "zażądlony na śmierć przez pszczoły" },
     Name { id: "was thrown by a horse", en: "was thrown by a horse", simple: "a horse threw you off", ru: "сброшен лошадью", pl: "zrzucony przez konia" },
     Name { id: "was killed by an animal", en: "was killed by an animal", simple: "an animal killed you", ru: "убит зверем", pl: "zabity przez zwierzę" },
@@ -419,6 +479,7 @@ const BIOMES: &[Name] = &[
     Name { id: "river", en: "river", simple: "river", ru: "река", pl: "rzeka" },
     Name { id: "steppe", en: "steppe", simple: "dry grassland", ru: "степь", pl: "step" },
     Name { id: "hills", en: "hills", simple: "hills", ru: "холмы", pl: "wzgórza" },
+    Name { id: "ice sheet", en: "ice sheet", simple: "land under ice", ru: "ледяной щит", pl: "lądolód" },
 ];
 
 /// Another player's killing blow: the server writes the name after these
@@ -466,18 +527,35 @@ const CONDITIONS: &[Name] = &[
     Name { id: "bone-dry", en: "bone-dry", simple: "dry, ready to fire", ru: "сухо", pl: "sucho" },
     Name { id: "green", en: "green", simple: "fresh cut, wet", ru: "свежий спил", pl: "świeże drewno" },
     Name { id: "seasoning", en: "seasoning", simple: "drying out", ru: "подсыхает", pl: "schnie" },
+    // A smoked piece hung in the smoke of fir or pine (`smoking::label`). A
+    // verb in Russian and an adverb-like neuter in Polish, as "сыро" and
+    // "mokro" are, so the one word serves the meat and the fish alike.
+    Name { id: "bitter", en: "bitter", simple: "tastes of resin", ru: "горчит", pl: "gorzkawo" },
     // A young cheese and a jug of must, by how far along they are
     // (`ferment::label`). Both nouns are masculine in Russian and Polish
     // (сыр, кувшин; ser, dzban), which is what lets one word serve both.
     Name { id: "fresh", en: "fresh", simple: "just made", ru: "свежий", pl: "świeży" },
     Name { id: "working", en: "working", simple: "ripening", ru: "зреет", pl: "dojrzewa" },
     Name { id: "nearly done", en: "nearly done", simple: "almost ready", ru: "почти готов", pl: "prawie gotowy" },
+    // A plant dug up whole, by how far it has wilted out of the ground
+    // (`garden::label`). Neuter in Russian ("растение" is what every plant
+    // is out of the ground), and said without a noun so it fits a flower as
+    // well as a bush.
+    Name { id: "rooted, fresh", en: "with its root, fresh", simple: "dug up with roots, fresh", ru: "с корнем, свежее", pl: "z korzeniem, świeża" },
+    Name { id: "rooted, wilting", en: "with its root, wilting", simple: "dug up with roots, drooping", ru: "с корнем, подвядает", pl: "z korzeniem, więdnie" },
+    Name { id: "rooted, withering", en: "with its root, withering", simple: "dug up with roots, drying out", ru: "с корнем, вянет", pl: "z korzeniem, usycha" },
+    Name { id: "rooted, nearly dead", en: "with its root, nearly dead", simple: "dug up with roots, almost dead", ru: "с корнем, почти засохло", pl: "z korzeniem, prawie uschła" },
+    // A sealed jug, by what it is stopped with (`seal::Seal::label`). Said
+    // without a noun, so it fits a jug of water and a jug of grain alike.
+    Name { id: "sealed with wax", en: "sealed with wax", simple: "closed with wax", ru: "под воском", pl: "pod woskiem" },
+    Name { id: "sealed with resin", en: "sealed with resin", simple: "closed with tree resin", ru: "под смолой", pl: "pod żywicą" },
+    Name { id: "sealed with clay", en: "sealed with clay", simple: "closed with clay", ru: "под глиной", pl: "pod gliną" },
 ];
 
 /// Every block and item, in `ALL_BLOCK_IDS`'s order so a new row has an
 /// obvious place.
 ///
-/// Russian follows `GUIDE.md`, which is where a Russian player learned
+/// Russian follows `docs/player/GUIDE.md`, which is where a Russian player learned
 /// the words first: a worked stick is "обработанное древко" because the
 /// manual's crafting steps call it that, `log` is oak because the
 /// manual's table of woods says so. Simple English says what a thing
@@ -497,7 +575,7 @@ pub const BLOCKS: &[Name] = &[
     Name { id: "planks", en: "Oak planks", simple: "Oak boards", ru: "Дубовые доски", pl: "Dębowe deski" },
     Name { id: "cobblestone", en: "Cobblestone", simple: "Broken stone", ru: "Булыжник", pl: "Bruk" },
     Name { id: "tall_grass", en: "Tall grass", simple: "Tall grass", ru: "Высокая трава", pl: "Wysoka trawa" },
-    Name { id: "cactus", en: "Cactus", simple: "Cactus", ru: "Кактус", pl: "Kaktus" },
+    Name { id: "cactus", en: "Prickly pear", simple: "Flat-padded cactus", ru: "Опунция", pl: "Opuncja" },
     Name { id: "stick", en: "Stick", simple: "Stick", ru: "Палка", pl: "Patyk" },
     Name { id: "fiber", en: "Fibre", simple: "Plant fibre", ru: "Волокно", pl: "Włókno" },
     Name { id: "pebble", en: "Pebble", simple: "Small stone", ru: "Камушек", pl: "Kamyk" },
@@ -568,6 +646,7 @@ pub const BLOCKS: &[Name] = &[
     Name { id: "bloomery_lit", en: "Lit bloomery", simple: "Burning iron furnace", ru: "Горящая домница", pl: "Rozpalona dymarka" },
     Name { id: "iron_bloom", en: "Iron bloom", simple: "Lump of raw iron", ru: "Крица", pl: "Łupa żelaza" },
     Name { id: "ice", en: "Ice", simple: "Ice", ru: "Лёд", pl: "Lód" },
+    Name { id: "ice_sheet", en: "Thin ice", simple: "Thin ice", ru: "Тонкий лёд", pl: "Cienki lód" },
     Name { id: "leather", en: "Leather", simple: "Leather", ru: "Кожа", pl: "Skóra garbowana" },
     Name { id: "drying_rack", en: "Drying rack", simple: "Meat and fish rack", ru: "Сушилка", pl: "Suszarnia" },
     Name { id: "hide_frame", en: "Hide frame", simple: "Skin frame", ru: "Рама для шкуры", pl: "Rama na skórę" },
@@ -587,7 +666,7 @@ pub const BLOCKS: &[Name] = &[
     Name { id: "handful_sand", en: "Handful of sand", simple: "Some sand", ru: "Горсть песка", pl: "Garść piasku" },
     Name { id: "handful_gravel", en: "Handful of gravel", simple: "Some gravel", ru: "Горсть гравия", pl: "Garść żwiru" },
     Name { id: "handful_clay", en: "Handful of clay", simple: "Some clay", ru: "Ком глины", pl: "Grudka gliny" },
-    Name { id: "stone_chips", en: "Stone chips", simple: "Small broken stones", ru: "Каменная крошка", pl: "Okruchy kamienia" },
+    Name { id: "stone_chips", en: "Lump of stone", simple: "A broken stone", ru: "Глыба", pl: "Bryła kamienia" },
     Name { id: "quicklime", en: "Quicklime", simple: "Burnt lime", ru: "Негашёная известь", pl: "Wapno palone" },
     Name { id: "mortar", en: "Mortar", simple: "Brick glue", ru: "Раствор", pl: "Zaprawa" },
     Name { id: "daub", en: "Daub", simple: "Clay and straw mud", ru: "Обмазка", pl: "Polepa" },
@@ -620,6 +699,12 @@ pub const BLOCKS: &[Name] = &[
     Name { id: "iron_boots", en: "Iron boots", simple: "Iron boots", ru: "Железные сапоги", pl: "Żelazne buty" },
     Name { id: "stripped_log", en: "Stripped log", simple: "Log without bark", ru: "Окорённое бревно", pl: "Okorowany pień" },
     Name { id: "roots", en: "Roots", simple: "Root plant", ru: "Корни", pl: "Korzenie" },
+    Name { id: "wild_carrot", en: "Wild carrot", simple: "Wild carrot", ru: "Дикая морковь", pl: "Dzika marchew" },
+    Name { id: "wild_turnip", en: "Wild turnip", simple: "Wild turnip", ru: "Дикая репа", pl: "Dzika rzepa" },
+    Name { id: "wild_onion", en: "Wild onion", simple: "Wild onion", ru: "Дикий лук", pl: "Dzika cebula" },
+    Name { id: "carrot", en: "Carrot", simple: "Carrot", ru: "Морковь", pl: "Marchew" },
+    Name { id: "turnip", en: "Turnip", simple: "Turnip", ru: "Репа", pl: "Rzepa" },
+    Name { id: "onion", en: "Onion", simple: "Onion", ru: "Лук репчатый", pl: "Cebula" },
     Name { id: "root", en: "Root", simple: "Root", ru: "Корень", pl: "Korzeń" },
     Name { id: "roasted_root", en: "Roasted root", simple: "Cooked root", ru: "Печёный корень", pl: "Pieczony korzeń" },
     Name { id: "toadstool", en: "Toadstool", simple: "Poison mushroom", ru: "Мухомор", pl: "Muchomor" },
@@ -634,6 +719,10 @@ pub const BLOCKS: &[Name] = &[
     Name { id: "dried_fish", en: "Dried fish", simple: "Dried fish", ru: "Вяленая рыба", pl: "Suszona ryba" },
     Name { id: "dried_salted_meat", en: "Salt-dried meat", simple: "Meat dried in salt", ru: "Вяленое солёное мясо", pl: "Suszone solone mięso" },
     Name { id: "dried_salted_fish", en: "Salt-dried fish", simple: "Fish dried in salt", ru: "Вяленая солёная рыба", pl: "Suszona solona ryba" },
+    Name { id: "smoked_meat", en: "Smoked meat", simple: "Meat kept in smoke", ru: "Копчёное мясо", pl: "Wędzone mięso" },
+    Name { id: "smoked_fish", en: "Smoked fish", simple: "Fish kept in smoke", ru: "Копчёная рыба", pl: "Wędzona ryba" },
+    Name { id: "smoked_salted_meat", en: "Salt-smoked meat", simple: "Meat salted and smoked", ru: "Солёное копчёное мясо", pl: "Solone wędzone mięso" },
+    Name { id: "smoked_salted_fish", en: "Salt-smoked fish", simple: "Fish salted and smoked", ru: "Солёная копчёная рыба", pl: "Solona wędzona ryba" },
     Name { id: "wool", en: "Wool", simple: "Wool", ru: "Шерсть", pl: "Wełna" },
     Name { id: "wool_cap", en: "Wool cap", simple: "Wool hat", ru: "Шерстяная шапка", pl: "Wełniana czapka" },
     Name { id: "wool_tunic", en: "Wool tunic", simple: "Wool shirt", ru: "Шерстяная рубаха", pl: "Wełniana tunika" },
@@ -653,12 +742,15 @@ pub const BLOCKS: &[Name] = &[
     Name { id: "granite", en: "Granite", simple: "Granite", ru: "Гранит", pl: "Granit" },
     Name { id: "stalagmite", en: "Stalagmite", simple: "Stone spike", ru: "Сталагмит", pl: "Stalagmit" },
     Name { id: "stalactite", en: "Stalactite", simple: "Hanging stone spike", ru: "Сталактит", pl: "Stalaktyt" },
+    Name { id: "icicle", en: "Icicle", simple: "Icicle", ru: "Сосулька", pl: "Sopel" },
+    Name { id: "calcite", en: "Calcite", simple: "Cave lime stone", ru: "Кальцит", pl: "Kalcyt" },
+    Name { id: "travertine", en: "Travertine", simple: "Spring stone", ru: "Травертин", pl: "Trawertyn" },
     Name { id: "peat", en: "Peat", simple: "Peat", ru: "Торф", pl: "Torf" },
     Name { id: "drying_peat", en: "Half-dried peat", simple: "Peat, drying", ru: "Подсохший торф", pl: "Podsuszony torf" },
     Name { id: "dried_peat", en: "Dried peat", simple: "Dry peat", ru: "Сухой торф", pl: "Suchy torf" },
     Name { id: "sinew", en: "Sinew", simple: "Animal string", ru: "Жила", pl: "Ścięgno" },
     Name { id: "bone", en: "Bone", simple: "Bone", ru: "Кость", pl: "Kość" },
-    Name { id: "carcass_hare", en: "Hare carcass", simple: "Dead hare", ru: "Туша зайца", pl: "Tusza zająca" },
+    Name { id: "carcass_hare", en: "Hare carcass", simple: "Dead hare", ru: "Тушка зайца", pl: "Tuszka zająca" },
     Name { id: "carcass_deer", en: "Deer carcass", simple: "Dead deer", ru: "Туша оленя", pl: "Tusza jelenia" },
     Name { id: "carcass_boar", en: "Boar carcass", simple: "Dead boar", ru: "Туша кабана", pl: "Tusza dzika" },
     Name { id: "carcass_wolf", en: "Wolf carcass", simple: "Dead wolf", ru: "Туша волка", pl: "Tusza wilka" },
@@ -676,6 +768,8 @@ pub const BLOCKS: &[Name] = &[
     Name { id: "slag", en: "Slag", simple: "Furnace waste", ru: "Шлак", pl: "Żużel" },
     Name { id: "steel_ingot", en: "Steel ingot", simple: "Steel bar", ru: "Стальной слиток", pl: "Sztabka stali" },
     Name { id: "stream_tin", en: "Stream tin", simple: "Tin from a stream", ru: "Речное олово", pl: "Cyna z potoku" },
+    Name { id: "gossan", en: "Gossan", simple: "Rusty rock over ore", ru: "Железная шляпа", pl: "Czapa żelazna" },
+    Name { id: "malachite", en: "Malachite", simple: "Green copper stone", ru: "Малахит", pl: "Malachit" },
     Name { id: "wild_hive", en: "Wild hive", simple: "Wild bee nest", ru: "Дикий улей", pl: "Dziki ul" },
     Name { id: "honey", en: "Honey", simple: "Honey", ru: "Мёд", pl: "Miód" },
     Name { id: "beeswax", en: "Beeswax", simple: "Bee wax", ru: "Воск", pl: "Wosk pszczeli" },
@@ -733,7 +827,6 @@ pub const BLOCKS: &[Name] = &[
     Name { id: "mason_block", en: "Mason's block", simple: "Stone work block", ru: "Колода каменотёса", pl: "Blok kamieniarski" },
     Name { id: "potters_wheel", en: "Potter's wheel", simple: "Clay wheel", ru: "Гончарный круг", pl: "Koło garncarskie" },
     Name { id: "leather_bench", en: "Leather bench", simple: "Leather table", ru: "Кожевенный стол", pl: "Stół rymarski" },
-    Name { id: "stall", en: "Barter stall", simple: "Trading table", ru: "Меновой прилавок", pl: "Stragan wymienny" },
     Name { id: "anvil", en: "Anvil", simple: "Anvil", ru: "Наковальня", pl: "Kowadło" },
     Name { id: "stone_hammer", en: "Stone hammer", simple: "Stone hammer", ru: "Каменный молот", pl: "Kamienny młot" },
     Name { id: "bronze_hammer", en: "Bronze hammer", simple: "Bronze hammer", ru: "Бронзовый молот", pl: "Brązowy młot" },
@@ -746,6 +839,8 @@ pub const BLOCKS: &[Name] = &[
     Name { id: "sawhorse", en: "Sawhorse", simple: "Sawing trestle", ru: "Козлы", pl: "Kozioł stolarski" },
     Name { id: "lean_to", en: "Lean-to", simple: "Leaf hut for one night", ru: "Шалаш", pl: "Szałas" },
     Name { id: "honing_stone", en: "Honing stone", simple: "Big sharpening stone", ru: "Точило", pl: "Kamień szlifierski" },
+    Name { id: "butcher_table", en: "Butcher's table", simple: "Table for cutting up animals", ru: "Стол мясника", pl: "Stół rzeźnicki" },
+    Name { id: "bronze_cleaver", en: "Bronze cleaver", simple: "Heavy bronze chopping knife", ru: "Бронзовый тесак", pl: "Brązowy tasak" },
     Name { id: "curd", en: "Young cheese", simple: "New cheese, not ripe", ru: "Молодой сыр", pl: "Młody ser" },
     Name { id: "cheese", en: "Cheese", simple: "Ripe cheese", ru: "Сыр", pl: "Ser" },
     Name { id: "jug_must", en: "Jug of must", simple: "Jug of honey water, working", ru: "Кувшин сусла", pl: "Dzban nastawu" },
@@ -784,8 +879,17 @@ pub const BLOCKS: &[Name] = &[
     Name { id: "barrel_salt", en: "Barrel of sea water", simple: "Barrel of salt water", ru: "Бочка морской воды", pl: "Beczka morskiej wody" },
     Name { id: "barrel_grain", en: "Barrel of grain", simple: "Barrel of grain", ru: "Бочка зерна", pl: "Beczka ziarna" },
     Name { id: "barrel_seeds", en: "Barrel of seed", simple: "Barrel of seeds", ru: "Бочка семян", pl: "Beczka nasion" },
+    // The dairy (`dairy`).
+    Name { id: "barrel_milk", en: "Barrel of milk", simple: "Barrel of milk", ru: "Бочка молока", pl: "Beczka mleka" },
+    Name { id: "barrel_rennet", en: "Barrel of milk, setting", simple: "Milk with rennet, turning to curd", ru: "Бочка молока с сычугом", pl: "Beczka mleka z podpuszczką" },
+    Name { id: "barrel_curd", en: "Barrel of curd", simple: "Barrel of set milk: take it out with salt", ru: "Бочка творожного сгустка", pl: "Beczka skrzepu" },
+    Name { id: "barrel_whey", en: "Barrel of whey", simple: "Barrel of whey: tip it out by hand", ru: "Бочка сыворотки", pl: "Beczka serwatki" },
+    Name { id: "jug_milk", en: "Jug of milk", simple: "Jug of milk, for the barrel", ru: "Кувшин молока", pl: "Dzban mleka" },
+    Name { id: "rennet", en: "Rennet", simple: "Young animal's stomach, turns milk to curd", ru: "Сычуг", pl: "Podpuszczka" },
+    Name { id: "bilberries", en: "Bilberries", simple: "Blue forest berries", ru: "Черника", pl: "Jagody czarne" },
     Name { id: "barrel_millet", en: "Barrel of millet", simple: "Barrel of millet", ru: "Бочка проса", pl: "Beczka prosa" },
     Name { id: "acacia_leaves", en: "Acacia leaves", simple: "Acacia leaves", ru: "Листва акации", pl: "Liście akacji" },
+    Name { id: "poplar_leaves", en: "Desert poplar leaves", simple: "Poplar leaves", ru: "Листва туранги", pl: "Liście topoli eufratejskiej" },
     Name { id: "termite_mound", en: "Termite mound", simple: "Termite hill", ru: "Термитник", pl: "Kopiec termitów" },
     Name { id: "maple_leaves", en: "Maple leaves", simple: "Maple leaves", ru: "Кленовая листва", pl: "Liście klonu" },
     Name { id: "sandy_soil", en: "Sandy soil", simple: "Sandy dirt", ru: "Супесь", pl: "Piaszczysta gleba" },
@@ -806,12 +910,18 @@ pub const BLOCKS: &[Name] = &[
     Name { id: "cloth_tunic", en: "Cloth tunic", simple: "Cloth shirt", ru: "Тканевая рубаха", pl: "Płócienna tunika" },
     Name { id: "cloth_trousers", en: "Cloth trousers", simple: "Cloth trousers", ru: "Тканевые штаны", pl: "Płócienne spodnie" },
     Name { id: "cloth_wraps", en: "Cloth wraps", simple: "Cloth foot wraps", ru: "Тканевые обмотки", pl: "Płócienne onuce" },
+    Name { id: "grass_cape", en: "Grass cape", simple: "Grass rain cape", ru: "Травяная накидка", pl: "Trawiasta peleryna" },
+    Name { id: "wool_cloak", en: "Wool cloak", simple: "Warm wool cloak", ru: "Шерстяной плащ", pl: "Wełniany płaszcz" },
+    Name { id: "leather_shoes", en: "Leather shoes", simple: "Leather shoes", ru: "Кожаные башмаки", pl: "Skórzane buty" },
+    Name { id: "quilted_jacket", en: "Quilted jacket", simple: "Thick padded jacket", ru: "Стёганая куртка", pl: "Pikowana kurtka" },
+    Name { id: "fur_mittens", en: "Fur mittens", simple: "Fur mittens", ru: "Меховые рукавицы", pl: "Futrzane rękawice" },
     Name { id: "withered_crop", en: "Withered crop", simple: "Dead crop", ru: "Засохшие всходы", pl: "Uschnięta uprawa" },
     Name { id: "twig", en: "Twig", simple: "Twig", ru: "Ветка", pl: "Gałązka" },
     Name { id: "bough", en: "Bough", simple: "Thick branch", ru: "Сук", pl: "Konar" },
     Name { id: "kelp", en: "Kelp", simple: "Seaweed", ru: "Ламинария", pl: "Listownica" },
     Name { id: "kelp_top", en: "Kelp top", simple: "Seaweed top", ru: "Верхушка ламинарии", pl: "Wierzchołek listownicy" },
     Name { id: "seagrass", en: "Seagrass", simple: "Sea grass", ru: "Морская трава", pl: "Trawa morska" },
+    Name { id: "dried_seagrass", en: "Dried seagrass", simple: "Dry sea grass", ru: "Сушёная морская трава", pl: "Suszona trawa morska" },
     Name { id: "sea_fan", en: "Sea fan", simple: "Sea fan", ru: "Горгонария", pl: "Gorgonia" },
     Name { id: "staghorn_coral", en: "Staghorn coral", simple: "Branching coral", ru: "Ветвистый коралл", pl: "Koral rogowy" },
     Name { id: "brain_coral", en: "Brain coral", simple: "Round coral", ru: "Мозговой коралл", pl: "Koral mózgowy" },
@@ -831,6 +941,7 @@ pub const BLOCKS: &[Name] = &[
     Name { id: "hanging_moss", en: "Hanging moss", simple: "Hanging moss", ru: "Свисающий мох", pl: "Zwisający mech" },
     Name { id: "drowned_twig", en: "Drowned twig", simple: "Twig under water", ru: "Затопленная ветка", pl: "Zatopiona gałązka" },
     Name { id: "drowned_bough", en: "Drowned bough", simple: "Branch under water", ru: "Затопленный сук", pl: "Zatopiony konar" },
+    Name { id: "hollow_log", en: "Hollow log", simple: "Rotten log, empty inside", ru: "Дуплистое бревно", pl: "Pusta kłoda" },
     Name { id: "bandage", en: "Bandage", simple: "Bandage", ru: "Бинт", pl: "Bandaż" },
     Name { id: "splint", en: "Splint", simple: "Splint for a bone", ru: "Шина", pl: "Szyna" },
     Name { id: "poultice", en: "Poultice", simple: "Leaf dressing", ru: "Припарка", pl: "Okład" },
@@ -847,9 +958,17 @@ pub const BLOCKS: &[Name] = &[
     Name { id: "firepit_lit", en: "Lit firepit", simple: "Burning fire ring", ru: "Горящее кострище", pl: "Płonące palenisko" },
     Name { id: "burning_log", en: "Burning log", simple: "Burning log", ru: "Горящее бревно", pl: "Płonący pień" },
     Name { id: "burning_planks", en: "Burning planks", simple: "Burning boards", ru: "Горящие доски", pl: "Płonące deski" },
+    Name { id: "burning_leaves", en: "Burning leaves", simple: "Burning leaves", ru: "Горящая листва", pl: "Płonące liście" },
+    Name { id: "burning_grass", en: "Burning grass", simple: "Burning grass", ru: "Горящая трава", pl: "Płonąca trawa" },
     Name { id: "charred_log", en: "Charred log", simple: "Burnt log", ru: "Обугленное бревно", pl: "Zwęglony pień" },
     Name { id: "charred_planks", en: "Charred planks", simple: "Burnt boards", ru: "Обугленные доски", pl: "Zwęglone deski" },
+    Name { id: "burning_twig", en: "Burning twig", simple: "Burning twig", ru: "Горящий сучок", pl: "Płonąca gałązka" },
+    Name { id: "burning_bough", en: "Burning bough", simple: "Burning branch", ru: "Горящая ветвь", pl: "Płonący konar" },
+    Name { id: "charred_twig", en: "Charred twig", simple: "Burnt twig", ru: "Обугленный сучок", pl: "Zwęglona gałązka" },
+    Name { id: "charred_bough", en: "Charred bough", simple: "Burnt branch", ru: "Обугленная ветвь", pl: "Zwęglony konar" },
     Name { id: "standing_torch", en: "Standing torch", simple: "Torch on a pole", ru: "Факел на шесте", pl: "Pochodnia na tyczce" },
+    Name { id: "wall_torch", en: "Wall torch", simple: "Torch on a wall", ru: "Настенный факел", pl: "Pochodnia na ścianie" },
+    Name { id: "wall_torch_out", en: "Burnt-out wall torch", simple: "Torch on a wall, gone out", ru: "Прогоревший настенный факел", pl: "Wypalona pochodnia na ścianie" },
     Name { id: "standing_torch_lit", en: "Lit standing torch", simple: "Burning torch on a pole", ru: "Горящий факел на шесте", pl: "Płonąca pochodnia na tyczce" },
     Name { id: "standing_torch_out", en: "Burnt-out standing torch", simple: "Used-up torch on a pole", ru: "Погасший факел на шесте", pl: "Zgasła pochodnia na tyczce" },
     Name { id: "snow_cover", en: "Snow cover", simple: "Snow on the ground", ru: "Снежный покров", pl: "Warstwa śniegu" },
@@ -884,6 +1003,20 @@ pub const BLOCKS: &[Name] = &[
     Name { id: "cornflower", en: "Cornflower", simple: "Blue cornflower", ru: "Василёк", pl: "Chaber" },
     Name { id: "bluebell", en: "Bluebell", simple: "Blue woodland flower", ru: "Пролеска", pl: "Cebulica" },
     Name { id: "buttercup", en: "Buttercup", simple: "Yellow buttercup", ru: "Лютик", pl: "Jaskier" },
+    Name { id: "high_grass", en: "High grass", simple: "Tall grass", ru: "Высокая трава", pl: "Wysoka trawa" },
+    Name { id: "hop", en: "Wild hop", simple: "Hop vine", ru: "Хмель", pl: "Chmiel" },
+    Name { id: "wormwood", en: "Wormwood", simple: "Bitter grey herb", ru: "Полынь", pl: "Piołun" },
+    Name { id: "horsetail", en: "Horsetail", simple: "Scouring rush", ru: "Хвощ", pl: "Skrzyp" },
+    Name { id: "cloudberry", en: "Cloudberry", simple: "Cloudberry plant", ru: "Морошка", pl: "Malina moroszka" },
+    Name { id: "cloudberry_bare", en: "Picked cloudberry", simple: "Cloudberry with no berry", ru: "Обобранная морошка", pl: "Obrana moroszka" },
+    Name { id: "cloudberries", en: "Cloudberries", simple: "Cloudberry fruit", ru: "Ягоды морошки", pl: "Owoce moroszki" },
+    Name { id: "prickly_pear", en: "Prickly pear fruit", simple: "Cactus fruit", ru: "Плод опунции", pl: "Owoc opuncji" },
+    Name { id: "roasted_pad", en: "Roasted nopal", simple: "Roasted cactus pad", ru: "Печёная лепёшка опунции", pl: "Pieczony nopal" },
+    Name { id: "cactus_log", en: "Cactus wood", simple: "Dry cactus skeleton", ru: "Древесина опунции", pl: "Drewno opuncji" },
+    Name { id: "cactus_twig", en: "Prickly pear branch", simple: "Thin cactus branch", ru: "Ветка опунции", pl: "Gałąź opuncji" },
+    Name { id: "cactus_bough", en: "Prickly pear trunk", simple: "Thick cactus trunk", ru: "Ствол опунции", pl: "Pień opuncji" },
+    Name { id: "camelthorn", en: "Camelthorn", simple: "Thorny desert bush", ru: "Верблюжья колючка", pl: "Wielbłądzi cierń" },
+    Name { id: "forest_moss", en: "Forest moss", simple: "Moss on the ground", ru: "Лесной мох", pl: "Mech leśny" },
     Name { id: "fir_log", en: "Fir log", simple: "Fir log", ru: "Еловое бревно", pl: "Jodłowy pień" },
     Name { id: "fir_needles", en: "Fir needles", simple: "Fir needles", ru: "Еловая хвоя", pl: "Igliwie jodły" },
     Name { id: "fir_planks", en: "Fir planks", simple: "Fir boards", ru: "Еловые доски", pl: "Jodłowe deski" },
@@ -1006,9 +1139,72 @@ pub const BLOCKS: &[Name] = &[
     Name { id: "carcass_beaver", en: "Beaver carcass", simple: "Dead beaver", ru: "Тушка бобра", pl: "Tuszka bobra" },
     Name { id: "frog", en: "Frog", simple: "Frog (fish bait)", ru: "Лягушка", pl: "Żaba" },
     Name { id: "beaver_dam", en: "Beaver dam", simple: "Sticks and mud in a stream", ru: "Бобровая плотина", pl: "Tama bobrów" },
+    // A pot carried with its plant. See `types::BLOCK_POTTED_PLANT`.
+    Name { id: "potted_plant", en: "Potted plant", simple: "Plant in a pot", ru: "Растение в горшке", pl: "Roślina w doniczce" },
+    // The arms. See `primitive_shared::arms`.
+    Name { id: "bow", en: "Bow", simple: "Bow", ru: "Лук", pl: "Łuk" },
+    Name { id: "composite_bow", en: "Composite bow", simple: "Strong bow", ru: "Составной лук", pl: "Łuk kompozytowy" },
+    Name { id: "flint_arrowhead", en: "Flint arrowhead", simple: "Stone arrow tip", ru: "Кремнёвый наконечник", pl: "Grot krzemienny" },
+    Name { id: "bone_arrowhead", en: "Bone arrowhead", simple: "Bone arrow tip", ru: "Костяной наконечник", pl: "Grot kościany" },
+    Name { id: "copper_arrowhead", en: "Copper arrowhead", simple: "Copper arrow tip", ru: "Медный наконечник", pl: "Grot miedziany" },
+    Name { id: "bronze_arrowhead", en: "Bronze arrowhead", simple: "Bronze arrow tip", ru: "Бронзовый наконечник", pl: "Grot brązowy" },
+    Name { id: "iron_arrowhead", en: "Iron arrowhead", simple: "Iron arrow tip", ru: "Железный наконечник", pl: "Grot żelazny" },
+    Name { id: "flint_arrow", en: "Flint arrow", simple: "Stone-tipped arrow", ru: "Стрела с кремнём", pl: "Strzała z krzemieniem" },
+    Name { id: "bone_arrow", en: "Bone arrow", simple: "Bone-tipped arrow", ru: "Стрела с костью", pl: "Strzała z kością" },
+    Name { id: "copper_arrow", en: "Copper arrow", simple: "Copper-tipped arrow", ru: "Стрела с медью", pl: "Strzała z miedzią" },
+    Name { id: "bronze_arrow", en: "Bronze arrow", simple: "Bronze-tipped arrow", ru: "Стрела с бронзой", pl: "Strzała z brązem" },
+    Name { id: "iron_arrow", en: "Iron arrow", simple: "Iron-tipped arrow", ru: "Стрела с железом", pl: "Strzała z żelazem" },
+    Name { id: "wooden_shield", en: "Wooden shield", simple: "Wood shield", ru: "Деревянный щит", pl: "Tarcza drewniana" },
+    Name { id: "hide_shield", en: "Hide shield", simple: "Leather shield", ru: "Щит, обтянутый кожей", pl: "Tarcza obciągnięta skórą" },
+    Name { id: "bound_shield", en: "Bound shield", simple: "Metal-rimmed shield", ru: "Окованный щит", pl: "Tarcza okuta" },
+    Name { id: "club", en: "Club", simple: "Heavy stick", ru: "Дубина", pl: "Maczuga" },
+    // The squirrel's, the turtle's, the snakes' and the ostrich's. See
+    // `types::BLOCK_BONES_5`.
+    Name { id: "bones_5", en: "Bones", simple: "Old animal bones", ru: "Кости", pl: "Kości" },
+    Name { id: "carcass_ostrich", en: "Ostrich carcass", simple: "Dead ostrich", ru: "Туша страуса", pl: "Tusza strusia" },
+    Name { id: "carcass_python", en: "Python carcass", simple: "Dead giant snake", ru: "Туша питона", pl: "Tusza pytona" },
+    Name { id: "carcass_turtle", en: "Turtle carcass", simple: "Dead turtle", ru: "Тушка черепахи", pl: "Martwy żółw" },
+    Name { id: "turtle_shell", en: "Turtle shell", simple: "Shell (a bowl)", ru: "Черепаший панцирь", pl: "Skorupa żółwia" },
+    Name { id: "squirrel_cache", en: "Squirrel's cache", simple: "Nuts hidden in leaves", ru: "Беличья кладовая", pl: "Spiżarnia wiewiórki" },
+    Name { id: "nuts", en: "Nuts", simple: "Nuts", ru: "Орехи", pl: "Orzechy" },
+    Name { id: "ostrich_nest", en: "Ostrich nest", simple: "Big bird's nest", ru: "Гнездо страуса", pl: "Gniazdo strusia" },
+    Name { id: "ostrich_egg", en: "Ostrich egg", simple: "Huge egg", ru: "Страусиное яйцо", pl: "Jajo strusia" },
+    Name { id: "jug_sealed", en: "Sealed jug", simple: "Closed jug", ru: "Запечатанный кувшин", pl: "Zapieczętowany dzban" },
+    Name { id: "jug_water_sealed", en: "Sealed jug of water", simple: "Closed jug of water", ru: "Запечатанный кувшин с водой", pl: "Zapieczętowany dzban wody" },
+    Name { id: "jug_mead_sealed", en: "Sealed jug of mead", simple: "Closed jug of honey wine", ru: "Запечатанный кувшин мёда", pl: "Zapieczętowany dzban miodu" },
+    // The ground moving and the dry summer. See `types::BLOCK_CRACKED_TURF`.
+    Name { id: "cracked_turf", en: "Torn turf", simple: "Grass with a crack (the slope may slide)", ru: "Треснувший дёрн", pl: "Pęknięta darń" },
+    Name { id: "cracked_earth", en: "Cracked earth", simple: "Dry broken ground", ru: "Растрескавшаяся земля", pl: "Spękana ziemia" },
+    Name { id: "cache_bundle", en: "Hide bundle", simple: "Hide tied up with cord (for a cache)", ru: "Свёрток из шкуры", pl: "Zawiniątko ze skóry" },
+    Name { id: "cache_pot", en: "Lidded pot", simple: "Clay pot with a lid (for a cache)", ru: "Горшок с крышкой", pl: "Garnek z pokrywką" },
+    // The mortar and what it pounds (`mortar`, `dye`).
+    Name { id: "mortar_bowl", en: "Mortar and pestle", simple: "Stone bowl for pounding plants", ru: "Ступа с пестом", pl: "Moździerz z tłuczkiem" },
+    Name { id: "mortar_loaded", en: "Mortar and pestle", simple: "Stone bowl for pounding plants", ru: "Ступа с пестом", pl: "Moździerz z tłuczkiem" },
+    Name { id: "dye_ochre", en: "Red ochre", simple: "Red-brown dye", ru: "Красная охра", pl: "Czerwona ochra" },
+    Name { id: "dye_black", en: "Soot black", simple: "Black dye", ru: "Сажевая чернь", pl: "Czerń z sadzy" },
+    Name { id: "dye_blue", en: "Cornflower blue", simple: "Blue dye", ru: "Васильковая синь", pl: "Błękit z chabra" },
+    Name { id: "dye_yellow", en: "Heather yellow", simple: "Yellow dye", ru: "Вересковая желть", pl: "Żółcień z wrzosu" },
+    Name { id: "dye_brown", en: "Bark brown", simple: "Brown dye", ru: "Коричневая из коры", pl: "Brąz z kory" },
+    Name { id: "dye_red", en: "Poppy red", simple: "Red dye", ru: "Маковый кармин", pl: "Czerwień z maku" },
+    // The churn and what it makes (`churn`).
+    Name { id: "churn", en: "Butter churn", simple: "Tub for making butter", ru: "Маслобойка", pl: "Maślnica" },
+    Name { id: "churn_full", en: "Butter churn", simple: "Tub for making butter", ru: "Маслобойка", pl: "Maślnica" },
+    Name { id: "butter", en: "Butter", simple: "Butter", ru: "Сливочное масло", pl: "Masło" },
+    Name { id: "bowl_buttermilk", en: "Bowl of buttermilk", simple: "Thin sour milk", ru: "Миска пахты", pl: "Miska maślanki" },
+    // The spit (`spit`).
+    Name { id: "spit", en: "Spit", simple: "Stick for roasting over a fire", ru: "Вертел", pl: "Rożen" },
+    Name { id: "spit_loaded", en: "Spit", simple: "Stick for roasting over a fire", ru: "Вертел", pl: "Rożen" },
 ];
 
 /// Every recipe, by `Recipe::name`, in `crafting::RECIPES`'s order.
+///
+/// **A retired row has no name here** (`crafting::is_retired`): it is
+/// never offered, never in the book, never known, so a translation of it
+/// is one somebody keeps fixing for a word no player reads. The old rows
+/// that still carry one ("mulch", "knapped stone", "stall") kept theirs
+/// from before this was decided; a row retired since loses its name with
+/// its place in the game. Should one ever be drawn, `or_readable` shows
+/// the identifier rather than a blank.
 ///
 /// A recipe's name is the thing made, as `Recipe::name` asks, and the
 /// translations keep it a noun where the language allows ("Обжиг
@@ -1018,22 +1214,15 @@ pub const BLOCKS: &[Name] = &[
 /// the translations are shortened the same way for the same reason.
 pub const RECIPES: &[Name] = &[
     Name { id: "planks", en: "Planks", simple: "Boards", ru: "Доски", pl: "Deski" },
-    Name { id: "beam", en: "Beam", simple: "Log from boards", ru: "Брус", pl: "Belka" },
     Name { id: "split cobble", en: "Split cobble", simple: "Broken cobblestone", ru: "Колотый булыжник", pl: "Rozbity bruk" },
     Name { id: "mulch", en: "Mulch", simple: "Leaf soil", ru: "Перегной", pl: "Ściółka" },
-    Name { id: "turf", en: "Turf", simple: "Grass ground", ru: "Дёрн", pl: "Darń" },
     Name { id: "sand", en: "Sand", simple: "Sand", ru: "Песок", pl: "Piasek" },
     Name { id: "sticks", en: "Sticks", simple: "Sticks", ru: "Палки", pl: "Patyki" },
-    Name { id: "thatch", en: "Thatch", simple: "Grass soil", ru: "Травяной настил", pl: "Strzecha" },
-    Name { id: "grass tuft", en: "Grass tuft", simple: "Tuft of grass", ru: "Пучок травы", pl: "Kępka trawy" },
     Name { id: "knapped stone", en: "Knapped stone", simple: "Stone from pebbles", ru: "Сбитый булыжник", pl: "Łupany kamień" },
     Name { id: "bound sticks", en: "Bound sticks", simple: "Sticks from a board", ru: "Связанные палки", pl: "Związane patyki" },
-    Name { id: "flint knapping", en: "Flint knapping", simple: "Stone from flint", ru: "Оббитый кремень", pl: "Łupanie krzemienia" },
     Name { id: "chest", en: "Chest", simple: "Storage box", ru: "Сундук", pl: "Skrzynia" },
     Name { id: "sifted gravel", en: "Sifted gravel", simple: "Flint from gravel", ru: "Просеянный гравий", pl: "Przesiany żwir" },
     Name { id: "birch planks", en: "Birch planks", simple: "Birch boards", ru: "Берёзовые доски", pl: "Brzozowe deski" },
-    Name { id: "birch beam", en: "Birch beam", simple: "Birch log from boards", ru: "Берёзовый брус", pl: "Brzozowa belka" },
-    Name { id: "bundle leaves", en: "Bundle leaves", simple: "Leaf bundle", ru: "Связка листвы", pl: "Wiązka liści" },
     Name { id: "flint flakes", en: "Flint flakes", simple: "Sharp flint chips", ru: "Отщепы", pl: "Odłupki" },
     Name { id: "worked stick", en: "Worked stick", simple: "Shaped stick", ru: "Обработанное древко", pl: "Obrobiony kij" },
     Name { id: "knife head", en: "Knife head", simple: "Flint blade", ru: "Головка ножа", pl: "Ostrze noża" },
@@ -1072,8 +1261,8 @@ pub const RECIPES: &[Name] = &[
     Name { id: "bog iron bloom", en: "Bog iron bloom", simple: "Iron lump from rusty stones", ru: "Болотная крица", pl: "Łupa z rudy darniowej" },
     Name { id: "wrought iron", en: "Wrought iron", simple: "Iron bar from a lump", ru: "Кричное железо", pl: "Żelazo kute" },
     Name { id: "campfire", en: "Campfire", simple: "Campfire", ru: "Костёр", pl: "Ognisko" },
+    Name { id: "pebble fire", en: "Campfire of pebbles", simple: "Campfire from small stones", ru: "Костёр из камушков", pl: "Ognisko z kamyków" },
     Name { id: "reed fibre", en: "Reed fibre", simple: "Fibre from reeds", ru: "Волокно из камыша", pl: "Włókno z sitowia" },
-    Name { id: "reed thatch", en: "Reed thatch", simple: "Reed soil", ru: "Камышовый настил", pl: "Strzecha z sitowia" },
     Name { id: "cooked meat", en: "Cooked meat", simple: "Cooked meat", ru: "Жареное мясо", pl: "Pieczone mięso" },
     Name { id: "cook hare", en: "Cooked hare", simple: "Cooked hare meat", ru: "Жареная зайчатина", pl: "Pieczona zajęczyna" },
     Name { id: "cook fowl", en: "Cooked fowl", simple: "Cooked bird meat", ru: "Жареная птица", pl: "Pieczony drób" },
@@ -1109,6 +1298,9 @@ pub const RECIPES: &[Name] = &[
     Name { id: "standing torch", en: "Standing torch", simple: "Torch on a pole", ru: "Факел на шесте", pl: "Pochodnia na tyczce" },
     Name { id: "fat torch", en: "Fat torch", simple: "Torch with fat", ru: "Факел с жиром", pl: "Pochodnia z łojem" },
     Name { id: "fat rewad", en: "Rewrap with fat", simple: "New fat on a torch", ru: "Обмотка с жиром", pl: "Owijka z łojem" },
+    Name { id: "tallow dip", en: "Tallow dip", simple: "Fat on two torches", ru: "Факелы в жир", pl: "Pochodnie w łoju" },
+    Name { id: "resin torch", en: "Resin torch", simple: "Resin on a torch", ru: "Смоляной факел", pl: "Pochodnia żywiczna" },
+    Name { id: "pitch torch", en: "Pitch torches", simple: "Tar on four torches", ru: "Факелы в дёгте", pl: "Pochodnie w dziegciu" },
     Name { id: "copper knife", en: "Copper knife", simple: "Copper knife", ru: "Медный нож", pl: "Miedziany nóż" },
     Name { id: "hoe casting", en: "Hoe casting", simple: "Poured hoe blade", ru: "Отливка мотыги", pl: "Odlew motyki" },
     Name { id: "shovel casting", en: "Shovel casting", simple: "Poured shovel blade", ru: "Отливка лопаты", pl: "Odlew łopaty" },
@@ -1166,6 +1358,11 @@ pub const RECIPES: &[Name] = &[
     Name { id: "cloth tunic", en: "Cloth tunic", simple: "Cloth shirt", ru: "Тканевая рубаха", pl: "Płócienna tunika" },
     Name { id: "cloth trousers", en: "Cloth trousers", simple: "Cloth trousers", ru: "Тканевые штаны", pl: "Płócienne spodnie" },
     Name { id: "cloth wraps", en: "Cloth wraps", simple: "Cloth foot wraps", ru: "Тканевые обмотки", pl: "Płócienne onuce" },
+    Name { id: "grass cape", en: "Grass cape", simple: "Grass rain cape", ru: "Травяная накидка", pl: "Trawiasta peleryna" },
+    Name { id: "wool cloak", en: "Wool cloak", simple: "Warm wool cloak", ru: "Шерстяной плащ", pl: "Wełniany płaszcz" },
+    Name { id: "leather shoes", en: "Leather shoes", simple: "Leather shoes", ru: "Кожаные башмаки", pl: "Skórzane buty" },
+    Name { id: "quilted jacket", en: "Quilted jacket", simple: "Thick padded jacket", ru: "Стёганая куртка", pl: "Pikowana kurtka" },
+    Name { id: "fur mittens", en: "Fur mittens", simple: "Fur mittens", ru: "Меховые рукавицы", pl: "Futrzane rękawice" },
     Name { id: "bronze helm", en: "Bronze helm", simple: "Bronze helmet", ru: "Бронзовый шлем", pl: "Hełm z brązu" },
     Name { id: "br. cuirass", en: "Br. cuirass", simple: "Br. chest armour", ru: "Бронз. кираса", pl: "Kirys z brązu" },
     Name { id: "br. greaves", en: "Br. greaves", simple: "Br. leg armour", ru: "Бронз. поножи", pl: "Brąz. nagolenniki" },
@@ -1180,6 +1377,9 @@ pub const RECIPES: &[Name] = &[
     Name { id: "strip a log", en: "Strip a log", simple: "Bark off a log", ru: "Окорить бревно", pl: "Okorowanie pnia" },
     Name { id: "strip birch", en: "Strip birch", simple: "Bark off a birch log", ru: "Окорить берёзу", pl: "Okorowanie brzozy" },
     Name { id: "roast a root", en: "Roast a root", simple: "Cooked root", ru: "Печёный корень", pl: "Pieczony korzeń" },
+    Name { id: "roast veggies", en: "Roast vegetables", simple: "Cook vegetables", ru: "Запечь овощи", pl: "Piecz warzywa" },
+    Name { id: "cactus sticks", en: "Cactus sticks", simple: "Break cactus wood into sticks", ru: "Палки из опунции", pl: "Patyki z opuncji" },
+    Name { id: "roast a pad", en: "Roast a pad", simple: "Cooked cactus pad", ru: "Запечь лепёшку опунции", pl: "Upiecz nopal" },
     Name { id: "bandage", en: "Bandage", simple: "Bandage", ru: "Бинт", pl: "Bandaż" },
     Name { id: "cloth bandages", en: "Cloth bandages", simple: "Bandages from cloth", ru: "Бинты из ткани", pl: "Bandaże z tkaniny" },
     Name { id: "splint", en: "Splint", simple: "Splint for a bone", ru: "Шина", pl: "Szyna" },
@@ -1212,6 +1412,8 @@ pub const RECIPES: &[Name] = &[
     Name { id: "sawhorse", en: "Sawhorse", simple: "Sawing trestle", ru: "Козлы", pl: "Kozioł stolarski" },
     Name { id: "lean-to", en: "Lean-to", simple: "Leaf hut for one night", ru: "Шалаш", pl: "Szałas" },
     Name { id: "honing stone", en: "Honing stone", simple: "Big sharpening stone", ru: "Точило", pl: "Kamień szlifierski" },
+    Name { id: "butcher table", en: "Butcher's table", simple: "Table for cutting up animals", ru: "Стол мясника", pl: "Stół rzeźnicki" },
+    Name { id: "bronze cleaver", en: "Bronze cleaver", simple: "Heavy bronze chopping knife", ru: "Бронзовый тесак", pl: "Brązowy tasak" },
     Name { id: "press cheese", en: "Press cheese", simple: "Make cheese from milk", ru: "Отжать сыр", pl: "Odcisnąć ser" },
     Name { id: "set mead", en: "Set mead", simple: "Mix honey and water to brew", ru: "Поставить медовуху", pl: "Nastawić miód pitny" },
     Name { id: "pemmican", en: "Pemmican", simple: "Dried meat pounded with fat", ru: "Пеммикан", pl: "Pemikan" },
@@ -1223,12 +1425,9 @@ pub const RECIPES: &[Name] = &[
     Name { id: "snowshoes", en: "Snowshoes", simple: "Shoes for deep snow", ru: "Снегоступы", pl: "Rakiety śnieżne" },
     Name { id: "nettle cloth", en: "Nettle cloth", simple: "Cloth from nettles", ru: "Крапивное полотно", pl: "Płótno z pokrzywy" },
     Name { id: "fir planks", en: "Fir planks", simple: "Fir boards", ru: "Еловые доски", pl: "Jodłowe deski" },
-    Name { id: "fir beam", en: "Fir beam", simple: "Fir log from boards", ru: "Еловый брус", pl: "Jodłowa belka" },
     Name { id: "pine planks", en: "Pine planks", simple: "Pine boards", ru: "Сосновые доски", pl: "Sosnowe deski" },
-    Name { id: "pine beam", en: "Pine beam", simple: "Pine log from boards", ru: "Сосновый брус", pl: "Sosnowa belka" },
     Name { id: "pine charcoal", en: "Pine charcoal", simple: "Charcoal from pine", ru: "Сосновый уголь", pl: "Węgiel sosnowy" },
     Name { id: "willow planks", en: "Willow planks", simple: "Willow boards", ru: "Ивовые доски", pl: "Wierzbowe deski" },
-    Name { id: "willow beam", en: "Willow beam", simple: "Willow log from boards", ru: "Ивовый брус", pl: "Wierzbowa belka" },
     Name { id: "willow coal", en: "Willow coal", simple: "Charcoal from willow", ru: "Ивовый уголь", pl: "Węgiel wierzbowy" },
     Name { id: "moss dressing", en: "Moss dressing", simple: "Bandage of moss", ru: "Моховая перевязка", pl: "Opatrunek z mchu" },
     Name { id: "workbench", en: "Workbench", simple: "Work table", ru: "Верстак", pl: "Warsztat" },
@@ -1258,7 +1457,6 @@ pub const RECIPES: &[Name] = &[
     Name { id: "branch roofing", en: "Branch roofing", simple: "Sticks and leaves roof", ru: "Кровля из веток", pl: "Poszycie z gałęzi" },
     Name { id: "branch roof", en: "Branch roof", simple: "Stick roof", ru: "Крыша из веток", pl: "Dach z gałęzi" },
     Name { id: "saxaul planks", en: "Saxaul planks", simple: "Desert tree boards", ru: "Доски саксаула", pl: "Deski z saksaułu" },
-    Name { id: "saxaul beam", en: "Saxaul beam", simple: "Desert tree log", ru: "Брус саксаула", pl: "Belka z saksaułu" },
     Name { id: "fir charcoal", en: "Fir charcoal", simple: "Charcoal from fir", ru: "Еловый уголь", pl: "Węgiel z jodły" },
     Name { id: "saxaul coal", en: "Saxaul charcoal", simple: "Charcoal from desert tree", ru: "Уголь саксаула", pl: "Węgiel z saksaułu" },
     Name { id: "nails", en: "Nails", simple: "Nails", ru: "Гвозди", pl: "Gwoździe" },
@@ -1283,6 +1481,17 @@ pub const RECIPES: &[Name] = &[
     Name { id: "heap chips", en: "Heap chips", simple: "Stone heap", ru: "Ссыпать крошку", pl: "Usypać kamienie" },
     Name { id: "burn limestone", en: "Burn limestone", simple: "Lime from limestone", ru: "Обжечь известняк", pl: "Wypalić wapień" },
     Name { id: "burn chalk", en: "Burn chalk", simple: "Lime from chalk", ru: "Обжечь мел", pl: "Wypalić kredę" },
+    Name { id: "burn shells", en: "Burn shells", simple: "Lime from shells", ru: "Обжечь ракушки", pl: "Wypalić muszle" },
+    Name { id: "burn starfish", en: "Burn starfish", simple: "Lime from starfish", ru: "Обжечь морских звёзд", pl: "Wypalić rozgwiazdy" },
+    Name { id: "burn calcite", en: "Burn calcite", simple: "Lime from cave stone", ru: "Обжечь кальцит", pl: "Wypalić kalcyt" },
+    Name { id: "burn tufa", en: "Burn travertine", simple: "Lime from spring stone", ru: "Обжечь травертин", pl: "Wypalić trawertyn" },
+    Name { id: "stone mortar", en: "Stone mortar", simple: "Stone bowl for pounding", ru: "Ступа с пестом", pl: "Moździerz z tłuczkiem" },
+    Name { id: "churn", en: "Butter churn", simple: "Tub for making butter", ru: "Маслобойка", pl: "Maślnica" },
+    Name { id: "butter gruel", en: "Porridge with butter", simple: "Millet porridge with butter", ru: "Каша с маслом", pl: "Kasza z masłem" },
+    Name { id: "spit", en: "Spit", simple: "Stick for roasting over a fire", ru: "Вертел", pl: "Rożen" },
+    // A coast's roof and bed. See `types::BLOCK_DRIED_SEAGRASS`.
+    Name { id: "seagrass roof", en: "Seagrass roof", simple: "Roof from sea grass", ru: "Кровля из морской травы", pl: "Strzecha z trawy morskiej" },
+    Name { id: "seagrass bed", en: "Seagrass bed", simple: "Bed from sea grass", ru: "Лежбище из морской травы", pl: "Posłanie z trawy morskiej" },
     Name { id: "lime mortar", en: "Lime mortar", simple: "Strong brick glue", ru: "Известковый раствор", pl: "Zaprawa wapienna" },
     Name { id: "daub", en: "Daub", simple: "Clay and straw mud", ru: "Обмазка", pl: "Polepa" },
     Name { id: "cob", en: "Cob", simple: "Mud and straw lump", ru: "Саман", pl: "Glina ze słomą" },
@@ -1296,291 +1505,36 @@ pub const RECIPES: &[Name] = &[
     Name { id: "cane rod", en: "Cane rod", simple: "Fishing rod from reed cane", ru: "Удочка из тростника", pl: "Wędka z trzciny" },
     // Winter feed. See `types::BLOCK_HAYSTACK`.
     Name { id: "haystack", en: "Haystack", simple: "Pile of hay", ru: "Стог сена", pl: "Stóg siana" },
+    // The arms. See `primitive_shared::arms`.
+    Name { id: "bow", en: "Bow", simple: "Bow from sticks", ru: "Лук", pl: "Łuk" },
+    Name { id: "composite bow", en: "Composite bow", simple: "Strong bow", ru: "Составной лук", pl: "Łuk kompozytowy" },
+    Name { id: "flint points", en: "Flint points", simple: "Stone arrow tips", ru: "Кремнёвые наконечники", pl: "Groty krzemienne" },
+    Name { id: "bone points", en: "Bone points", simple: "Bone arrow tips", ru: "Костяные наконечники", pl: "Groty kościane" },
+    Name { id: "copper points", en: "Copper points", simple: "Copper arrow tips", ru: "Медные наконечники", pl: "Groty miedziane" },
+    Name { id: "bronze points", en: "Bronze points", simple: "Bronze arrow tips", ru: "Бронзовые наконечники", pl: "Groty brązowe" },
+    Name { id: "iron points", en: "Iron points", simple: "Iron arrow tips", ru: "Железные наконечники", pl: "Groty żelazne" },
+    Name { id: "flint arrows", en: "Flint arrows", simple: "Stone-tipped arrows", ru: "Стрелы с кремнём", pl: "Strzały z krzemieniem" },
+    Name { id: "bone arrows", en: "Bone arrows", simple: "Bone-tipped arrows", ru: "Стрелы с костью", pl: "Strzały z kością" },
+    Name { id: "copper arrows", en: "Copper arrows", simple: "Copper-tipped arrows", ru: "Стрелы с медью", pl: "Strzały z miedzią" },
+    Name { id: "bronze arrows", en: "Bronze arrows", simple: "Bronze-tipped arrows", ru: "Стрелы с бронзой", pl: "Strzały z brązem" },
+    Name { id: "iron arrows", en: "Iron arrows", simple: "Iron-tipped arrows", ru: "Стрелы с железом", pl: "Strzały z żelazem" },
+    Name { id: "venom flint", en: "Poison flint arrow", simple: "Poison on a stone arrow", ru: "Отравить кремнёвую стрелу", pl: "Zatruj strzałę z krzemieniem" },
+    Name { id: "venom bone", en: "Poison bone arrow", simple: "Poison on a bone arrow", ru: "Отравить костяную стрелу", pl: "Zatruj strzałę z kością" },
+    Name { id: "venom copper", en: "Poison copper arrow", simple: "Poison on a copper arrow", ru: "Отравить медную стрелу", pl: "Zatruj strzałę z miedzią" },
+    Name { id: "venom bronze", en: "Poison bronze arrow", simple: "Poison on a bronze arrow", ru: "Отравить бронзовую стрелу", pl: "Zatruj strzałę z brązem" },
+    Name { id: "venom iron", en: "Poison iron arrow", simple: "Poison on an iron arrow", ru: "Отравить железную стрелу", pl: "Zatruj strzałę z żelazem" },
+    Name { id: "wooden shield", en: "Wooden shield", simple: "Wood shield", ru: "Деревянный щит", pl: "Tarcza drewniana" },
+    Name { id: "hide shield", en: "Hide shield", simple: "Leather shield", ru: "Щит, обтянутый кожей", pl: "Tarcza obciągnięta skórą" },
+    Name { id: "bound shield", en: "Bound shield", simple: "Metal-rimmed shield", ru: "Окованный щит", pl: "Tarcza okuta" },
+    Name { id: "club", en: "Club", simple: "Heavy stick", ru: "Дубина", pl: "Maczuga" },
+    // The turtle's shell and the ostrich's egg. See `types::BLOCK_TURTLE_SHELL`.
+    Name { id: "shell bowl", en: "Shell bowl", simple: "Bowl from a turtle shell", ru: "Миска из панциря", pl: "Miska ze skorupy" },
+    Name { id: "blown egg", en: "Blown egg", simple: "Six eggs and a shell jug", ru: "Выдутое яйцо", pl: "Wydmuszka" },
+    // What a cache is buried in. See `cache`.
+    Name { id: "hide bundle", en: "Hide bundle", simple: "Hide tied up with cord", ru: "Свёрток из шкуры", pl: "Zawiniątko ze skóry" },
+    Name { id: "lidded pot", en: "Lidded pot", simple: "Clay pot with a bowl for a lid", ru: "Горшок с крышкой", pl: "Garnek z pokrywką" },
 ];
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use primitive_shared::types::ALL_BLOCK_IDS;
-
-    fn assert_printable(what: &str, text: &str) {
-        assert!(!text.is_empty(), "{what} is empty");
-        assert!(!text.contains('_'), "{what} {text:?} still reads like an identifier");
-        assert_eq!(text.trim(), text, "{what} {text:?} has spaces at an end, which `fit` measures");
-        for c in text.chars() {
-            assert!(
-                crate::engine::texture::GLYPHS.contains(c),
-                "{what} {text:?} needs a glyph for {c:?}, which the font has not got -- add the letter to `font::ORDER` or say it another way"
-            );
-        }
-    }
-
-    /// Walks `Species::ALL`, so a new animal is a red test the day it is
-    /// added rather than an identifier on somebody's screen -- and the young,
-    /// through `youth::young_name`, so a species that starts breeding needs a
-    /// word for its young in all four languages too.
-    #[test]
-    fn every_biome_has_a_name_in_every_language() {
-        for &biome in primitive_shared::worldgen::Biome::ALL {
-            let row = BIOMES.iter().find(|row| row.id == biome.name()).unwrap_or_else(|| panic!("no name in `BIOMES` for {biome:?}"));
-            for &language in Language::ALL {
-                assert_printable(&format!("{biome:?} in {language:?}"), row.in_language(language));
-            }
-        }
-    }
-
-    /// **Read off the server's own sources**, because the causes are
-    /// literals scattered through it -- a fall in `survival`, rock in
-    /// `falling`, a tree in `lib` -- and there is no list of them to walk. A
-    /// new `hurt(.., "was ...")` with no row here is a death a Russian
-    /// player reads in English, which is what this table was written to end.
-    #[test]
-    fn every_death_the_server_can_write_has_words_in_every_language() {
-        let sources = [
-            include_str!("../../../primitive_server/src/lib.rs"),
-            include_str!("../../../primitive_server/src/logic/survival.rs"),
-            include_str!("../../../primitive_server/src/logic/falling.rs"),
-            include_str!("../../../primitive_server/src/logic/horses.rs"),
-            include_str!("../../../primitive_server/src/logic/api_impl.rs"),
-        ];
-        let starts = ["\"was ", "\"died ", "\"fell ", "\"drowned\"", "\"starved\"", "\"froze ", "\"burned ", "\"bled ", "\"choked ", "\"ran into ", "\"ate something"];
-        let mut found = 0;
-        for source in sources {
-            // Not a comment, and not a test's own words: an assertion's
-            // message ("burned by no fire") is not a way to die.
-            let words = |line: &&str| {
-                let line = line.trim_start();
-                !line.starts_with("//") && !line.contains("assert") && !line.contains("expect(") && !line.contains("panic!")
-            };
-            for line in source.lines().filter(words) {
-                for start in starts {
-                    let Some(at) = line.find(start) else { continue };
-                    let rest = &line[at + 1..];
-                    let Some(end) = rest.find('"') else { continue };
-                    let cause = &rest[..end];
-                    // Words about the code rather than a death.
-                    if cause.contains('?') || cause.ends_with(" possible") || cause.ends_with(" working") || cause.contains("alive") || cause == "was broken" {
-                        continue;
-                    }
-                    found += 1;
-                    if let Some(who) = cause.strip_suffix("{}") {
-                        assert_eq!(who, STRUCK_DOWN_BY, "a cause that names somebody is not the one this file knows how to say");
-                        continue;
-                    }
-                    for &language in Language::ALL {
-                        let said = death_cause(cause, language);
-                        assert!(
-                            language == Language::English || said != cause,
-                            "{cause:?} has no words in {language:?} -- add a row to `CAUSES`",
-                        );
-                    }
-                }
-            }
-        }
-        assert!(found >= 15, "only {found} causes found in the server: the scan has stopped seeing them");
-        for row in CAUSES {
-            for &language in Language::ALL {
-                assert_printable(&format!("{} in {language:?}", row.id), row.in_language(language));
-            }
-        }
-    }
-
-    #[test]
-    fn every_species_has_a_name_in_every_language() {
-        use primitive_shared::animals::Species;
-        for &species in Species::ALL {
-            let ids = std::iter::once(species.name()).chain(primitive_shared::youth::young_name(species));
-            for id in ids {
-                let row = ANIMALS.iter().find(|row| row.id == id).unwrap_or_else(|| panic!("no name in `ANIMALS` for {id}"));
-                for language in Language::ALL {
-                    assert_printable(&format!("the {id} in {language:?}"), row.in_language(*language));
-                }
-            }
-            // ...and the young's name is not the adult's, in any language:
-            // a row copied and not changed would pass the line above.
-            if primitive_shared::youth::young_name(species).is_some() {
-                for language in Language::ALL {
-                    assert_ne!(young(species, *language), animal(species, *language), "{} in {language:?}", species.name());
-                }
-            }
-        }
-        for (i, row) in ANIMALS.iter().enumerate() {
-            let known = Species::ALL
-                .iter()
-                .any(|&s| s.name() == row.id || primitive_shared::youth::young_name(s) == Some(row.id));
-            assert!(known, "`ANIMALS` names {:?}, which is no animal", row.id);
-            assert!(!ANIMALS[..i].iter().any(|earlier| earlier.id == row.id), "{:?} is in `ANIMALS` twice", row.id);
-        }
-    }
-
-    /// Every animal that can kill somebody is named in their language when it
-    /// does, and the English is exactly what the server sent.
-    #[test]
-    fn an_animal_death_is_told_in_the_players_language() {
-        use primitive_shared::animals::Species;
-        for &species in Species::ALL.iter().filter(|s| s.damage() > 0.0) {
-            let cause = species.death_cause();
-            assert_eq!(Species::of_death_cause(cause), Some(species), "{cause:?} named nobody");
-            assert_eq!(death_cause(cause, Language::English), cause, "the English changed");
-            for language in Language::ALL {
-                let told = death_cause(cause, *language);
-                assert_printable(&format!("the {} death in {language:?}", species.name()), &told);
-                if *language != Language::English {
-                    assert_ne!(told, cause, "the {} death was left in English for {language:?}", species.name());
-                }
-            }
-        }
-        // ...and what no table knows goes through untouched -- a mod's own
-        // way to die, say -- rather than coming out blank.
-        assert_eq!(death_cause("was eaten by a grue", Language::Russian), "was eaten by a grue");
-    }
-
-    /// Walks the shared table rather than this one, so a block added in
-    /// `primitive_shared` without a name here is caught the day it lands.
-    #[test]
-    fn every_block_has_a_name_in_every_language() {
-        let mut missing = Vec::new();
-        for &(_, id) in ALL_BLOCK_IDS {
-            match block_row(id) {
-                Some(row) => {
-                    for language in Language::ALL {
-                        assert_printable(&format!("{id} in {language:?}"), row.in_language(*language));
-                    }
-                }
-                None => missing.push(id),
-            }
-        }
-        assert!(missing.is_empty(), "no name in `ui::names::BLOCKS` for {missing:?}");
-    }
-
-    #[test]
-    fn every_recipe_has_a_name_in_every_language() {
-        let mut missing = Vec::new();
-        for recipe in primitive_shared::crafting::RECIPES {
-            match recipe_row(recipe.name) {
-                Some(row) => {
-                    for language in Language::ALL {
-                        assert_printable(&format!("recipe {:?} in {language:?}", recipe.name), row.in_language(*language));
-                    }
-                }
-                None => missing.push(recipe.name),
-            }
-        }
-        missing.dedup();
-        assert!(missing.is_empty(), "no name in `ui::names::RECIPES` for {missing:?}");
-    }
-
-    /// **A block's name is a lookup key, so it cannot hold a space.**
-    /// `blocks.toml` is keyed by it and so is the relief table; `/give`
-    /// takes it as one argument and a command splits on spaces. One block
-    /// was written `"roasted grubs"` -- the only one of five hundred --
-    /// and it drew the magenta placeholder, because the picture was filed
-    /// under `roasted_grubs` and nothing ever asked for that.
-    #[test]
-    fn a_block_identifier_is_one_word_because_everything_looks_it_up_by_it() {
-        for &(_, id) in ALL_BLOCK_IDS {
-            assert!(
-                !id.contains(char::is_whitespace),
-                "the block {id:?} has a space in its name: `blocks.toml` and `/give` cannot spell it"
-            );
-        }
-    }
-
-    /// A row for a block that no longer exists is a translation somebody
-    /// will keep fixing for nothing, and a row listed twice is dead after
-    /// the first -- the two say different things by the time anybody
-    /// notices, as `lang` has it.
-    #[test]
-    fn no_name_is_for_a_thing_that_does_not_exist_or_is_listed_twice() {
-        for (i, row) in BLOCKS.iter().enumerate() {
-            // "set_down" is a real block with no entry in `ALL_BLOCK_IDS`
-            // on purpose: that table is also the anti-cheat's list of what a
-            // `SetBlock` may carry, and a thing set down by hand is only ever
-            // made by the server from the item in the hand. Its name is still
-            // what the player reads when looking at one.
-            let known = row.id == "set_down" || ALL_BLOCK_IDS.iter().any(|&(_, id)| id == row.id);
-            assert!(known, "`BLOCKS` names {:?}, which is not a block", row.id);
-            assert!(!BLOCKS[..i].iter().any(|earlier| earlier.id == row.id), "{:?} is in `BLOCKS` twice", row.id);
-        }
-        for (i, row) in RECIPES.iter().enumerate() {
-            assert!(
-                primitive_shared::crafting::RECIPES.iter().any(|recipe| recipe.name == row.id),
-                "`RECIPES` names {:?}, which is not a recipe",
-                row.id
-            );
-            assert!(!RECIPES[..i].iter().any(|earlier| earlier.id == row.id), "{:?} is in `RECIPES` twice", row.id);
-        }
-    }
-
-    #[test]
-    fn every_condition_the_rules_can_print_is_translated() {
-        use primitive_shared::body::Water;
-        use primitive_shared::tools;
-        use primitive_shared::types::{barrel_of, jug_of};
-        let mut stacks = Vec::new();
-        for water in [Water::Fresh, Water::Standing, Water::Salt] {
-            stacks.push(jug_of(water));
-            stacks.push(barrel_of(water, 1));
-        }
-        for &(block, _) in ALL_BLOCK_IDS {
-            // Clay at every stage of drying, and wood at every stage of
-            // seasoning.
-            if primitive_shared::clay::is_raw_pottery(block) {
-                use primitive_shared::clay::{with_dryness, Dryness};
-                stacks.extend([Dryness::Wet, Dryness::LeatherHard, Dryness::BoneDry].map(|d| with_dryness(block, d)));
-            }
-            if primitive_shared::wood::is_log(block) {
-                let mut log = primitive_shared::wood::green(block);
-                for _ in 0..primitive_shared::wood::GREENEST {
-                    stacks.push(log);
-                    log = primitive_shared::wood::season_a_stage(log);
-                }
-            }
-            if !tools::takes_an_edge(block) {
-                continue;
-            }
-            for step in 0..=tools::BLUNTEST {
-                stacks.push(tools::with_edge(block, step));
-                if tools::can_be_steeled(block) {
-                    stacks.push(tools::with_edge(tools::steeled(block), step));
-                }
-            }
-        }
-        let mut seen = 0;
-        for block in stacks {
-            let Some(label) = rules_label(block) else {
-                continue;
-            };
-            seen += 1;
-            let row = CONDITIONS.iter().find(|row| row.id == label);
-            assert!(row.is_some(), "the rules print {label:?}, and `CONDITIONS` has no row for it");
-            for language in Language::ALL {
-                assert_printable(&format!("condition {label:?} in {language:?}"), row.unwrap().in_language(*language));
-            }
-        }
-        assert!(seen >= CONDITIONS.len(), "the walk found {seen} labels -- it is no longer reaching the rules");
-    }
-
-    #[test]
-    fn a_russian_player_is_told_the_russian_name_and_the_save_still_says_the_identifier() {
-        use primitive_shared::types::BLOCK_FLINT;
-        assert_eq!(block(BLOCK_FLINT, Language::Russian), "Кремень");
-        assert_eq!(block(BLOCK_FLINT, Language::English), "Flint");
-        assert_eq!(block_name(BLOCK_FLINT), "flint", "the identifier is the save format and must not move");
-    }
-
-    #[test]
-    fn a_search_finds_a_block_by_any_language_and_by_its_identifier() {
-        for query in ["flint_knife", "flint knife", "кремнёвый нож", "krzemienny", "нож"] {
-            assert!(block_found("flint_knife", query), "{query:?} does not find the flint knife");
-        }
-        assert!(!block_found("flint_knife", "топор"));
-        assert!(!block_found("vessel", "tin"), "a word's middle is not a match: melTINg pot");
-        assert!(recipe_found("hone", "заточка"));
-    }
-
-    #[test]
-    fn a_block_with_no_row_is_drawn_readable_rather_than_as_nothing() {
-        assert_eq!(identified("not_a_block_yet", Language::Polish), "not a block yet");
-    }
-}
+#[path = "names_tests.rs"]
+mod tests;

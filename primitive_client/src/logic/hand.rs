@@ -20,10 +20,10 @@
 //! This module reads an inventory slot, a mining state and a texture
 //! pack, and writes vertices. That is the same shape as
 //! [`crate::logic::entities`] -- game state in, geometry out -- so it
-//! sits beside it, and the vertex format travels with the code that
-//! fills it. See the note on seams in [`crate::engine`]: the hotbar's
-//! vertex lives in `ui`, the remote player's in `net`, and the hand's
-//! here, each next to its only builder.
+//! sits beside it. The vertex format it fills used to travel with it;
+//! since Bad Engine step 8b-2a it is the engine's (`HandVertex`, below),
+//! because the pipeline that reads it is the renderer's and the renderer
+//! is leaving the game.
 //!
 //! ## The space it is built in
 //!
@@ -64,53 +64,12 @@ use crate::engine::item_model::{nearest_face, ItemVertex};
 use crate::engine::mesh::{face_uv, faces, pack_light};
 use crate::engine::texture::{FaceLayers, TextureManager};
 
-/// One vertex of the view model.
-///
-/// Its own format, and the reason is the arm. Everything else the game
-/// draws is either textured (terrain, items) or flat-coloured (remote
-/// players), and the two live in different pipelines; the hand is both
-/// at once -- a bare forearm in skin colour holding a textured tool --
-/// and splitting it into two draws to avoid one `vec4` per vertex would
-/// be two pipelines and two buffers for sixty quads.
-///
-/// `position` is in view space; see the module note.
-#[repr(C)]
-#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct HandVertex {
-    pub position: [f32; 3],
-    pub uv: [f32; 2],
-    /// Texture layer in the top half, the terrain's light word in the
-    /// bottom -- the same arrangement `ItemVertex` uses, so the shader
-    /// unpacks it the same way. A layer of [`UNTEXTURED`] means the
-    /// vertex is drawn in its own colour and samples nothing.
-    pub packed: u32,
-    pub tint: [f32; 4],
-}
-
-impl HandVertex {
-    pub const ATTRS: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
-        0 => Float32x3,
-        1 => Float32x2,
-        2 => Uint32,
-        3 => Float32x4,
-    ];
-
-    pub fn layout() -> wgpu::VertexBufferLayout<'static> {
-        wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<HandVertex>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &Self::ATTRS,
-        }
-    }
-}
-
-/// Layer value meaning "no texture, use the vertex colour". Must match
-/// `HELD_UNTEXTURED` in shader.wgsl.
-///
-/// A sentinel rather than a flag of its own, for the same reason the
-/// hotbar has one: the layer field is sixteen bits and the atlas will
-/// never have sixty-five thousand pictures in it.
-pub const UNTEXTURED: u32 = 0xFFFF;
+// **The view model's vertex is Bad Engine's** (`bad_engine_render::vertex`,
+// plan step 8b-2a, coupling i): the renderer's hand pipeline reads it, and
+// the arm, the tool and the sentinel that says "no picture" (`HELD_UNTEXTURED`
+// in shader.wgsl) are one contract with that pipeline. What goes into it --
+// where the parts sit, how they swing -- is all still here.
+pub use bad_engine_render::vertex::{HandVertex, HELD_UNTEXTURED as UNTEXTURED};
 
 // --- where the parts sit, at rest, in view space ---
 //
@@ -224,7 +183,13 @@ const ITEM_ROLL: f32 = 0.55;
 /// out, it is still below the bottom edge at full extension, which is
 /// what `the_cut_end_of_the_haft_never_comes_into_the_frame` measures
 /// at every phase of the blow.
-const SPEAR_BUTT: Vec3 = Vec3::new(1.02, -0.78, -0.50);
+///
+/// **And the two ends are a whole spear apart** (`throwing::SPEAR_LENGTH`):
+/// the butt is where it was, 1.5 behind the point, carried on back along the
+/// same line to two -- further off the corner and still in front of the eye
+/// (a tenth of a block), so the point, the line and everything on screen are
+/// where they were, and the spear is as long here as in every other hand.
+const SPEAR_BUTT: Vec3 = Vec3::new(1.173, -1.077, -0.123);
 const SPEAR_POINT: Vec3 = Vec3::new(0.565, 0.102, -1.62);
 
 /// **Where a held rod's butt and tip are**, in view space, the spear's way
@@ -244,8 +209,20 @@ const SPEAR_POINT: Vec3 = Vec3::new(0.565, 0.102, -1.62);
 /// steeper and it swung in over the middle of the frame. `a_held_rod_points_forward_and_up_with_its_line_hanging_from_the_tip`
 /// holds it there. The wind-up and the throw turn the whole grip about the
 /// shoulder on top of this (`Rod`), as they did.
+///
+/// **The tip out over the right, not over the crosshair**: "удочка в руке
+/// повёрнута слишком влево". At (0.6, 0.67) the tip came to a fifth of the
+/// way right of the middle of the frame and the rod lay across the right
+/// half of the screen, leaning in over whatever the player was looking at,
+/// its line and float swung out to the left of the tip with it. Half a unit
+/// further right stands it nearer upright in the right-hand side of the
+/// frame -- and the forty-five degrees above no longer holds the line
+/// straight down, so it is not what holds it now: the plate is rolled
+/// about the rod until the picture's own down hangs down (`laid_along`'s
+/// `hang_down`), which costs a third of the plate's width as the eye sees
+/// it and leaves the line hanging from the tip beside the crosshair.
 const ROD_GRIP: Vec3 = Vec3::new(0.95, -0.62, -0.6);
-const ROD_TIP: Vec3 = Vec3::new(0.6, 0.67, -2.4);
+const ROD_TIP: Vec3 = Vec3::new(1.1, 0.7, -2.4);
 
 /// How wide, across the frame, a carried *material* is drawn: a lump of
 /// native copper, a flint nodule, a handful of fibre, a twig.
@@ -304,23 +281,18 @@ const MODEL_SPAN: f32 = 0.28;
 /// bottom of the screen.
 const SHOULDER: Vec3 = Vec3::new(0.50, -0.62, -0.30);
 
-/// How long one blow takes, from rest back to rest.
-///
-/// Just under a third of a second: fast enough that holding the button
-/// down reads as repeated effort rather than one slow stir, slow enough
-/// that a single click is visible at all.
+/// How long the old corner view model's blow took, from rest back to rest:
+/// what a frozen photograph of a blow with no blow under way is a phase of
+/// (`Hand::freeze`), and what the corner hand's own arc is timed against.
 pub(crate) const SWING_SECONDS: f32 = 0.28;
-/// Where in that time the blow *lands*, **with nothing in the hand**.
-/// Everything before this is the windup and the strike, everything after
-/// is the recovery -- which is two and a half times as long, because
-/// that is what a swing feels like and an even one feels like waving.
-///
-/// What is actually held moves this later: see [`impact_at`].
-pub(crate) const IMPACT: f32 = 0.30;
+/// Where in a blow the head lands: the end of the wind-up, the server's own
+/// share (`combat::WINDUP_SHARE`). Everything before it is the arm drawn
+/// back and brought down; everything after, the recovery.
+pub(crate) const IMPACT: f32 = primitive_shared::combat::WINDUP_SHARE;
 
-/// How much longer a blow takes with the heaviest head in the game than
-/// with an empty hand: a third again, so [`SWING_SECONDS`]' 0.28 becomes
-/// 0.36 for an iron pick.
+/// How much longer a blow at a block takes with the heaviest head in the
+/// game than the tool's own swing (`dig_seconds`): a third again, so an iron
+/// pick works at 0.78 s a blow where a fist works at 0.6.
 ///
 /// **Why the blow's length carries the weight and not its amplitude
 /// alone.** A tool that swung at exactly the speed of a fist and merely
@@ -335,13 +307,6 @@ pub(crate) const IMPACT: f32 = 0.30;
 /// has to be felt between two tools held one after the other, not
 /// suffered for the length of a shift.
 const HEFT_SLOWS: f32 = 0.30;
-/// ...and how much later in its own blow the heavy head lands: 0.30 of
-/// the way through for a fist, 0.42 for an iron pick.
-///
-/// The windup and the recovery both grow in seconds -- the blow is
-/// longer *and* the landing is later in it -- which is the shape of a
-/// heavy swing: slow up, and a long time settling afterwards.
-const HEFT_LOADS: f32 = 0.12;
 /// ...and how much further the arm travels at full heft: a sixth again.
 ///
 /// Small on purpose. The item is held two thirds of a unit from the
@@ -430,22 +395,17 @@ const BOB_BLEND_PER_SEC: f32 = 6.0;
 /// a third of a second of movement and then a still spear the button did
 /// nothing with.
 ///
-/// **Everything else keeps the quick blow, and that is not an
-/// oversight.** A fist waits 0.6 s and an axe 0.85, and stretching their
-/// swings to match would make every swing at a block -- which is most of
-/// what this arm ever does -- a slow-motion one, when the blow there is a
-/// rhythm of work rather than a promise about the next hit. A thrust has
-/// a draw and a recovery a second can be spent on; a swing is a flick,
-/// and a second-long flick reads as underwater.
-///
-/// Blows the digging rhythm starts are [`SWING_SECONDS`] whatever is
-/// held, for the reason `Hand::update` gives.
+/// **And now everything else is its rate too.** It kept a quick blow of
+/// its own, 0.28 s whatever was held, on the argument that a second-long
+/// flick reads as underwater -- and a flick is what the owner sent back: "удар
+/// -- это замах и удар, а не «елозит рукой у живота»". A blow is drawn back
+/// for as long as the thing weighs (`combat::windup_seconds`, the server's
+/// own number, so the head comes down when the server takes the blow),
+/// brought down fast, and let come home: a stick in seven tenths of a
+/// second, a log in a second and a half. The blows of digging are the same
+/// blow (`dig_seconds`), timed to the work (`Hand::set_dig_pace`).
 pub fn blow_seconds(held: Option<BlockId>) -> f32 {
-    if held.is_some_and(primitive_shared::types::is_weapon) {
-        primitive_shared::combat::swing_seconds(held)
-    } else {
-        dig_seconds(held)
-    }
+    primitive_shared::combat::swing_seconds(held)
 }
 
 /// How heavy what is in the hand feels, 0 for a fist and 1 for the
@@ -507,23 +467,23 @@ pub fn heft(held: Option<BlockId>) -> f32 {
     (head * shape).clamp(0.0, 1.0)
 }
 
-/// How long one blow at a *block* takes with this in hand, in seconds.
+/// How long one blow at a *block* would take with this in hand, in
+/// seconds: the blow struck at a creature (`blow_seconds`), the same
+/// movement, and a heavier head a little slower at it.
 ///
-/// The digging rhythm, and therefore the rhythm the soundscape knocks at
-/// (`audio::soundscape::Soundscape::digging`) and the rate the arm
-/// starts its next blow at. Both read this rather than
-/// [`SWING_SECONDS`], so the knock cannot walk off the blow it belongs
-/// to when a heavier tool slows the arm down.
+/// The rhythm the arm works at, and the one a watcher's figure is shown
+/// working at (`player_pose::Animator`). The arm's own blows at a block are
+/// fitted to the block (`Hand::set_dig_pace`): as many of about this length
+/// as land the last one when the block gives.
 pub fn dig_seconds(held: Option<BlockId>) -> f32 {
-    SWING_SECONDS * (1.0 + HEFT_SLOWS * heft(held))
+    blow_seconds(held) * (1.0 + HEFT_SLOWS * heft(held))
 }
 
-/// How far through its own blow the head lands, 0..1.
-///
-/// See [`IMPACT`] for the shape this is a fraction of, and [`HEFT_LOADS`]
-/// for why a heavy head lands later in a blow that is already longer.
-pub(crate) fn impact_at(held: Option<BlockId>) -> f32 {
-    IMPACT + HEFT_LOADS * heft(held)
+/// How far through its own blow the head lands, 0..1: at the end of the
+/// wind-up (`IMPACT`), whatever is held -- the weight is in the blow's
+/// length, so a heavy head comes down later in seconds.
+pub(crate) fn impact_at(_held: Option<BlockId>) -> f32 {
+    IMPACT
 }
 
 /// How long after the click a blow with this in hand *lands*, in seconds:
@@ -547,11 +507,11 @@ pub(crate) fn impact_at(held: Option<BlockId>) -> f32 {
 /// swing, inside a frame of network jitter, and a delay nobody can see is
 /// a queue somebody has to maintain.
 pub fn impact_seconds(held: Option<BlockId>) -> f32 {
-    if held.is_some_and(primitive_shared::types::is_weapon) {
-        blow_seconds(held) * LUNGE_HIT
-    } else {
-        0.0
-    }
+    // The server's own number (`combat::windup_seconds`), which for a spear
+    // is this hand's thrust to its peak and for a club the top of the swing
+    // coming down: the landing is when the server judges an interruption
+    // from, and the two have to be the same moment.
+    primitive_shared::combat::windup_seconds(held)
 }
 
 /// When the player may strike, and when a strike already started lands.
@@ -574,6 +534,12 @@ pub struct Strikes {
     started: Option<Instant>,
     /// A thrust on its way out: when it lands, and what was in the hand.
     landing: Option<(Instant, Option<BlockId>)>,
+    /// How hurt the worse arm is, 0..1, as the server last said: what slows
+    /// the rate (`combat::swing_seconds_hurt`). Set by the frame, not
+    /// passed to `frame`, so every caller of that keeps its shape.
+    arm: f32,
+    /// What was in the hand for the blow under way, for `swinging`.
+    swung_with: Option<BlockId>,
 }
 
 /// What one frame of [`Strikes`] decided.
@@ -590,6 +556,35 @@ impl Strikes {
     /// under the crosshair even with the button let go.
     pub fn due(&self, now: Instant) -> bool {
         self.landing.is_some_and(|(at, _)| now >= at)
+    }
+
+    /// How hurt the worse arm is (`injury::Injuries::arm_hurt`).
+    pub fn set_arm(&mut self, arm_hurt: f32) {
+        self.arm = if arm_hurt.is_finite() { arm_hurt.clamp(0.0, 1.0) } else { 0.0 };
+    }
+
+    /// Whether a blow started less than its own length ago: the arm is
+    /// still going, and the shield waits for it (`fight::Fighter::raise`).
+    pub fn swinging(&self, now: Instant) -> bool {
+        self.started.is_some_and(|at| {
+            now.saturating_duration_since(at).as_secs_f32()
+                < primitive_shared::combat::swing_seconds_hurt(self.swung_with, self.arm)
+        })
+    }
+
+    /// **A blow on this body loses the wind-up under way.** The thrust that
+    /// was on its way out lands nothing and sends nothing: the server would
+    /// refuse it (`fight::Fighter::lands`), and the arm is seen to falter
+    /// rather than to finish a blow that was not struck. The rate still
+    /// counts from when it began -- a lost blow is a blow's worth of time.
+    pub fn interrupt(&mut self) {
+        self.landing = None;
+    }
+
+    /// Whether a blow with a wind-up began this frame and the server is to
+    /// be told (`ClientMessage::WindUp`).
+    pub fn winding(&self, beat: Beat, held: Option<BlockId>) -> bool {
+        beat.starts && !beat.lands && impact_seconds(held) > 0.0
     }
 
     /// One frame. `wanted` is whether the button is held with somebody
@@ -609,10 +604,11 @@ impl Strikes {
         }
         let ready = self.started.is_none_or(|last| {
             now.saturating_duration_since(last).as_secs_f32()
-                >= primitive_shared::combat::swing_seconds(held)
+                >= primitive_shared::combat::swing_seconds_hurt(held, self.arm)
         });
         if wanted && ready && self.landing.is_none() && !beat.lands {
             self.started = Some(now);
+            self.swung_with = held;
             beat.starts = true;
             let delay = impact_seconds(held);
             if delay > 0.0 {
@@ -624,6 +620,54 @@ impl Strikes {
         beat
     }
 }
+
+/// **How long each blow at a block is, for a bite of it that takes `bite`
+/// seconds**: as many blows of about the arm's own rhythm (`dig_seconds`)
+/// as fit the bite, so that the head comes down on the bite's last moment,
+/// and no quicker than `DIG_BLOW_LEAST`.
+///
+/// **The block gives when a blow lands** (`mining::Mining::update`, which
+/// holds a finished bite until the head comes down). With blows of their own
+/// length the last one of a bite fell anywhere in the arm's swing, and the
+/// bite was held back for up to a whole blow -- a dig a third slower. Fitted,
+/// the first bite of a hold is held for its first wind-up, which is what
+/// "удар срабатывает в конце замаха" asks, and every one after lands on a
+/// blow exactly. Weighed:
+///
+/// * *The bite sent when its time is up, the arm left to its own rhythm*:
+///   what it was -- the block went between blows, in the middle of a
+///   wind-up.
+/// * *Every blow its natural length, the bite held for the next one*: the
+///   same block in more time, for every tool.
+/// * **The blows stretched or squeezed to the bite** (chosen): a clod of
+///   earth by hand is three blows in its second and a half, a turf's
+///   quarter-second mow one quick one.
+pub fn dig_blow_seconds(held: Option<BlockId>, bite: Option<f32>) -> f32 {
+    let natural = dig_seconds(held);
+    match bite.filter(|bite| bite.is_finite() && *bite > 0.0) {
+        Some(bite) => (bite / (bite / natural).round().max(1.0)).max(DIG_BLOW_LEAST),
+        None => natural,
+    }
+}
+
+/// The least of the arm's travel a quick blow makes: a quarter-second mow
+/// is a flick of the wrist, not a whole blow played four times as fast.
+///
+/// **A short blow is a short movement.** «Если так стоять и кликать по траве,
+/// то копьё или другой инструмент дрожит»: a click at the turf is a mow, a
+/// bite of a quarter of a second, and the blow fitted to it
+/// (`dig_blow_seconds`) played the arm's *whole* travel in that time -- a
+/// spear drawn back a third of its reach and driven out to full length in
+/// four frames, and back. Clicked again and again it was a tremble. Measured
+/// by playing the click (`grass_tests`): the point went from -0.30 to +0.23
+/// of the reach between two frames. Scaled by how much shorter than its own
+/// rhythm the blow is, the same mow is a small poke. Rejected: **a longer
+/// least blow** -- every mow held back for the head, a meadow cut slower for
+/// the sake of a picture.
+const QUICK_BLOW_REACH: f32 = 0.3;
+/// The quickest a blow at a block is let be, in seconds: a quarter of one,
+/// still a blow drawn back and brought down and not a twitch.
+const DIG_BLOW_LEAST: f32 = 0.25;
 
 /// One blow under way: how far into it the arm is, and how long it lasts.
 ///
@@ -641,6 +685,16 @@ struct Blow {
     /// same reason `length` is. See [`impact_at`] and [`heft`].
     impact: f32,
     heft: f32,
+    /// How much of the arm's whole travel this blow makes, 0..1: all of it
+    /// for a blow of its own length, less for one squeezed short to a quick
+    /// bite (`Blow::digging`). See [`Hand::swing`].
+    reach: f32,
+    /// What the blow is going to meet, as far as the crosshair said up to
+    /// the head's arrival: what was under it then, by the work it takes
+    /// (`Hand::aim`), or nothing for a blow into the air. Past the
+    /// arrival it is what the blow met, and decides whether it rebounds or
+    /// carries through (`own_body`).
+    target: Option<primitive_shared::blocks::Work>,
 }
 
 impl Blow {
@@ -651,14 +705,18 @@ impl Blow {
             length: blow_seconds(held),
             impact: impact_at(held),
             heft: heft(held),
+            reach: 1.0,
+            target: None,
         }
     }
 
-    /// The same, at the *digging* rhythm: a spear held against a rock
-    /// face chops at a pick's pace rather than jabbing once a second.
+    /// The same, at the *digging* rhythm, fitted to a bite of the block
+    /// that takes `bite` seconds (`dig_blow_seconds`): a spear held against
+    /// a rock face chops at a pick's pace rather than jabbing once a second.
     /// See `Hand::update`.
-    fn digging(held: Option<BlockId>) -> Blow {
-        Blow { length: dig_seconds(held), ..Blow::of(held) }
+    fn digging(held: Option<BlockId>, bite: Option<f32>) -> Blow {
+        let length = dig_blow_seconds(held, bite);
+        Blow { length, reach: (length / dig_seconds(held)).clamp(QUICK_BLOW_REACH, 1.0), ..Blow::of(held) }
     }
 
     /// 0 at the start of the blow and 1 at its end.
@@ -671,6 +729,10 @@ impl Blow {
 /// nothing else.
 #[derive(Default)]
 pub struct Hand {
+    knife_jab_next: bool,
+    knife_jab: bool,
+    till_elapsed: Option<f32>,
+    pub(crate) cut_phase: Option<f32>,
     /// The current blow, or `None` at rest.
     swing: Option<Blow>,
     /// Advances with distance travelled, so the bob keeps step with the
@@ -687,10 +749,237 @@ pub struct Hand {
     /// What the line is telling the hand: the float's phase and the fish on
     /// it, and the strike under way. See [`Hand::feel_line`].
     line: Line,
+    /// A spear drawn back for a throw (eased 0..1), and the throw under way:
+    /// seconds into it. See [`Hand::wind_throw`].
+    spear_wound: f32,
+    hurl: Option<(f32, f32)>,
     /// The heft of a blow whose head arrived this frame, waiting to be
     /// taken -- see [`Hand::take_landed`].
     landed: Option<f32>,
+    /// Whether a blow's head arrived in the last `update`: when a bite of a
+    /// block gives and the knock is heard (`Hand::struck_now`).
+    struck_now: bool,
+    /// How long a bite of the block being dug takes, seconds, if one is:
+    /// what the blows at it are fitted to (`Hand::set_dig_pace`).
+    dig_pace: Option<f32>,
+    /// The pestle worked at a mortar: the bowl's cell and the seconds since
+    /// the last stroke went to the server. See [`Hand::pound`].
+    pounding: Option<((i32, i32, i32), f32)>,
+    /// The bow: how far the string is drawn (eased), and the snap of a shot
+    /// under way. See [`Hand::set_arms`].
+    draw: f32,
+    loose_for: Option<f32>,
+    /// How long the string has been held at a full draw, seconds: what the
+    /// bow arm's tremble grows with. See [`Hand::bow_shiver`].
+    full_for: f32,
+    /// How far the bow is up at the eye, 0..1, eased: up while the string
+    /// is drawn, however little. See [`Hand::bow_up`].
+    raised: f32,
+    /// The shield in the other hand, raised: which one, and how far up
+    /// (eased), and a blow on it under way.
+    shield: Option<BlockId>,
+    guard: f32,
+    shield_hit: Option<f32>,
+    /// The arrow that goes on the string when the bow is drawn: the one
+    /// the server will loose (`arms::arrow_to_loose`). See [`Hand::nock`].
+    nocked: Option<BlockId>,
+    /// The body's own fist holds what is held, and this draws only what it
+    /// does not. See [`Hand::set_body_holds`].
+    /// A cell, because it is the frame's to say and the frame holds the
+    /// hand by reference while it builds.
+    body_holds: std::cell::Cell<bool>,
+    /// What the crosshair is on, for a blow (`Hand::aim`).
+    aim: Option<primitive_shared::blocks::Work>,
+    /// A chop into wood that landed this frame, waiting to be taken
+    /// (`Hand::take_chop`).
+    chopped: Option<f32>,
+    /// **How far up the arms are held**, 0 let down at the sides to 1 up at
+    /// work, eased; and how long the hands have had nothing to do
+    /// (`Hand::update`).
+    ready: f32,
+    idle_for: Option<f32>,
 }
+
+/// **How long the arms stay up after the work stops**, in seconds, and how
+/// fast they come up and go down, a share of the way a second: up in a
+/// tenth of a second, down over most of one. "Руки в покое должны быть
+/// опущены" -- they were held up at the height of work whatever the player
+/// did; a pause between two blows at a trunk is not a rest, half a second
+/// of nothing is.
+const READY_LINGER: f32 = 0.6;
+const READY_RISE: f32 = 14.0;
+const READY_FALL: f32 = 3.5;
+
+/// How long a shot's snap forward lasts, in seconds.
+const LOOSE_SECONDS: f32 = 0.25;
+/// How long a blow on the shield shakes it, in seconds.
+const SHIELD_HIT_SECONDS: f32 = 0.3;
+/// How fast the bow comes up to the eye and the shield up in front, a
+/// second: a raise takes about a fifth of a second.
+const ARMS_FOLLOW_PER_SEC: f32 = 12.0;
+
+/// Where a raised shield is held, in view space: in front and to the left,
+/// low enough to see over, big enough to be the thing between the eye and
+/// the boar. The shield is the item's own picture given thickness
+/// (`item_model`), turned square to the eye.
+const SHIELD_RAISED: Vec3 = Vec3::new(-0.36, -0.26, -0.74);
+/// ...and where it starts from, below the frame.
+const SHIELD_LOWERED: Vec3 = Vec3::new(-0.42, -0.95, -0.55);
+const SHIELD_SCALE: f32 = 0.46;
+
+/// **A drawn bow, held the way an archer sees their own**: upright at
+/// arm's length right of the crosshair, its belly away from the eye and its
+/// string towards it, the arrow on the string running from under the eye
+/// out past the grip, and the string drawn back towards the eye as far as
+/// the draw has gone.
+///
+/// It was the picture stood upright square to the eye -- a bow seen from
+/// the side, as somebody beside the archer sees it -- with the whole of it
+/// slid towards the eye as the draw grew. The string was the straight line
+/// painted in the picture whatever the draw, no arrow was on it, and the
+/// player's report was that the bow had no draw at all. The string is
+/// drawn now as its own two lengths from the nocks to the fingers
+/// (`item_model::BowParts`), and the arrow that will be loosed is on it.
+///
+/// `BOW_GRIP` is where the grip is, in view space; the bow is turned about
+/// it. **The arrow lies along the line of sight**, parallel to it, so in
+/// the picture it runs from the fingers straight at the crosshair -- the
+/// way Vintage Story and Minecraft frame a drawn bow. Its plane holds that
+/// line, a quarter of a block left of the eye, so the eye sees it at a
+/// slant and not square: the stave is a bow seen from behind its string,
+/// and the string comes back towards the eye in a V that perspective opens
+/// wide, the nearer the wider.
+///
+/// It was turned a third of a right angle round to face the eye
+/// (`BOW_TURN`, 0.6), on the reasoning that a bow in the plane of the shot
+/// is a stick. Turned, its plane faced the eye: the string came back
+/// sideways across the picture to the right instead of towards the eye,
+/// the arrow on it lay across the stave pointing a third of a right angle
+/// off the aim, and the owner's word was that the bow was in the wrong
+/// place and its string and arrow broken. `BOW_CANT` leans the top out to
+/// the right, as a bow is held; `BOW_SCALE` and the grip's depth keep the
+/// fingers on the screen at a full draw (they come to a third of a block
+/// from the eye) and the whole of it right of the crosshair.
+///
+/// **Right of the crosshair, in the right hand** ("лук со стрелой должны
+/// быть справа"). It stood a quarter of a block left, where a right-handed
+/// archer's bow hand is -- and where nothing else the player holds ever is:
+/// every tool, the rod, the spear and the torch are on the right, so the
+/// bow alone jumped across the screen when it came up, and the arm that now
+/// holds what is held (`player_model::append_first_person_arms`) would have
+/// had to cross the chest to reach it. The arrow lies on the face of the
+/// stave towards the eye, which on this side is the picture's front.
+const BOW_GRIP: Vec3 = Vec3::new(0.24, -0.07, -0.85);
+const BOW_CANT: f32 = 0.25;
+const BOW_SCALE: f32 = 0.6;
+/// What the hand is doing, for the body's arms: see [`Hand::body_motion`].
+///
+/// **The clocks, not a pose.** This used to hand over how far the old view
+/// model's item had moved -- its blow, its bob and its gestures as an offset
+/// in a space of its own -- and the body's fist was carried by that. It was
+/// the corner view model's motion worn by an arm it was never made for: the
+/// same nudge for a knife and a pick, a mouthful that slid the fist sideways
+/// and never reached the mouth, a bob ten times smaller than the arm. The
+/// body's arms take the clocks and decide the movement by what is in the
+/// fist (`own_body::OwnBody::build_hands_into`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BodyMotion {
+    pub knife_jab: bool,
+    pub till: Option<f32>,
+    pub cut: Option<f32>,
+    /// How far a thrust has driven the point: negative while it is drawn
+    /// back, 1 at full reach, nought at rest and for anything swung.
+    pub thrust: f32,
+    /// A block set down, a mouthful, a drink: which, and how far through it,
+    /// 0..1.
+    pub act: Option<(Action, f32)>,
+    pub bow: Option<BodyBow>,
+    /// A shield up: the left arm is the view model's, behind it.
+    pub shield: bool,
+    /// How far up the arms are held, 0 let down to 1 at work, eased
+    /// (`Hand::update`).
+    pub ready: f32,
+    /// The blow under way, its own clock, for a haft swung by the arm
+    /// (`own_body`).
+    pub stroke: Option<Stroke>,
+    /// A spear drawn back for a throw, 0..1, eased (`Hand::wind_throw`);
+    /// through a throw, how far back it was let go from.
+    pub wound: f32,
+    /// A throw under way, 0..1 through it (`Hand::hurl`): the spear has left
+    /// the hand, and the arm whips through after it ([`HURL_RELEASE`]).
+    pub hurl: Option<f32>,
+}
+
+/// **How long a throw's whip and follow-through are**, in seconds: the arm
+/// from behind the shoulder to out in front and back to rest. A third of a
+/// second -- the rod's whip (`ROD_WHIP_SECONDS`) is a wrist and this is the
+/// whole arm -- and a little over half of `throwing::THROW_SECONDS`, so the
+/// arm is home before the next throw may start.
+pub const HURL_SECONDS: f32 = 0.4;
+
+const TILL_SECONDS: f32 = 0.64;
+
+/// **Where in the throw the fist passes the shoulder**, going forward at its
+/// fastest, a share of [`HURL_SECONDS`]: the whip is eased into it and the
+/// follow-through out of it.
+///
+/// The spear itself is gone from the hand from the first frame of the throw,
+/// not from here: its flight starts on the frame the key is let go
+/// (`Arms::thrown`, the server's moment too), drawn from where the held
+/// spear's point was (`spear_let_go_from`). Held until the fist passed the
+/// shoulder, there were two spears on the screen for five frames -- the one
+/// in the hand and the one already in the air in front of it.
+pub const HURL_RELEASE: f32 = 0.22;
+
+/// How quickly the arm follows the hold of a throw back, a second: slower
+/// than the rod's wrist (`ROD_FOLLOW_PER_SEC`, fourteen), because it is the
+/// whole arm going back, and quick enough that a whole hold (a second,
+/// `throwing::FULL_CHARGE_SECONDS`) is a whole wind-up.
+const THROW_FOLLOW_PER_SEC: f32 = 8.0;
+
+/// **A blow, as its own clock**: how far through it, 0..1; where in it the
+/// head arrives; how heavy the head is, 0..1; and what it is meeting, or
+/// met (`Hand::aim`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stroke {
+    pub phase: f32,
+    pub impact: f32,
+    pub heft: f32,
+    pub target: Option<primitive_shared::blocks::Work>,
+}
+
+/// A bow at the eye, for the body's arms.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BodyBow {
+    /// How far up it has come, 0..1, eased.
+    pub raised: f32,
+    /// How far the string is drawn, 0..1.
+    pub draw: f32,
+    /// The arrow on the string, if one is.
+    pub arrow: Option<BlockId>,
+    /// The bow fist's tremble at a long full draw, in view space
+    /// ([`Hand::bow_shiver`]).
+    pub shiver: Vec3,
+    /// The stave's jump out of a shot, 1 at the loose to 0 ([`Hand::bow_kick`]).
+    pub kick: f32,
+}
+
+/// What the body's own fist holds rather than the view model. Not the
+/// fishing rod: its line and float hang from the view model's tip
+/// (`Hand::line_pitch`), and a rod in the body's fist would fish from
+/// somewhere else.
+pub fn body_can_hold(block: BlockId) -> bool {
+    primitive_shared::types::block_kind(block) != primitive_shared::types::BLOCK_FISHING_ROD
+}
+/// How far a full draw takes the string back from rest, in the picture's
+/// own units: about half its length, an archer's draw on a bow of this size.
+pub(crate) const BOW_PULL: f32 = 0.5;
+/// How far a shot kicks the bow forward, in view units.
+const BOW_KICK: f32 = 0.06;
+/// How far the bow fist shakes at the longest hold, in view units (blocks):
+/// about a degree of the frame at the distance the bow is held. See
+/// [`Hand::bow_shiver`].
+pub(crate) const BOW_SHIVER: f32 = 0.007;
 
 /// **A rod drawn back while the cast is wound up, and whipped forward when
 /// it is let go.** The throw used to be a bar under the crosshair and nothing
@@ -821,10 +1110,168 @@ impl Hand {
     /// Whether a blow is struck at all is [`Strikes`]'s question, and the
     /// frame loop calls this only when it says one starts -- so a click in
     /// the middle of a thrust has nowhere to go and queues nothing.
+    /// **The arm on a pestle**, one frame of it: the use button held at the
+    /// bowl at `at` (`None` when it is not, or the hand is not empty).
+    /// Answers whether a stroke is due now -- the first at once, then one
+    /// every `mortar::STROKE_SECONDS` for as long as the button stays down
+    /// at the same bowl.
+    ///
+    /// The rhythm is the arm's and not the server's, and the server counts a
+    /// stroke only if it came no sooner than its floor
+    /// (`mortar::STROKE_FLOOR_SECONDS`); this keeps to the slower rhythm, so
+    /// every stroke it sends is one the server counts.
+    pub fn pound(&mut self, at: Option<(i32, i32, i32)>, dt: f32) -> bool {
+        let Some(at) = at else {
+            self.pounding = None;
+            return false;
+        };
+        match &mut self.pounding {
+            Some((cell, since)) if *cell == at => {
+                *since += dt;
+                if *since >= primitive_shared::mortar::STROKE_SECONDS {
+                    *since = 0.0;
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => {
+                self.pounding = Some((at, 0.0));
+                true
+            }
+        }
+    }
+
     pub fn strike(&mut self, held: Option<BlockId>) {
         if self.swing.is_none() {
+            self.knife_jab = held.is_some_and(primitive_shared::types::is_knife) && self.knife_jab_next;
+            if held.is_some_and(primitive_shared::types::is_knife) {
+                self.knife_jab_next = !self.knife_jab_next;
+            }
             self.swing = Some(Blow::of(held));
         }
+    }
+
+    pub(crate) fn till(&mut self) {
+        self.till_elapsed = Some(0.0);
+    }
+
+    /// The bow and the shield, once a frame: how far the string is drawn
+    /// (`None` at rest) and which shield is held up, if one is. Eased here,
+    /// so the arms come up rather than appear.
+    pub fn set_arms(&mut self, draw: Option<f32>, shield: Option<BlockId>, dt: f32) {
+        // A new draw takes ownership immediately. The previous release
+        // otherwise suppresses the string and arrow for up to LOOSE_SECONDS.
+        if draw.is_some() {
+            self.loose_for = None;
+        }
+        let k = 1.0 - (-ARMS_FOLLOW_PER_SEC * dt.clamp(0.0, 0.1)).exp();
+        let wanted_draw = draw.unwrap_or(0.0).clamp(0.0, 1.0);
+        // The string back with the draw itself, and the stave up to the eye
+        // on its own ease: the stave coming up is the ease, the pull is the
+        // number.
+        self.draw += (wanted_draw - self.draw) * if draw.is_some() { 1.0 } else { k };
+        self.full_for = if draw.is_some_and(|d| d >= 0.999) { self.full_for + dt } else { 0.0 };
+        let wanted_up = if draw.is_some() { 1.0 } else { 0.0 };
+        self.raised += (wanted_up - self.raised) * k;
+        // An ease never quite arrives: a bow let down is carried again, not
+        // held a thousandth of the way up for the rest of the session.
+        if draw.is_none() && self.raised < 1e-3 {
+            self.raised = 0.0;
+        }
+        if shield.is_some() {
+            self.shield = shield;
+        }
+        let wanted_guard = if shield.is_some() { 1.0 } else { 0.0 };
+        self.guard += (wanted_guard - self.guard) * k;
+        // The same left hand must be available on the first frame of a draw.
+        // A fading guard used to hide the bow until the easing finished.
+        if shield.is_none() && draw.is_some() {
+            self.guard = 0.0;
+        }
+        if self.guard < 0.01 && shield.is_none() {
+            self.shield = None;
+        }
+        if let Some(t) = self.loose_for.as_mut() {
+            *t += dt;
+        }
+        self.loose_for = self.loose_for.filter(|t| *t < LOOSE_SECONDS);
+        if let Some(t) = self.shield_hit.as_mut() {
+            *t += dt;
+        }
+        self.shield_hit = self.shield_hit.filter(|t| *t < SHIELD_HIT_SECONDS);
+    }
+
+    /// The arrow on the string while the bow is drawn, once a frame:
+    /// whichever arrow the next shot would take, `None` with none in the
+    /// pack.
+    pub fn nock(&mut self, arrow: Option<BlockId>) {
+        self.nocked = arrow;
+    }
+
+    /// The string let go: the bow snaps forward in the hand.
+    pub fn loose(&mut self) {
+        self.loose_for = Some(0.0);
+        self.draw = 0.0;
+        self.full_for = 0.0;
+    }
+
+    /// **How hard the bow is jumping forward out of a shot**, 1 the moment
+    /// the string goes to 0 a quarter of a second later, falling off
+    /// quickly: the stave springs forward in the fist and comes back.
+    ///
+    /// The bow did not move when it was loosed: the string snapped straight
+    /// and the arrow left, and the stave stood where it stood as if the
+    /// string had been pulled on a picture of a bow. A bow is a spring, and
+    /// what a hand feels when it lets go is the spring arriving -- "лук
+    /// ощущается как пластик" was, in part, a spring that never arrived.
+    pub fn bow_kick(&self) -> f32 {
+        self.loose_for.map_or(0.0, |t| (1.0 - t / LOOSE_SECONDS).clamp(0.0, 1.0).powi(2))
+    }
+
+    /// **The bow arm trembling under a full draw held too long**, as an
+    /// offset of the fist in view space (blocks): nothing for the first
+    /// second at full draw, then a fine shake that grows to `BOW_SHIVER` at
+    /// `arms::LONGEST_HOLD`.
+    ///
+    /// Not the aim's sway (`logic::arms::Arms::sway`), which turns the view
+    /// slowly and only from `arms::STEADY_FOR`: that is where the arrow
+    /// goes, and it is a decision to wait for it to come round. This is the
+    /// muscle -- quick, small, and starting a second *before* the aim
+    /// wanders, so a player feels the arm tiring and can choose to let go
+    /// while the point is still still. A draw that held as steady at six
+    /// seconds as at one was a bow with no weight in it.
+    ///
+    /// Two rates near the eight to twelve a second a tired arm shakes at,
+    /// that do not line up, so it is a tremble and not a buzz; driven by
+    /// the time held, so a picture of it is the same picture every run.
+    pub fn bow_shiver(&self) -> Vec3 {
+        let from = primitive_shared::arms::STEADY_FOR * 0.5;
+        let k = ((self.full_for - from) / (primitive_shared::arms::LONGEST_HOLD - from)).clamp(0.0, 1.0);
+        if k <= 0.0 {
+            return Vec3::ZERO;
+        }
+        let t = self.full_for * std::f32::consts::TAU;
+        let a = BOW_SHIVER * k.sqrt();
+        Vec3::new(a * (t * 9.1).sin(), a * 0.8 * (t * 11.7).sin(), 0.0)
+    }
+
+    /// A blow taken on the shield: it shakes.
+    pub fn shield_struck(&mut self) {
+        self.shield_hit = Some(0.0);
+    }
+
+    /// How far the bow is up at the eye, 0..1: drawn, or still coming down
+    /// from a shot.
+    ///
+    /// **Its own ease, not the draw.** It was the draw: a bow a quarter
+    /// drawn was a sixth of the way up from the hip, and the string came
+    /// back while the stave was still on its way to the eye -- the two moves
+    /// an archer makes one after the other, made as one. Raised in a fifth
+    /// of a second now, and the draw is the string's alone.
+    fn bow_up(&self) -> f32 {
+        let after = self.loose_for.map_or(0.0, |t| 1.0 - t / LOOSE_SECONDS);
+        self.raised.max(after).clamp(0.0, 1.0)
     }
 
     /// Acts out a one-off the server has confirmed: a block set down, a
@@ -851,6 +1298,29 @@ impl Hand {
         let wanted = charge.unwrap_or(0.0).clamp(0.0, 1.0);
         let k = 1.0 - (-ROD_FOLLOW_PER_SEC * dt.clamp(0.0, 0.1)).exp();
         self.rod.wound += (wanted - self.rod.wound) * k;
+    }
+
+    /// **A spear drawn back while the throw is held** (`Arms::throw_charge`),
+    /// eased as the rod's wind-up is: the arm goes back and up and the spear
+    /// comes level along the look, point forward, over the hold of a whole
+    /// throw. `None` lets it come home.
+    ///
+    /// It used to be nothing: the drop key held for a second with a spear in
+    /// the hand left the spear carried as it was, and the release drew the
+    /// melee thrust -- a spear driven out a step, and another flying thirty
+    /// blocks away from the same hand.
+    pub fn wind_throw(&mut self, charge: Option<f32>, dt: f32) {
+        let wanted = charge.unwrap_or(0.0).clamp(0.0, 1.0);
+        let k = 1.0 - (-THROW_FOLLOW_PER_SEC * dt.clamp(0.0, 0.1)).exp();
+        self.spear_wound += (wanted - self.spear_wound) * k;
+    }
+
+    /// **The spear let go**: out of the hand at once, and the arm whips
+    /// forward from wherever it was drawn back to and follows through
+    /// (`BodyMotion::hurl`, `HURL_RELEASE`).
+    pub fn hurl(&mut self) {
+        self.hurl = Some((smooth(self.spear_wound), 0.0));
+        self.spear_wound = 0.0;
     }
 
     /// The line has been let go: the rod whips forward from wherever it was
@@ -951,8 +1421,40 @@ impl Hand {
         // photograph of a thrust is a phase of the spear's second; at
         // rest, the quick blow's. The pose reads only the fraction, so
         // either is the same picture.
-        let held = self.swing.unwrap_or(Blow { elapsed: 0.0, length: SWING_SECONDS, impact: IMPACT, heft: 0.0 });
+        let held = self.swing.unwrap_or(Blow { elapsed: 0.0, length: SWING_SECONDS, impact: IMPACT, heft: 0.0, reach: 1.0, target: self.aim });
         self.swing = Some(Blow { elapsed: phase.clamp(0.0, 1.0) * held.length, ..held });
+        // A photograph of a blow is of an arm already up for it.
+        self.ready = 1.0;
+    }
+
+    /// **What is under the crosshair for a blow**, once a frame, by the
+    /// work it takes -- `Work::Wood` for a trunk, `Work::Stone` for a rock
+    /// face, `Work::Any` for a creature or anything soft -- or nothing:
+    /// the blow under way meets it if it is still there when the head
+    /// arrives (`Blow::target`), and the body's arm swings it accordingly.
+    pub fn aim(&mut self, target: Option<primitive_shared::blocks::Work>) {
+        self.aim = target;
+    }
+
+    /// **How long a bite of the block under the crosshair takes**, seconds,
+    /// or nothing when no block is being dug: the blows at it are fitted to
+    /// it (`dig_blow_seconds`). Once a frame, before `update`.
+    pub fn set_dig_pace(&mut self, bite: Option<f32>) {
+        self.dig_pace = bite;
+    }
+
+    /// **Whether a blow's head came down in the last `update`**: when a
+    /// bite of the block gives (`mining::Mining::update`) and when the knock
+    /// is heard (`audio::soundscape`). Read, not taken: both ask it.
+    pub fn struck_now(&self) -> bool {
+        self.struck_now
+    }
+
+    /// **A chop that bit into wood**, taken once a blow: how hard, by the
+    /// heft of the head -- the one blow the view is moved by
+    /// (`Shake::on_chop`), for the reason given there.
+    pub fn take_chop(&mut self) -> Option<f32> {
+        self.chopped.take()
     }
 
     /// Advances the animation by one frame.
@@ -970,6 +1472,10 @@ impl Hand {
         // A stall must not throw the arm through a whole blow in one
         // step; the same clamp physics and the camera shake use.
         let dt = dt.clamp(0.0, 0.1);
+        self.struck_now = false;
+        self.till_elapsed = self.till_elapsed.map(|t| t + dt)
+            .filter(|&t| t < TILL_SECONDS && held.is_some_and(primitive_shared::types::is_hoe));
+        if digging { self.knife_jab = false; }
 
         match self.swing {
             Some(blow) => {
@@ -983,9 +1489,20 @@ impl Hand {
                     && elapsed >= blow.impact * blow.length
                 {
                     self.landed = Some(blow.heft);
+                    self.struck_now = true;
+                    let axe = held.is_some_and(|block| {
+                        primitive_shared::blocks::definition(primitive_shared::types::block_kind(block)).work
+                            == primitive_shared::blocks::Work::Wood
+                    });
+                    if axe && self.aim == Some(primitive_shared::blocks::Work::Wood) {
+                        self.chopped = Some(0.5 + 0.5 * blow.heft);
+                    }
                 }
+                // Until the head arrives, the blow is aimed at whatever the
+                // crosshair is on; after, it met what it met.
+                let target = if elapsed < blow.impact * blow.length { self.aim } else { blow.target };
                 self.swing = if elapsed < blow.length {
-                    Some(Blow { elapsed, ..blow })
+                    Some(Blow { elapsed, target, ..blow })
                 } else if digging {
                     // Carry the overshoot into the next blow rather than
                     // starting it from zero, or the rhythm slows to
@@ -999,14 +1516,23 @@ impl Hand {
                     // while the cracks run four times as fast. That pace
                     // is `dig_seconds` and not a constant, because what
                     // is in the hand has a weight -- see [`HEFT_SLOWS`].
-                    Some(Blow { elapsed: elapsed - blow.length, ..Blow::digging(held) })
+                    Some(Blow { elapsed: elapsed - blow.length, ..Blow::digging(held, self.dig_pace) })
                 } else {
                     None
                 };
             }
-            None if digging => self.swing = Some(Blow::digging(held)),
+            None if digging => self.swing = Some(Blow::digging(held, self.dig_pace)),
             None => {}
         }
+        // **The arms come up for work and go down after it** (`ready`):
+        // up quickly at a blow, a mouthful, a bow or a shield, and let down
+        // slowly once the hands have had nothing to do for a moment.
+        let busy = self.swing.is_some() || self.till_elapsed.is_some() || self.cut_phase.is_some() || self.act.is_some() || self.bow_up() > 0.0 || self.guard > 0.01;
+        // Never having worked is a long rest, not a moment ago.
+        self.idle_for = if busy { Some(0.0) } else { self.idle_for.map(|idle| idle + dt) };
+        let up = busy || self.idle_for.is_some_and(|idle| idle < READY_LINGER);
+        let rate = if up { READY_RISE } else { READY_FALL };
+        self.ready += (f32::from(u8::from(up)) - self.ready) * (1.0 - (-rate * dt).exp());
 
         self.act = self.act.and_then(|(action, elapsed)| {
             let elapsed = elapsed + dt;
@@ -1015,6 +1541,10 @@ impl Hand {
         self.rod.whip = self.rod.whip.and_then(|(from, elapsed)| {
             let elapsed = elapsed + dt;
             (elapsed < ROD_WHIP_SECONDS).then_some((from, elapsed))
+        });
+        self.hurl = self.hurl.and_then(|(from, elapsed)| {
+            let elapsed = elapsed + dt;
+            (elapsed < HURL_SECONDS).then_some((from, elapsed))
         });
         self.line.jerk = self.line.jerk.and_then(|elapsed| {
             let elapsed = elapsed + dt;
@@ -1033,7 +1563,7 @@ impl Hand {
     /// of impact.
     pub fn swing(&self) -> f32 {
         match self.swing {
-            Some(blow) => swing_curve(blow.phase(), blow.impact),
+            Some(blow) => swing_curve(blow.phase(), blow.impact) * blow.reach,
             None => 0.0,
         }
     }
@@ -1080,7 +1610,7 @@ impl Hand {
     /// cannot come apart.
     pub fn lunge(&self) -> f32 {
         match self.swing {
-            Some(blow) => lunge_curve(blow.phase()),
+            Some(blow) => lunge_curve(blow.phase()) * blow.reach,
             None => 0.0,
         }
     }
@@ -1144,6 +1674,15 @@ impl Hand {
         if !shown {
             return;
         }
+        // **The shield in the other hand, raised**, before what is in this
+        // one -- and whatever this one holds, an empty hand included: a
+        // shield held up in front of a fist is still a shield held up.
+        self.build_shield(layers, models, light, vertices, indices);
+        // **What the body holds is not drawn here as well**: it is in the
+        // fist of the body's own right arm (`player_model::append_held_on`).
+        if self.body_holds.get() && held.is_some_and(body_can_hold) {
+            return;
+        }
         // **An empty hand is not drawn at all.**
         //
         // A bare forearm has nothing on it: no texture, no silhouette
@@ -1191,6 +1730,13 @@ impl Hand {
         // a hand, drawn by the same hand that drew the tools, given
         // thickness by `item_model` like everything else. That is a PNG
         // and a transform, not a bigger box.
+        //
+        // **It came back as the body's own arm**, with the first-person
+        // body on: the figure's sleeves and skin from its shoulders, and the
+        // tool in its fist (`own_body::OwnBody::build_hands_into`), moved by
+        // this hand's clocks (`Hand::body_motion`). Not a box in this mesh
+        // -- this mesh has no skin to wear -- and then this mesh draws only
+        // the shield and the rod (`Hand::set_body_holds`).
 
         // --- what is in it ---
         //
@@ -1217,15 +1763,31 @@ impl Hand {
             let mut model = (Vec::new(), Vec::new());
             crate::engine::mesh::carried_model(block, layers, &mut model.0, &mut model.1);
             let (low, high) = crate::engine::mesh::extent(&model.0);
-            let transform = group
-                * Mat4::from_translation(ITEM_CENTRE)
-                * Mat4::from_rotation_y(BLOCK_YAW)
-                * Mat4::from_rotation_x(BLOCK_PITCH)
-                * Mat4::from_scale(Vec3::splat(MODEL_SPAN / (high - low).max_element().max(1.0 / 16.0)))
-                * Mat4::from_translation(-(low + high) * 0.5);
+            // **A torch is held in the icon's grip, at a size of its own**
+            // (`torch_model_transform`).
+            let transform = match primitive_shared::types::is_torch(block) {
+                true => torch_model_transform(group),
+                false => {
+                    group
+                        * Mat4::from_translation(ITEM_CENTRE)
+                        * Mat4::from_rotation_y(BLOCK_YAW)
+                        * Mat4::from_rotation_x(BLOCK_PITCH)
+                        * Mat4::from_scale(Vec3::splat(MODEL_SPAN / (high - low).max_element().max(1.0 / 16.0)))
+                        * Mat4::from_translation(-(low + high) * 0.5)
+                }
+            };
             let mut placed = Vec::with_capacity(model.0.len());
             let mut placed_indices = Vec::with_capacity(model.1.len());
             crate::engine::mesh::place_carried(&model.0, &model.1, transform, light, &mut placed, &mut placed_indices);
+            // **The wilt yellows the leaves, not the earth** (`garden::
+            // life_left`): `icon_tint` says it for the whole picture, which
+            // in the pack is the plant's alone. Here the plant is two planes
+            // in a clod of boxes, and only the planes -- the plant's own
+            // picture -- take it.
+            let leaves = primitive_shared::garden::is_rooted(block).then(|| {
+                let kind = primitive_shared::types::block_kind(block);
+                layers.layer_for_face(kind, crate::engine::mesh::cross_face(kind))
+            });
             // Every model emitter writes quads -- four corners, then their two
             // triangles -- so the quads are the vertices four at a time.
             for quad in placed.chunks_exact(4) {
@@ -1234,6 +1796,10 @@ impl Hand {
                 // The fire the model carries is already kept in this word.
                 let word = quad[0].light();
                 let lit = ((word & 15) as u8, ((word >> 4) & 15) as u8);
+                let tint = match leaves {
+                    Some(leaves) if quad[0].tex_layer() != leaves => [1.0; 4],
+                    _ => tint,
+                };
                 push_quad(vertices, indices, corners, uv, quad[0].tex_layer(), tint, lit);
             }
             return;
@@ -1244,7 +1810,20 @@ impl Hand {
             // a different transform -- which is the whole reason
             // `append_transformed` exists.
             Some(model) => {
-                let transform = held_transform(group, block, model);
+                // **A bow at the eye is a bow held upright and drawn**: the
+                // stave, the string back to the fingers and the arrow on
+                // it. See `BOW_GRIP`.
+                if primitive_shared::arms::is_bow(block) && self.bow_up() > 0.0 {
+                    if let Some(parts) = models.and_then(|m| m.bow_parts(block)) {
+                        self.build_drawn_bow(group, block, model, parts, layers, models, light, tint, vertices, indices);
+                        return;
+                    }
+                }
+                let transform = if primitive_shared::arms::is_bow(block) && self.bow_up() > 0.0 {
+                    self.bow_transform(group, block, model, None)
+                } else {
+                    held_transform(group, block, model)
+                };
                 let layer = layers
                     .layer_for_item(block)
                     .unwrap_or_else(|| layers.layer_for_face(block, 0));
@@ -1272,7 +1851,10 @@ impl Hand {
                         Vec3::from_array(quad[3].position),
                     ];
                     let uv = [quad[0].uv, quad[1].uv, quad[2].uv, quad[3].uv];
-                    push_quad(vertices, indices, corners, uv, layer, tint, light);
+                    // The layer each quad was built with, not the item's: a
+                    // model of parts wears the post on its haft and the
+                    // metal on its head (`item_parts`).
+                    push_quad(vertices, indices, corners, uv, quad[0].packed >> 16, tint, light);
                 }
                 // **The flame, and it is the campfire's own.** A torch
                 // burning in the hand is the one thing in this game a
@@ -1368,6 +1950,153 @@ impl Hand {
         }
     }
 
+    /// A bow at the eye, sprite space to view space: from the carried pose
+    /// by how far it is up to the drawn one (`BOW_GRIP`), kicked forward by
+    /// a shot. `parts` says where its grip is; without them (a picture with
+    /// no string on its diagonal) the grip is taken to be where the shipped
+    /// bows have it.
+    fn bow_transform(
+        &self,
+        group: Mat4,
+        block: BlockId,
+        model: &crate::engine::item_model::ItemModel,
+        parts: Option<&crate::engine::item_model::BowParts>,
+    ) -> Mat4 {
+        let up = self.bow_up();
+        let carried = held_transform(group, block, model);
+        let grip = parts.map_or(Vec3::new(-0.22, 0.22, 0.0), bow_grip);
+        let kick = self.loose_for.map_or(0.0, |t| (1.0 - t / LOOSE_SECONDS) * BOW_KICK);
+        let drawn = Mat4::from_translation(BOW_GRIP + Vec3::new(0.0, -0.3 * kick, -kick) + self.bow_shiver())
+            * Mat4::from_rotation_z(-BOW_CANT)
+            * Mat4::from_mat3(bow_upright())
+            * Mat4::from_scale(Vec3::splat(BOW_SCALE))
+            * Mat4::from_translation(-grip);
+        lerp_mat(carried, drawn, smooth(up))
+    }
+
+    /// The drawn bow in its parts: the stave, the string back as far as
+    /// the draw, and the nocked arrow while the string is drawn -- not
+    /// while it is coming down from a shot, which has just let it go.
+    #[allow(clippy::too_many_arguments)]
+    fn build_drawn_bow(
+        &self,
+        group: Mat4,
+        block: BlockId,
+        model: &crate::engine::item_model::ItemModel,
+        parts: &crate::engine::item_model::BowParts,
+        layers: &FaceLayers,
+        models: Option<&TextureManager>,
+        light: (u8, u8),
+        tint: [f32; 4],
+        vertices: &mut Vec<HandVertex>,
+        indices: &mut Vec<u32>,
+    ) {
+        let frame = self.bow_transform(group, block, model, Some(parts));
+        let layer = layers.layer_for_item(block).unwrap_or_else(|| layers.layer_for_face(block, 0));
+        let pull = if self.loose_for.is_some() { 0.0 } else { self.draw * BOW_PULL };
+        let arrow = self.nocked.filter(|_| self.draw > 0.0 && self.loose_for.is_none()).and_then(|arrow| {
+            let model = models?.item_model(arrow)?;
+            let layer = layers.layer_for_item(arrow).unwrap_or_else(|| layers.layer_for_face(arrow, 0));
+            // On the face of the stave towards the eye: right of the eye,
+            // the picture's front (`bow_upright` turns its back to +x). On
+            // the other it is behind the stave, and so is the arrow leaving
+            // it -- "стрела рисуется вне лука".
+            Some((model, layer, arrow_on_string(parts), 1.0))
+        });
+        let mut scratch: Vec<ItemVertex> = Vec::new();
+        let mut scratch_indices: Vec<u32> = Vec::new();
+        parts.append_drawn(frame, pull, layer, arrow, light.0, light.1, &mut scratch, &mut scratch_indices);
+        for quad in scratch.chunks_exact(4) {
+            let corners = std::array::from_fn(|k| Vec3::from_array(quad[k].position));
+            let uv = [quad[0].uv, quad[1].uv, quad[2].uv, quad[3].uv];
+            push_quad(vertices, indices, corners, uv, quad[0].packed >> 16, tint, light);
+        }
+    }
+
+    /// The raised shield, if one is up or coming down.
+    fn build_shield(
+        &self,
+        layers: &FaceLayers,
+        models: Option<&TextureManager>,
+        light: (u8, u8),
+        vertices: &mut Vec<HandVertex>,
+        indices: &mut Vec<u32>,
+    ) {
+        let (Some(block), Some(models)) = (self.shield, models) else { return };
+        if self.guard <= 0.01 {
+            return;
+        }
+        let Some(model) = models.item_model(block) else { return };
+        let shake = self.shield_hit.map_or(Vec3::ZERO, |t| {
+            let left = 1.0 - t / SHIELD_HIT_SECONDS;
+            Vec3::new((t * 70.0).sin() * 0.02 * left, 0.03 * left, 0.05 * left)
+        });
+        let at = SHIELD_LOWERED.lerp(SHIELD_RAISED, smooth(self.guard)) + shake + self.bob_offset();
+        let transform = Mat4::from_translation(at)
+            * Mat4::from_rotation_y(0.25)
+            * Mat4::from_scale(Vec3::splat(SHIELD_SCALE));
+        let layer = layers.layer_for_item(block).unwrap_or_else(|| layers.layer_for_face(block, 0));
+        let tint = crate::ui::hotbar::icon_tint(block, [1.0; 4]);
+        let mut scratch: Vec<ItemVertex> = Vec::with_capacity(model.quads.len() * 4);
+        let mut scratch_indices: Vec<u32> = Vec::new();
+        model.append_transformed(&mut scratch, &mut scratch_indices, transform, layer, light.0, light.1);
+        for quad in scratch.chunks_exact(4) {
+            let corners = std::array::from_fn(|k| Vec3::from_array(quad[k].position));
+            let uv = [quad[0].uv, quad[1].uv, quad[2].uv, quad[3].uv];
+            push_quad(vertices, indices, corners, uv, quad[0].packed >> 16, tint, light);
+        }
+    }
+
+    /// **What the hand is doing, for the arms of the body to do it**
+    /// (`own_body::OwnBody::build_hands_into`): how far through a blow or a
+    /// thrust, which one-off and how far into it, a bow raised and how far
+    /// it is drawn, a shield up. The clocks the view model ran by are still
+    /// the clocks; the body decides the movement by what its fist holds, and
+    /// the stride, the run and the jump by its own clocks (`own_body::Sway`).
+    pub fn body_motion(&self, held: Option<BlockId>) -> BodyMotion {
+        let weapon = held.is_some_and(primitive_shared::types::is_weapon);
+        let bow = held
+            .filter(|&block| primitive_shared::arms::is_bow(block) && self.bow_up() > 0.0)
+            .map(|_| BodyBow {
+                raised: smooth(self.bow_up()),
+                draw: if self.loose_for.is_some() { 0.0 } else { self.draw },
+                arrow: self.nocked.filter(|_| self.draw > 0.0 && self.loose_for.is_none()),
+                shiver: self.bow_shiver(),
+                kick: self.bow_kick(),
+            });
+        BodyMotion {
+            knife_jab: self.knife_jab && held.is_some_and(primitive_shared::types::is_knife) && self.swing.is_some(),
+            till: self.till_elapsed.map(|t| t / TILL_SECONDS),
+            cut: self.cut_phase,
+            thrust: if weapon && self.hurl.is_none() { self.lunge() } else { 0.0 },
+            // Through a throw, how far back it started from.
+            wound: match self.hurl {
+                Some((from, _)) => from,
+                None if weapon => smooth(self.spear_wound),
+                None => 0.0,
+            },
+            hurl: self.hurl.map(|(_, elapsed)| (elapsed / HURL_SECONDS).clamp(0.0, 1.0)),
+            act: self.act.map(|(action, elapsed)| (action, (elapsed / act_seconds(action).max(1e-3)).clamp(0.0, 1.0))),
+            bow,
+            shield: self.shield.is_some() && self.guard > 0.01,
+            ready: self.ready,
+            stroke: self.swing.filter(|_| !weapon).map(|blow| Stroke { phase: blow.phase().clamp(0.0, 1.0), impact: blow.impact, heft: blow.heft, target: blow.target }),
+        }
+    }
+
+    /// Whether the body holds what is held (`build_hands_into`): the view
+    /// model then draws only what the body does not -- the raised shield and
+    /// the fishing rod, whose line and float hang from the view model's tip.
+    pub fn set_body_holds(&self, holds: bool) {
+        self.body_holds.set(holds);
+    }
+
+    /// Whether the body held what is held last frame: which bow a loosed
+    /// arrow is seen to leave (`frame::arms`).
+    pub fn body_holds(&self) -> bool {
+        self.body_holds.get()
+    }
+
     /// This frame's pose of the arm for *what is in it*.
     ///
     /// Two poses and not one, because a blow is not one movement. See
@@ -1452,18 +2181,15 @@ impl Hand {
 
     /// Where a block set down, a mouthful or a drink has taken the hand.
     fn act_offset(&self) -> Vec3 {
-        use crate::logic::player_model::held_up;
+        use crate::logic::player_pose::{bite, mouth_raise};
         let Some((action, elapsed)) = self.act else {
             return Vec3::ZERO;
         };
         let t = (elapsed / act_seconds(action)).clamp(0.0, 1.0);
         match action {
             Action::Place => PLACE_REACH * (std::f32::consts::PI * t).sin(),
-            Action::Eat => {
-                EAT_TO_MOUTH * held_up(t)
-                    + Vec3::Y * (CHEW_BOB * held_up(t) * (t * 4.0 * std::f32::consts::TAU).sin())
-            }
-            Action::Drink => DRINK_TO_MOUTH * held_up(t),
+            Action::Eat => EAT_TO_MOUTH * mouth_raise(t) + Vec3::Y * CHEW_BOB * bite(t),
+            Action::Drink => DRINK_TO_MOUTH * mouth_raise(t),
             _ => Vec3::ZERO,
         }
     }
@@ -1731,18 +2457,19 @@ fn spear_transform(group: Mat4, model: &crate::engine::item_model::ItemModel) ->
 /// flat turned as far towards the eye as the shaft allows -- the spear's
 /// grip, and the rod's (see [`spear_transform`] for every step of it).
 ///
-/// `lower_right_down`: turn the plate over, if it must, so the part of the
-/// picture drawn below and right of the diagonal hangs *below* it on screen.
-/// A rod's line is drawn there, hanging from the tip. Either face of the
-/// plate turned to the eye shows the same width of it, so this costs the
-/// spear's argument nothing -- and the other face was the line standing up
-/// out of the tip into the top of the frame.
+/// `hang_down`: roll the plate about the shaft so that straight down in the
+/// picture is as near straight down in view as the shaft allows, instead
+/// of turning its flat to the eye. A rod's line is painted straight down
+/// from its tip, below and right of the diagonal. It used to be the flat to
+/// the eye, turned over if the lower right came out on top -- which left the
+/// line hanging at whatever angle the rod made with the screen, and a rod
+/// stood more upright swung its line out to the left (`ROD_TIP`).
 fn laid_along(
     group: Mat4,
     model: &crate::engine::item_model::ItemModel,
     butt: Vec3,
     point: Vec3,
-    lower_right_down: bool,
+    hang_down: bool,
 ) -> Mat4 {
     let (low, high) = model.drawn_box();
     // The drawing's own long axis: the diagonal of what is actually
@@ -1789,8 +2516,13 @@ fn laid_along(
     };
     // `drawn_across` is up and left of the diagonal in the picture, so the
     // lower right lies along `-across` once laid: that has to point down.
-    let normal = if lower_right_down && normal.cross(along).y < 0.0 { -normal } else { normal };
-    let across = normal.cross(along);
+    // The picture's down is half back along the shaft and half against
+    // `drawn_across`; with `across` the part of up square to the shaft, the
+    // rest of it is as near down as a line square to a rising shaft gets.
+    let (normal, across) = match (Vec3::Y - along * along.y).try_normalize() {
+        Some(up) if hang_down => (along.cross(up), up),
+        _ => (normal, normal.cross(along)),
+    };
 
     // The rotation that carries the picture's own basis onto that one.
     // Both are right-handed and orthonormal, so this is a rotation and
@@ -1829,6 +2561,42 @@ fn held_lift(block: BlockId) -> f32 {
 }
 
 const TORCH_LIFT: f32 = 0.22;
+
+/// **A torch held as its model**: the icon's grip -- the same yaw, roll and
+/// swing every tool is held with (`item_transform`) -- at a scale and a
+/// slide of its own. The model is laid out on the icon's sixteen texels
+/// (`mesh::HAND_TORCH_FOOT`), so the cell's 0..1 is the sprite's -0.5..0.5.
+///
+/// **Not `TORCH_SCALE` and `TORCH_LIFT`**, which size the icon. Through them
+/// the model covered half the frame (`what_torches_look_like`, `hand_*`):
+/// they were tuned to make a one-texel plate standing upright read as long
+/// as a diagonal axe, and the model is not a plate -- its head is four texels
+/// deep and its fire stands above the icon's top, nearer the eye than the
+/// plate ever was. So it is sized against the axe it sits beside in the hotbar:
+/// `a_torch_in_the_hand_takes_no_more_of_the_frame_than_an_axe` holds the
+/// torch's height on screen to the axe's and keeps its fire up and to the
+/// right, clear of the crosshair. Other players hold it through their own
+/// grip (`player_model::append_held_torch`), which this does not touch.
+pub fn torch_model_transform(group: Mat4) -> Mat4 {
+    item_transform(group * Mat4::from_translation(TORCH_MODEL_NUDGE), TORCH_MODEL_SCALE)
+        * Mat4::from_translation(TORCH_MODEL_SLIDE)
+        * Mat4::from_translation(Vec3::splat(-0.5))
+}
+
+/// The torch model's scale in the hand: three quarters of a tool's
+/// (`ITEM_SCALE`), which on screen is two thirds of the axe's height --
+/// the upright stick and its fire against the axe's corner-to-corner
+/// diagonal. Read off `where_a_held_torch_lands_at_each_size`.
+const TORCH_MODEL_SCALE: f32 = 0.6;
+/// ...how far it is slid up its own length (a whole picture is one), so the
+/// fire stands above the middle of the frame's height and the stick comes
+/// into the corner from below...
+const TORCH_MODEL_SLIDE: Vec3 = Vec3::new(0.0, 0.3, 0.0);
+/// ...and how far the grip is moved right, in view space, to stand the fire
+/// up and to the right of the crosshair and keep the torch from reaching
+/// further in than the axe: upright, the same grip leans the stick's top in
+/// toward the middle of the frame.
+const TORCH_MODEL_NUDGE: Vec3 = Vec3::new(0.14, 0.0, 0.0);
 
 /// The grip alone, without the slide `held_lift` adds.
 ///
@@ -2021,1456 +2789,87 @@ fn push_quad(
     indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn layers() -> FaceLayers {
-        FaceLayers::empty_for_test()
-    }
-
-    /// A shirt is the same colour in the hand as it is in the pack.
-    ///
-    /// **Twelve garments share four greyscale pictures**, and the only
-    /// thing that tells leather from bronze from iron is a tint
-    /// multiplied in when they are drawn (`types::garment_tint`). The
-    /// pack and the hotbar did that; the hand passed white. So a bronze
-    /// cuirass was bronze in the pack and raw grey in the hand -- the
-    /// player's own words were "у брони текстура в инвентаре и в руке
-    /// разная".
-    ///
-    /// Asserted against `hotbar::icon_tint`, which is the pack's own
-    /// answer, rather than against a colour written down here: a test
-    /// carrying its own copy of the number would go green while the two
-    /// screens drifted apart.
-    #[test]
-    fn every_frame_of_the_fire_covers_the_whole_head_of_the_torch() {
-        // **The fault this replaces was three attempts of guessing.**
-        // The flame was a billboard sized and placed by hand against a
-        // sprite whose size and place come from a matrix, and every
-        // setting that swallowed the wad's tip hung the fire's base out
-        // past the stick while every setting that did not left the wad
-        // showing round the edges. It is one rectangle laid on another
-        // now -- see `flame_tile_on_sprite` -- and that is a thing a
-        // test can check exactly.
-        //
-        // Six frames of different heights and widths, so the tallest
-        // covering the head says nothing about the shortest. Every
-        // drawn texel of the head, against every frame.
-        let picture = |name: &str| {
-            let bytes = crate::embedded::texture(name).expect("a picture this build ships");
-            image::load_from_memory(bytes).expect("a PNG").to_rgba8()
-        };
-        let torch = picture("tools/torch_lit.png");
-        let tile = flame_tile_on_sprite();
-        let scale = [
-            (tile[2] - tile[0]) / RESOLUTION,
-            (tile[3] - tile[1]) / RESOLUTION,
-        ];
-        for frame in 0..crate::engine::texture::FLAME_FRAMES {
-            let fire = picture(&format!("effects/torch_flame.{frame}.png"));
-            let mut bare = Vec::new();
-            for y in 0..WAD_FACE[3] as u32 {
-                for x in 0..torch.width() {
-                    if torch.get_pixel(x, y).0[3] < 16 {
-                        continue;
-                    }
-                    // **Its corners, not its middle.** A texel whose
-                    // centre lands on fire can still have three
-                    // quarters of itself outside it, and three quarters
-                    // of a texel of glowing fibre beside a flame is
-                    // exactly what a player sees and calls an edge.
-                    // Inset a tenth so the check is about the texel and
-                    // not about which side of a boundary a float lands
-                    // on.
-                    let covered = |dx: f32, dy: f32| {
-                        let fx = (x as f32 + dx - tile[0]) / scale[0];
-                        let fy = (y as f32 + dy - tile[1]) / scale[1];
-                        (0.0..RESOLUTION).contains(&fx)
-                            && (0.0..RESOLUTION).contains(&fy)
-                            && fire.get_pixel(fx as u32, fy as u32).0[3] >= 16
-                    };
-                    if !(covered(0.1, 0.1)
-                        && covered(0.9, 0.1)
-                        && covered(0.1, 0.9)
-                        && covered(0.9, 0.9))
-                    {
-                        bare.push((x, y));
-                    }
-                }
-            }
-            assert!(
-                bare.is_empty(),
-                "frame {frame} of the fire leaves {} texels of the torch's head showing: {bare:?}",
-                bare.len()
-            );
-        }
-    }
-
-
-    /// The fire is drawn **where the middle of the torch is**, and it
-    /// still wins the depth test against it.
-    ///
-    /// Two claims, and they pull against each other, which is why they
-    /// are measured together at thirteen points of one blow.
-    ///
-    /// *Where.* The player's report was that the fire is not on the
-    /// torch. It was a plate's thickness proud of the sprite's front
-    /// face, along the plate's own normal -- and the torch is held
-    /// turned by `ITEM_YAW`, so most of that offset was **sideways on
-    /// screen**. The fix is to build the quad at the plate's mid-depth,
-    /// where the wad it covers actually is, and then buy the depth
-    /// clearance along the one direction a perspective projection
-    /// cannot see: the ray from the eye. So every corner of the fire
-    /// must still lie on the ray through the corner of the *midplane*
-    /// quad, exactly, at every phase of the blow. That is what pins the
-    /// fire to the head however the swing turns it.
-    ///
-    /// *In front.* The pipeline writes depth and tests it with `Less`
-    /// (see `hand_pipeline`), and the sprite is a cutout, so a fire at
-    /// the mid-plane with no clearance is a fire hidden behind the
-    /// opaque wad it is drawn to cover. Measured along the rays through
-    /// its own corners, against the plate's front plane -- which is the
-    /// comparison the depth buffer will make, rather than a distance
-    /// along some other axis that happens to be positive.
-    ///
-    /// The winding is checked from the quad's **corners** rather than
-    /// from a stored face index, exactly as `push_quad` takes it: the
-    /// hand is pitched, rolled and swung, and a quad that still called
-    /// itself "+Z" after that would be describing a direction it no
-    /// longer points in.
-    #[test]
-    fn the_fire_is_drawn_where_the_middle_of_the_torch_is() {
-        let Some((device, queue)) = crate::engine::test_gpu() else {
-            println!("no GPU adapter on this machine; skipping the held-flame test");
-            return;
-        };
-        // A texture manager is what carries the item models, and a
-        // torch with no model is drawn as a cube with no flame at all --
-        // which is why the two builds below are compared rather than
-        // one of them being trusted.
-        let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
-        let Ok(textures) =
-            crate::engine::texture::TextureManager::load(device, queue, assets, 4)
-        else {
-            println!("no textures on this machine; skipping the held-flame test");
-            return;
-        };
-        let layers = textures.face_layers();
-        let torch = primitive_shared::types::ALL_BLOCK_IDS
-            .iter()
-            .find(|(_, name)| *name == "torch_lit")
-            .map(|&(id, _)| id)
-            .expect("a lit torch is a block this build knows");
-
-        for step in 0..=12 {
-            let phase = step as f32 / 12.0;
-            let mut hand = Hand::new();
-            hand.strike(None);
-            hand.update(phase * SWING_SECONDS, false, 0.0, true, None);
-
-            let build = |flame: Option<u32>| {
-                let (mut vertices, mut indices) = (Vec::new(), Vec::new());
-                hand.build_into(
-                    true,
-                    Some(torch),
-                    &layers,
-                    Some(&textures),
-                    (15, 15),
-                    flame,
-                    &mut vertices,
-                    &mut indices,
-                );
-                vertices
-            };
-            let plate = build(None);
-            let lit = build(Some(textures.torch_flame_layer()));
-            assert_eq!(
-                lit.len(),
-                plate.len() + 4,
-                "the flame is one quad, appended last -- at phase {phase} it was not",
-            );
-
-            let corner = |v: &HandVertex| Vec3::from_array(v.position);
-            let fire: Vec<Vec3> = lit[plate.len()..].iter().map(corner).collect();
-            let normal = (fire[1] - fire[0]).cross(fire[2] - fire[1]).normalize();
-            let middle = (fire[0] + fire[1] + fire[2] + fire[3]) / 4.0;
-            // The eye is the origin of this space and looks down -z, so
-            // the way back to it from the fire is `-middle`. A normal
-            // pointing the other way would mean the quad is wound
-            // inside out, and "in front along the normal" would then be
-            // "behind" -- the pipeline culls nothing, so nothing else
-            // would say so.
-            assert!(
-                normal.dot(-middle.normalize()) > 0.0,
-                "at phase {phase} the flame is wound away from the eye",
-            );
-
-            // The same quad the fire is built from, before it was slid
-            // along the rays: the middle of the plate, in the torch's
-            // own space and through the torch's own matrix.
-            let model = textures.item_model(torch).expect("a torch has a sprite");
-            let transform = held_transform(hand.group(), torch, model);
-            let tile = flame_tile_on_sprite();
-            let at = |x: f32, y: f32| {
-                transform.transform_point3(Vec3::new(
-                    x / RESOLUTION - 0.5,
-                    0.5 - y / RESOLUTION,
-                    0.0,
-                ))
-            };
-            let midplane = [
-                at(tile[0], tile[3]),
-                at(tile[2], tile[3]),
-                at(tile[2], tile[1]),
-                at(tile[0], tile[1]),
-            ];
-            for (drawn, wanted) in fire.iter().zip(midplane.iter()) {
-                // Same direction from the eye is the same pixel on
-                // screen, whatever the projection does after it.
-                // **The chord between the two directions, not the angle
-                // between them.** `acos` of a dot product that is one
-                // ulp under one comes out at 0.02 degrees in `f32` --
-                // the derivative of `acos` is infinite there -- so an
-                // angle in degrees cannot express "these are the same
-                // ray" at all. The chord is the same number for small
-                // angles and is computed by subtracting two numbers of
-                // the same size, which is where floating point is at
-                // its best rather than its worst.
-                //
-                // A ten-thousandth is a fiftieth of a pixel at the far
-                // corner of a 1920-wide frame.
-                let apart = (drawn.normalize() - wanted.normalize()).length();
-                assert!(
-                    apart < 1e-4,
-                    "at phase {phase} a corner of the fire is drawn {apart} \
-                     off the middle of the torch",
-                );
-                assert!(
-                    drawn.length() < wanted.length(),
-                    "at phase {phase} the fire was not brought forward at all",
-                );
-            }
-
-            // ...and along each of those rays it clears the plate's own
-            // front face, which is the plane the depth buffer will
-            // compare it against.
-            let front = transform.transform_point3(Vec3::new(
-                0.0,
-                0.0,
-                crate::engine::item_model::THICKNESS / 2.0,
-            ));
-            let face_normal = transform.transform_vector3(Vec3::Z).normalize();
-            for (drawn, wanted) in fire.iter().zip(midplane.iter()) {
-                let ray = wanted.normalize();
-                // Where this ray pierces the plate's front face.
-                let along = face_normal.dot(ray);
-                assert!(
-                    along.abs() > 0.2,
-                    "at phase {phase} the plate is edge-on ({along}); \
-                     the clearance below means nothing there"
-                );
-                let hits_face = face_normal.dot(front) / along;
-                assert!(
-                    drawn.length() < hits_face,
-                    "at phase {phase} the fire is {:.4} behind the fibre it is drawn on",
-                    drawn.length() - hits_face,
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_garment_is_the_same_colour_in_the_hand_as_it_is_in_the_pack() {
-        use primitive_shared::types::{BLOCK_BRONZE_CUIRASS, BLOCK_LEATHER_TUNIC};
-
-        for garment in [BLOCK_LEATHER_TUNIC, BLOCK_BRONZE_CUIRASS] {
-            let wanted = crate::ui::hotbar::icon_tint(garment, [1.0; 4]);
-            let drawn = build(&Hand::new(), true, Some(garment));
-            assert!(!drawn.is_empty(), "nothing was drawn for {garment}");
-            for vertex in &drawn {
-                // The bare arm draws in its own colour and samples
-                // nothing, so only the textured quads are the garment.
-                if vertex.tint == [1.0; 4] || vertex.tint == wanted {
-                    continue;
-                }
-                panic!(
-                    "{garment} is drawn in the hand as {:?} and in the pack as {wanted:?}",
-                    vertex.tint,
-                );
-            }
-            if garment == BLOCK_BRONZE_CUIRASS {
-                assert!(
-                    drawn.iter().any(|v| v.tint == wanted),
-                    "the bronze tint never reached the hand at all",
-                );
-            }
-        }
-    }
-
-    /// Anything the hand builds, as a list of positions.
-    fn build(hand: &Hand, shown: bool, held: Option<BlockId>) -> Vec<HandVertex> {
-        let mut vertices = Vec::new();
-        let mut indices = Vec::new();
-        hand.build_into(
-            shown,
-            held,
-            &layers(),
-            // No texture manager in a test: every block is a cube, which
-            // is the path that does not need one.
-            None,
-            (15, 0),
-            None,
-            &mut vertices,
-            &mut indices,
-        );
-        assert_eq!(indices.len(), vertices.len() / 4 * 6, "indices do not match the quads");
-        vertices
-    }
-
-    #[test]
-    fn a_closed_screen_means_no_hand() {
-        // The one case where drawing anything at all is a bug: an arm
-        // over the inventory, or over the death screen, is worse than no
-        // arm at all.
-        assert!(build(&Hand::new(), false, Some(1)).is_empty());
-    }
-
-    #[test]
-    fn an_empty_hand_is_not_drawn() {
-        // **The arm exists to hold something.** On its own it is a wedge
-        // of flat colour across the corner of the screen with nothing on
-        // it to read, and it was there for every minute a player spent
-        // carrying nothing -- which is most of the early game.
-        assert!(
-            build(&Hand::new(), true, None).is_empty(),
-            "an empty hand drew a bare forearm"
-        );
-        // ...and holding something draws the thing. Only the thing:
-        // there is no arm any more, and that is deliberate -- see the
-        // note in `build_into`.
-        let holding = build(&Hand::new(), true, Some(1));
-        assert!(!holding.is_empty(), "holding something drew nothing at all");
-    }
-
-    #[test]
-    fn the_hand_stays_in_front_of_the_eye_and_out_of_the_middle() {
-        // View space: -z is forward. Geometry behind the eye is
-        // geometry the projection turns inside out, and geometry across
-        // the crosshair covers what the player is aiming at.
-        for swinging in [false, true] {
-            let mut hand = Hand::new();
-            if swinging {
-                hand.strike(None);
-                hand.update(SWING_SECONDS * IMPACT, false, 0.0, true, None);
-            }
-            let vertices = build(&hand, true, Some(1));
-            assert!(!vertices.is_empty());
-            for v in &vertices {
-                let [x, y, z] = v.position;
-                assert!(z < -0.01, "a corner at z={z} is level with or behind the eye");
-                assert!(z > -2.0, "a corner at z={z} is further away than the hand can be");
-                assert!(x > 0.0, "a corner at x={x} crossed to the left of the screen");
-                assert!(y < 0.35, "a corner at y={y} is above the middle of the frame");
-                assert!((-2.0..2.0).contains(&y), "a corner at y={y} is nowhere near the frame");
-            }
-        }
-    }
-
-    #[test]
-    fn the_hand_actually_lands_in_the_lower_right_of_the_frame() {
-        // Every one of the constants above is a number somebody picked,
-        // and the failure they invite is not a crash: it is a hand that
-        // is perfectly well formed and entirely off the side of the
-        // screen, which no other test here would notice. So this one
-        // does what the GPU does -- the renderer's own hand projection,
-        // see `HAND_FOV_Y` and `hand_view_proj` -- and looks at where
-        // the corners come out.
-        let projection = Mat4::perspective_rh(70f32.to_radians(), 16.0 / 9.0, 0.01, 4.0);
-        // Only the holding case: an empty hand draws nothing at all
-        // now, and "nothing is on screen" is the other test's business.
-        for held in [Some(1)] {
-            let vertices = build(&Hand::new(), true, held);
-            let mut on_screen = 0;
-            for v in &vertices {
-                let ndc = projection.project_point3(Vec3::from_array(v.position));
-                assert!(
-                    (0.0..=1.0).contains(&ndc.z),
-                    "a corner at depth {} is outside the hand's own near and far planes",
-                    ndc.z
-                );
-                if ndc.x.abs() > 1.0 || ndc.y.abs() > 1.0 {
-                    continue; // off the edge, which most of the forearm is
-                }
-                on_screen += 1;
-                assert!(
-                    ndc.x > -0.05,
-                    "a visible corner at x={} has crossed to the left half of the screen",
-                    ndc.x
-                );
-                assert!(
-                    ndc.y < 0.45,
-                    "a visible corner at y={} is up in the top of the frame",
-                    ndc.y
-                );
-            }
-            assert!(
-                on_screen * 4 > vertices.len(),
-                "only {on_screen} of {} corners are on screen at all",
-                vertices.len()
-            );
-        }
-    }
-
-    #[test]
-    fn only_a_tool_is_held_across_the_corner_of_the_frame() {
-        // **The bug this is written against.** The pose was picked by
-        // asking whether a picture has a cut-out model, which every
-        // item, every cross-shaped plant and every flat-lying stone
-        // answers yes to -- so a lump of native copper was held in the
-        // grip of a flint axe, at the scale of one. It came out as an
-        // opaque plate of ore across the bottom-right corner of the
-        // screen, an eighth of the whole frame (11.6% measured below),
-        // magnified to fifty-six screen pixels a texel. The player's word for it was "a big
-        // tilted plane in a green-brown-grey check, right up against
-        // the camera".
-        //
-        // Measured the way the frame measures it: the shipped picture,
-        // the real model cut from it, `held_scale`, `item_transform`
-        // and the renderer's own hand projection (`HAND_FOV_Y`). A
-        // number that only agreed with the arithmetic above it would
-        // have passed while the plate was on screen.
-        use crate::engine::item_model::ItemModel;
-
-        let projection = Mat4::perspective_rh(70f32.to_radians(), 16.0 / 9.0, 0.01, 4.0);
-        let load = |texture: &str, name: &str| {
-            let bytes = crate::embedded::texture(texture).expect("a picture this build ships");
-            let sprite = image::load_from_memory(bytes).expect("a PNG").to_rgba8();
-            let block = primitive_shared::types::ALL_BLOCK_IDS
-                .iter()
-                .find(|(_, other)| *other == name)
-                .map(|&(id, _)| id)
-                .expect("a block this build knows");
-            (ItemModel::from_image(&sprite), block)
-        };
-        // How much of the frame the held thing's bounding box covers,
-        // counting only what is inside it: a haft running off the
-        // bottom edge is not screen the player has lost.
-        let covered = |model: &ItemModel, scale: f32| -> f32 {
-            let mut scratch = Vec::new();
-            let mut scratch_indices = Vec::new();
-            model.append_transformed(
-                &mut scratch,
-                &mut scratch_indices,
-                item_transform(Mat4::IDENTITY, scale),
-                0,
-                15,
-                0,
-            );
-            let (mut low, mut high) = ([f32::MAX; 2], [f32::MIN; 2]);
-            for vertex in &scratch {
-                let ndc = projection.project_point3(Vec3::from_array(vertex.position));
-                low[0] = low[0].min(ndc.x);
-                low[1] = low[1].min(ndc.y);
-                high[0] = high[0].max(ndc.x);
-                high[1] = high[1].max(ndc.y);
-            }
-            let width = (high[0].min(1.0) - low[0].max(-1.0)).max(0.0);
-            let height = (high[1].min(1.0) - low[1].max(-1.0)).max(0.0);
-            width * height / 4.0
-        };
-
-        // First: the measurement can see the fault. Native copper held
-        // at the tool scale -- which is exactly what shipped -- takes an
-        // eighth of the frame. If this ever stops being true the bound
-        // below is measuring the wrong thing.
-        let (copper, copper_id) = load("metal/native_copper.png", "native_copper");
-        let as_shipped = covered(&copper, ITEM_SCALE);
-        println!("as shipped, copper covered {:.1}% of the frame", as_shipped * 100.0);
-        assert!(
-            as_shipped > 0.10,
-            "the fault this test exists for measures only {:.0}% of the frame",
-            as_shipped * 100.0
-        );
-
-        // A material is a thing held up in the fingers. The four of them
-        // measure between one and a half and four percent; six is the
-        // room that leaves for a picture drawn a little differently,
-        // and it is a third of what the fault above measures.
-        for (texture, name) in [
-            ("metal/native_copper.png", "native_copper"),
-            ("tools/flint.png", "flint"),
-            ("plants/stick.png", "stick"),
-            ("plants/fiber.png", "fiber"),
-        ] {
-            let (model, block) = load(texture, name);
-            let share = covered(&model, held_scale(block, &model));
-            println!("{name} covers {:.1}% of the frame", share * 100.0);
-            assert!(
-                share < 0.06,
-                "{name} covers {:.0}% of the frame: it is being held like a tool",
-                share * 100.0
-            );
-        }
-        assert!(
-            held_scale(copper_id, &copper) < ITEM_SCALE,
-            "a lump of ore is still sized like an axe"
-        );
-
-        // ...and a torch is not, however far through its life it is.
-        //
-        // **The size of a thing in the hand must not change when it
-        // catches fire.** `held_scale` asks `durability.is_some()` to
-        // mean "this is a thing you swing", and a lit torch spends that
-        // field on seconds of fibre -- so lighting one used to make it
-        // three times bigger, and the game read as swapping one object
-        // for another at the moment of the strike. Photographed, then
-        // fixed, then written down here so it cannot come back.
-        let torches: Vec<f32> = ["torch", "torch_lit", "torch_spent"]
-            .iter()
-            .map(|name| {
-                let (model, block) = load(&format!("tools/{name}.png"), name);
-                held_scale(block, &model)
-            })
-            .collect();
-        assert!(
-            torches.iter().all(|&scale| scale == torches[0]),
-            "a torch changes size as it burns: {torches:?}"
-        );
-
-        // ...and a tool is still held at the scale it was tuned at.
-        // Shrinking everything is the cheapest way to pass the bound
-        // above, and it would undo the one pose in this game that was
-        // settled by looking at it. Note that a share cannot say this:
-        // the flint knife is a small thin sprite and covers six percent
-        // even at full tool scale, which is nearer a lump than an axe.
-        for (texture, name) in [
-            ("tools/stone_axe.png", "stone_axe"),
-            ("tools/stone_pickaxe.png", "stone_pickaxe"),
-            ("tools/flint_knife.png", "flint_knife"),
-        ] {
-            let (model, block) = load(texture, name);
-            assert_eq!(
-                held_scale(block, &model),
-                ITEM_SCALE,
-                "{name} is no longer held the way a tool is held"
-            );
-        }
-    }
-
-    #[test]
-    fn a_material_is_the_same_size_in_the_hand_however_its_picture_was_drawn() {
-        // **The frame is not the object.** A model's coordinates run
-        // across the whole PNG, so scaling one scales the artist's
-        // margins along with the drawing: native copper fills ten
-        // texels of sixteen, fibre fills all sixteen. Sized by the
-        // frame they come out nearly two to one; sized by the
-        // silhouette -- which is what `held_scale` does -- they are the
-        // same thing in the hand.
-        use crate::engine::item_model::ItemModel;
-
-        let mut widths = Vec::new();
-        for (texture, name) in [
-            ("metal/native_copper.png", "native_copper"),
-            ("tools/flint.png", "flint"),
-            ("plants/fiber.png", "fiber"),
-        ] {
-            let bytes = crate::embedded::texture(texture).expect("a picture this build ships");
-            let sprite = image::load_from_memory(bytes).expect("a PNG").to_rgba8();
-            let model = ItemModel::from_image(&sprite);
-            let block = primitive_shared::types::ALL_BLOCK_IDS
-                .iter()
-                .find(|(_, other)| *other == name)
-                .map(|&(id, _)| id)
-                .expect("a block this build knows");
-            let [w, h] = model.silhouette();
-            widths.push(w.max(h) * held_scale(block, &model));
-        }
-        let low = widths.iter().copied().fold(f32::MAX, f32::min);
-        let high = widths.iter().copied().fold(f32::MIN, f32::max);
-        assert!(
-            high - low < 1e-4,
-            "carried materials come out {low:.3} to {high:.3} wide: the margins are deciding"
-        );
-    }
-
-    /// The one thing the picture has to be for the pose above to be
-    /// legal to build: a shaft from one corner of the tile to the
-    /// other, with the head at the top-right end.
-    ///
-    /// **`spear_transform` lays the drawing along its own bounding
-    /// diagonal**, so a spear redrawn upright, or flipped, or with the
-    /// point at the bottom, would come out held by the head with the
-    /// butt towards the animal -- a fault nothing else here could
-    /// notice, because every quad would still be exactly where the
-    /// arithmetic put it. This is the assumption written down where a
-    /// redrawn sprite trips over it.
-    #[test]
-    fn a_spear_is_drawn_corner_to_corner_with_its_head_at_the_top() {
-        let bytes = crate::embedded::texture("tools/flint_spear.png")
-            .expect("a picture this build ships");
-        let sprite = image::load_from_memory(bytes).expect("a PNG").to_rgba8();
-        let (w, h) = (sprite.width(), sprite.height());
-        let drawn = |x: u32, y: u32| sprite.get_pixel(x, y).0[3] >= 128;
-
-        // Corner to corner: something is drawn in the bottom-left
-        // quarter of the tile and something in the top-right one.
-        let corner = |x0: u32, y0: u32| {
-            (y0..y0 + h / 4).any(|y| (x0..x0 + w / 4).any(|x| drawn(x, y)))
-        };
-        assert!(corner(0, h - h / 4), "nothing is drawn at the butt end of the tile");
-        assert!(corner(w - w / 4, 0), "nothing is drawn at the point end of the tile");
-
-        // ...and the top-right end is the fat one, which is what says
-        // the head is there and not at the other end.
-        let count = |x0: u32, y0: u32| {
-            (y0..y0 + h / 3)
-                .flat_map(|y| (x0..x0 + w / 3).map(move |x| (x, y)))
-                .filter(|&(x, y)| drawn(x, y))
-                .count()
-        };
-        let head = count(w - w / 3, 0);
-        let butt = count(0, h - h / 3);
-        assert!(
-            head > butt,
-            "the butt end of the spear ({butt} texels) is drawn fatter than the head ({head}): \
-             the pose would hold it backwards"
-        );
-    }
-
-    /// **A held rod points forward and up, and its line hangs from the tip.**
-    /// "удочка повёрнута не так как надо": it stood up the right edge of the
-    /// frame, and the line painted beside its tip ran up out of the frame.
-    /// Measured through the hand's own projection, as the spear is.
-    #[test]
-    fn a_held_rod_points_forward_and_up_with_its_line_hanging_from_the_tip() {
-        use primitive_shared::types::BLOCK_FISHING_ROD;
-        let projection = Mat4::perspective_rh(70f32.to_radians(), 16.0 / 9.0, 0.01, 4.0);
-        let bytes = crate::embedded::texture("tools/fishing_rod.png").expect("a picture this build ships");
-        let model = crate::engine::item_model::ItemModel::from_image(&image::load_from_memory(bytes).expect("a PNG").to_rgba8());
-        let transform = held_transform(Mat4::IDENTITY, BLOCK_FISHING_ROD, &model);
-        // Texels of the picture: the butt at column 1 row 14, the tip of the
-        // rod at 13, 2, and the line hanging from it down column 14.
-        let texel = |x: f32, y: f32| transform.transform_point3(Vec3::new((x + 0.5) / 16.0 - 0.5, 0.5 - (y + 0.5) / 16.0, 0.0));
-        let screen = |p: Vec3| projection.project_point3(p);
-        let (butt, tip, line) = (texel(1.0, 14.0), texel(13.0, 2.0), texel(14.0, 11.0));
-        assert!(tip.z < butt.z - 1.0, "the tip is not away from the eye: butt {butt}, tip {tip}");
-        assert!(tip.y > butt.y + 0.8, "the rod does not go up: butt {butt}, tip {tip}");
-        let (on_screen, low) = (screen(tip), screen(butt));
-        assert!(on_screen.x > 0.0 && on_screen.x < 0.6 && on_screen.y > 0.0 && on_screen.y < 0.8, "the tip is drawn at {on_screen}");
-        assert!(low.y < -1.0 || low.x > 1.0, "the butt is in the frame at {low}, where no hand holds it");
-        assert!(screen(line).y < on_screen.y - 0.1, "the line runs from the tip at {on_screen} up to {}", screen(line));
-    }
-
-    /// A spear is held **down the line of sight**, and a tool is not.
-    ///
-    /// The player's report was that the spear "looks like a stick" --
-    /// which is exactly what a two-metre shaft posed by the flint axe's
-    /// grip is: a plank lying across the bottom-right of the frame at
-    /// one depth. So the property is measured as depth: the two ends of
-    /// a spear are the better part of a metre apart *along the view
-    /// axis*, where an axe's plate is nearly flat to the screen.
-    ///
-    /// Measured through the renderer's own hand projection
-    /// (`HAND_FOV_Y`, 70 degrees, 16:9) and the shipped picture, so it
-    /// is the frame's own arithmetic and not a second copy of it.
-    #[test]
-    fn a_spear_is_held_down_the_line_of_sight() {
-        use crate::engine::item_model::ItemModel;
-
-        let projection = Mat4::perspective_rh(70f32.to_radians(), 16.0 / 9.0, 0.01, 4.0);
-        let load = |texture: &str, name: &str| {
-            let bytes = crate::embedded::texture(texture).expect("a picture this build ships");
-            let sprite = image::load_from_memory(bytes).expect("a PNG").to_rgba8();
-            let block = primitive_shared::types::ALL_BLOCK_IDS
-                .iter()
-                .find(|(_, other)| *other == name)
-                .map(|&(id, _)| id)
-                .expect("a block this build knows");
-            (ItemModel::from_image(&sprite), block)
-        };
-        let corners = |model: &ItemModel, block| {
-            let (mut vertices, mut indices) = (Vec::new(), Vec::new());
-            model.append_transformed(
-                &mut vertices,
-                &mut indices,
-                held_transform(Mat4::IDENTITY, block, model),
-                0,
-                15,
-                0,
-            );
-            vertices
-                .iter()
-                .map(|v| Vec3::from_array(v.position))
-                .collect::<Vec<_>>()
-        };
-
-        let (spear, spear_id) = load("tools/flint_spear.png", "flint_spear");
-        assert!(
-            primitive_shared::types::is_weapon(spear_id),
-            "the spear stopped being the thing this pose is chosen by"
-        );
-        let held = corners(&spear, spear_id);
-        let depth = |points: &[Vec3]| {
-            let near = points.iter().map(|p| p.z).fold(f32::MIN, f32::max);
-            let far = points.iter().map(|p| p.z).fold(f32::MAX, f32::min);
-            near - far
-        };
-        let (axe, axe_id) = load("tools/stone_axe.png", "stone_axe");
-        let axe_held = corners(&axe, axe_id);
-        println!(
-            "spear spans {:.2} of depth, the axe {:.2}",
-            depth(&held),
-            depth(&axe_held)
-        );
-        assert!(
-            depth(&held) > 3.0 * depth(&axe_held),
-            "the spear lies as flat to the screen as an axe does: {:.2} against {:.2}",
-            depth(&held),
-            depth(&axe_held),
-        );
-
-        // Where the two ends land in the frame. The point is the end
-        // that is furthest from the eye -- that is what "pointing away"
-        // means -- and it has to be up near the crosshair without
-        // covering it; the butt has to be down in the corner where a
-        // near hand is.
-        let point = held
-            .iter()
-            .copied()
-            .fold(held[0], |best, p| if p.z < best.z { p } else { best });
-        let butt = held
-            .iter()
-            .copied()
-            .fold(held[0], |best, p| if p.z > best.z { p } else { best });
-        let ndc = |p: Vec3| projection.project_point3(p);
-        let (point_at, butt_at) = (ndc(point), ndc(butt));
-        println!("point lands at {point_at}, butt at {butt_at}");
-        assert!(
-            point_at.x > 0.12 && point_at.x < 0.55,
-            "the point of the spear lands at x={}: over the crosshair, or off the side",
-            point_at.x
-        );
-        assert!(
-            point_at.y > -0.05 && point_at.y < 0.35,
-            "the point of the spear lands at y={}: not the little above centre it was posed for",
-            point_at.y
-        );
-        assert!(
-            butt_at.x > point_at.x && butt_at.y < point_at.y,
-            "the butt of the spear is not below and outside its point: {butt_at} against {point_at}",
-        );
-
-        // ...and nothing of it crosses the crosshair, which is the
-        // constraint every held thing in this file is under.
-        for corner in &held {
-            let at = ndc(*corner);
-            assert!(
-                at.x > 0.06,
-                "a corner of the spear is drawn at x={}, over what is being aimed at",
-                at.x,
-            );
-        }
-    }
-
-    /// The flat of the picture is turned as far towards the eye as a
-    /// shaft pointing away allows -- and that roll is *computed*, not
-    /// chosen.
-    ///
-    /// **A sprite is a plate one texel thick.** Rolled the wrong way
-    /// about a shaft that already points down the line of sight it is
-    /// seen edge-on, which is a spear drawn as a hairline or as nothing
-    /// at all. There is exactly one best roll and it moves whenever
-    /// either end of the shaft moves, so it cannot be a number in the
-    /// file; this checks the derivation against thirty-two rolls of the
-    /// same plate.
-    #[test]
-    fn the_flat_of_the_spear_is_turned_as_far_towards_the_eye_as_the_shaft_allows() {
-        use crate::engine::item_model::ItemModel;
-
-        let bytes = crate::embedded::texture("tools/flint_spear.png").expect("a shipped picture");
-        let sprite = image::load_from_memory(bytes).expect("a PNG").to_rgba8();
-        let model = ItemModel::from_image(&sprite);
-        let spear = primitive_shared::types::ALL_BLOCK_IDS
-            .iter()
-            .find(|(_, name)| *name == "flint_spear")
-            .map(|&(id, _)| id)
-            .expect("a block this build knows");
-
-        let transform = held_transform(Mat4::IDENTITY, spear, &model);
-        // The plate's own normal, carried through the same matrix the
-        // quads go through.
-        let normal = transform.transform_vector3(Vec3::Z).normalize();
-        let along = spear_shaft();
-        let middle = (SPEAR_BUTT + SPEAR_POINT) * 0.5;
-        let to_eye = -middle.normalize();
-        let shown = normal.dot(to_eye).abs();
-        assert!(
-            (normal.dot(along)).abs() < 1e-3,
-            "the plate is not square to its own shaft: the picture would be sheared",
-        );
-        for step in 0..32 {
-            let roll = step as f32 / 32.0 * std::f32::consts::TAU;
-            let turned = glam::Quat::from_axis_angle(along, roll) * normal;
-            assert!(
-                turned.dot(to_eye).abs() <= shown + 1e-3,
-                "rolling the spear by {roll:.2} shows {:.3} of the plate where the pose shows {shown:.3}",
-                turned.dot(to_eye).abs(),
-            );
-        }
-        println!("the plate faces the eye at {shown:.3} of full");
-    }
-
-    /// A blow with a spear is a **thrust**: every corner of it moves by
-    /// the same vector, and that vector is along the shaft.
-    ///
-    /// Two claims, and the second is what makes it a thrust rather than
-    /// a lunge sideways. The first is what makes it not a swing: a
-    /// swing is a rotation about a shoulder, so the head of a pick
-    /// travels much further than its haft, and if the spear ever picked
-    /// up the arc again this is what would see it. Checked against a
-    /// pick at the same phases, which is where the contrast comes from.
-    #[test]
-    fn a_spear_is_thrust_along_its_own_shaft_and_never_swung() {
-        use crate::engine::item_model::ItemModel;
-
-        let load = |texture: &str, name: &str| {
-            let bytes = crate::embedded::texture(texture).expect("a picture this build ships");
-            let sprite = image::load_from_memory(bytes).expect("a PNG").to_rgba8();
-            let block = primitive_shared::types::ALL_BLOCK_IDS
-                .iter()
-                .find(|(_, other)| *other == name)
-                .map(|&(id, _)| id)
-                .expect("a block this build knows");
-            (ItemModel::from_image(&sprite), block)
-        };
-        let corners = |hand: &Hand, model: &ItemModel, block| {
-            let (mut vertices, mut indices) = (Vec::new(), Vec::new());
-            model.append_transformed(
-                &mut vertices,
-                &mut indices,
-                held_transform(hand.pose(block), block, model),
-                0,
-                15,
-                0,
-            );
-            vertices
-                .iter()
-                .map(|v| Vec3::from_array(v.position))
-                .collect::<Vec<_>>()
-        };
-
-        let (spear, spear_id) = load("tools/flint_spear.png", "flint_spear");
-        let (pick, pick_id) = load("tools/stone_pickaxe.png", "stone_pickaxe");
-        let rest = corners(&Hand::new(), &spear, spear_id);
-        let pick_rest = corners(&Hand::new(), &pick, pick_id);
-        let along = spear_shaft();
-
-        let mut furthest: f32 = 0.0;
-        let mut drawn_back: f32 = 0.0;
-        // Twenty-one points of the blow **and the moment it lands**,
-        // which is not one of them: the reach is only exact at
-        // `LUNGE_HIT`, and a sweep that steps over it measures the
-        // curve either side and reports the thrust short.
-        let phases = (0..=20)
-            .map(|step| step as f32 / 20.0)
-            .chain(std::iter::once(LUNGE_HIT));
-        for phase in phases {
-            // Held at the phase rather than advanced to it: `update`
-            // clamps one step to a tenth of a second so a stall cannot
-            // throw the arm through a whole blow, which means a single
-            // step can never reach the end of one either. See
-            // `Hand::freeze`.
-            let mut hand = Hand::new();
-            hand.freeze(phase);
-
-            let moved: Vec<Vec3> = corners(&hand, &spear, spear_id)
-                .iter()
-                .zip(rest.iter())
-                .map(|(now, was)| *now - *was)
-                .collect();
-            let first = moved[0];
-            for travelled in &moved {
-                assert!(
-                    (*travelled - first).length() < 1e-5,
-                    "at phase {phase} the spear turned as well as travelled: {travelled} against {first}",
-                );
-            }
-            assert!(
-                first.cross(along).length() < 1e-5,
-                "at phase {phase} the spear travelled {first}, which is not along its own shaft",
-            );
-            let reach = first.dot(along);
-            furthest = furthest.max(reach);
-            drawn_back = drawn_back.min(reach);
-
-            // ...while the pick, at the same phase, is still swinging:
-            // its head and its haft do not travel together.
-            let pick_moved: Vec<Vec3> = corners(&hand, &pick, pick_id)
-                .iter()
-                .zip(pick_rest.iter())
-                .map(|(now, was)| *now - *was)
-                .collect();
-            if phase > 0.05 && phase < 0.95 {
-                let spread = pick_moved
-                    .iter()
-                    .map(|step| (*step - pick_moved[0]).length())
-                    .fold(0.0, f32::max);
-                assert!(
-                    spread > 1e-3,
-                    "at phase {phase} the pick moved as one piece: it stopped swinging",
-                );
-            }
-        }
-        println!("the spear reached {furthest:.3} out and {drawn_back:.3} back");
-        assert!(
-            (furthest - LUNGE_REACH).abs() < 1e-3,
-            "the thrust reached {furthest} where {LUNGE_REACH} was asked for",
-        );
-        assert!(
-            drawn_back < -0.01,
-            "the point was never drawn back before the blow: it is a jab with no load",
-        );
-    }
-
-    /// The cut end of the haft is never in the frame, at any moment of
-    /// a blow.
-    ///
-    /// **Photographed, and it is the reason `SPEAR_BUTT` is where it
-    /// is.** There is no arm in this game's view model -- the tool is
-    /// the whole of it (see `build_into`) -- so a haft that ends inside
-    /// the frame ends in nothing: a stump of wood hanging in mid-air
-    /// over the landscape. At rest that never happened, because the
-    /// butt sat on the corner; a thrust moves the near end through a
-    /// third of its own depth and the whole of that is travel towards
-    /// the shaft's vanishing point, so the end came up into the middle
-    /// of the right-hand side of the screen at full extension.
-    ///
-    /// Measured in the vertical only, and that is deliberate: the
-    /// hand's field of view is 70 degrees *vertically* whatever the
-    /// window's shape (`HAND_FOV_Y`), so "below the bottom edge" is the
-    /// one claim that holds on an ultrawide as well as on a phone.
-    #[test]
-    fn the_cut_end_of_the_haft_never_comes_into_the_frame() {
-        use crate::engine::item_model::ItemModel;
-
-        let bytes = crate::embedded::texture("tools/flint_spear.png").expect("a shipped picture");
-        let sprite = image::load_from_memory(bytes).expect("a PNG").to_rgba8();
-        let model = ItemModel::from_image(&sprite);
-        let spear = primitive_shared::types::ALL_BLOCK_IDS
-            .iter()
-            .find(|(_, name)| *name == "flint_spear")
-            .map(|&(id, _)| id)
-            .expect("a block this build knows");
-
-        // The vertical half-angle of the hand's projection. A point is
-        // below the bottom edge when its height over the eye is less
-        // than -tan(35 degrees) times its distance down the view axis.
-        let edge = (70f32 / 2.0).to_radians().tan();
-        for step in 0..=24 {
-            let phase = step as f32 / 24.0;
-            let mut hand = Hand::new();
-            hand.freeze(phase);
-            let transform = held_transform(hand.pose(spear), spear, &model);
-            // Where the drawing's own butt corner ended up, and every
-            // quad corner within a hand's breadth of it: the end cap
-            // and the last of the rim, which is what a player would see
-            // as a stump.
-            let (low, _) = model.drawn_box();
-            let end = transform.transform_point3(Vec3::new(low[0], low[1], 0.0));
-            let (mut vertices, mut indices) = (Vec::new(), Vec::new());
-            model.append_transformed(&mut vertices, &mut indices, transform, 0, 15, 0);
-            let mut checked = 0;
-            for vertex in &vertices {
-                let at = Vec3::from_array(vertex.position);
-                if (at - end).length() > 0.15 {
-                    continue;
-                }
-                checked += 1;
-                assert!(
-                    at.y < -edge * (-at.z),
-                    "at phase {phase} the end of the haft is drawn at {at}, inside the frame",
-                );
-            }
-            assert!(checked > 0, "the butt of the spear was not found at phase {phase}");
-        }
-    }
-
-    /// The thrust leaves rest, loads, drives and settles -- in that
-    /// order, and it is over when the swing is.
-    #[test]
-    fn the_thrust_loads_before_it_drives_and_comes_back_slowly() {
-        assert_eq!(lunge_curve(0.0), 0.0);
-        assert_eq!(lunge_curve(1.0), 0.0);
-        assert!(
-            lunge_curve(LUNGE_COCK) < -0.2,
-            "the point is not drawn back at all before the blow",
-        );
-        assert!(
-            (lunge_curve(LUNGE_HIT) - 1.0).abs() < 1e-6,
-            "the blow does not land at full extension",
-        );
-        // Half way through, the strike is over and most of the recovery
-        // is still to come -- the same asymmetry a swing has.
-        assert!(
-            lunge_curve(0.5) > 0.7,
-            "the spear is home before the blow has been seen",
-        );
-        assert!(
-            lunge_curve(0.85) < 0.15,
-            "the recovery is as slow as a stir",
-        );
-    }
-
-    /// **A mouthful the server let through goes to the mouth and comes
-    /// back, in the time a mouthful takes on everybody else's screen**; a
-    /// block set down is a short reach; a blow is not a gesture.
-    #[test]
-    fn eating_brings_the_hand_to_the_mouth_and_back_in_the_time_a_mouthful_takes() {
-        let rest = Hand::new().group().transform_point3(ITEM_CENTRE);
-        let at = |action: Action, seconds: f32| {
-            let mut hand = Hand::new();
-            hand.gesture(action);
-            let mut left = seconds;
-            while left > 0.0 {
-                let step = left.min(0.05);
-                hand.update(step, false, 0.0, true, None);
-                left -= step;
-            }
-            hand.group().transform_point3(ITEM_CENTRE)
-        };
-        let eating = at(Action::Eat, crate::logic::player_model::EAT_SECONDS * 0.5);
-        assert!(eating.y > rest.y + 0.12 && eating.x < rest.x - 0.2, "the food went to {eating} from {rest}");
-        let done = at(Action::Eat, crate::logic::player_model::EAT_SECONDS + 0.05);
-        assert!((done - rest).length() < 1e-5, "the hand stayed at the mouth");
-        let placing = at(Action::Place, crate::logic::player_model::PLACE_SECONDS * 0.5);
-        assert!(placing.z < rest.z - 0.05, "setting a block down did not reach");
-        assert!((at(Action::Strike, 0.1) - rest).length() < 1e-5, "a blow was acted out twice");
-    }
-
-    #[test]
-    fn a_swing_leaves_rest_and_comes_back_to_it() {
-        let mut hand = Hand::new();
-        assert_eq!(hand.swing(), 0.0, "an idle hand is already swinging");
-        hand.strike(None);
-        // Through the blow in small steps, watching that it actually
-        // travels and that it is over when it says it is.
-        let mut peak: f32 = 0.0;
-        for _ in 0..40 {
-            hand.update(SWING_SECONDS / 20.0, false, 0.0, true, None);
-            peak = peak.max(hand.swing());
-        }
-        assert!(peak > 0.9, "the arm barely moved: peak {peak}");
-        assert_eq!(hand.swing(), 0.0, "the arm never came back to rest");
-    }
-
-    #[test]
-    fn a_heavier_head_takes_longer_to_swing_and_lands_later_in_its_own_blow() {
-        use primitive_shared::types::{
-            BLOCK_FLINT_KNIFE, BLOCK_IRON_PICKAXE, BLOCK_STONE_AXE,
-        };
-        // The ladder as a player climbs it: a knapped flake is mostly
-        // haft, a ground stone head is a lump of rock, and a cast iron
-        // one is what a smith finally spends the ore on. The order is
-        // the whole claim -- see `heft`.
-        let fist = heft(None);
-        let flake = heft(Some(BLOCK_FLINT_KNIFE));
-        let stone = heft(Some(BLOCK_STONE_AXE));
-        let iron = heft(Some(BLOCK_IRON_PICKAXE));
-        assert_eq!(fist, 0.0, "an empty hand weighs {fist}");
-        assert!(
-            fist < flake && flake < stone && stone < iron,
-            "the ladder came out {fist} {flake} {stone} {iron}"
-        );
-        assert!(iron <= 1.0, "the heaviest head is off the scale at {iron}");
-
-        // ...and both clocks follow it.
-        assert!(dig_seconds(Some(BLOCK_IRON_PICKAXE)) > dig_seconds(Some(BLOCK_FLINT_KNIFE)));
-        assert!(impact_at(Some(BLOCK_IRON_PICKAXE)) > impact_at(None));
-        // The windup and the recovery both grow in *seconds*, which is
-        // the shape of a heavy swing: slow up, and a long time settling
-        // afterwards. A blow of a fixed length with a later impact would
-        // give the heavy tool a *shorter* recovery, which reads as the
-        // arm snapping back.
-        let windup = |held| dig_seconds(held) * impact_at(held);
-        let recovery = |held| dig_seconds(held) * (1.0 - impact_at(held));
-        let iron = Some(BLOCK_IRON_PICKAXE);
-        assert!(windup(iron) > windup(None), "the heavy head came up as fast as a fist");
-        assert!(recovery(iron) > recovery(None), "the heavy head came home as fast as a fist");
-    }
-
-    #[test]
-    fn a_blow_lands_exactly_once_and_when_the_arm_is_down() {
-        use primitive_shared::types::BLOCK_IRON_PICKAXE;
-        // What the camera's recoil is played off. Landing twice is a
-        // double kick per swing; landing at the click is the view
-        // flinching before the tool arrives.
-        let iron = Some(BLOCK_IRON_PICKAXE);
-        let mut hand = Hand::new();
-        hand.strike(iron);
-        let step = 1.0 / 240.0;
-        let mut landings = Vec::new();
-        let mut elapsed = 0.0;
-        for _ in 0..400 {
-            hand.update(step, false, 0.0, true, iron);
-            elapsed += step;
-            if let Some(heft) = hand.take_landed() {
-                landings.push((elapsed, heft));
-            }
-        }
-        assert_eq!(landings.len(), 1, "a blow landed {} times", landings.len());
-        let (at, weight) = landings[0];
-        let wanted = dig_seconds(iron) * impact_at(iron);
-        assert!(
-            (at - wanted).abs() <= step * 2.0,
-            "the blow landed at {at}s against an arm that is down at {wanted}s"
-        );
-        assert_eq!(weight, heft(iron), "the blow forgot what struck it");
-        assert!(hand.take_landed().is_none(), "one blow was taken twice");
-    }
-
-    #[test]
-    fn a_blow_that_landed_during_a_stall_is_still_reported() {
-        // A dropped frame is the one time a player actually notices the
-        // view not flinching, so a landing swallowed by a long `dt`
-        // would be the bug this is for.
-        let mut hand = Hand::new();
-        hand.strike(None);
-        hand.update(1.0, false, 0.0, true, None);
-        assert!(hand.take_landed().is_some(), "the stall swallowed the blow");
-    }
-
-    #[test]
-    fn the_blow_lands_early_and_recovers_late() {
-        // The whole difference between a strike and a wave. Half way
-        // through the animation the arm should already be most of the
-        // way home from an impact that happened near the start.
-        assert!(swing_curve(IMPACT, IMPACT) > 0.99, "the blow does not land at the impact");
-        assert!(
-            swing_curve(IMPACT * 0.5, IMPACT) > 0.6,
-            "the strike is too slow to leave rest"
-        );
-        assert!(
-            swing_curve(0.5, IMPACT) < 0.6,
-            "the recovery is as fast as the strike, which reads as a pendulum"
-        );
-        assert_eq!(swing_curve(0.0, IMPACT), 0.0);
-        assert_eq!(swing_curve(1.0, IMPACT), 0.0);
-    }
-
-    #[test]
-    fn holding_the_button_keeps_the_arm_going() {
-        let mut hand = Hand::new();
-        let mut moved = 0;
-        for _ in 0..60 {
-            hand.update(SWING_SECONDS / 20.0, true, 0.0, true, None);
-            if hand.swing() > 0.05 {
-                moved += 1;
-            }
-        }
-        assert!(
-            moved > 40,
-            "digging left the arm at rest for most of {} frames",
-            60
-        );
-    }
-
-    #[test]
-    fn the_bob_only_answers_to_footfalls() {
-        let mut still = Hand::new();
-        let mut walking = Hand::new();
-        let mut falling = Hand::new();
-        for _ in 0..60 {
-            still.update(1.0 / 60.0, false, 0.0, true, None);
-            walking.update(1.0 / 60.0, false, 4.3, true, None);
-            falling.update(1.0 / 60.0, false, 4.3, false, None);
-        }
-        assert_eq!(still.bob_offset(), Vec3::ZERO, "a standing player bobs");
-        assert_eq!(falling.bob_offset(), Vec3::ZERO, "a falling player bobs");
-        assert!(
-            walking.bob_offset().length() > 0.0,
-            "a walking player does not"
-        );
-        assert!(
-            walking.bob_offset().length() < 0.05,
-            "the bob is far larger than the hand"
-        );
-    }
-
-    #[test]
-    fn a_stall_cannot_throw_the_arm_through_a_whole_blow() {
-        let mut hand = Hand::new();
-        hand.strike(None);
-        hand.update(10.0, false, 0.0, true, None);
-        assert!(hand.swing() > 0.0, "one long frame skipped the entire swing");
-    }
-
-    #[test]
-    fn a_thrust_on_screen_lasts_exactly_as_long_as_the_spear_is_refused_for() {
-        // The player's request, as a property: the spear at rest again is
-        // the spear ready again. Stepped a sixtieth at a time the way a
-        // frame steps it, and measured to within one step.
-        use primitive_shared::types::{BLOCK_FLINT_SPEAR, BLOCK_STONE_PICKAXE};
-        let spear = Some(BLOCK_FLINT_SPEAR);
-        let refused_for = primitive_shared::combat::swing_seconds(spear);
-        assert_eq!(refused_for, 1.0, "a thrust is not the second the player asked for");
-
-        let mut hand = Hand::new();
-        hand.strike(spear);
-        let step = 1.0 / 60.0;
-        let mut lasted = 0.0;
-        while hand.swing.is_some() {
-            hand.update(step, false, 0.0, true, None);
-            lasted += step;
-            assert!(lasted < 5.0, "the thrust never ended");
-        }
-        assert!(
-            (lasted - refused_for).abs() <= step + 1e-4,
-            "the thrust lasted {lasted}s against a {refused_for}s cooldown"
-        );
-        // ...and a pick's swing is still the quick one.
-        // ...and a pick's swing is still the quick one: within a third
-        // of a fist's, which is all the weight of its head is worth.
-        let pick = blow_seconds(Some(BLOCK_STONE_PICKAXE));
-        assert_eq!(pick, dig_seconds(Some(BLOCK_STONE_PICKAXE)));
-        assert!(
-            pick > SWING_SECONDS && pick < SWING_SECONDS * (1.0 + HEFT_SLOWS) + 1e-6,
-            "a stone pick's blow is {pick}s against a fist's {SWING_SECONDS}s"
-        );
-    }
-
-    #[test]
-    fn a_thrust_lands_when_its_point_is_furthest_out() {
-        use primitive_shared::types::BLOCK_FLINT_SPEAR;
-        let spear = Some(BLOCK_FLINT_SPEAR);
-        let hit = impact_seconds(spear);
-        let mut hand = Hand::new();
-        hand.strike(spear);
-        // In steps, because one step is clamped to a tenth of a second.
-        for _ in 0..50 {
-            hand.update(hit / 50.0, false, 0.0, true, None);
-        }
-        assert!(
-            (hand.lunge() - 1.0).abs() < 1e-3,
-            "the blow is sent at {} of full extension, not at the point's furthest",
-            hand.lunge()
-        );
-        assert_eq!(impact_seconds(None), 0.0, "a punch waits for a peak it does not have");
-    }
-
-    #[test]
-    fn a_click_during_a_thrust_starts_nothing_and_queues_nothing() {
-        use primitive_shared::types::BLOCK_FLINT_SPEAR;
-        let spear = Some(BLOCK_FLINT_SPEAR);
-        let start = Instant::now();
-        let at = |seconds: f32| start + Duration::from_secs_f32(seconds);
-        let mut strikes = Strikes::default();
-
-        assert_eq!(
-            strikes.frame(at(0.0), true, spear),
-            Beat { starts: true, lands: false },
-            "the click did not start a thrust, or landed it before the point was out"
-        );
-        // The button held -- which is a click every frame -- all through it.
-        let hit = impact_seconds(spear);
-        let (mut landed, mut t) = (0, 0.0);
-        while t < 0.95 {
-            t += 1.0 / 60.0;
-            let beat = strikes.frame(at(t), true, spear);
-            assert!(!beat.starts, "a second thrust started {t}s into the first");
-            if beat.lands {
-                landed += 1;
-                assert!(
-                    (t - hit).abs() <= 1.0 / 60.0 + 1e-4,
-                    "the thrust landed at {t}s, and its point was out at {hit}s"
-                );
-            }
-        }
-        assert_eq!(landed, 1, "one thrust landed {landed} times");
-        // Let go before the second was up: nothing had been waiting.
-        assert_eq!(strikes.frame(at(1.2), false, spear), Beat::default(), "a click from inside the thrust was queued");
-        // ...and the next click is a thrust at once.
-        assert!(strikes.frame(at(1.3), true, spear).starts, "a spear ready again did not thrust");
-    }
-
-    #[test]
-    fn a_punch_lands_on_the_click_and_a_spear_put_away_mid_thrust_lands_nothing() {
-        use primitive_shared::types::BLOCK_FLINT_SPEAR;
-        let start = Instant::now();
-        let at = |seconds: f32| start + Duration::from_secs_f32(seconds);
-
-        let mut fist = Strikes::default();
-        assert_eq!(fist.frame(at(0.0), true, None), Beat { starts: true, lands: true });
-
-        let spear = Some(BLOCK_FLINT_SPEAR);
-        let mut strikes = Strikes::default();
-        assert!(strikes.frame(at(0.0), true, spear).starts);
-        assert_eq!(
-            strikes.frame(at(0.2), true, None),
-            Beat::default(),
-            "a bare hand swapped in mid-thrust punched before a fist's rate allowed"
-        );
-        assert_eq!(
-            strikes.frame(at(0.5), false, spear),
-            Beat::default(),
-            "a thrust abandoned by spinning the wheel still landed"
-        );
-    }
-
-    #[test]
-    fn winding_names_the_face_it_points_at() {
-        assert_eq!(nearest_face(Vec3::Y), 0);
-        assert_eq!(nearest_face(-Vec3::Y), 1);
-        assert_eq!(nearest_face(Vec3::X), 2);
-        assert_eq!(nearest_face(-Vec3::X), 3);
-        assert_eq!(nearest_face(Vec3::Z), 4);
-        assert_eq!(nearest_face(-Vec3::Z), 5);
-        // A cube rotated off the axes still has to answer.
-        assert_eq!(nearest_face(Vec3::new(0.9, 0.3, 0.2)), 2);
-    }
-
-    #[test]
-    fn the_forearm_samples_nothing() {
-        // The arm has no texture, and a layer index that got as far as
-        // the sampler would draw grass on it.
-        for v in build(&Hand::new(), true, None) {
-            assert_eq!(v.packed >> 16, UNTEXTURED, "the arm asked for a texture");
-        }
-    }
-
-    #[test]
-    fn the_vertex_is_the_size_the_pipeline_expects() {
-        assert_eq!(std::mem::size_of::<HandVertex>(), 40);
-    }
-
-    /// **The report**: "у предметов нету 3д модели только блок или
-    /// текстура". A barrel was held as the sprite cut from its icon, and a
-    /// table -- with no icon -- as a cube of planks. Held, each is the model
-    /// the world stands it as: every quad of `mesh::carried_model` and
-    /// nothing else, and neither the cube's six faces nor a plate.
-    #[test]
-    fn a_block_with_a_model_of_its_own_is_held_as_that_model() {
-        use primitive_shared::types::{BLOCK_BARREL, BLOCK_BED, BLOCK_JUG, BLOCK_TABLE};
-        for block in [BLOCK_BARREL, BLOCK_JUG, BLOCK_TABLE, BLOCK_BED] {
-            let (mut model, mut model_indices) = (Vec::new(), Vec::new());
-            assert!(crate::engine::mesh::carried_model(block, &layers(), &mut model, &mut model_indices));
-            let held = build(&Hand::new(), true, Some(block));
-            assert_eq!(
-                held.len(),
-                model.len(),
-                "{} is held as {} corners where its model has {}",
-                primitive_shared::types::block_name(block),
-                held.len(),
-                model.len()
-            );
-            assert!(held.len() > 24, "a model of one box is a cube");
-        }
-        // ...and a block that is a cube in the world is still one in the hand.
-        assert_eq!(build(&Hand::new(), true, Some(primitive_shared::types::BLOCK_STONE)).len(), 24);
-    }
-
-    #[test]
-    fn a_rod_goes_back_as_far_as_the_throw_is_wound_and_whips_forward_past_level_and_home() {
-        let rod = primitive_shared::types::BLOCK_FISHING_ROD;
-        let mut hand = Hand::new();
-        let tip = |hand: &Hand| hand.pose(rod).transform_point3(ITEM_CENTRE);
-        let rest = tip(&hand);
-        // Half a wind-up is half as far back as a whole one: the arm is the
-        // gauge.
-        for _ in 0..60 {
-            hand.wind_rod(Some(0.5), 1.0 / 60.0);
-        }
-        let half = hand.rod_pitch();
-        for _ in 0..60 {
-            hand.wind_rod(Some(1.0), 1.0 / 60.0);
-        }
-        let full = hand.rod_pitch();
-        assert!((full - ROD_WIND_PITCH).abs() < 0.01, "a full wind-up is {full}, not {ROD_WIND_PITCH}");
-        assert!((half - full / 2.0).abs() < 0.02, "half a wind-up drew the rod back {half} of {full}");
-        assert!(tip(&hand).y > rest.y + 0.05, "a rod drawn back did not go up over the shoulder");
-        // Let go: it starts from where it was, goes past level, and comes
-        // home when the throw is over.
-        hand.cast_rod();
-        assert!((hand.rod_pitch() - full).abs() < 1e-4, "the throw jumped the rod from {full} to {}", hand.rod_pitch());
-        let mut furthest = f32::MAX;
-        let mut t = 0.0;
-        while t < ROD_WHIP_SECONDS + 0.1 {
-            hand.update(1.0 / 60.0, false, 0.0, true, None);
-            hand.wind_rod(None, 1.0 / 60.0);
-            furthest = furthest.min(hand.rod_pitch());
-            t += 1.0 / 60.0;
-        }
-        assert!(furthest < -0.3, "the throw never carried the rod past level (at most {furthest})");
-        assert!(hand.rod_pitch().abs() < 1e-4, "the rod did not come home after the throw");
-        assert!((tip(&hand) - rest).length() < 1e-4, "the hand is not where it started");
-        // ...and nothing else in the hand turns with a rod's wind-up.
-        let mut wound = Hand::new();
-        wound.wind_rod(Some(1.0), 1.0);
-        let stone = primitive_shared::types::BLOCK_STONE;
-        assert_eq!(wound.pose(stone), Hand::new().pose(stone), "a stone in hand was drawn back like a rod");
-    }
-
-    /// A float in `phase`, `since` seconds into it.
-    fn float_in(phase: crate::logic::fishing::Phase, since: f32, strain: f32, run: f32) -> crate::logic::fishing::Float {
-        crate::logic::fishing::Float {
-            at: (0, 20, 0),
-            slot: 0,
-            fish_before: 0,
-            age: since,
-            phase,
-            strain,
-            liveliness: 0.5,
-            since,
-            run,
-        }
-    }
-
-    #[test]
-    fn the_rod_in_the_hand_trembles_nods_strikes_and_bows_with_the_line() {
-        use crate::logic::fishing::Phase;
-        let rod = primitive_shared::types::BLOCK_FISHING_ROD;
-        let tip = |hand: &Hand| hand.pose(rod).transform_point3(ITEM_CENTRE);
-        let rest = tip(&Hand::new());
-        let mut hand = Hand::new();
-        // The tremble is small and never still: it moves the tip, and less
-        // than anything that means "strike".
-        let mut widest: f32 = 0.0;
-        let mut t = 0.0;
-        while t < 1.0 {
-            hand.feel_line(Some(&float_in(Phase::Nibbling, t, 0.0, 0.0)));
-            widest = widest.max(hand.line_pitch().abs());
-            t += 1.0 / 60.0;
-        }
-        assert!(widest > 0.004 && widest < 0.03, "the tremble turned the rod {widest}");
-        // The dip nods the tip down, and the take further.
-        hand.feel_line(Some(&float_in(Phase::Dipping, 0.5, 0.0, 0.0)));
-        let dip = hand.line_pitch();
-        hand.feel_line(Some(&float_in(Phase::Taking, 0.5, 0.0, 0.0)));
-        let take = hand.line_pitch();
-        assert!(dip < -widest && take < dip, "the tip did not go down with the float: dip {dip}, take {take}");
-        assert!(tip(&hand).y < rest.y, "the take did not pull the tip towards the water");
-        // A strike jerks it up, and it comes back.
-        hand.feel_line(None);
-        hand.strike_rod();
-        let mut highest: f32 = 0.0;
-        for _ in 0..40 {
-            hand.update(1.0 / 60.0, false, 0.0, true, Some(rod));
-            highest = highest.max(hand.line_pitch());
-        }
-        assert!(highest > 0.3, "the strike lifted the rod {highest}");
-        assert!(hand.line_pitch().abs() < 1e-4, "the rod did not come back down after the strike");
-        // Playing a fish: raised, and the harder the strain the further the
-        // tip is hauled back down -- the rod bowing -- and a run pulls it aside.
-        hand.feel_line(Some(&float_in(Phase::Fighting, 0.0, 0.1, 0.0)));
-        let slack = hand.line_pitch();
-        hand.feel_line(Some(&float_in(Phase::Fighting, 0.0, 0.9, 0.0)));
-        let taut = hand.line_pitch();
-        assert!(slack > 0.2, "a fish on and the rod not raised: {slack}");
-        assert!(taut < slack - 0.15, "the strain did not bow the rod: {slack} slack, {taut} taut");
-        hand.feel_line(Some(&float_in(Phase::Fighting, 1.0, 0.5, 1.0)));
-        assert!(hand.line_sway().abs() > 0.05, "a running fish did not pull the rod aside");
-        // Nothing but a rod feels the line.
-        let stone = primitive_shared::types::BLOCK_STONE;
-        assert_eq!(hand.pose(stone), Hand::new().pose(stone), "a stone in hand bowed to a fish");
-    }
+/// Smoothstep of 0..1, for an ease that starts and ends at rest.
+fn smooth(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
+
+/// Two poses blended, column by column: close enough to a proper blend of
+/// rotations for the quarter turn a bow comes up through, and the shear it
+/// leaves in the middle of the move lasts a tenth of a second.
+fn lerp_mat(a: Mat4, b: Mat4, t: f32) -> Mat4 {
+    Mat4::from_cols(
+        a.x_axis.lerp(b.x_axis, t),
+        a.y_axis.lerp(b.y_axis, t),
+        a.z_axis.lerp(b.z_axis, t),
+        a.w_axis.lerp(b.w_axis, t),
+    )
+}
+
+/// The turn that stands a bow's picture up in view space: its string (the
+/// picture's diagonal, bottom left to top right) upright, its belly (the
+/// upper left) pointing away down the line of sight, and so its face to the
+/// left -- the eye, to the right of the bow, sees the back of the plate,
+/// which is the same picture.
+fn bow_upright() -> glam::Mat3 {
+    let h = std::f32::consts::FRAC_1_SQRT_2;
+    // The picture's x is half string and half the way back from the belly;
+    // its y half string and half belly.
+    glam::Mat3::from_cols(Vec3::new(0.0, h, h), Vec3::new(0.0, h, -h), Vec3::new(-1.0, 0.0, 0.0))
+}
+
+/// Where a bow is held, in its picture: on the line of the arrow, at the
+/// back of the stave.
+fn bow_grip(parts: &crate::engine::item_model::BowParts) -> Vec3 {
+    let [x, y] = crate::engine::item_model::BOW_BELLY_AXIS;
+    parts.string_middle() + Vec3::new(x, y, 0.0) * parts.belly
+}
+
+/// How long the arrow on a bow's string is, in the bow's picture: from
+/// the string at a full draw to a texel past the back of the stave, so a
+/// full draw brings the point to the grip, as it does on a real bow.
+pub(crate) fn arrow_on_string(parts: &crate::engine::item_model::BowParts) -> f32 {
+    BOW_PULL + parts.belly + parts.texel
+}
+
+/// Where a loosed arrow is first drawn, in view space, less where its
+/// flight starts (`archery::NOCK_AHEAD` down the line of sight): what it is
+/// drawn moved by as it leaves the string, fading as it flies
+/// (`arms::Predicted`), so it is seen to leave the bow and not to appear on
+/// the crosshair.
+///
+/// **Its tail where the nock was, its point straight ahead of that** -- a
+/// whole arrow's length out along the line of sight from the fingers at a
+/// full draw. Started where the drawn arrow's point was, at the grip, it
+/// was behind the stave: the bow is drawn over the world, and the arrow
+/// left it unseen. The nock is on the eye's side of the stave and below
+/// the crosshair, so from there the arrow is seen going away into the aim.
+/// `SHIPPED_BELLY` is the shipped bows' stave depth (`BowParts::belly`),
+/// which a constant cannot ask a picture for; a few hundredths either way
+/// is a few pixels at the start of a flight a tenth of a second long.
+/// **Where a thrown spear is drawn from, as it leaves the eye's hand**, less
+/// where its flight starts (`Arms::thrown`'s `from_hand`), in view space:
+/// where the point of the spear in the eye's fist is at a whole wind-up
+/// (`own_body::SPEAR_WOUND`, measured through the view model: right of the
+/// crosshair and a little under it, two blocks out), so the spear in the air
+/// starts where the one in the hand was and the haft never comes back
+/// through the eye.
+///
+/// A flight starts at the eye (`archery::NOCK_AHEAD`) and a spear's point is
+/// where the flight is, so drawn there the haft ran back two blocks through
+/// the thrower's own head: for the first frames after a throw the screen was
+/// a brown slab of the haft seen from inside. Drawn from here it closes onto
+/// its flight as an arrow does onto its own (`Predicted::drawn_at`).
+pub fn spear_let_go_from() -> Vec3 {
+    Vec3::new(0.70, -0.13, -(2.10 - primitive_shared::archery::NOCK_AHEAD))
+}
+
+pub fn loosed_from() -> Vec3 {
+    let nock = BOW_GRIP + Vec3::Z * (BOW_PULL + crate::logic::player_model::SHIPPED_BELLY) * BOW_SCALE;
+    nock - Vec3::new(0.0, 0.0, crate::logic::entities::ARROW_LENGTH - primitive_shared::archery::NOCK_AHEAD)
+}
+
+#[cfg(test)]
+#[path = "hand_tests.rs"]
+mod tests;

@@ -73,6 +73,19 @@ const TERMINAL: f32 = -20.0;
 /// What a hop over a one-block step starts at, in blocks a second: v²/2g a
 /// little over a block.
 const HOP: f32 = 7.0;
+/// **The highest rise a ball rolls up without leaving the ground**, in
+/// blocks: a lip of turf (`dig::lowered`, three quarters at the most), a
+/// layer of snow, a slab, a bitten block's ledge.
+///
+/// What it fixes ("перекати-поле игнорирует плавные переходы"): every box in
+/// the way was a wall, so a ball meeting the quarter steps the generator lays
+/// up every gentle slope either took the one-block hop (`HOP`) over a step a
+/// fourth that high -- flying a block over a meadow that only rose a
+/// sixteenth -- or, already off the ground in a skip, waited against the lip
+/// with nothing to lift it, stuck at the foot of a ramp a player walks up.
+/// Rolled up instead, as a ball does: put on the box's top when the room
+/// over it is clear. A whole block is still a step to hop, and two a wall.
+const STEP_UP: f64 = 0.8;
 /// ...and the little skip it makes every `SKIP_EVERY` blocks it rolls.
 const SKIP: f32 = 2.8;
 const SKIP_EVERY: f32 = 1.7;
@@ -109,9 +122,9 @@ pub trait Ground {
 }
 
 /// Does this hold a ball that rolls into it? The thorny and the woody: a
-/// bush in fruit or bare, a dog rose, heather, a thistle, a cactus, a
-/// hedge's leaves, a stake -- "застревают в кустах и заборах". Not grass:
-/// grass is what it rolls over.
+/// bush in fruit or bare, a dog rose, heather, wormwood, camelthorn, a thistle, a cactus, a
+/// hedge's leaves, a stake, a wattle -- "застревают в кустах и заборах". Not
+/// grass: grass is what it rolls through ([`brush`]).
 pub fn snags(block: BlockId) -> bool {
     matches!(
         types::block_kind(block),
@@ -126,8 +139,45 @@ pub fn snags(block: BlockId) -> bool {
             | types::BLOCK_STAKE
             | types::BLOCK_NETTLE
             | types::BLOCK_ARUNDO
+            // The steppe's wormwood and the desert's camelthorn: the two
+            // shrubs of the country a tumbleweed rolls across.
+            | types::BLOCK_WORMWOOD
+            | types::BLOCK_CAMELTHORN
+            // A wattle is a fence a ball is caught against, not a step it
+            // hops: one block of it was hopped like a ledge, which put a
+            // tumbleweed over every hurdle a player had woven to stop one.
+            | types::BLOCK_WATTLE
     )
 }
+
+/// **Grass, a crop, a fern, a flower: what a ball rolls *through*.** Every
+/// cross-shaped plant that does not snag it ([`snags`]) -- and nothing that
+/// stands in water, where the ball is not rolling.
+///
+/// "Перекати-поле игнорирует траву": a plant has no box, so to the ball a
+/// meadow of tall grass was bare ground -- it went through at the wind's
+/// whole speed, stems and all, as if they were not drawn. They are a
+/// tangle of stems to a ball of stems: it is slowed in them and bobs
+/// through them in short skips (`BRUSH_SPEED`, `BRUSH_SKIP_EVERY`).
+///
+/// Rejected: **a box for the grass**, which is the other way to make a
+/// ball notice it. A box is a step, and a ball meets a step by rolling up
+/// it or hopping it -- a meadow would be crossed as a staircase, a block
+/// over the tufts, which is the "перелетает" half of the same report.
+pub fn brush(block: BlockId) -> bool {
+    types::is_cross(block) && !snags(block) && !types::is_liquid(block)
+}
+
+/// What a ball keeps of the wind's speed while it is pushing through brush.
+const BRUSH_SPEED: f32 = 0.45;
+/// ...and how quickly the stems take the rest off it, per second -- in a
+/// skip as much as rolling, since a skip among stems is still among them.
+/// At the ground's own grip, with the skips in the air at the air's, a ball
+/// crossed five blocks of tall grass two ticks slower than bare turf.
+const BRUSH_GRIP: f32 = 4.0;
+/// ...and how often it skips there, in blocks: about twice as often as on
+/// bare ground, which is the bobbing through the stems a ball of them does.
+const BRUSH_SKIP_EVERY: f32 = 0.8;
 
 /// One tick of a ball in a wind (`raft::Wind::vector`, x and z, as long as
 /// it is strong).
@@ -144,10 +194,21 @@ pub fn roll(ball: &mut Rolling, wind: (f32, f32), dt: f32, ground: &impl Ground)
     // nothing and goes at what the air goes at; what differs is how soon,
     // which is the grip.
     let strength = (wind.0 * wind.0 + wind.1 * wind.1).sqrt();
+    // The cell its middle is in: on the ground, the cell over the floor,
+    // which is where a tuft stands.
+    let cell = |p: (f64, f64, f64)| (p.0.floor() as i32, p.1.floor() as i32, p.2.floor() as i32);
+    let in_brush = brush(ground.block(cell(ball.position)));
     if strength >= STILL {
         let speed = ROLL_SPEED * ((strength - STILL) / (1.0 - STILL)).clamp(0.15, 1.0);
+        let speed = if in_brush { speed * BRUSH_SPEED } else { speed };
         let target = (wind.0 / strength * speed, wind.1 / strength * speed);
-        let rate = if ball.on_ground { GRIP } else { AIR_GRIP };
+        let rate = if in_brush {
+            BRUSH_GRIP
+        } else if ball.on_ground {
+            GRIP
+        } else {
+            AIR_GRIP
+        };
         let k = 1.0 - (-rate * dt).exp();
         ball.velocity.0 += (target.0 - ball.velocity.0) * k;
         ball.velocity.2 += (target.1 - ball.velocity.2) * k;
@@ -173,9 +234,22 @@ pub fn roll(ball: &mut Rolling, wind: (f32, f32), dt: f32, ground: &impl Ground)
         } else {
             next.2 += step;
         }
-        if ground.top(next, half).is_none() {
+        let Some(top) = ground.top(next, half) else {
             ball.position = next;
             continue;
+        };
+        // A lip, a layer or a slab: rolled up onto, not hopped. In the air
+        // too, which is what unsticks a ball that met a lip mid-skip.
+        let rise = top - (ball.position.1 - f64::from(half));
+        if rise <= STEP_UP {
+            let up = (next.0, top + f64::from(half) + 1e-3, next.2);
+            if ground.top(up, half).is_none() {
+                ball.position = up;
+                if ball.velocity.1 < 0.0 {
+                    ball.velocity.1 = 0.0;
+                }
+                continue;
+            }
         }
         // **A step of one block is hopped; two is a wall.** Asked a block
         // up: clear there means the thing in the way is a step.
@@ -213,14 +287,14 @@ pub fn roll(ball: &mut Rolling, wind: (f32, f32), dt: f32, ground: &impl Ground)
     // ground that is not a floor.
     let moved = ((ball.position.0 - start.0).powi(2) + (ball.position.2 - start.2).powi(2)).sqrt() as f32;
     ball.travelled += moved;
-    if ball.on_ground && ball.travelled > SKIP_EVERY && moved > 0.5 * dt {
+    let skip_every = if in_brush { BRUSH_SKIP_EVERY } else { SKIP_EVERY };
+    if ball.on_ground && ball.travelled > skip_every && moved > 0.5 * dt {
         ball.velocity.1 = ball.velocity.1.max(SKIP);
         ball.travelled = 0.0;
     }
 
     // **Snagged**: rolled into a bush or against a stake. The cell its
     // middle is in, and the one ahead of it at its own height.
-    let cell = |p: (f64, f64, f64)| (p.0.floor() as i32, p.1.floor() as i32, p.2.floor() as i32);
     let (vx, vz) = (ball.velocity.0, ball.velocity.2);
     let ahead = if vx.abs() + vz.abs() > 0.05 {
         let length = (vx * vx + vz * vz).sqrt();
@@ -292,129 +366,5 @@ pub fn loose_ball(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::HashMap;
-
-    /// A floor at y = 10 (its top), and whatever else a test puts in.
-    struct Field {
-        blocks: HashMap<(i32, i32, i32), BlockId>,
-    }
-
-    impl Field {
-        fn floor() -> Self {
-            let mut blocks = HashMap::new();
-            for x in -40..80 {
-                for z in -20..20 {
-                    blocks.insert((x, 9, z), types::BLOCK_DRY_TURF);
-                }
-            }
-            Field { blocks }
-        }
-    }
-
-    impl Ground for Field {
-        fn top(&self, centre: (f64, f64, f64), half: f32) -> Option<f64> {
-            let e = f64::from(half) - 1e-3;
-            let mut best: Option<f64> = None;
-            for x in (centre.0 - e).floor() as i32..=(centre.0 + e).floor() as i32 {
-                for y in (centre.1 - e).floor() as i32..=(centre.1 + e).floor() as i32 {
-                    for z in (centre.2 - e).floor() as i32..=(centre.2 + e).floor() as i32 {
-                        let block = self.block((x, y, z));
-                        if types::is_collidable(block) {
-                            best = Some(best.map_or(f64::from(y + 1), |b: f64| b.max(f64::from(y + 1))));
-                        }
-                    }
-                }
-            }
-            best
-        }
-        fn block(&self, cell: (i32, i32, i32)) -> BlockId {
-            self.blocks.get(&cell).copied().unwrap_or(types::BLOCK_AIR)
-        }
-    }
-
-    fn ball() -> Rolling {
-        Rolling { position: (0.5, 10.0 + f64::from(RADIUS), 0.5), velocity: (0.0, 0.0, 0.0), on_ground: true, travelled: 0.0, snagged: false }
-    }
-
-    fn run(field: &Field, wind: (f32, f32), seconds: f32) -> Rolling {
-        let mut b = ball();
-        for _ in 0..(seconds * 20.0) as usize {
-            roll(&mut b, wind, 0.05, field);
-        }
-        b
-    }
-
-    #[test]
-    fn a_tumbleweed_rolls_the_way_the_wind_blows() {
-        let field = Field::floor();
-        for wind in [(0.9, 0.0), (0.0, -0.7), (-0.6, 0.6)] {
-            let b = run(&field, wind, 3.0);
-            let (dx, dz) = (b.position.0 - 0.5, b.position.2 - 0.5);
-            let along = dx * f64::from(wind.0) + dz * f64::from(wind.1);
-            assert!(along > 3.0, "in a wind of {wind:?} it went {dx:.2}, {dz:.2}");
-            assert!(b.position.1 >= 10.0 + f64::from(RADIUS) - 1e-6, "it sank into the ground: {:?}", b.position);
-        }
-    }
-
-    #[test]
-    fn a_still_day_leaves_it_where_it_lies() {
-        let b = run(&Field::floor(), (0.1, 0.0), 5.0);
-        assert!((b.position.0 - 0.5).abs() < 0.01, "a breeze under the line rolled it to {:?}", b.position);
-    }
-
-    #[test]
-    fn a_tumbleweed_does_not_roll_through_a_wall() {
-        let mut field = Field::floor();
-        for y in 10..13 {
-            for z in -20..20 {
-                field.blocks.insert((8, y, z), types::BLOCK_COBBLESTONE);
-            }
-        }
-        let b = run(&field, (1.0, 0.0), 10.0);
-        assert!(b.position.0 + f64::from(RADIUS) <= 8.0 + 1e-6, "it went through the wall to {:?}", b.position);
-        assert!(b.position.0 > 6.5, "it never reached the wall: {:?}", b.position);
-    }
-
-    #[test]
-    fn a_tumbleweed_hops_a_step_it_meets() {
-        let mut field = Field::floor();
-        for x in 8..80 {
-            for z in -20..20 {
-                field.blocks.insert((x, 10, z), types::BLOCK_DRY_TURF);
-            }
-        }
-        let b = run(&field, (1.0, 0.0), 8.0);
-        assert!(b.position.0 > 12.0, "it stopped at a step of one block: {:?}", b.position);
-        assert!(b.position.1 > 11.0, "it went on at the lower level: {:?}", b.position);
-    }
-
-    #[test]
-    fn a_thorn_bush_catches_a_tumbleweed_and_holds_it() {
-        let mut field = Field::floor();
-        field.blocks.insert((6, 10, 0), types::BLOCK_ROSEHIP_BUSH);
-        let b = run(&field, (1.0, 0.0), 10.0);
-        assert!(b.snagged, "it rolled past the dog rose: {:?}", b.position);
-        assert!(b.position.0 < 7.0, "it went through the bush to {:?}", b.position);
-    }
-
-    #[test]
-    fn balls_break_loose_upwind_in_dry_country_and_nowhere_else() {
-        use primitive_shared::worldgen::Biome;
-        let mut rng = crate::logic::rng::Rng::seeded(7);
-        let feet = (0.0, 20.0, 0.0);
-        let dry = |_: i32, _: i32| Some((19, types::BLOCK_DRY_TURF));
-        let mut found = 0;
-        for _ in 0..2000 {
-            if let Some(at) = loose_ball(feet, (0.9, 0.0), 0, 1.0, &mut rng, dry, |_, _| Biome::Steppe) {
-                assert!(at.0 < -15.0, "a ball broke loose downwind of the player, at {at:?}");
-                found += 1;
-            }
-            assert!(loose_ball(feet, (0.9, 0.0), 0, 1.0, &mut rng, dry, |_, _| Biome::Forest).is_none());
-            assert!(loose_ball(feet, (0.9, 0.0), MOST_NEAR, 1.0, &mut rng, dry, |_, _| Biome::Steppe).is_none());
-            assert!(loose_ball(feet, (0.1, 0.0), 0, 1.0, &mut rng, dry, |_, _| Biome::Steppe).is_none());
-        }
-        assert!(found > 20, "only {found} balls in two thousand seconds of a steppe gale");
-    }
-}
+#[path = "tumbleweeds_tests.rs"]
+mod tests;

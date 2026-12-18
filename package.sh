@@ -5,6 +5,9 @@
 #
 #   ./package.sh            -> dist/Primitive-<version>
 #   ./package.sh --tar      -> also dist/primitive_linux64.tar.gz
+#   ./package.sh --mac      -> dist/primitive_macos.zip: Primitive.app and the
+#                              server, each one binary for Intel and Apple
+#                              Silicon both (run on a Mac, with both targets)
 
 set -euo pipefail
 
@@ -12,6 +15,85 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -n1)"
 name="Primitive-$version"
 target="$root/dist/$name"
+
+# **The Mac: one archive for both kinds of Mac.** Two builds, one a target,
+# joined by `lipo` into universal binaries, so the friend with an Intel
+# MacBook and the one with an M-series download the same file and nobody
+# has to know which chip they have. Built on a Mac (GitHub's runner), never
+# cross-compiled from here: Apple's linker and SDK are on a Mac and nowhere
+# else.
+if [ "${1:-}" = "--mac" ]; then
+    export MACOSX_DEPLOYMENT_TARGET=11.0
+    echo "building $name (release, x86_64 and aarch64)"
+    for arch in x86_64-apple-darwin aarch64-apple-darwin; do
+        (cd "$root" && cargo build --release --target "$arch" -p primitive_client)
+        (cd "$root" && cargo build --release --target "$arch" -p primitive_server)
+    done
+    out="$root/dist/mac"
+    rm -rf "$out"
+    app="$out/Primitive.app/Contents"
+    mkdir -p "$app/MacOS" "$app/Resources" "$out/server"
+    lipo -create -output "$app/MacOS/primitive_client"         "$root/target/x86_64-apple-darwin/release/primitive_client"         "$root/target/aarch64-apple-darwin/release/primitive_client"
+    lipo -create -output "$out/server/primitive_server"         "$root/target/x86_64-apple-darwin/release/primitive_server"         "$root/target/aarch64-apple-darwin/release/primitive_server"
+    # The native client handles Application Support before desktop_main.
+    cat > "$app/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key><string>Primitive</string>
+    <key>CFBundleDisplayName</key><string>Primitive: Stone to Iron</string>
+    <key>CFBundleIdentifier</key><string>com.primitive.game</string>
+    <key>CFBundleVersion</key><string>$version</string>
+    <key>CFBundleShortVersionString</key><string>$version</string>
+    <key>CFBundleExecutable</key><string>primitive_client</string>
+    <key>CFBundleIconFile</key><string>Primitive</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>LSMinimumSystemVersion</key><string>11.0</string>
+    <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+PLIST
+    # The kiln, the game's own icon (`texture::ICON_FILE`), at every size the
+    # Finder asks for. `sips` smooths as it scales; a crisp large icon wants
+    # a picture drawn at that size, which is a job for the art, not this.
+    icons="$out/Primitive.iconset"
+    mkdir -p "$icons"
+    for size in 16 32 128 256 512; do
+        sips -s format png -z "$size" "$size" "$root/assets/textures/ui/app_icon.png" --out "$icons/icon_${size}x${size}.png" >/dev/null
+        double=$((size * 2))
+        sips -s format png -z "$double" "$double" "$root/assets/textures/ui/app_icon.png" --out "$icons/icon_${size}x${size}@2x.png" >/dev/null
+    done
+    iconutil -c icns "$icons" -o "$app/Resources/Primitive.icns"
+    rm -rf "$icons"
+    cp -r "$root/plugins" "$out/server/plugins"
+    cp "$root/docs/player/GUIDE.md" "$root/LICENSE" "$root/LICENSE-APACHE" "$root/LICENSE-ASSETS" "$root/NOTICE" "$out/"
+    # **Signed ad hoc, by nobody.** An Apple Silicon Mac runs nothing
+    # unsigned, and lipo joins the binaries after the linker's
+    # own signature; an ad hoc one says "this is the file that was built"
+    # and nothing about who built it. The first launch still needs a right
+    # click and Open (Gatekeeper's "unidentified developer"), which the
+    # release notes say; a real signature is an Apple developer account.
+    plutil -lint "$app/Info.plist"
+    codesign --force -s - "$out/Primitive.app"
+    codesign --force -s - "$out/server/primitive_server"
+    archive="$root/dist/primitive_macos.zip"
+    rm -f "$archive"
+    # `ditto`, not `zip`: it keeps the bundle's permissions and the
+    # signature's extended attributes, which a plain zip drops.
+    (cd "$out" && ditto -c -k --sequesterRsrc . "$archive")
+    check="$(mktemp -d)"
+    trap 'rm -rf "$check"' EXIT
+    ditto -x -k "$archive" "$check"
+    for binary in "$check/Primitive.app/Contents/MacOS/primitive_client" "$check/server/primitive_server"; do
+        test -x "$binary"
+        lipo "$binary" -verify_arch arm64 x86_64
+        codesign --verify --strict --all-architectures "$binary"
+    done
+    codesign --verify --strict --deep --all-architectures "$check/Primitive.app"
+    echo "wrote $archive ($(du -h "$archive" | cut -f1))"
+    exit 0
+fi
 
 echo "building $name (release)"
 # Two invocations, not one `--workspace`: cargo unifies features across a
@@ -32,7 +114,7 @@ done
 # into the client, and a loose copy would both double them and override
 # the next release's -- see package.ps1 for the whole argument.
 cp -r "$root/plugins" "$target/plugins"
-cp "$root/GUIDE.md" "$root/LICENSE" "$root/LICENSE-APACHE" "$root/LICENSE-ASSETS" "$root/NOTICE" "$target/"
+cp "$root/docs/player/GUIDE.md" "$root/LICENSE" "$root/LICENSE-APACHE" "$root/LICENSE-ASSETS" "$root/NOTICE" "$target/"
 
 echo "packaged $target ($(du -sh "$target" | cut -f1))"
 
@@ -47,5 +129,21 @@ if [ "${1:-}" = "--tar" ]; then
     # The folder goes in with it, so extracting does not scatter eight
     # files into whatever directory the user happened to be in.
     tar -czf "$archive" -C "$root/dist" "$name"
+    echo "wrote $archive ($(du -h "$archive" | cut -f1))"
+fi
+
+# **The server on its own** (package.ps1 says why). Without ServerGui+ here:
+# its window wants a desktop's libraries, and the Linux machine running a
+# server is most often one without a screen.
+if [ "${1:-}" = "--tar" ]; then
+    server="$root/dist/Primitive-Server-$version"
+    rm -rf "$server"
+    mkdir -p "$server"
+    cp "$root/target/release/primitive_server" "$server/"
+    cp -r "$root/plugins" "$server/plugins"
+    cp "$root/docs/player/GUIDE.md" "$root/LICENSE" "$root/LICENSE-APACHE" "$root/LICENSE-ASSETS" "$root/NOTICE" "$server/"
+    archive="$root/dist/primitive_server_linux64.tar.gz"
+    rm -f "$archive"
+    tar -czf "$archive" -C "$root/dist" "Primitive-Server-$version"
     echo "wrote $archive ($(du -h "$archive" | cut -f1))"
 fi

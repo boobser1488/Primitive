@@ -35,18 +35,42 @@ plugins = ["dep:rhai"]
 # installs a mod: it is the person playing, on their own machine, into a
 # folder they can see. The feature stays separable because a build
 # without it links no `libloading` at all, which is what Android wants.
-mods = ["dep:libloading", "dep:primitive_modapi"]
+mods = ["dep:libloading", "dep:primitive_modapi", "dep:ron"]
+# The default `server_name` says "Voxel Game" instead of "Primitive".
+# Asked for by `primitive_client/unbranded`, which is where it is
+# explained; on its own here so the standalone server of an unbranded
+# release is built with it too.
+unbranded = []
 
 [dependencies]
 primitive_shared = { path = "../primitive_shared" }
+# Bad Engine's authority (step 10a): the clock, the tick's schedule and
+# pacer, the terrain pool. And the core by name for `rng`, which moved
+# there; the rest of the core still arrives through `primitive_shared`'s
+# re-exports, as it did.
+bad_engine_server = { path = "../engine/bad_engine_server" }
+bad_engine_core = { path = "../engine/bad_engine_core" }
 tokio = { workspace = true }
 serde = { workspace = true }
 bincode = { workspace = true }
+getrandom = { workspace = true }
 anyhow = { workspace = true }
 toml = { workspace = true }
+# A player's id from their name (`profiles::Uuid`). `argon2` and
+# `getrandom` went with the password table to `bad_engine_server` (step
+# 10a-ii); the table's file is still this crate's, filed under these ids.
+blake2 = { workspace = true }
 rhai = { version = "1.16", features = ["sync"], optional = true }
 libloading = { workspace = true, optional = true }
+# A Rust mod's `rustmod.ron` (`rustmod::loader`), read with what the C
+# mods' `mod.ron` is already read with.
+ron = { workspace = true, optional = true }
 primitive_modapi = { path = "../primitive_modapi", optional = true }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+# The desktop directory uses the same self-signed TLS trust anchor as the
+# launcher. Android only embeds a world; it needs no HTTP client or OpenSSL.
+reqwest = { version = "0.12", default-features = false, features = ["native-tls", "json"] }
 
 [dev-dependencies]
 # The integration test in `tests/mods.rs` builds a mod folder and points
@@ -55,3 +79,10 @@ primitive_modapi = { path = "../primitive_modapi", optional = true }
 # it is the same crate the server already links when `mods` is on.
 primitive_modapi = { path = "../primitive_modapi" }
 primitive_shared = { path = "../primitive_shared" }
+# The turning tests draw the path an animal took as a picture
+# (`animals/tests/turning.rs`): the same crate and features the client
+# already builds, so it brings no new crate into the lock file.
+image = { version = "0.24", default-features = false, features = ["png"] }
+
+[build-dependencies]
+bad_engine_build = { path = "../engine/bad_engine_build" }

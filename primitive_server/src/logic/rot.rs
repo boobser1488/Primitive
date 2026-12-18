@@ -70,6 +70,14 @@
 //! ([`Rot::holds_changing`]): a chest of seasoned wood and fired pots costs
 //! no weather.
 //!
+//! **...and a plant dug up with its root wilts** (`garden::wilted`) on the
+//! same walk and the same terms: its stage is in its id, it goes on in a
+//! pack, a chest or lying in the grass, and after the last it is withered
+//! stalks. The sun and the heat hurry it; the cool, the frost, the rain and
+//! damp country slow it, in `garden`'s own bands -- rain is the one thing
+//! here that keeps something rather than stopping it, because a clod in a
+//! shower is being watered.
+//!
 //! **Neither is the food's cellar rule.** Cold keeps meat; it does not keep
 //! a pot wet or a log green, so [`Rot::cured`] is handed the world's own
 //! step, not the one [`Keeping::clock`] slowed.
@@ -235,13 +243,21 @@ impl Rot {
             .slots()
             .iter()
             .flatten()
-            .any(|stack| food::is_perishable(stack.block))
+            // ...and what is in a jug, open or sealed (`seal`): the rot
+            // reaches in now, so the look before the sample has to.
+            .any(|stack| food::is_perishable(stack.block) || primitive_shared::seal::perishable_inside(stack))
     }
 
     /// Is there anything in here that dries or seasons: raw pottery that is
     /// not bone-dry, a log that is not seasoned?
     pub fn holds_curing(inventory: &Inventory) -> bool {
-        inventory.slots().iter().flatten().any(|stack| Self::cures(stack.block))
+        // ...and a jug the weather can change: a seal the heat or the rain
+        // opens, water the heat takes (`seal::weathers`).
+        inventory
+            .slots()
+            .iter()
+            .flatten()
+            .any(|stack| Self::cures(stack.block) || primitive_shared::seal::weathers(stack))
     }
 
     /// Anything a step of this clock could change: food, clay, green wood.
@@ -254,6 +270,20 @@ impl Rot {
             || wood::is_green(block)
             || primitive_shared::wet::is_wet(block)
             || primitive_shared::ferment::is_working(block)
+            || primitive_shared::garden::is_rooted(block)
+    }
+
+    /// What the weather here is to a plant dug up with its root
+    /// (`garden::WiltAir`): the air, whether the sun is on it, whether rain
+    /// or water is, and whether the country is damp -- the racks' own line
+    /// for damp (`drying::damp_share`).
+    pub fn wilt_air(ambient: &Ambient) -> primitive_shared::garden::WiltAir {
+        primitive_shared::garden::WiltAir {
+            temperature_c: ambient.temperature_c,
+            sun: ambient.sun_c > 0.0,
+            wet: ambient.getting_wet,
+            damp: crate::logic::drying::damp_share(ambient.humidity) < 0.75,
+        }
     }
 
     /// What one step of the world's clock, number `step`, makes of a stack
@@ -279,6 +309,14 @@ impl Rot {
         // opposite of what it says for meat: a cheese *ripens* there.
         if primitive_shared::ferment::is_working(block) {
             return primitive_shared::ferment::worked(block, step, ambient.temperature_c);
+        }
+        // **A plant out of the ground wilts, rain or no rain** -- the rain
+        // only slows it (`garden::wilt_pace`) -- and so before the rain's
+        // early return, which would have kept a clod alive in every shower.
+        // On the world's own step: the cold's slowing is `garden`'s to say,
+        // in its own bands, not the cellar's halving meant for meat.
+        if primitive_shared::garden::is_rooted(block) {
+            return primitive_shared::garden::wilted(block, step, Self::wilt_air(ambient));
         }
         if ambient.getting_wet {
             return block;
@@ -349,6 +387,17 @@ impl Rot {
             };
             let next = food::aged_on(stack.block, step);
             if next == stack.block {
+                // **What is in a jug goes off as well** -- at its own pace in
+                // an open one, a quarter of it under a seal (`seal`). The jug
+                // keeps its slot, its count and its seal; only the goods in
+                // its word move on.
+                if let Some(aged) = primitive_shared::seal::aged_inside(&stack, step) {
+                    inventory.take_slot(slot);
+                    if let Some(left) = inventory.put_in_slot(slot, aged) {
+                        inventory.add_worn(left.block, left.count, left.damage);
+                    }
+                    changed = true;
+                }
                 continue;
             }
             // **Something cooked well keeps better**, and the coin is
@@ -433,7 +482,12 @@ impl Rot {
             // The world's step, not the cellar's: cold keeps meat, not a
             // wet pot or a green log (see the note at the top).
             let cured = chests.edit(at, |contents| Self::cure_inventory(contents, step, &ambient));
-            if aged || cured {
+            // ...and the jugs in it: a wax seal by a hearth runs, a clay one
+            // in the rain is mud, and open water in the heat goes to the air.
+            let weathered = chests.edit(at, |contents| {
+                crate::logic::seals::weather_jugs(contents, ambient.temperature_c, ambient.getting_wet).any()
+            });
+            if aged || cured || weathered {
                 changed.push(at);
             }
         }
@@ -497,12 +551,29 @@ impl Rot {
                     None => false,
                 };
                 let cured = Self::cure_inventory(&mut state.inventory, self.step, &state.ambient);
-                let changed = aged || cured;
+                // **The heat over the jugs in a pack**, and never the wet:
+                // the pack is soaked on the body's own sample, by the swim
+                // and the coat (`wet::weather_inventory`), and a shower a
+                // coat keeps off is not a river at the clay.
+                let temperature = state.ambient.temperature_c;
+                let weathered = crate::logic::seals::weather_jugs(&mut state.inventory, temperature, false);
+                let changed = aged || cured || weathered.any();
                 if changed {
                     state.inventory_dirty = true;
                 }
-                changed
+                (changed, weathered)
             };
+            let (changed, weathered) = changed;
+            if weathered.ran {
+                handle.send(primitive_shared::protocol::ServerMessage::Notice {
+                    what: primitive_shared::notice::Notice::WaxSealRan,
+                });
+            }
+            if weathered.dried {
+                handle.send(primitive_shared::protocol::ServerMessage::Notice {
+                    what: primitive_shared::notice::Notice::JugDriedOut,
+                });
+            }
             if changed {
                 crate::send_inventory(&handle);
             }
@@ -560,7 +631,8 @@ impl Rot {
                     None => false,
                 };
                 let cured = Self::cure_inventory(bags, step, ambient);
-                aged || cured
+                let weathered = crate::logic::seals::weather_jugs(bags, ambient.temperature_c, ambient.getting_wet).any();
+                aged || cured || weathered
             });
             for id in changed {
                 crate::horses::tell_bags(ctx, id);
@@ -611,6 +683,77 @@ impl Rot {
             Self::age_items(&mut items, self.step, |at| {
                 Ambient::of(&ctx.world, &fires, at, time_of_day, weather)
             });
+            // ...and the jugs lying there: what is inside goes off, a seal
+            // gives way in the rain or the heat, water goes to the air. A
+            // drop has a wear word, and the jug's goods are in it.
+            let step = self.step;
+            items.rewrite_worn(|item| {
+                let stack = Stack::worn(item.block, item.count, item.damage);
+                if !(primitive_shared::seal::weathers(&stack) || primitive_shared::seal::perishable_inside(&stack)) {
+                    return None;
+                }
+                let ambient = Ambient::of(&ctx.world, &fires, primitive_shared::geometry::narrow(item.position), time_of_day, weather);
+                let aged = Keeping::of(&ambient)
+                    .clock(step)
+                    .and_then(|own| primitive_shared::seal::aged_inside(&stack, own))
+                    .unwrap_or(stack);
+                let next = crate::logic::seals::weather_jug(aged, ambient.temperature_c, ambient.getting_wet).unwrap_or(aged);
+                (next != stack).then_some((next.block, next.damage))
+            });
+        }
+
+        // ---- the caches ----
+        //
+        // **The ground is a cellar**, and a cache is aged as a chest in it
+        // is: by the air the ground holds at its cell (`Ambient::of` reads
+        // the earth's share underground), food at its pace or the cellar's,
+        // and a jug's seal by the warmth. **The wet reaches a bundle and not
+        // a pot** (`cache::keeps_dry`): rain soaks down through a hide in the
+        // ground as a river soaks a pack, and a pot's lid keeps it out --
+        // which is half of what the pot costs a kiln for. Listed with the
+        // caches' lock alone, sampled with the fires' alone, written with the
+        // caches' again: never two at once.
+        let buried: Vec<crate::logic::caches::CachePos> = {
+            let caches = ctx.caches.lock().unwrap_or_else(|e| e.into_inner());
+            caches
+                .positions()
+                .into_iter()
+                .filter(|&at| {
+                    caches.at(at).is_some_and(|cache| {
+                        Self::holds_changing(&cache.contents)
+                            || (weather.is_wet() && !primitive_shared::cache::keeps_dry(cache.holder))
+                    })
+                })
+                .collect()
+        };
+        if !buried.is_empty() {
+            let airs: Vec<(crate::logic::caches::CachePos, Ambient)> = {
+                let fires = ctx.fires.lock().unwrap_or_else(|e| e.into_inner());
+                buried
+                    .into_iter()
+                    .filter(|at| ctx.world.cached_block(at.0, at.1, at.2).is_some())
+                    .map(|at| {
+                        (at, Ambient::of(&ctx.world, &fires, (at.0 as f32 + 0.5, at.1 as f32, at.2 as f32 + 0.5), time_of_day, weather))
+                    })
+                    .collect()
+            };
+            let step = self.step;
+            let raining = weather.is_wet();
+            let mut caches = ctx.caches.lock().unwrap_or_else(|e| e.into_inner());
+            for (at, ambient) in airs {
+                caches.edit(at, |cache| {
+                    let aged = match Keeping::of(&ambient).clock(step) {
+                        Some(own) => Self::age_inventory(&mut cache.contents, own),
+                        None => false,
+                    };
+                    let cured = Self::cure_inventory(&mut cache.contents, step, &ambient);
+                    let soaked = raining
+                        && !primitive_shared::cache::keeps_dry(cache.holder)
+                        && primitive_shared::wet::weather_inventory(&mut cache.contents, primitive_shared::wet::PackWeather::Soak);
+                    let weathered = crate::logic::seals::weather_jugs(&mut cache.contents, ambient.temperature_c, false).any();
+                    aged || cured || soaked || weathered
+                });
+            }
         }
 
         // ---- the kills ----
@@ -700,360 +843,5 @@ impl Rot {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use primitive_shared::food::{rot_stage, ROT_STEPS_PER_DAY};
-    use primitive_shared::types::{
-        block_kind, BLOCK_BREAD, BLOCK_COOKED_MEAT, BLOCK_DRIED_MEAT, BLOCK_GRAIN, BLOCK_RAW_MEAT,
-        BLOCK_ROTTEN, BLOCK_STONE,
-    };
-    use std::time::Instant;
-
-    const AT: ChestPos = (3, 40, -9);
-
-    /// A mild evening: warm enough that nothing keeps.
-    fn mild() -> Ambient {
-        Ambient {
-            temperature_c: 18.0,
-            ..Ambient::default()
-        }
-    }
-
-    /// Hard frost.
-    fn freezing() -> Ambient {
-        Ambient {
-            temperature_c: -6.0,
-            ..Ambient::default()
-        }
-    }
-
-    fn a_day_of_steps_from(inventory: &mut Inventory, step: &mut u64) {
-        for _ in 0..ROT_STEPS_PER_DAY {
-            *step += 1;
-            Rot::age_inventory(inventory, *step);
-        }
-    }
-
-    #[test]
-    fn a_pack_of_raw_meat_left_for_a_day_is_a_pack_of_rot() {
-        let mut step = 0u64;
-        // The headline promise, and the one the constants in `food`
-        // were chosen backwards from.
-        let mut pack = Inventory::new();
-        pack.put_in_slot(2, Stack::new(BLOCK_RAW_MEAT, 5));
-        pack.put_in_slot(7, Stack::new(BLOCK_STONE, 12));
-
-        // Part way through the day it is older meat, in the same slot,
-        // at the same count -- not rot yet, and not moved.
-        assert!(Rot::age_inventory(&mut pack, 0));
-        let older = pack.block_in(2).expect("still in its slot");
-        assert_eq!(block_kind(older), BLOCK_RAW_MEAT, "it went off after one step");
-        assert!(rot_stage(older) > 0, "a step passed and nothing aged");
-        assert_eq!(pack.count_in(2), 5);
-
-        for _ in 1..ROT_STEPS_PER_DAY {
-            Rot::age_inventory(&mut pack, 0);
-        }
-        assert_eq!(pack.block_in(2), Some(BLOCK_ROTTEN), "a day passed and it is not rot");
-        assert_eq!(pack.count_in(2), 5, "the count changed on the way to rot");
-        assert_eq!(pack.count(BLOCK_RAW_MEAT), 0);
-        // ...and the stone beside it is stone.
-        assert_eq!(pack.block_in(7), Some(BLOCK_STONE));
-        assert_eq!(pack.count_in(7), 12);
-        // Rot is the end: another day changes nothing.
-        a_day_of_steps_from(&mut pack, &mut step);
-        assert_eq!(pack.block_in(2), Some(BLOCK_ROTTEN));
-        assert!(!Rot::age_inventory(&mut pack, 0), "a pack of rot and stone reported a change");
-    }
-
-    #[test]
-    fn a_chest_in_the_cold_keeps_meat() {
-        // The decision the mechanic exists to create: where the chest
-        // is matters. A frozen chest is a larder; a mild one is not.
-        let mut chests = Chests::new();
-        chests.edit(AT, |contents| {
-            contents.put_in_slot(0, Stack::new(BLOCK_RAW_MEAT, 4));
-        });
-        for _ in 0..ROT_STEPS_PER_DAY * 3 {
-            let changed = Rot::age_chests(&mut chests, 0, |_| Some(freezing()));
-            assert!(changed.is_empty(), "a frozen chest reported a change");
-        }
-        assert_eq!(
-            chests.contents(AT).block_in(0),
-            Some(BLOCK_RAW_MEAT),
-            "three days of frost and the meat aged"
-        );
-
-        // The thaw. One mild step and it is a step older; a day of
-        // them and it is rot, and the chest says so each time so the
-        // screen can be redrawn.
-        let changed = Rot::age_chests(&mut chests, 0, |_| Some(mild()));
-        assert_eq!(changed, vec![AT], "a mild chest did not report the change");
-        let older = chests.contents(AT).block_in(0).expect("meat");
-        assert_eq!(block_kind(older), BLOCK_RAW_MEAT);
-        assert!(rot_stage(older) > 0);
-        for _ in 1..ROT_STEPS_PER_DAY {
-            Rot::age_chests(&mut chests, 0, |_| Some(mild()));
-        }
-        assert_eq!(chests.contents(AT).block_in(0), Some(BLOCK_ROTTEN));
-        assert_eq!(chests.contents(AT).count_in(0), 4);
-    }
-
-    #[test]
-    fn a_chest_nobody_has_loaded_is_left_as_it_was() {
-        // The same rule the racks keep, and the same reason: a pass
-        // that reads only the cache cannot generate terrain, and the
-        // world stands still where nobody is.
-        let mut chests = Chests::new();
-        chests.edit(AT, |contents| {
-            contents.put_in_slot(0, Stack::new(BLOCK_RAW_MEAT, 1));
-        });
-        for _ in 0..ROT_STEPS_PER_DAY * 3 {
-            assert!(Rot::age_chests(&mut chests, 0, |_| None).is_empty());
-        }
-        assert_eq!(chests.contents(AT).block_in(0), Some(BLOCK_RAW_MEAT));
-    }
-
-    #[test]
-    fn a_chest_of_stone_costs_no_weather() {
-        // The look-before-you-sample rule: a chest with nothing
-        // perishable in it must not pay for a climate sample, because
-        // most chests are that chest.
-        let mut chests = Chests::new();
-        chests.edit(AT, |contents| {
-            contents.put_in_slot(0, Stack::new(BLOCK_STONE, 30));
-            // Grain, not dried meat and not bread: since the larder learned
-            // salting and the loaf learned to go stale, both go off
-            // (`food::rot_every`), and a chest with either in it is a chest
-            // the weather is asked about. Grain is what keeps.
-            contents.put_in_slot(1, Stack::new(BLOCK_GRAIN, 6));
-        });
-        let mut samples = 0;
-        let changed = Rot::age_chests(&mut chests, 0, |_| {
-            samples += 1;
-            Some(mild())
-        });
-        assert_eq!(samples, 0, "the weather was sampled over a chest of stone");
-        assert!(changed.is_empty());
-    }
-
-    #[test]
-    fn the_racks_dried_meat_outlasts_the_hunt() {
-        let mut step = 0u64;
-        // The whole argument for building a rack: what came off it
-        // keeps. A pack of dried meat, grain, bread and a cooked haunch is
-        // stepped for a month, and the haunch and the loaf are gone --
-        // the loaf in four days, which is why the harvest is kept as grain.
-        let mut pack = Inventory::new();
-        pack.put_in_slot(0, Stack::new(BLOCK_DRIED_MEAT, 8));
-        pack.put_in_slot(1, Stack::new(BLOCK_GRAIN, 3));
-        pack.put_in_slot(2, Stack::new(BLOCK_COOKED_MEAT, 2));
-        pack.put_in_slot(3, Stack::new(BLOCK_BREAD, 2));
-        for _ in 0..30 {
-            a_day_of_steps_from(&mut pack, &mut step);
-        }
-        // Still dried meat after a month, older but nowhere near rot: it ages
-        // on one step in twenty-four, where the hunt it came from ages on
-        // every one, and salting it first buys three times longer again
-        // (`food::rot_every`).
-        assert_eq!(
-            pack.block_in(0).map(primitive_shared::types::block_kind),
-            Some(BLOCK_DRIED_MEAT),
-            "the rack's meat went off"
-        );
-        assert_eq!(pack.count_in(0), 8);
-        assert_eq!(pack.block_in(1), Some(BLOCK_GRAIN), "the grain went off");
-        assert_eq!(pack.block_in(2), Some(BLOCK_ROTTEN), "a cooked haunch kept for a month");
-        assert_eq!(pack.block_in(3), Some(BLOCK_ROTTEN), "a loaf kept for a month");
-        pack.take_slot(2);
-        pack.take_slot(3);
-        // ...and once everything left is what keeps, the pass has
-        // nothing to say -- which is what stops it marking every chest
-        // dirty and resending every pack four times a day for ever. The
-        // dried meat comes out first: it keeps, but not for ever, so on the
-        // steps it ages on the pass does have something to say.
-        pack.take_slot(0);
-        assert!(!Rot::age_inventory(&mut pack, 1));
-    }
-
-    #[test]
-    fn a_cool_cellar_keeps_every_food_twice_as_long() {
-        let cellar = Ambient {
-            temperature_c: 9.0,
-            ..Ambient::default()
-        };
-        assert_eq!(Keeping::of(&cellar), Keeping::Cool);
-        assert_eq!(Keeping::of(&mild()), Keeping::Warm);
-        assert_eq!(Keeping::of(&freezing()), Keeping::Frozen);
-
-        // How many of the world's steps each food lasts, warm and cool.
-        let lasts = |block, keeping: Keeping| {
-            let mut pack = Inventory::new();
-            pack.add(block, 1);
-            let mut step = 0u64;
-            while !pack.slots().iter().flatten().any(|s| s.block == BLOCK_ROTTEN) {
-                step += 1;
-                assert!(step < 10_000, "{block} never went off");
-                if let Some(own) = keeping.clock(step) {
-                    Rot::age_inventory(&mut pack, own);
-                }
-            }
-            step
-        };
-        // The fresh meat and the salted, which ages only on every fourth
-        // step: skipping odd steps would have left the salted one as fast
-        // in the cellar as out of it.
-        for food in [BLOCK_RAW_MEAT, BLOCK_COOKED_MEAT, primitive_shared::types::BLOCK_SALTED_MEAT] {
-            let warm = lasts(food, Keeping::Warm);
-            let cool = lasts(food, Keeping::Cool);
-            assert!(
-                cool >= warm * 2 - 2 && cool <= warm * 2 + 2,
-                "{food} lasted {warm} steps warm and {cool} in the cellar"
-            );
-        }
-    }
-
-    #[test]
-    fn items_on_the_ground_rot_like_items_in_a_pack() {
-        
-        // Or the grass is the best larder in the game.
-        let mut items = Items::new();
-        let now = Instant::now();
-        assert!(items.spawn(BLOCK_RAW_MEAT, 3, (0.5, 40.0, 0.5), (0.0, 0.0, 0.0), None, now));
-        assert!(items.spawn(BLOCK_STONE, 2, (4.5, 40.0, 0.5), (0.0, 0.0, 0.0), None, now));
-
-        let mut samples = 0;
-        for _ in 0..ROT_STEPS_PER_DAY {
-            Rot::age_items(&mut items, 0, |_| {
-                samples += 1;
-                mild()
-            });
-        }
-        assert_eq!(samples, ROT_STEPS_PER_DAY as usize, "the stone was sampled for weather");
-        let meat = items
-            .iter()
-            .find(|item| item.count == 3)
-            .expect("the meat is still on the ground");
-        assert_eq!(meat.block, BLOCK_ROTTEN, "a day on the ground and it is not rot");
-        assert_eq!(meat.position, (0.5, 40.0, 0.5), "ageing moved it");
-        let stone = items.iter().find(|item| item.count == 2).expect("the stone");
-        assert_eq!(stone.block, BLOCK_STONE);
-
-        // ...and in the frost it lies there as it was.
-        let mut frozen = Items::new();
-        frozen.spawn(BLOCK_RAW_MEAT, 1, (0.5, 40.0, 0.5), (0.0, 0.0, 0.0), None, now);
-        for _ in 0..ROT_STEPS_PER_DAY * 3 {
-            assert_eq!(Rot::age_items(&mut frozen, 0, |_| freezing()), 0);
-        }
-        assert_eq!(frozen.iter().next().expect("meat").block, BLOCK_RAW_MEAT);
-    }
-
-    #[test]
-    fn a_wet_pot_in_a_chest_is_bone_dry_in_two_days_and_frost_and_rain_hold_it() {
-        use primitive_shared::types::BLOCK_VESSEL_RAW;
-        let dried_after = |ambient: Ambient, days: u32| {
-            let mut chest = Inventory::new();
-            chest.put_in_slot(4, Stack::new(BLOCK_VESSEL_RAW, 3));
-            for step in 1..=u64::from(ROT_STEPS_PER_DAY * days) {
-                Rot::cure_inventory(&mut chest, step, &ambient);
-            }
-            assert_eq!(chest.count_in(4), 3, "drying moved the pots or lost some");
-            clay::dryness(chest.block_in(4).expect("the pots"))
-        };
-        assert_eq!(dried_after(mild(), 1), clay::Dryness::LeatherHard);
-        assert_eq!(dried_after(mild(), 2), clay::Dryness::BoneDry, "two days in a chest and still not dry");
-        assert_eq!(dried_after(freezing(), 5), clay::Dryness::Wet, "a pot dried in the frost");
-        let rained_on = Ambient { getting_wet: true, ..mild() };
-        assert_eq!(dried_after(rained_on, 5), clay::Dryness::Wet, "a pot dried in the rain");
-        let swamp = Ambient { humidity: 1.0, ..mild() };
-        assert_eq!(dried_after(swamp, 2), clay::Dryness::LeatherHard, "damp air did not slow it");
-    }
-
-    #[test]
-    fn the_cellar_that_keeps_meat_is_the_cellar_that_ripens_cheese() {
-        assert_eq!(primitive_shared::ferment::CELLAR_BELOW_C, COOL_BELOW_C);
-        assert_eq!(primitive_shared::ferment::STILL_BELOW_C, KEEPS_BELOW_C);
-    }
-
-    #[test]
-    fn a_young_cheese_in_a_cellar_chest_is_cheese_in_two_days_and_rot_in_a_warm_one() {
-        use primitive_shared::types::{BLOCK_CHEESE, BLOCK_CURD};
-        let after = |ambient: Ambient, days: u32| {
-            let mut chest = Inventory::new();
-            chest.put_in_slot(2, Stack::new(BLOCK_CURD, 2));
-            for step in 1..=u64::from(ROT_STEPS_PER_DAY * days) {
-                Rot::cure_inventory(&mut chest, step, &ambient);
-            }
-            assert_eq!(chest.count_in(2), 2, "the cheeses moved or went missing");
-            chest.block_in(2).expect("the cheeses")
-        };
-        let cellar = Ambient { temperature_c: 8.0, ..Ambient::default() };
-        assert_eq!(after(cellar, 2), BLOCK_CHEESE);
-        assert_eq!(after(mild(), 1), BLOCK_ROTTEN);
-        assert_eq!(block_kind(after(freezing(), 9)), BLOCK_CURD, "a curd changed in the frost");
-    }
-
-    #[test]
-    fn a_must_by_the_fire_is_mead_by_the_next_day_even_in_the_rain() {
-        use primitive_shared::types::{BLOCK_JUG_MEAD, BLOCK_JUG_MUST};
-        let mut pack = Inventory::new();
-        pack.put_in_slot(0, Stack::new(BLOCK_JUG_MUST, 1));
-        let wet_evening = Ambient { getting_wet: true, ..mild() };
-        for step in 1..=u64::from(ROT_STEPS_PER_DAY) {
-            Rot::cure_inventory(&mut pack, step, &wet_evening);
-        }
-        assert_eq!(pack.block_in(0), Some(BLOCK_JUG_MEAD));
-    }
-
-    #[test]
-    fn a_green_log_seasons_under_a_roof_and_not_out_in_the_open() {
-        let green = wood::green(primitive_shared::types::BLOCK_LOG);
-        let after = |ambient: Ambient, days: u32| {
-            let mut chest = Inventory::new();
-            chest.put_in_slot(0, Stack::new(green, 5));
-            for step in 1..=u64::from(ROT_STEPS_PER_DAY * days) {
-                Rot::cure_inventory(&mut chest, step, &ambient);
-            }
-            chest.block_in(0).expect("the logs")
-        };
-        let roofed = Ambient { sheltered: true, ..mild() };
-        assert_eq!(after(roofed, 6), primitive_shared::types::BLOCK_LOG, "six days under a roof did not season it");
-        assert!(wood::is_green(after(roofed, 5)), "it seasoned faster in a chest than in a pile");
-        assert_eq!(after(mild(), 30), green, "a log out in the open seasoned");
-        // A chest of dry wood and stone asks the sky nothing.
-        let mut chests = Chests::new();
-        chests.edit(AT, |c| {
-            c.put_in_slot(0, Stack::new(primitive_shared::types::BLOCK_LOG, 8));
-        });
-        assert!(Rot::age_chests(&mut chests, 8, |_| panic!("the weather was sampled over seasoned wood")).is_empty());
-    }
-
-    #[test]
-    fn the_clock_steps_four_times_a_day_whatever_the_day_is() {
-        // The promise is "raw meat keeps a day", and a day is whatever
-        // the server says it is.
-        for day in [600.0f32, 60.0, 3600.0] {
-            let mut rot = Rot::new();
-            let mut steps = 0;
-            // Twenty ticks a second, the server's own rate, for one day
-            // and a second over -- the second is there so that the
-            // rounding of twelve thousand additions of 0.05 cannot leave
-            // the last step a hair short of due.
-            let ticks = (day * 20.0) as u32 + 20;
-            for _ in 0..ticks {
-                if rot.due(0.05, day) {
-                    steps += 1;
-                }
-            }
-            assert_eq!(steps, ROT_STEPS_PER_DAY, "a {day}s day stepped {steps} times");
-        }
-        // A stalled tick is worth a second and not five: a server that
-        // hung must not rot a pack in one frame.
-        let mut rot = Rot::new();
-        assert!(!rot.due(1000.0, 600.0), "a five-second hang was a whole step");
-        // ...and a nonsense day length is not a step every tick.
-        let mut broken = Rot::new();
-        assert!(!broken.due(0.05, 0.0));
-        assert!(!broken.due(0.05, f32::NAN));
-    }
-}
+#[path = "rot_tests.rs"]
+mod tests;

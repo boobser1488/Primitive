@@ -1,0 +1,52 @@
+[package]
+name = "bad_engine_ui"
+# The engine's own number, not the game's -- see the same line in
+# `bad_engine_platform/Cargo.toml`.
+version = "0.1.0"
+edition.workspace = true
+license = "MIT"
+description = "Bad Engine's interface: one vertex type, a pixel font's metrics and atlas, widgets laid out in their own space and hit-tested by the exact inverse of what draws them, text fields, a style sheet, key bindings, and a rasteriser that paints it all without a graphics card -- written by AI, review before serious use"
+readme = "README.md"
+publish = false
+
+[lib]
+name = "bad_engine_ui"
+path = "src/lib.rs"
+
+[dependencies]
+# `Key`, the physical key a binding names (`keybinds`) and a held set is
+# made of (`input`). The platform crate is the only one that knows what a
+# window's key event was; this one only remembers which key it was.
+bad_engine_platform = { path = "../bad_engine_platform" }
+# The style sheet is TOML, and a binding table is written into a game's
+# settings file by serde.
+serde = { workspace = true }
+toml = { workspace = true }
+anyhow = { workspace = true }
+# `UiVertex` is uploaded as it is laid out in memory.
+bytemuck = { version = "1", features = ["derive"] }
+# A font sheet is a PNG (`font::Font::decode`), and the rasteriser's
+# pictures are images. PNG only, as in the game: the one format either
+# reads.
+image = { version = "0.24", default-features = false, features = ["png"] }
+
+[features]
+# **What a game's own tests need of the interface**, and nothing a player
+# runs. The recorders that answer which lines a painter wrote and which
+# furniture it put down (`widgets::while_recording_text`), the thread's
+# own pretend skin, pointer and sheet (`widgets::with_skin`,
+# `widgets::as_a_phone`, `style::with_style`), the contrast arithmetic --
+# all of it was `#[cfg(test)]` while it lived in the game, and a game's
+# test binary cannot see a dependency's `cfg(test)`. A game names this
+# feature in its `[dev-dependencies]`, so its tests have the tools and its
+# build has none of them -- the recorder inside `Painter::rule` is not
+# compiled into a game at all.
+test-support = []
+# The interface painted without a graphics card (`snapshot`): quads to
+# pixels in linear light, the way the card blends into an sRGB target. A
+# tool for looking at a screen from a terminal, and for holding a picture
+# to a golden hash; a game turns it on for its tests.
+snapshot = []
+
+[build-dependencies]
+bad_engine_build = { path = "../bad_engine_build" }

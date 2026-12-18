@@ -68,7 +68,7 @@ fn server_address() -> String {
 const RECV_TIMEOUT: Duration = Duration::from_secs(15);
 
 struct Client {
-    socket: TcpStream,
+    socket: primitive_shared::secure::SecureStream<TcpStream>,
     id: PlayerId,
     /// The last inventory the server sent.
     ///
@@ -85,15 +85,12 @@ struct Client {
 
 impl Client {
     async fn connect(username: &str) -> anyhow::Result<Self> {
-        let mut socket = TcpStream::connect(server_address()).await?;
-        write_message(
-            &mut socket,
-            &ClientMessage::Hello {
-                protocol_version: PROTOCOL_VERSION,
-                username: username.to_string(),
-            },
+        let (mut socket, _) = primitive_shared::secure::connect(
+            &server_address(),
+            &primitive_shared::secure::Login::named(username),
         )
-        .await?;
+        .await
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
 
         match read_message::<_, ServerMessage>(&mut socket).await? {
             ServerMessage::Welcome {
@@ -341,33 +338,35 @@ async fn main() -> anyhow::Result<()> {
 
     // --- and picking up what they dropped ---
     //
-    // She walks *onto* each hole rather than waiting beside it. Pickup
-    // is measured to the player's body and runs on the tick loop
-    // against the last position the server accepted, so standing on the
-    // drop -- which is what a player does -- is both the realistic
-    // gesture and the one that does not depend on a range check to the
-    // decimal place. A drop also has to arm before it can be taken (see
-    // `logic::items`), and the walk itself is long enough for that.
-    println!("alice walks over both holes to pick the drops up...");
-    walk_to(
-        &mut alice,
-        (dig.0 as f32 + 0.5, ground as f32, dig.1 as f32 + 0.5),
-        &mut sequence,
-    )
-    .await?;
-    walk_to(
-        &mut alice,
-        (spare.0 as f32 + 0.5, ground as f32, spare.1 as f32 + 0.5),
-        &mut sequence,
-    )
-    .await?;
-    // ...and stands there a moment. A drop cannot be taken until it has
-    // been in the world half a second (see `items::PICKUP_ARM_DELAY`),
-    // which is longer than it takes to step one cell -- so walking over
-    // a fresh drop and moving straight on can genuinely miss it, and a
-    // check that only passes when the walk is slow enough is a check
-    // that fails on a fast machine.
-    linger(&mut alice, 24, &mut sequence).await?;
+    // She walks to each hole and reaches for what lies in it
+    // (`ClientMessage::PickUp`): nothing goes into a pack by walking over
+    // it, and the server measures the reach from where it last accepted
+    // her, so she stands at the hole first.
+    println!("alice walks to both holes and picks the drops up...");
+    for hole in [dig, spare] {
+        walk_to(&mut alice, (hole.0 as f32 + 0.5, ground as f32, hole.1 as f32 + 0.5), &mut sequence).await?;
+        let lying = alice
+            .wait_for("the drop to be seen lying", |msg| match msg {
+                ServerMessage::Entities { states, .. } => {
+                    let ids: Vec<_> = states
+                        .iter()
+                        .filter(|state| {
+                            matches!(state.kind, primitive_shared::protocol::EntityKind::Item { block, .. }
+                                if primitive_shared::types::block_kind(block) == primitive_shared::types::block_kind(kind))
+                                && (state.x - (f64::from(hole.0) + 0.5)).abs() < 1.5
+                                && (state.z - (f64::from(hole.1) + 0.5)).abs() < 1.5
+                        })
+                        .map(|state| state.id)
+                        .collect();
+                    (!ids.is_empty()).then_some(ids)
+                }
+                _ => None,
+            })
+            .await?;
+        for entity in lying {
+            alice.send(ClientMessage::PickUp { entity }).await?;
+        }
+    }
     let carried = alice.pack_holding(kind, 2).await?;
     println!(
         "  picked up {carried} x {}",
@@ -645,31 +644,6 @@ fn find_a_spot(chunk: &primitive_shared::types::Chunk) -> Option<DigSite> {
         }
     }
     None
-}
-
-/// Stands still, saying so, for `ticks` updates at twenty a second.
-///
-/// Pickup runs on the server's tick loop against the last position it
-/// accepted, so standing still is a thing a client has to *keep saying*
-/// for it to mean anything.
-async fn linger(client: &mut Client, ticks: u32, sequence: &mut u32) -> anyhow::Result<()> {
-    let at = client.at;
-    for _ in 0..ticks {
-        *sequence += 1;
-        client
-            .send(ClientMessage::UpdateTransform {
-                x: f64::from(at.0),
-                y: f64::from(at.1),
-                z: f64::from(at.2),
-                yaw: 0.0,
-                pitch: 0.0,
-                on_ground: true,
-                sequence: *sequence,
-            })
-            .await?;
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    Ok(())
 }
 
 /// Sends the run of `UpdateTransform`s a player walking there would.

@@ -166,6 +166,54 @@ pub fn reach_bits(height_above_root: f32) -> u32 {
     steps << SWAY_SHIFT
 }
 
+/// Where in the `uv` word a plant's corner says **which cell its root is
+/// in**, as two bits an axis from the corner's own cell: 1, 2, 3 for one
+/// cell back, the same cell, one cell on, and 0 for "not said". Must match
+/// `SWAY_ANCHOR_SHIFT` in shader.wgsl. Free on every corner that can sway:
+/// bits 25..28 are spare on a coordinate that is not fine (`mesh::Vertex`).
+///
+/// **Why a plant needs it** ("папоротник и его головка двигаются немного
+/// отдельно"). The gust and the two flutters are waves across the world,
+/// and the shader read them where each *corner* stood. A tuft is a few
+/// hundredths of a block across and never noticed; a fern is a block and a
+/// half, so its fronds' tips and its head sat a third of a flutter apart and
+/// each went its own way -- one plant swimming in three currents. Read at
+/// the root's cell instead, every corner of one plant has one phase, and
+/// the plant bends as one piece by its reach alone.
+///
+/// Rejected: **the phase at `floor(corner)`**, with no bits at all. A
+/// fern's fronds cross into the cells round it and a cross's corners lie on
+/// its cell's far edges, so one plant was cut into up to nine pieces at the
+/// seams -- worse than the drift it replaced. **The turf's blades are left
+/// unanchored**: a lawn moving in waves *is* the point of them, and a blade
+/// is too small for its tip and root to part.
+pub const ANCHOR_SHIFT: u32 = 25;
+
+/// The bits that say where `root` (a cell's corner, local) is from the cell
+/// `at` stands in, or 0 if it is further than one cell off.
+pub fn anchor_bits(root: [f32; 2], at: [f32; 2]) -> u32 {
+    let dx = root[0].floor() - at[0].floor();
+    let dz = root[1].floor() - at[1].floor();
+    if dx.abs() > 1.0 || dz.abs() > 1.0 || !dx.is_finite() || !dz.is_finite() {
+        return 0;
+    }
+    let code = |d: f32| (d as i32 + 2) as u32;
+    (code(dx) << ANCHOR_SHIFT) | (code(dz) << (ANCHOR_SHIFT + 2))
+}
+
+/// Where the shader reads the wind's waves for a corner at `local` carrying
+/// `anchor` (the four bits at `ANCHOR_SHIFT`): its root cell's middle, or
+/// the corner itself when it says nothing. The same sums as `swayed` in
+/// shader.wgsl.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn held_at(local: [f32; 3], anchor: u32) -> [f32; 3] {
+    let (ax, az) = (anchor & 3, (anchor >> 2) & 3);
+    if ax == 0 || az == 0 {
+        return local;
+    }
+    [local[0].floor() + ax as f32 - 1.5, local[1], local[2].floor() + az as f32 - 1.5]
+}
+
 /// What one frame hands the shader about the wind.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Breeze {
@@ -225,15 +273,23 @@ impl Breeze {
     /// the constants.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn offset(&self, local: [f32; 3], reach: u32) -> [f32; 3] {
+        self.offset_anchored(local, reach, 0)
+    }
+
+    /// [`Self::offset`] for a corner that names its root's cell
+    /// (`ANCHOR_SHIFT`): the waves read there rather than at the corner.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn offset_anchored(&self, local: [f32; 3], reach: u32, anchor: u32) -> [f32; 3] {
         if reach == 0 || self.strength <= 0.0 {
             return [0.0; 3];
         }
+        let held = held_at(local, anchor);
         let reach = reach as f32 / SWAY_STEPS as f32 * REACH;
         let d = self.toward;
-        let gust = self.gust(local);
+        let gust = self.gust(held);
         let wave = |w: (f64, f64, f64, f64), phase: f32| {
             let k = std::f32::consts::TAU / w.2 as f32;
-            ((local[0] * w.0 as f32 + local[2] * w.1 as f32) * k + phase).sin()
+            ((held[0] * w.0 as f32 + held[2] * w.1 as f32) * k + phase).sin()
         };
         let flutter = 0.6 * wave(FLUTTER_A, self.phases[1]) + 0.4 * wave(FLUTTER_B, self.phases[2]);
         let push = self.strength * (LEAN + GUST * gust);
@@ -262,6 +318,7 @@ impl Breeze {
     fn named_constants() -> Vec<(&'static str, f64)> {
         vec![
             ("SWAY_SHIFT", f64::from(SWAY_SHIFT)),
+            ("SWAY_ANCHOR_SHIFT", f64::from(ANCHOR_SHIFT)),
             ("SWAY_STEPS", f64::from(SWAY_STEPS)),
             ("COVER_BIT", f64::from(COVER_BIT)),
             ("SWAY_REACH", f64::from(REACH)),
@@ -282,113 +339,5 @@ impl Breeze {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn gale() -> Breeze {
-        Breeze::at(Wind { toward: 0.7, strength: 1.0 }, Sway::Full, [1_000_000.0, 0.0, -2_000_000.0], 12_345.6)
-    }
-
-    #[test]
-    fn the_root_of_a_stem_never_moves_in_any_wind() {
-        for sway in [Sway::Off, Sway::Gentle, Sway::Full] {
-            let breeze = Breeze::at(Wind { toward: 2.1, strength: 1.0 }, sway, [5.0, 0.0, 9.0], 77.0);
-            for x in -20..20 {
-                for z in -20..20 {
-                    let at = [x as f32 * 0.37, 64.0, z as f32 * 0.53];
-                    assert_eq!(breeze.offset(at, 0), [0.0; 3], "a root at {at:?} moved");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn the_tip_of_a_tuft_leans_the_way_the_wind_blows() {
-        let breeze = gale();
-        let tip = breeze.offset([3.0, 60.0, 4.0], SWAY_STEPS);
-        let along = tip[0] * breeze.toward[0] + tip[2] * breeze.toward[1];
-        assert!(along > 0.05, "a tip in a gale leant {along} blocks down-wind");
-        assert!(along < 0.4, "a tip in a gale leant {along} blocks -- flattened, not bent");
-        assert!(tip[1] < 0.0, "a bent tip did not sink on its arc");
-    }
-
-    #[test]
-    fn a_calm_is_a_calm_and_off_is_off() {
-        let still = Breeze::at(Wind { toward: 1.0, strength: 0.0 }, Sway::Full, [0.0; 3], 10.0);
-        assert_eq!(still.offset([1.0, 1.0, 1.0], SWAY_STEPS), [0.0; 3]);
-        let off = Breeze::at(Wind { toward: 1.0, strength: 1.0 }, Sway::Off, [0.0; 3], 10.0);
-        assert_eq!(off.offset([1.0, 1.0, 1.0], SWAY_STEPS), [0.0; 3]);
-        let gentle = Breeze::at(Wind { toward: 1.0, strength: 1.0 }, Sway::Gentle, [0.0; 3], 10.0);
-        let full = Breeze::at(Wind { toward: 1.0, strength: 1.0 }, Sway::Full, [0.0; 3], 10.0);
-        let size = |o: [f32; 3]| (o[0] * o[0] + o[2] * o[2]).sqrt();
-        assert!(size(gentle.offset([1.0, 1.0, 1.0], SWAY_STEPS)) < size(full.offset([1.0, 1.0, 1.0], SWAY_STEPS)));
-    }
-
-    #[test]
-    fn neighbouring_tufts_do_not_swing_in_step() {
-        // Sixteen tufts in a row, one a block, watched over a second: if
-        // they moved as one sheet every pair would have the same offset at
-        // every moment.
-        let mut differs = 0;
-        for frame in 0..30 {
-            let breeze = Breeze::at(Wind { toward: 0.3, strength: 0.8 }, Sway::Full, [0.0; 3], frame as f64 / 30.0);
-            let tips: Vec<[f32; 3]> = (0..16).map(|x| breeze.offset([x as f32 + 0.5, 70.0, 0.5], 8)).collect();
-            differs += tips.windows(2).filter(|w| (w[0][0] - w[1][0]).abs() + (w[0][2] - w[1][2]).abs() > 0.004).count();
-        }
-        assert!(differs > 30 * 15 / 2, "only {differs} of {} neighbouring pairs differed", 30 * 15);
-    }
-
-    #[test]
-    fn a_gust_runs_down_wind() {
-        // Where the gust is deepest along a line down-wind, a moment later
-        // is further down-wind.
-        let crest = |seconds: f64| {
-            let breeze = Breeze::at(Wind { toward: 0.0, strength: 1.0 }, Sway::Full, [0.0; 3], seconds);
-            (0..220).map(|i| i as f32 * 0.1).max_by(|a, b| breeze.gust([*a, 70.0, 0.0]).total_cmp(&breeze.gust([*b, 70.0, 0.0]))).unwrap()
-        };
-        let (now, later) = (crest(10.0), crest(10.5));
-        let moved = (later - now).rem_euclid(GUST_LENGTH as f32);
-        assert!((1.0..6.0).contains(&moved), "the gust's crest moved {moved} blocks in half a second");
-    }
-
-    #[test]
-    fn moving_the_render_origin_does_not_move_the_grass() {
-        // The same world point, drawn round two origins sixteen blocks
-        // apart: the bend must be the same, or every step the origin takes
-        // would jerk the whole meadow.
-        let wind = Wind { toward: 1.3, strength: 0.9 };
-        let a = Breeze::at(wind, Sway::Full, [1_000_000.0, 0.0, 500_000.0], 99.0);
-        let b = Breeze::at(wind, Sway::Full, [1_000_016.0, 0.0, 500_000.0], 99.0);
-        let here = a.offset([20.5, 70.0, 3.25], SWAY_STEPS);
-        let there = b.offset([4.5, 70.0, 3.25], SWAY_STEPS);
-        for i in 0..3 {
-            assert!((here[i] - there[i]).abs() < 1e-3, "{here:?} against {there:?}");
-        }
-    }
-
-    #[test]
-    fn the_shader_bends_by_the_numbers_this_file_names() {
-        let shader = include_str!("shader.wgsl");
-        for (name, value) in Breeze::named_constants() {
-            let line = shader
-                .lines()
-                .find(|l| l.trim_start().starts_with(&format!("const {name}:")))
-                .unwrap_or_else(|| panic!("shader.wgsl has no `const {name}`"));
-            let number: f64 = line
-                .split('=')
-                .nth(1)
-                .and_then(|v| v.trim().trim_end_matches(';').trim_end_matches('u').parse().ok())
-                .unwrap_or_else(|| panic!("could not read the number in `{line}`"));
-            assert!((number - value).abs() < 1e-4, "{name} is {number} in the shader and {value} here");
-        }
-    }
-
-    #[test]
-    fn a_reach_fits_its_bits_and_leaves_the_layer_alone() {
-        assert_eq!(reach_bits(0.0), 0);
-        assert_eq!(reach_bits(5.0), SWAY_STEPS << SWAY_SHIFT);
-        let top = crate::engine::mesh::LAYER_TOP_SHIFT;
-        assert!(SWAY_SHIFT + 4 <= 19 && 19 < top, "the reach and the cover bit must sit below the layer's top bits");
-        assert_eq!(reach_bits(1.0) & COVER_BIT, 0);
-    }
-}
+#[path = "sway_tests.rs"]
+mod tests;

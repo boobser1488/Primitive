@@ -94,8 +94,11 @@ pub struct Layout {
     /// The movement thumb: middle, and the half-extents a fully-pushed
     /// thumb is measured against.
     pub stick: Placed,
-    /// One per slot, in arrangement order.
-    pub buttons: [Placed; crate::settings::TouchLayout::BUTTONS],
+    /// One per slot, in arrangement order: the shipped buttons, then the
+    /// player's own (`settings::TouchLayout::placement`). An empty slot of
+    /// the player's is here too, switched off, so a slot number means the
+    /// same button in the arrangement and on the glass.
+    pub buttons: [Placed; crate::settings::TouchLayout::SLOTS],
     /// The arrangement these numbers were worked out from. Kept so
     /// `resize` can tell "same screen, same arrangement" -- which is
     /// every frame -- from "the player just moved a button", which the
@@ -108,6 +111,11 @@ pub struct Layout {
     /// drawing and the hit-testing both read the answer from here, so
     /// they cannot disagree about it. See [`Layout::for_size`].
     wheel_open: bool,
+    /// What the act button was when these numbers were worked out -- the
+    /// bow, the careful dig, or off the glass (`settings::Emits::Act`).
+    /// Part of the layout for the wheel's reason: the drawing, the label
+    /// and the hit-testing all read the same answer from here.
+    act: ActOnGlass,
 }
 
 /// One control's box on the glass, in pixels.
@@ -283,8 +291,7 @@ fn place_one(placement: &crate::settings::Placement, size: Size) -> Placed {
     let size = size.non_zero();
     let (w, h) = (size.width as f32, size.height as f32);
     let short = w.min(h);
-    let (half_w, half_h) = placement.half();
-    let (half_w, half_h) = (half_w * short, half_h * short);
+    let (half_w, half_h) = half_px(placement, size);
     let (in_x, in_y) = (placement.inset.0 * short, placement.inset.1 * short);
 
     // The inset counts inward from the placement's own corner, so which
@@ -299,6 +306,40 @@ fn place_one(placement: &crate::settings::Placement, size: Size) -> Placed {
         shown: placement.shown,
         emits: placement.emits,
     }
+}
+
+/// Half a control's width and height in pixels on a window of `size`:
+/// its share of the short side, and never under half of
+/// `widgets::MIN_TARGET_DP` where the glass has said what a dp is.
+///
+/// **A share of the short side alone is not a size.** The modifier key is
+/// 0.116 of it across, which on the owner's phone is 47 dp and on a
+/// 720-line phone at twice a dp a pixel is 42 -- under the floor, on the
+/// cheaper phone, with nothing to say so but the `[touch]` line at
+/// startup. Floored in dp, the arrangement a player made is kept
+/// everywhere it was big enough and grows only where it was not.
+///
+/// Worked out from the *published* glass's dp an interface unit, as a
+/// share of the short side, rather than from `size` and a density: the
+/// thumbs are also laid out on a stand-in window a thousand pixels tall
+/// (`hud::thumbs_on_glass`), whose pixels are not the glass's, and a floor
+/// in pixels would be a different control there. One function for
+/// `place_one` and `placement_for`, so the pair stays an exact inverse.
+fn half_px(placement: &crate::settings::Placement, size: Size) -> (f32, f32) {
+    let size = size.non_zero();
+    let (w, h) = (size.width as f32, size.height as f32);
+    let short = w.min(h);
+    let (half_w, half_h) = placement.half();
+    let floor = match crate::ui::widgets::display_unit_dp() {
+        // The short side in interface units is the height (two) or the
+        // width (2 * aspect), whichever is shorter.
+        Some(unit) if unit > 0.0 => {
+            let short_units = 2.0f32.min(2.0 * w / h);
+            crate::ui::widgets::MIN_TARGET_DP / 2.0 / (short_units * unit)
+        }
+        _ => 0.0,
+    };
+    (half_w.max(floor) * short, half_h.max(floor) * short)
 }
 
 /// How to write down a control that has been dragged to a point.
@@ -328,8 +369,7 @@ pub fn placement_for(
     let size = size.non_zero();
     let (w, h) = (size.width as f32, size.height as f32);
     let short = w.min(h);
-    let (half_w, half_h) = was.half();
-    let (half_w, half_h) = (half_w * short, half_h * short);
+    let (half_w, half_h) = half_px(&was, size);
     let x = keep_inside(centre.0, w, half_w);
     let y = keep_inside(centre.1, h, half_h);
     let corner = match (x * 2.0 <= w, y * 2.0 <= h) {
@@ -477,6 +517,237 @@ pub fn clear_of_the_others(
     at
 }
 
+/// Whether `moving`, put at `at`, is clear of every one of `others` by the
+/// rule [`clear_of_the_others`] pushes by: what a caller asks of the place
+/// that rule settled on, since after its four passes it may still be tight.
+pub fn clear_of_all(at: (f32, f32), moving: &Placed, others: &[Placed], size: Size) -> bool {
+    let short = size.non_zero().shorter() as f32;
+    let there = Placed { centre: at, ..*moving };
+    others.iter().filter(|other| other.shown).all(|other| !crowds(other, &there, short))
+}
+
+/// How big one of the player's own buttons is when it is added, as a
+/// fraction of the screen's shorter side.
+///
+/// **Between the modifier and a full button**: 0.14 across against SHIFT's
+/// 0.116 and JUMP's 0.18. Smaller than JUMP because it is an extra, and
+/// eight of them have to find room on a glass the shipped eleven already
+/// stand on (`settings::TouchLayout::CUSTOM`); bigger than SHIFT because it
+/// has no band to squeeze into and a short word to carry. Floored in dp
+/// like every other control (`half_px`), so on a dense small phone it
+/// grows to a finger rather than shrinking under one.
+pub const NEW_BUTTON_SIDE: f32 = 0.14;
+
+/// Where a new button of the player's own can stand: the placement for
+/// it, or `None` when there is nowhere on the glass it would not crowd
+/// something.
+///
+/// ## Why it is looked for, and not dropped in the middle
+///
+/// Dropped anywhere fixed, a second new button lands on the first, and
+/// two controls in one place is one control that can never be pressed
+/// ([`clear_of_the_others`] says why). Pushing it off with that rule was
+/// the other candidate, and it pushes by the nearest side -- which, from
+/// the middle of a crowded glass, can be under the title or across the
+/// hotbar. So the candidates are walked instead, nearest the middle of
+/// the glass first, and the first one where the button, *as the game
+/// will lay it out* (`Layout::for_arranging`, lift and all), crowds
+/// nothing is the answer.
+///
+/// `below` is how far down, in pixels, the button's drawn top must stay:
+/// the arrangement screen's title and its RESET, + BUTTON and DONE stand
+/// above it, and a control under DONE would be grabbed by the finger that
+/// meant to press DONE (`Menu::arranging_touch` asks the controls first).
+pub fn room_for(
+    arrangement: &crate::settings::TouchLayout,
+    size: Size,
+    ui_scale: f32,
+    below: f32,
+    emits: crate::settings::Emits,
+) -> Option<crate::settings::Placement> {
+    room_for_clear_of(arrangement, size, ui_scale, below, emits, &[])
+}
+
+/// [`room_for`], kept clear of `also` as well: the gauges' panel, which the
+/// arrangement screen lets the player put among the buttons and which is not
+/// one of them.
+pub fn room_for_clear_of(
+    arrangement: &crate::settings::TouchLayout,
+    size: Size,
+    ui_scale: f32,
+    below: f32,
+    emits: crate::settings::Emits,
+    also: &[Placed],
+) -> Option<crate::settings::Placement> {
+    use crate::settings::{Corner, Placement};
+    let size = size.non_zero();
+    let (w, h) = (size.width as f32, size.height as f32);
+    let short = w.min(h);
+    let template = Placement {
+        corner: Corner::BottomRight,
+        inset: (0.5, 0.5),
+        width: NEW_BUTTON_SIDE,
+        height: NEW_BUTTON_SIDE,
+        shown: true,
+        emits,
+        in_wheel: false,
+    };
+    let mut trial = *arrangement;
+    let slot = trial.add_custom(template)?;
+    let (half_w, half_h) = half_px(&template, size);
+    let over = crate::ui::hud::frame_overhang(half_w.min(half_h));
+    // A grid a button and its air apart, over everything the button may
+    // stand on, tried nearest a point a little under the middle first: the
+    // middle of the glass is the one place no shipped control is, and a
+    // little under it is where a thumb reaching in from either edge lands.
+    let (step_x, step_y) = ((half_w + over) * 2.0 + short * CLEARANCE, (half_h + over) * 2.0 + short * CLEARANCE);
+    let top = (below + over + half_h).max(half_h);
+    let anchor = (w / 2.0, (h * 0.55).max(top));
+    let mut candidates = Vec::new();
+    let columns = (w / step_x * 0.5).ceil() as i32;
+    let rows = (h / step_y * 0.5).ceil() as i32 + 1;
+    for column in -columns..=columns {
+        for row in -rows..=rows {
+            let at = (anchor.0 + column as f32 * step_x, anchor.1 + row as f32 * step_y);
+            if at.1 >= top && at.1 <= h - half_h && at.0 >= half_w && at.0 <= w - half_w {
+                candidates.push(at);
+            }
+        }
+    }
+    candidates.sort_by(|a, b| {
+        let far = |p: &(f32, f32)| (p.0 - anchor.0).hypot(p.1 - anchor.1);
+        far(a).total_cmp(&far(b))
+    });
+    for at in candidates {
+        *trial.placement_mut(slot) = placement_for(at, size, template);
+        let laid = Layout::for_arranging(size, trial, ui_scale);
+        let placed = laid.buttons[slot];
+        // Where it *ends up*: the lift clear of the bar runs after the
+        // placement, and a button that would be lifted under the title is
+        // as much in the way as one put there.
+        let landed_below = placed.centre.1 - placed.half.1 - over >= below;
+        if placed.shown && landed_below && laid.others_than(slot).iter().chain(also).all(|other| !crowds(other, &placed, short)) {
+            return Some(*trial.placement(slot));
+        }
+    }
+    None
+}
+
+/// The smallest a button may be made across, as a fraction of the shorter
+/// side, before the dp floor: a little under SHIFT's 0.116.
+///
+/// **The floor that binds is a finger, not this.** Every control is floored
+/// at `widgets::MIN_TARGET_DP` where it is drawn (`half_px`), so on most
+/// phones a button stops shrinking there first; this is for a glass that
+/// has not said what a dp is, where a share is all there is. The editor
+/// stops SMALLER at whichever is bigger ([`smallest_side`]), because a step
+/// the floor swallows is a press that does nothing the player can see.
+pub const SMALLEST_BUTTON_SIDE: f32 = 0.08;
+
+/// The biggest a button may be made across: the stick's ring, 0.32. A
+/// button bigger than the thing a whole thumb walks with is a piece of the
+/// world the size of a hand, and the eleven of them have to share a glass.
+pub const LARGEST_BUTTON_SIDE: f32 = 0.32;
+
+/// What one press of SMALLER or BIGGER multiplies a button's sides by:
+/// six steps from SHIFT's size to the stick's, about a millimetre a step
+/// on the owner's phone -- a size a player can stop at, not one between
+/// two that both are wrong.
+pub const BUTTON_SIZE_STEP: f32 = 1.15;
+
+/// The smallest side a button may be made on this glass, as a fraction of
+/// the shorter side: [`SMALLEST_BUTTON_SIDE`] or a finger, whichever is
+/// bigger.
+pub fn smallest_side(size: Size) -> f32 {
+    let size = size.non_zero();
+    let (w, h) = (size.width as f32, size.height as f32);
+    let finger = match crate::ui::widgets::display_unit_dp() {
+        Some(unit) if unit > 0.0 => crate::ui::widgets::MIN_TARGET_DP / (2.0f32.min(2.0 * w / h) * unit),
+        _ => 0.0,
+    };
+    SMALLEST_BUTTON_SIDE.max(finger)
+}
+
+/// Makes one button a step bigger or smaller, keeping it clear of every
+/// other control and of `also_clear_of` (the gauges' panel, on the
+/// arrangement screen): whether it changed.
+///
+/// ## Why the size is the arrangement's and not a setting
+///
+/// Because it is one button's: a player who wants JUMP bigger under the
+/// thumb that jumps does not want PACK bigger with it, and the one number
+/// INTERFACE SIZE already is does not reach the thumbs at all (see
+/// [`lift_clear_of_the_bar`]). `Placement` always had a width and a height
+/// -- the shipped buttons are not all one size -- and nothing wrote them.
+///
+/// **The hit area is the drawn area because both are the placement's
+/// size**: `place_one` makes one `Placed` out of it, the drawing frames
+/// exactly that box (`hud::touch_controls`) and `Layout::button_at` asks it
+/// with no slack first. Nothing here has a second idea of how big a button
+/// is.
+///
+/// ## Why it grows in place, then steps aside, then refuses
+///
+/// Grown about its middle it may reach a neighbour; pushed out by the rule
+/// a drag is (`clear_of_the_others`) it slides round it, which is what a
+/// player sees a dragged button do already. Where even that leaves it
+/// crowding something -- a full corner -- it stays the size it was: two
+/// controls drawn through each other are one control nobody can press.
+pub fn resize_in(
+    arrangement: &mut crate::settings::TouchLayout,
+    slot: Slot,
+    bigger: bool,
+    size: Size,
+    ui_scale: f32,
+    also_clear_of: &[Placed],
+) -> bool {
+    if slot >= crate::settings::TouchLayout::SLOTS {
+        return false;
+    }
+    let was = *arrangement.placement(slot);
+    let (low, high) = (smallest_side(size), LARGEST_BUTTON_SIDE);
+    let (narrow, wide) = (was.width.min(was.height), was.width.max(was.height));
+    if narrow <= 0.0 {
+        return false;
+    }
+    // One factor for both sides, so a wide button stays as wide a shape;
+    // held so its narrow side is never under the floor nor its wide one
+    // over the top.
+    let wanted = if bigger { BUTTON_SIZE_STEP } else { 1.0 / BUTTON_SIZE_STEP };
+    let (least, most) = (low / narrow, high / wide);
+    // A shape too long to fit between the two at all (a hand-edited file)
+    // is left alone rather than handed to a clamp with its ends crossed.
+    if least > most {
+        return false;
+    }
+    let factor = wanted.clamp(least, most);
+    // ...and a step only ever goes the way it was asked: SMALLER on a
+    // button already under the floor is not a press that grows it.
+    if (bigger && factor <= 1.0 + 1e-4) || (!bigger && factor >= 1.0 - 1e-4) {
+        return false;
+    }
+    let resized = crate::settings::Placement { width: was.width * factor, height: was.height * factor, ..was };
+    let short = size.non_zero().shorter() as f32;
+    let crowded = |arrangement: &crate::settings::TouchLayout| {
+        let laid = Layout::for_arranging(size, *arrangement, ui_scale);
+        let placed = laid.buttons[slot];
+        let others: Vec<Placed> = laid.others_than(slot).into_iter().chain(also_clear_of.iter().copied()).collect();
+        (placed, others.iter().any(|other| crowds(other, &placed, short)), others)
+    };
+    *arrangement.placement_mut(slot) = resized;
+    let (placed, crowding, others) = crowded(arrangement);
+    if !crowding {
+        return true;
+    }
+    let at = clear_of_the_others(placed.centre, &placed, &others, size);
+    *arrangement.placement_mut(slot) = placement_for(at, size, resized);
+    if !crowded(arrangement).1 {
+        return true;
+    }
+    *arrangement.placement_mut(slot) = was;
+    false
+}
+
 /// Air between the wheel's hub and the ring of members around it, as a
 /// fraction of the screen's shorter side.
 ///
@@ -525,7 +796,7 @@ fn arrange_the_wheel(
         return;
     };
     let members: Vec<usize> = (0..buttons.len())
-        .filter(|slot| arrangement.buttons[*slot].in_wheel && buttons[*slot].shown)
+        .filter(|slot| arrangement.placement(*slot).in_wheel && buttons[*slot].shown)
         .collect();
     if members.is_empty() {
         return;
@@ -606,7 +877,7 @@ fn arrange_the_wheel(
     // Into the screen, away from whichever corner the hub is measured
     // from. Pixels run down the glass, so "counted from the top" and
     // "downward" are the same sign.
-    let corner = arrangement.buttons[hub].corner;
+    let corner = arrangement.placement(hub).corner;
     let inward_x = if corner.counts_from_left() { 1.0 } else { -1.0 };
     let inward_y = if corner.counts_from_top() { 1.0 } else { -1.0 };
 
@@ -658,14 +929,14 @@ fn yield_to_the_wheel(
     short: f32,
 ) {
     let members: Vec<Placed> = (0..buttons.len())
-        .filter(|slot| arrangement.buttons[*slot].in_wheel && buttons[*slot].shown)
+        .filter(|slot| arrangement.placement(*slot).in_wheel && buttons[*slot].shown)
         .map(|slot| buttons[slot])
         .collect();
     if members.is_empty() {
         return;
     }
     for (slot, button) in buttons.iter_mut().enumerate() {
-        if arrangement.buttons[slot].in_wheel || !button.shown {
+        if arrangement.placement(slot).in_wheel || !button.shown {
             continue;
         }
         if members.iter().any(|member| crowds(member, button, short)) {
@@ -694,14 +965,31 @@ impl Layout {
         ui_scale: f32,
         wheel_open: bool,
     ) -> Self {
+        Self::for_size_in(size, arrangement, ui_scale, wheel_open, ActOnGlass::Either)
+    }
 
-
-        let (w, h) = (size.width as f32, size.height as f32);
-        let short = w.min(h);
-
-        let _ = (w, h, short);
-        let mut buttons: [Placed; crate::settings::TouchLayout::BUTTONS] =
-            std::array::from_fn(|index| place_one(&arrangement.buttons[index], size));
+    /// [`Layout::for_size`], and what the act button is now.
+    ///
+    /// **The act button is on the glass only as the bow or the dig**
+    /// (`settings::Emits::Act`), and off it is taken off here, first, as a
+    /// button the player switched off would be: not drawn, not pressed,
+    /// and no obstacle to anything else -- the same one flag, so the three
+    /// cannot disagree. First, so that the lift and the wheel, which are
+    /// rules about what is standing where, see it as not standing at all.
+    pub fn for_size_in(
+        size: Size,
+        arrangement: crate::settings::TouchLayout,
+        ui_scale: f32,
+        wheel_open: bool,
+        act: ActOnGlass,
+    ) -> Self {
+        let mut buttons: [Placed; crate::settings::TouchLayout::SLOTS] =
+            std::array::from_fn(|index| place_one(arrangement.placement(index), size));
+        if act == ActOnGlass::Off {
+            for button in buttons.iter_mut().filter(|b| matches!(b.emits, crate::settings::Emits::Act)) {
+                button.shown = false;
+            }
+        }
         let stick = place_one(&arrangement.stick, size);
 
         // Before the lift, because the lift is a rule about where a
@@ -729,7 +1017,14 @@ impl Layout {
             buttons,
             arrangement,
             wheel_open,
+            act,
         }
+    }
+
+    /// What the act button is on this glass, for its label
+    /// (`settings::Emits::label_as`).
+    pub fn act(&self) -> ActOnGlass {
+        self.act
     }
 
     /// The same controls, laid out for the screen that *arranges* them.
@@ -761,12 +1056,18 @@ impl Layout {
     /// game will put it, and every one of them can be dragged. The
     /// three inside the wheel travel with the `...` that holds them,
     /// which is the only place they have ever been.
+    ///
+    /// **...and the act button is on it, as both** (`ActOnGlass::Either`),
+    /// which the game shows only with a bow in the hand or a plant in the
+    /// crosshair (`for_size_in`): a button the editor did not draw would be
+    /// a button nobody could move, and one row labelled BOW/DIG UP says
+    /// that moving it moves both.
     pub fn for_arranging(
         size: Size,
         arrangement: crate::settings::TouchLayout,
         ui_scale: f32,
     ) -> Self {
-        Self::for_size(size, arrangement, ui_scale, false)
+        Self::for_size_in(size, arrangement, ui_scale, false, ActOnGlass::Either)
     }
 
     /// Which slot opens the wheel, if the player has one.
@@ -784,10 +1085,8 @@ impl Layout {
     /// has to be recognised as the thing that closes the wheel when a
     /// finger comes off it.
     fn is_wheel_member(&self, slot: Slot) -> bool {
-        self.arrangement
-            .buttons
-            .get(slot)
-            .is_some_and(|placement| placement.in_wheel)
+        slot < crate::settings::TouchLayout::SLOTS
+            && self.arrangement.placement(slot).in_wheel
             && self.hub().is_some()
     }
 
@@ -859,27 +1158,89 @@ impl Layout {
             })
     }
 
-    /// Whether a thumb landing here is turning the camera rather than
-    /// walking.
+    /// Whether a thumb landing here is walking: the low corner of the
+    /// glass on the stick's side.
     ///
-    /// **The half of the screen opposite the stick.** It used to be the
-    /// right half, full stop, which was the same thing back when the
-    /// stick was always bottom-left. Now that the player places it, a
-    /// fixed rule would put the look area on top of the stick for
-    /// anyone left-handed enough to move it -- and a thumb on the stick
-    /// would turn the camera instead of walking.
+    /// ## A piece of the screen, not a piece of the stick
     ///
-    /// Which half the stick is in is decided by its middle, so a stick
-    /// dragged exactly to the centre line falls on the right and looking
-    /// goes left. Either answer is arbitrary there; having one is not.
-    fn is_look_area(&self, x: f32, _y: f32) -> bool {
-        let middle = self.size.non_zero().width as f32 / 2.0;
-        if self.stick.centre.0 < middle {
-            x >= middle
+    /// **It used to be "the half opposite the look area"**, and the look
+    /// area was "the half opposite the stick" -- the whole left half, top
+    /// to bottom, with the ring painted in its corner. Two things went
+    /// wrong with that, and the player reported both as one: "the zone is
+    /// tied to the joystick". The ring sat still in the corner while the
+    /// stick actually centred itself wherever the thumb came down, so the
+    /// picture said "put your thumb *here*" about a control that did not
+    /// care -- and the top of the left side, where no walking thumb ever
+    /// goes, walked, while a thumb reaching up there to turn and look
+    /// found it could not.
+    ///
+    /// Now the zone is a fixed piece of the glass: the lower
+    /// [`STICK_ZONE_TALL`] of it, across [`STICK_ZONE_WIDE`] from the
+    /// stick's own edge. Anywhere in it the stick is born under the
+    /// thumb (and drawn there, `hud::touch_controls`); everything else
+    /// that is not a button or the bar turns the camera.
+    ///
+    /// **Which side is still the stick's**, decided by the middle of its
+    /// placement, so a player who dragged the ring to the right in the
+    /// editor gets the zone on the right with it -- the one thing the
+    /// placement is still allowed to decide, because a fixed left would
+    /// put the walking thumb of a left-handed arrangement on the camera.
+    /// A stick dragged exactly to the centre line falls on the right;
+    /// either answer is arbitrary there, and having one is not.
+    ///
+    /// Rejected: **the zone as a circle round the ring**, which is what
+    /// "tied to the joystick" literally was and what a fixed stick would
+    /// need. It makes a thumb that lands a centimetre outside the circle
+    /// turn the camera instead of walking -- the miss the floating stick
+    /// exists to forgive.
+    fn is_stick_zone(&self, x: f32, y: f32) -> bool {
+        let size = self.size.non_zero();
+        let (w, h) = (size.width as f32, size.height as f32);
+        if y < h * (1.0 - STICK_ZONE_TALL) {
+            return false;
+        }
+        if self.stick.centre.0 < w / 2.0 {
+            x < w * STICK_ZONE_WIDE
         } else {
-            x < middle
+            x >= w * (1.0 - STICK_ZONE_WIDE)
         }
     }
+
+    /// Whether a thumb landing here turns the camera: everything the
+    /// stick's zone is not (buttons and the bar are asked before either).
+    fn is_look_area(&self, x: f32, y: f32) -> bool {
+        !self.is_stick_zone(x, y)
+    }
+}
+
+/// How far up the glass the stick's zone reaches, as a fraction of its
+/// height from the bottom edge.
+///
+/// Two thirds, near enough, and the reason is the hand: a phone held
+/// sideways in two hands has the left thumb pivoting from the bottom
+/// corner, and on the 2712x1220 phone this was cut for the screen is
+/// 69 mm tall, so the lower 45 mm is everywhere a walking thumb lands
+/// without letting go of the phone. Above that the thumb has had to
+/// reach, and a thumb that reaches is aiming at something -- which is
+/// the camera's business.
+const STICK_ZONE_TALL: f32 = 0.65;
+
+/// ...and how far across from its own edge: half the glass. The other
+/// half is the aiming thumb's, and the two must not overlap -- one
+/// finger, one owner (see `Touch::down`).
+const STICK_ZONE_WIDE: f32 = 0.5;
+
+/// Where the walking thumb is, for drawing the stick under it.
+///
+/// Handed to `hud::touch_controls` beside the layout rather than kept in
+/// it: the layout is worked out afresh from the screen and the
+/// arrangement, and a finger is neither.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StickThumb {
+    /// Where it came down: the middle the push is measured from.
+    pub origin: (f32, f32),
+    /// Where it is now.
+    pub at: (f32, f32),
 }
 
 /// The smallest touch target every platform's own guidance agrees on,
@@ -895,25 +1256,18 @@ pub const MIN_TARGET_DP: f32 = 44.0;
 /// What the controls on this screen come to in dp, and which of them
 /// are too small.
 ///
-/// ## Why this is a report and not a rule
+/// ## Why it is still printed, now that it is a rule
 ///
-/// **Because the layout is written in fractions of the screen and a
-/// fraction is not a size.** A thumb control is `0.09` of the shorter
-/// side, `widgets::FINGER` is `0.075` of it, and both travel unchanged
-/// from a 1220-pixel phone to a tablet -- which is exactly the property
-/// that makes them say nothing about millimetres. On the phone this
-/// game is tested on they come out at 73 dp and 30 dp; the second of
-/// those is under every platform's floor, and nobody knew, because the
-/// game had no way of saying what a dp was.
-///
-/// Turning the layout itself onto dp is a bigger change than it looks:
-/// it re-spaces every menu in the game, and on a screen where a finger
-/// is a larger share of the glass it means fewer rows rather than
-/// smaller ones. That is a decision about how the game looks, not a
-/// bug fix, so what lands here is the measurement -- printed once at
-/// startup on the platform where it matters, with anything under the
-/// floor named. A number from the device beats an argument about
-/// whether the number matters.
+/// The layout was written in fractions of the screen, and a fraction is
+/// not a size: `widgets::FINGER`, 0.075 of the shorter side, came to
+/// 30 dp on the phone this game is tested on, under every platform's
+/// floor, and nobody knew, because the game had no way of saying what a
+/// dp was. It has one now (`widgets::publish_display`) and the controls
+/// and the menus are floored in dp (`half_px`, `Layout::finger`), with
+/// tests that say so on two phones. This line is the same numbers off
+/// whatever phone the game is actually on, printed once at startup with
+/// anything under the floor named -- a number from the device beats a
+/// test's guess at one.
 pub fn dp_report(layout: &Layout, scale_factor: f32) -> Vec<String> {
     let per_dp = if scale_factor.is_finite() && scale_factor > 0.0 {
         scale_factor
@@ -921,7 +1275,6 @@ pub fn dp_report(layout: &Layout, scale_factor: f32) -> Vec<String> {
         1.0
     };
     let size = layout.size.non_zero();
-    let short = size.shorter() as f32;
     let mut lines = vec![format!(
         "[touch] {}x{} px at {per_dp:.2} px/dp = {:.0}x{:.0} dp; smallest honest target {MIN_TARGET_DP:.0} dp",
         size.width,
@@ -949,13 +1302,11 @@ pub fn dp_report(layout: &Layout, scale_factor: f32) -> Vec<String> {
     if layout.stick.shown {
         say("stick".to_string(), layout.stick.radius() * 2.0);
     }
-    // ...and the menus, which are laid out in their own space against
-    // the same kind of fraction and are where this is already known to
-    // bite: a settings row is one `FINGER` tall.
-    say(
-        "a menu row (widgets::FINGER)".to_string(),
-        crate::ui::widgets::FINGER * short,
-    );
+    // ...and the menus' floor: a settings row is one finger tall
+    // (`Layout::finger`), in the interface's units, two to the height.
+    let aspect = size.width as f32 / size.height as f32;
+    let finger = crate::ui::widgets::Layout::for_screen(aspect, 1.0).with_touch(true).finger();
+    say("a menu row (Layout::finger)".to_string(), finger * size.height as f32 / 2.0);
     lines
 }
 
@@ -1232,6 +1583,21 @@ impl Pointer {
         };
         match phase {
             TouchPhase::Started => {
+                // **A finger cannot land twice.** A number the pointer
+                // still holds belongs to a finger whose lift went to the
+                // world instead -- the screen shut under it -- and the
+                // phone gives the next finger the lowest number free,
+                // which is that one. Kept, the stale finger was the
+                // "first" of every later tap: refused as the same finger
+                // landing again, and the first tap on the next screen
+                // came to nothing. (`frame::events::settle_the_glass`
+                // drops it at the frame as well; this is the guard for
+                // the frame that has not come yet.)
+                if self.first.is_some_and(|f| f.id == id) {
+                    self.first = self.second.take();
+                } else if self.second.is_some_and(|f| f.id == id) {
+                    self.second = None;
+                }
                 if self.first.is_none() {
                     self.first = Some(OnGlass::new(id, (x, y), now));
                 } else if self.second.is_none()
@@ -1408,11 +1774,389 @@ pub struct Touch {
     /// the layout is what the drawing and the hit-testing read, and it
     /// is written from here.
     wheel_open: bool,
+    /// Whether the crosshair is on something that can be dug up whole, as
+    /// the game last said (`set_uproot_here`). Owned here for the wheel's
+    /// reason; the layout's copy of what it makes of the act button is what
+    /// is drawn and pressed.
+    uproot_here: bool,
+    /// Whether there is a horse at hand, as the game last said
+    /// (`set_horse_here`), for the wheel's reason.
+    horse_here: HorseAtHand,
+    /// Whether the crosshair is on a thing a hand can take, as the game last
+    /// said (`set_pick_up_here`), for the wheel's reason.
+    pick_up_here: bool,
+    /// Whether the crosshair is on a butcher's table the cleaver can go into
+    /// or come out of, as the game last said (`set_cleaver_here`), for the
+    /// wheel's reason.
+    cleaver_here: bool,
+    /// Whether the crosshair is on something worked by holding the use
+    /// button -- a pestle, a dasher, a spit -- with the
+    /// hands right for it, as the game last said (`set_work_here`), for the
+    /// wheel's reason.
+    work_here: bool,
+    /// The finger on the act button and the role it pressed, held until it
+    /// lifts. See [`Touch::act_now`].
+    act_hold: Option<(TouchId, ActOnGlass)>,
+    /// What the hands hold that has a button of its own: a shield in the
+    /// belt, a bow in the hand. See [`Touch::set_holding`].
+    holding: Holding,
+    /// The fingers holding an aiming button, and where each last was. See
+    /// [`aims`].
+    aiming: Vec<(TouchId, (f32, f32))>,
+    /// **The thumb on CHAT, and since when** -- a short tap opens the chat,
+    /// a hold whistles (`WHISTLE_HOLD`). See [`Touch::take_whistle`].
+    chat_hold: Option<ChatHold>,
 }
 
+/// How long the chat button is held before it whistles instead, in seconds.
+///
+/// **A hold on CHAT and not a button of its own** -- "придумай как сделать
+/// на андройд". The glass has no room for one more button that is wanted a
+/// few times an hour (`settings::TouchLayout::default` says where every one
+/// went and why), and a whistle is the same act as a line in the chat: a
+/// word to the others. Half a second is longer than any tap (a tap is a
+/// tenth to a quarter) and short enough that a player who means to whistle
+/// is not waiting for it. While the thumb is down past it the button says
+/// WHISTLE (`Touch::whistle_hold`), so a player who meant to chat and held
+/// too long sees why the box did not open.
+pub const WHISTLE_HOLD: f32 = 0.5;
 
+/// The thumb on CHAT: which finger, which slot, since when, and whether it
+/// has whistled yet.
+#[derive(Debug, Clone, Copy)]
+struct ChatHold {
+    id: TouchId,
+    slot: Slot,
+    since: std::time::Instant,
+    whistled: bool,
+}
+
+/// What the game says is in the hands, for the buttons that only mean
+/// something with it there.
+///
+/// **Two booleans handed down, and not the pack.** This layer is not
+/// supposed to know what a shield is (see `platform` in CLAUDE.md); the game
+/// says "there is one" and this layer hides the button that raises it when
+/// there is not -- so the glass carries SHIELD while a shield is in the belt
+/// and BOW while a bow is in the hand, and is clear of both the rest of the
+/// time. A phone screen is mostly thumb already, and a button for a thing the
+/// player is not holding is a piece of the world they cannot see past for
+/// nothing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Holding {
+    pub shield: bool,
+    pub bow: bool,
+    /// Something in the hand a hand can throw (`throwing::throwable`): the
+    /// act button is THROW when nothing else wants it (`act_for`).
+    pub throw: bool,
+    /// In the saddle: CROUCH is off the glass, where the act button is the
+    /// rein (`settings::Emits::Crouch`).
+    pub riding: bool,
+    /// The world keeps no recipe book (`journal::Pages`), so RECIPES is not
+    /// on the glass: the one condition the button has, and not one about
+    /// the hands -- but the same gate, because it is the same question of
+    /// what is shown. Negative so that the default is the book.
+    pub no_book: bool,
+}
+
+/// What the one act button is (`settings::Emits::Act`, which says why there
+/// is one and not two).
+///
+/// **`Either` is the editor's**, where the button has to be drawn and moved
+/// whatever is in the hands, and the default of a layout nobody has told
+/// anything yet -- the game itself only ever lays out `Bow`, `Uproot` or
+/// `Off` (`Touch::act_now`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum ActOnGlass {
+    /// Nothing to draw and nothing to dig: off the glass.
+    Off,
+    /// A bow in the hand: held draws, lifted looses, slid aims.
+    Bow,
+    /// No bow, and the crosshair on something that comes up whole: held,
+    /// a careful dig.
+    Uproot,
+    /// Both at once, which only the editor means.
+    #[default]
+    Either,
+    /// **In the saddle: the rein**, which is the rein key (C on a keyboard,
+    /// `keybinds::Action::Rein`) under a thumb. Held with the stick pushed,
+    /// a walk; tapped with the horse standing, down off it.
+    ///
+    /// A phone had no rein at all, and so a rider on glass could neither
+    /// walk a horse nor ever get off one: the rein key was the only way down
+    /// (`frame::body`), and there is no C on a phone. A player who sat on a
+    /// horse on a phone was on it until they quit the game.
+    Rein,
+    /// **On foot, the crosshair on a horse wearing saddlebags: the bags.**
+    /// A tap is the rein key held and the right click at once, which is
+    /// what opens them on a keyboard (`interact::right_click_on_an_animal`)
+    /// -- one thumb, because a phone's two would be the stick and this.
+    Bags,
+    /// **Something in the hand that flies, and nothing else at hand: the
+    /// throw.** Held, it is the drop key held under a thumb
+    /// (`frame::arms::Thumbs::throw`): the arm goes back for as long as the
+    /// thumb stays, the gauge at the crosshair fills as the bow's does, and
+    /// lifting it throws -- further the longer it was held, a whole throw
+    /// at a second (`throwing::charge`). A tap is the drop at the feet, as
+    /// the key's tap is.
+    ///
+    /// **Last, and not a button of its own.** A stone, a stick or a knife is
+    /// in the hand most of the time, so a THROW button would stand on the
+    /// glass most of the time -- one more circle of the world behind glass
+    /// beside JUMP, PACK and SHIELD, on a screen whose right-hand edge is
+    /// already spoken for (`settings::Emits::Act` says how full it is). The
+    /// act button is the one place there that is empty exactly when nothing
+    /// else is at hand, and every role before this one is a thing the player
+    /// went to on purpose -- a bow drawn, a horse ridden, a plant aimed at --
+    /// where a stone in the hand is often only what was picked up last.
+    Throw,
+    /// **The crosshair on a thing lying, or an arrow in a tree: PICK UP.** A
+    /// tap is the pick-up key's press (`frame::events::act_on_the_glass`),
+    /// so it goes down the one path the key goes down
+    /// (`interact::pick_up_aimed`).
+    ///
+    /// A tap in the look area on the thing already took it
+    /// (`interact::right_click_on_a_thing_lying`), and that is not a reason
+    /// to leave this off: nothing on the glass *said* so. On a keyboard the
+    /// line under the crosshair says it (`hud::pick_up_hint`); on a phone
+    /// the line would name a key nobody has, so the act button is the line
+    /// -- a word where the thumb already looks, there exactly while there is
+    /// something to take.
+    PickUp,
+    /// **The crosshair on a butcher's table, with the cleaver in hand or one
+    /// standing in it: CLEAVER.** A tap is the modifier and the click at
+    /// once, which is what drives the cleaver in and takes it out on a
+    /// keyboard (`interact::cleaver_at_table`) -- the bags' arrangement, one
+    /// thumb for both. The SHIFT button and a tap on the table do the same,
+    /// and nothing on the glass said so.
+    Cleaver,
+    /// **The crosshair on something worked by holding: WORK.** Held, it is
+    /// the use button held (`InputState::working`): the pestle pounds, the
+    /// dasher churns, for as long as the thumb stays.
+    ///
+    /// A phone had no way to hold the use button at all: a press on glass
+    /// is a tap and nothing else (`frame::events::use_button`), so a mortar
+    /// took its handfuls on a phone and was never pounded -- a tap at a bowl
+    /// of raw handfuls is the pestle's, and the pestle is the held button's.
+    /// Rejected: **a tap a stroke.** Forty taps for a churn of milk is the
+    /// chore the hold is there to spare a mouse hand, and a thumb tapping
+    /// the look area also turns the view a little each time.
+    ///
+    /// **Before everything but the bow and the horse**, for the cleaver's
+    /// reason: a churn or a mortar is a thing walked up to on purpose, and
+    /// nothing lies in its cell to be picked up.
+    Work,
+}
+
+/// Which of the horse's two roles the act button has, if either: the game's
+/// answer to "is there a horse at hand", handed down the way the hands are
+/// (`Holding`), because this layer does not know what a horse is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum HorseAtHand {
+    #[default]
+    None,
+    /// The player is riding one.
+    Riding,
+    /// On foot, looking at one that wears saddlebags.
+    Bags,
+}
+
+/// What the act button is for what is at hand: the bow first, because a
+/// bow in the hand is a choice the player made and a plant in the crosshair
+/// is only where they happen to be looking -- and a careful dig with a bow
+/// in the hand would be a dig with no hand free for it.
+///
+/// **The horse before the plant**: a rider cannot dig, and a horse in the
+/// crosshair is nearer the hand than the fern under its hooves. **The throw
+/// after all of them** (`ActOnGlass::Throw` says why).
+///
+/// **The thing lying before the plant**, for the order a right click is
+/// tried in on a keyboard (`interact::right_click_on_a_thing_lying` comes
+/// before anything the ground is asked): a stone dropped in a meadow lies in
+/// a tuft's cell as often as not, and DIG UP over it would tear up the tuft
+/// the player was not looking at. **After the horse**: the rein is the only
+/// way off one, and the bags are a thing the player walked up to on purpose.
+pub fn act_for(bow: bool, horse: HorseAtHand, pick_up_here: bool, uproot_here: bool, throw: bool) -> ActOnGlass {
+    act_for_at(bow, horse, false, pick_up_here, uproot_here, throw)
+}
+
+/// [`act_for`], told also whether the crosshair is on a butcher's table the
+/// cleaver goes into or out of (`ActOnGlass::Cleaver`).
+///
+/// **After the horse and before the thing lying**: a table is a thing the
+/// player walked up to with the cleaver on purpose, and nothing lies in a
+/// table's cell to be taken -- what lies *on* it is in the cell above, which
+/// the crosshair at the table is not on. **Before the throw**, because the
+/// cleaver in the hand at its table is a cleaver to put away, not to throw.
+pub fn act_for_at(
+    bow: bool,
+    horse: HorseAtHand,
+    cleaver_here: bool,
+    pick_up_here: bool,
+    uproot_here: bool,
+    throw: bool,
+) -> ActOnGlass {
+    if !bow && horse == HorseAtHand::None && cleaver_here {
+        return ActOnGlass::Cleaver;
+    }
+    if bow {
+        ActOnGlass::Bow
+    } else if horse == HorseAtHand::Riding {
+        ActOnGlass::Rein
+    } else if horse == HorseAtHand::Bags {
+        ActOnGlass::Bags
+    } else if pick_up_here {
+        ActOnGlass::PickUp
+    } else if uproot_here {
+        ActOnGlass::Uproot
+    } else if throw {
+        ActOnGlass::Throw
+    } else {
+        ActOnGlass::Off
+    }
+}
+
+/// Whether a button is on the glass for what the hands hold: every button is,
+/// except the shield's without a shield. (The act button answers to more than
+/// the hands, and is taken off in `Layout::for_size_in`.)
+///
+/// **There was a map's too, and there is no map button now.** MAP stood on
+/// the glass only while a map was in the pack, which made it the one way to
+/// the journal a phone had -- and so the recipe book was out of reach of
+/// every player who had not made a map. The book and the map are buttons in
+/// the pack's title band (`inventory_screen::journal_button_rect`), reached
+/// with or without a map, and the thumb button went: see
+/// `settings::laid_over_the_shipped` for what a saved arrangement that still
+/// names it comes out as.
+///
+/// **RECIPES stands where MAP stood, and on no condition**: the book is worth
+/// opening with nothing in the hands, so there is no state in which it is
+/// the dead button MAP was without a map. See the spot in
+/// `settings::TouchLayout::default`.
+fn wanted_for(emits: crate::settings::Emits, holding: Holding) -> bool {
+    match emits {
+        crate::settings::Emits::Guard => holding.shield,
+        crate::settings::Emits::Crouch => !holding.riding,
+        crate::settings::Emits::Key(crate::platform::Key::KeyB) => !holding.no_book,
+        _ => true,
+    }
+}
+
+/// Takes off the glass what the hands do not hold. After everything else,
+/// because it is a rule about what is shown and every other rule is about
+/// where.
+fn gate(layout: &mut Layout, holding: Holding) {
+    for button in layout.buttons.iter_mut() {
+        if !wanted_for(button.emits, holding) {
+            button.shown = false;
+        }
+    }
+}
+
+/// Whether a thumb on this button also aims: the shield's, and the act
+/// button while it is the bow. A finger that slides while it holds one turns
+/// the camera, as a finger in the look area does -- so one thumb draws, aims
+/// and looses, and one holds the shield up and turns it to the wolf -- and
+/// sliding off the button does not let it go.
+///
+/// **Not the act button as the dig.** A careful dig is aimed before it is
+/// pressed and held still while it works, and it is the one hold on this
+/// side that a thumb must be able to abandon by sliding off -- the way every
+/// other button here is let go of -- rather than only by lifting.
+fn aims(emits: crate::settings::Emits, act: ActOnGlass) -> bool {
+    match emits {
+        crate::settings::Emits::Guard => true,
+        crate::settings::Emits::Act => act == ActOnGlass::Bow,
+        _ => false,
+    }
+}
+
+/// What CHAT sends: Enter, the one key on the glass that opens the box
+/// (`settings::Emits::label`).
+fn chat_key() -> crate::settings::Emits {
+    crate::settings::Emits::Key(crate::platform::Key::Enter)
+}
 
 impl Touch {
+    /// Tells the glass what the hands hold, and puts on or takes off the
+    /// buttons that go with it. Cheap when nothing changed, which is every
+    /// frame but the one the bow comes out.
+    ///
+    /// It used to re-lay with [`Layout::for_size`], which knows nothing of
+    /// the crosshair -- harmless while the dig had a button of its own and
+    /// the next `resize` put it back, and wrong once the bow and the dig
+    /// were one button: putting the bow away at a fern would have taken the
+    /// button off for the frame in which it should have become DIG UP.
+    pub fn set_holding(&mut self, holding: Holding) {
+        if self.holding == holding {
+            return;
+        }
+        self.holding = holding;
+        self.relayout();
+    }
+
+    /// What the act button is now: **the role the thumb on it pressed, for
+    /// as long as it stays down**, and otherwise what is at hand
+    /// ([`act_for`]).
+    ///
+    /// Held, because the two roles are held gestures and what is at hand
+    /// changes under them. A drawn bow swung across a fern would become a
+    /// careful dig of the fern in mid-draw -- the arrow dropped, the fern
+    /// dug with the bow hand, and the button's label changing under the
+    /// thumb -- and a dig whose plant came up would turn into nothing and
+    /// vanish from under the thumb that is still on it. The role changes
+    /// when the thumb lifts, which is the one moment the player is not
+    /// relying on it.
+    pub fn act_now(&self) -> ActOnGlass {
+        match self.act_hold {
+            Some((_, role)) => role,
+            // WORK, ahead of the rest of `act_for_at`'s order and behind the
+            // bow and the horse (`ActOnGlass::Work`).
+            None if self.work_here && !self.holding.bow && self.horse_here == HorseAtHand::None => ActOnGlass::Work,
+            None => act_for_at(
+                self.holding.bow,
+                self.horse_here,
+                self.cleaver_here,
+                self.pick_up_here,
+                self.uproot_here,
+                self.holding.throw,
+            ),
+        }
+    }
+
+    /// Lays the controls out again for everything this layer was last told.
+    /// The one place that does it, so that no caller can forget the act
+    /// button's role or the hands (it was two places that each remembered
+    /// one of them).
+    fn relayout(&mut self) {
+        self.layout = Layout::for_size_in(
+            self.layout.size,
+            self.layout.arrangement,
+            self.ui_scale,
+            self.wheel_open,
+            self.act_now(),
+        );
+        gate(&mut self.layout, self.holding);
+    }
+
+    /// Whether a thumb is drawing the bow: the act button held in the role
+    /// of the bow.
+    pub fn is_drawing(&self) -> bool {
+        self.act_now() == ActOnGlass::Bow && self.act_held()
+    }
+
+    /// Whether a thumb is on the act button as the throw: a level, held
+    /// for the charge and let go for the throw (`frame::arms::Thumbs::throw`).
+    pub fn is_throwing(&self) -> bool {
+        self.act_now() == ActOnGlass::Throw && self.act_held()
+    }
+
+    /// Whether a thumb is on the act button, whatever it is.
+    fn act_held(&self) -> bool {
+        self.held_slots()
+            .any(|slot| matches!(self.layout.buttons.get(slot).map(|b| b.emits), Some(crate::settings::Emits::Act)))
+    }
+
     /// Tells the controls how big the screen is.
     ///
     /// Cheap, and called every frame rather than on resize only: a
@@ -1433,10 +2177,101 @@ impl Touch {
             || !self.layout.arrangement.same_as(&arrangement)
             || scale_changed
             || self.layout.wheel_open != self.wheel_open
+            || self.layout.act != self.act_now()
         {
             self.ui_scale = ui_scale;
-            self.layout = Layout::for_size(size, arrangement, ui_scale, self.wheel_open);
+            self.layout = Layout::for_size_in(size, arrangement, ui_scale, self.wheel_open, self.act_now());
+            gate(&mut self.layout, self.holding);
         }
+    }
+
+    /// Tells the glass whether the crosshair is on something that can be
+    /// dug up whole, and re-lays the controls at once if that changed --
+    /// with no bow in the hand the act button comes and goes with it
+    /// (`settings::Emits::Act`). At once for `set_wheel`'s reason: a
+    /// button drawn a frame late is a first tap that lands on the world.
+    ///
+    /// **A thumb already on the button keeps it**, and keeps it as DIG UP
+    /// (`act_now`): the finger is tracked to the slot it went down on
+    /// (`held`), and its lift still releases it. What stops the held button
+    /// digging on at whatever the crosshair moves to next is the caller,
+    /// which counts it only while this is true (`Touch::is_uprooting`).
+    pub fn set_uproot_here(&mut self, here: bool) {
+        if self.uproot_here == here {
+            return;
+        }
+        self.uproot_here = here;
+        self.relayout();
+    }
+
+    /// Tells the glass whether there is a horse at hand (`HorseAtHand`), and
+    /// re-lays the controls at once if that changed, for `set_uproot_here`'s
+    /// reason.
+    pub fn set_horse_here(&mut self, horse: HorseAtHand) {
+        if self.horse_here == horse {
+            return;
+        }
+        self.horse_here = horse;
+        self.relayout();
+    }
+
+    /// Tells the glass whether the crosshair is on a thing a hand can take
+    /// (`interact::aimed_pickup`), and re-lays the controls at once if that
+    /// changed, for `set_uproot_here`'s reason.
+    pub fn set_pick_up_here(&mut self, here: bool) {
+        if self.pick_up_here == here {
+            return;
+        }
+        self.pick_up_here = here;
+        self.relayout();
+    }
+
+    /// Tells the glass whether the crosshair is on something worked by
+    /// holding the use button, with the hands right for it
+    /// (`logic::mortar::worked_by_holding`), and re-lays the controls at once
+    /// if that changed, for `set_uproot_here`'s reason.
+    pub fn set_work_here(&mut self, here: bool) {
+        if self.work_here == here {
+            return;
+        }
+        self.work_here = here;
+        self.relayout();
+    }
+
+    /// Whether a thumb is holding the act button as WORK **and** the
+    /// crosshair is still on something it works -- `is_uprooting`'s
+    /// reason: the button outlives the churn of milk it was pressed at, and
+    /// the moment the butter has come the crosshair is on a churn a held
+    /// button must not go on sending strokes to.
+    pub fn is_working(&self) -> bool {
+        self.work_here && self.act_now() == ActOnGlass::Work && self.act_held()
+    }
+
+    /// Tells the glass whether the crosshair is on a butcher's table the
+    /// cleaver can go into or come out of (`interact::cleaver_at_table`), and
+    /// re-lays the controls at once if that changed, for `set_uproot_here`'s
+    /// reason.
+    pub fn set_cleaver_here(&mut self, here: bool) {
+        if self.cleaver_here == here {
+            return;
+        }
+        self.cleaver_here = here;
+        self.relayout();
+    }
+
+    /// Whether a thumb is on the act button as the rein or the bags: the
+    /// rein key, held (`frame::events::act_on_the_glass`).
+    pub fn is_reining(&self) -> bool {
+        matches!(self.act_now(), ActOnGlass::Rein | ActOnGlass::Bags) && self.act_held()
+    }
+
+    /// Whether a thumb is holding the act button as the careful dig **and**
+    /// the crosshair is on something it digs up. Both, because the button
+    /// outlives the plant: the moment the plant comes up the crosshair is
+    /// on the turf under it, and a held button that went on counting would
+    /// mow the turf and then dig the earth out from under the next plant.
+    pub fn is_uprooting(&self) -> bool {
+        self.uproot_here && self.act_now() == ActOnGlass::Uproot && self.act_held()
     }
 
     /// Opens or closes the wheel, and re-lays the controls at once.
@@ -1452,16 +2287,80 @@ impl Touch {
             return;
         }
         self.wheel_open = open;
-        self.layout = Layout::for_size(
-            self.layout.size,
-            self.layout.arrangement,
-            self.ui_scale,
-            open,
-        );
+        self.relayout();
     }
 
     pub fn layout(&self) -> &Layout {
         &self.layout
+    }
+
+    /// A fingerprint of everything `hud::touch_controls` draws from: which
+    /// buttons are on the glass and where, which are held, what the act
+    /// button is called, and where the walking thumb is.
+    ///
+    /// ## The bug it closes, which a player found
+    ///
+    /// The interface is laid out again only when its key changes
+    /// (`UiKey` in `lib.rs`), and the glass was not in the key. So the
+    /// controls were *pressed* from the live layout and *drawn* from
+    /// whatever the last rebuild happened to see. A tap on `...` opened
+    /// the wheel -- MENU, CHAT and F3 out and answering -- and the
+    /// picture still showed it shut, because nothing on the key had
+    /// moved; the player's next jump spent stamina, the key changed, and
+    /// the members appeared. "После нажатия кнопки Меню остальные кнопки
+    /// становятся невидимыми, хотя работают. Появляются после нажатия
+    /// прыжка." The held brightening and the stick's knob were stale in
+    /// the same way, for the same reason, and nobody had said so.
+    ///
+    /// **The thumb to the whole pixel**, so a resting thumb that the
+    /// platform reports as wandering by a fraction does not rebuild the
+    /// interface; a thumb pushing the stick does, once a frame, which is
+    /// what a knob that follows it costs.
+    ///
+    /// Rejected: **a vertex list of the glass's own, rebuilt every frame
+    /// and drawn after the cached one.** Cheaper while walking, and wrong
+    /// in its order: the chat's log is drawn over the controls (it sits
+    /// over the stick's corner), and the controls under the log would
+    /// become the controls over it.
+    pub fn ui_key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let pixel = |(x, y): (f32, f32)| (x.round() as i32, y.round() as i32);
+        let placed = |p: &Placed, h: &mut std::collections::hash_map::DefaultHasher| {
+            p.shown.hash(h);
+            pixel(p.centre).hash(h);
+            pixel(p.half).hash(h);
+            p.emits.hash(h);
+        };
+        placed(&self.layout.stick, &mut h);
+        for (slot, button) in self.layout.buttons.iter().enumerate() {
+            placed(button, &mut h);
+            self.is_held(slot).hash(&mut h);
+        }
+        self.layout.act.hash(&mut h);
+        self.whistle_hold().hash(&mut h);
+        self.stick_thumb().map(|thumb| (pixel(thumb.origin), pixel(thumb.at))).hash(&mut h);
+        h.finish()
+    }
+
+    /// **The whistle, once, when CHAT has been held [`WHISTLE_HOLD`]**.
+    /// Asked every frame, for `is_mining`'s reason: a thumb resting still
+    /// sends no events, and the moment a tap becomes a hold arrives while
+    /// the platform has nothing to say.
+    pub fn take_whistle(&mut self, now: std::time::Instant) -> bool {
+        match self.chat_hold.as_mut() {
+            Some(hold) if !hold.whistled && now.saturating_duration_since(hold.since).as_secs_f32() >= WHISTLE_HOLD => {
+                hold.whistled = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The thumb on CHAT, if one is there: its slot, and whether it has
+    /// whistled -- what the button is labelled while it is held.
+    pub fn whistle_hold(&self) -> Option<(Slot, bool)> {
+        self.chat_hold.map(|hold| (hold.slot, hold.whistled))
     }
 
     /// Whether a button is currently held down.
@@ -1503,10 +2402,43 @@ impl Touch {
     }
 
     fn down(&mut self, id: TouchId, x: f32, y: f32, now: std::time::Instant) -> Hit {
+        // **A finger cannot land twice.** The phone numbers fingers by
+        // the lowest number free, so a finger arriving under a number
+        // the stick or the camera still holds means the old one's lift
+        // went somewhere else -- to the bar, to a screen -- and it has
+        // been gone for a while. Kept, it made the look area "busy" for
+        // good: one finger at a time is its rule, so every later tap in
+        // it was refused, and the tap that opens a workbench did
+        // nothing.
+        if self.stick.is_some_and(|f| f.id == id) {
+            self.stick = None;
+        }
+        if self.look.is_some_and(|f| f.id == id) {
+            self.look = None;
+        }
         // Buttons first: they sit inside the look area, and a thumb on
         // the mine button must mine rather than turn the camera.
         if let Some(slot) = self.layout.button_at(x, y) {
             self.held.push((id, slot));
+            // CHAT waits to see whether it is a tap or a hold
+            // (`WHISTLE_HOLD`): its key goes down on the lift, as a tap, or
+            // never, as a whistle.
+            if self.layout.buttons.get(slot).is_some_and(|b| b.emits == chat_key()) && self.chat_hold.is_none() {
+                self.chat_hold = Some(ChatHold { id, slot, since: now, whistled: false });
+                return Hit::Nothing;
+            }
+            // The act button's role is the one it was drawn with when the
+            // thumb landed, and it is kept until the thumb lifts (`act_now`).
+            // Only the first thumb on it locks it: a second is on a button
+            // that already means something.
+            if self.layout.buttons.get(slot).is_some_and(|b| b.emits == crate::settings::Emits::Act)
+                && self.act_hold.is_none()
+            {
+                self.act_hold = Some((id, self.layout.act));
+            }
+            if self.layout.buttons.get(slot).is_some_and(|b| aims(b.emits, self.act_now())) {
+                self.aiming.push((id, (x, y)));
+            }
             // The hub opens and closes on the *press* rather than on
             // the lift, because everything else on this glass happens
             // when the thumb lands and a wheel that waited would be the
@@ -1520,44 +2452,67 @@ impl Touch {
             }
             return Hit::Pressed(slot);
         }
-        // **A touch anywhere else puts the wheel away and does nothing
-        // else.** Dismissing is what a finger outside an open menu
-        // means on every phone there is, and letting the same touch
-        // also walk, look or place would make the dismissal cost the
-        // player a block in a wall they did not mean to build.
-        if self.wheel_open {
-            self.set_wheel(false);
-            return Hit::Nothing;
-        }
-        if self.layout.is_look_area(x, y) {
-            if self.look.is_none() {
-                self.look = Some(Finger {
+        // The stick's corner, wherever in it the thumb landed -- and
+        // **before the wheel is dismissed**, not after.
+        //
+        // A thumb landing here is walking, which is the one thing a
+        // player does while reaching for the wheel's other side, and it
+        // is half the glass away from the wheel. It used to count as "a
+        // touch outside the menu" and shut it: a player walking up to a
+        // friend opened `...`, adjusted their stride, and the CHAT their
+        // other thumb was already on its way to vanished -- so the tap
+        // landed in the look area and put a block down instead. The
+        // button "did not always work", and it had in fact worked and
+        // been taken away.
+        if self.layout.is_stick_zone(x, y) {
+            // One at a time: a second finger in the corner is a stray
+            // palm, not a second player.
+            if self.stick.is_none() {
+                self.stick = Some(Finger {
                     id,
                     origin: (x, y),
                     at: (x, y),
-                    down_at: Some(now),
+                    // The stick is not a hand: it never places or mines,
+                    // so it has no clock and never becomes a drag.
+                    down_at: None,
                     dragged: false,
                     mining: false,
                 });
             }
             return Hit::Nothing;
         }
-        // Everything else on the left is the stick, centred wherever the
-        // thumb landed. One at a time: a second finger on the left is a
-        // stray palm, not a second player.
-        if self.stick.is_none() {
-            self.stick = Some(Finger {
+        // **A touch anywhere else puts the wheel away and does nothing
+        // else.** Dismissing is what a finger outside an open menu
+        // means on every phone there is, and letting the same touch
+        // also look or place would make the dismissal cost the player a
+        // block in a wall they did not mean to build.
+        if self.wheel_open {
+            self.set_wheel(false);
+            return Hit::Nothing;
+        }
+        // Everything that is neither a button nor the stick's corner is
+        // the look area.
+        debug_assert!(self.layout.is_look_area(x, y));
+        if self.look.is_none() {
+            self.look = Some(Finger {
                 id,
                 origin: (x, y),
                 at: (x, y),
-                // The stick is not a hand: it never places or mines, so
-                // it has no clock and never becomes a drag.
-                down_at: None,
+                down_at: Some(now),
                 dragged: false,
                 mining: false,
             });
         }
         Hit::Nothing
+    }
+
+    /// Where the walking thumb is, if one is on the stick: what the stick
+    /// is drawn under (`hud::touch_controls`).
+    pub fn stick_thumb(&self) -> Option<StickThumb> {
+        self.stick.map(|finger| StickThumb {
+            origin: finger.origin,
+            at: finger.at,
+        })
     }
 
     fn moved(&mut self, id: TouchId, x: f32, y: f32) -> Hit {
@@ -1599,12 +2554,44 @@ impl Touch {
         // the world until they pressed the button again and let go of
         // it properly.
         if let Some(index) = self.held.iter().position(|(held, _)| *held == id) {
+            // **A thumb on the bow or the shield aims as it holds** (`aims`):
+            // its movement turns the camera, and it stays held off the
+            // button's edge -- the draw is not dropped by the aim.
+            let slot = self.held[index].1;
+            if self.layout.buttons.get(slot).is_some_and(|b| aims(b.emits, self.act_now())) {
+                if let Some(at) = self.aiming.iter_mut().find(|(finger, _)| *finger == id) {
+                    self.look_delta.0 += x - at.1 .0;
+                    self.look_delta.1 += y - at.1 .1;
+                    at.1 = (x, y);
+                } else {
+                    self.aiming.push((id, (x, y)));
+                }
+                return Hit::Nothing;
+            }
             if self.layout.button_at(x, y).is_none() {
                 let (_, slot) = self.held.swap_remove(index);
+                self.let_go_of_the_act(id);
+                // A thumb that slid off CHAT never pressed its key: nothing
+                // to let go of, and no whistle.
+                if self.chat_hold.take_if(|hold| hold.id == id).is_some() {
+                    return Hit::Nothing;
+                }
                 return Hit::Released(slot);
             }
         }
         Hit::Nothing
+    }
+
+    /// The thumb that locked the act button's role is off it: the role is
+    /// what is at hand again, and the button is laid out for it -- which
+    /// may be off the glass.
+    fn let_go_of_the_act(&mut self, id: TouchId) {
+        if self.act_hold.is_some_and(|(finger, _)| finger == id) {
+            self.act_hold = None;
+            if self.layout.act != self.act_now() {
+                self.relayout();
+            }
+        }
     }
 
     fn up(&mut self, id: TouchId) -> Hit {
@@ -1627,12 +2614,21 @@ impl Touch {
             .find(|(held, _)| *held == id)
             .map(|(_, slot)| *slot);
         self.held.retain(|(held, _)| *held != id);
+        self.aiming.retain(|(finger, _)| *finger != id);
+        self.let_go_of_the_act(id);
         // A member has been chosen, so the wheel has done its job. Closed
         // on the lift rather than on the press for the reason `down`
         // gives: the button has to still be there, and still be drawn
         // as held, while the thumb is on it.
         if released.is_some_and(|slot| self.layout.is_wheel_member(slot)) {
             self.set_wheel(false);
+        }
+        // CHAT lifted: a tap is its key, pressed now, on the lift -- the
+        // chat box opens and takes the glass, and the release has nothing
+        // left to reach (`settle_the_glass`). A hold has whistled already,
+        // and sends nothing.
+        if let Some(hold) = self.chat_hold.take_if(|hold| hold.id == id) {
+            return if hold.whistled { Hit::Nothing } else { Hit::Pressed(hold.slot) };
         }
         match released {
             Some(slot) => Hit::Released(slot),
@@ -1702,6 +2698,7 @@ impl Touch {
         // the block they were looking at. The same argument the buttons
         // make just below.
         let was_mining = self.look.is_some_and(|f| f.mining);
+        self.chat_hold = None;
         self.stick = None;
         self.look = None;
         self.held.clear();
@@ -1769,1369 +2766,5 @@ impl Touch {
 }
 
 #[cfg(test)]
-mod tests {
-    /// The report says what a control is in dp, and names one that is
-    /// too small.
-    ///
-    /// The whole value of the line is the two numbers it carries off a
-    /// device: how many pixels there are to a dp, and which of the
-    /// things a thumb aims at are under the floor every platform
-    /// agrees on. A report that quietly passed a 20 dp button would be
-    /// worse than none, because it would look like an answer.
-    #[test]
-    fn the_dp_report_names_a_control_that_is_under_the_floor() {
-        let size = Size::new(2712, 1220);
-        let mut arrangement = crate::settings::TouchLayout::default();
-        // A button a fiftieth of the shorter side: 24 px, 8 dp at the
-        // density of the phone this game is tested on.
-        arrangement.buttons[0].width = 0.02;
-        arrangement.buttons[0].height = 0.02;
-        let layout = Layout::for_size(size, arrangement, 1.0, false);
-        let lines = dp_report(&layout, 3.0);
-        assert!(
-            lines[0].contains("3.00 px/dp") && lines[0].contains("904x407 dp"),
-            "the first line has to carry the density and the screen: {:?}",
-            lines[0],
-        );
-        assert!(
-            lines.iter().any(|line| line.contains("UNDER THE FLOOR")),
-            "a button of 8 dp went unnamed: {lines:#?}",
-        );
-        // ...and the shipped controls do not trip it, or the line is
-        // noise nobody reads.
-        let shipped = Layout::for_size(size, crate::settings::TouchLayout::default(), 1.0, false);
-        let clean = dp_report(&shipped, 3.0);
-        let named: Vec<&String> = clean
-            .iter()
-            .filter(|line| line.contains("UNDER THE FLOOR"))
-            .collect();
-        assert_eq!(
-            named.len(),
-            1,
-            "only the menu row is known to be under the floor: {named:#?}",
-        );
-        assert!(named[0].contains("menu row"), "{named:#?}");
-    }
-
-    /// The phone this was cut for, held sideways.
-    fn phone() -> Size {
-        Size { width: 2712, height: 1220 }
-    }
-
-    /// Walks a finger through a gesture and answers what came out.
-    fn gesture(points: &[(f32, f32)]) -> Vec<Gesture> {
-        let mut pointer = Pointer::default();
-        let mut out = Vec::new();
-        for (index, &(x, y)) in points.iter().enumerate() {
-            let phase = match index {
-                0 => TouchPhase::Started,
-                n if n == points.len() - 1 => TouchPhase::Ended,
-                _ => TouchPhase::Moved,
-            };
-            out.push(pointer.handle(phone(), 1, phase, x, y, moment(index as u64 * 20)));
-        }
-        out
-    }
-
-    /// No thumb button is drawn over the hotbar, at any interface size.
-    ///
-    /// **The first version of this test measured the wrong bar and
-    /// passed while the bug was on screen.** It compared the buttons
-    /// against `hotbar::RIGHT` as authored -- and the bar a player sees
-    /// is that one multiplied by INTERFACE SIZE, because the whole HUD
-    /// is grown about the bottom edge and the thumb controls
-    /// deliberately are not. At the phone's own default of 1.5 the bar
-    /// reached 120 pixels further than the test believed, and the tenth
-    /// slot was drawn under the sneak button.
-    ///
-    /// So the sweep is over the range of the setting, not one value of
-    /// it: `ClientSettings::sanitize` clamps INTERFACE SIZE to 0.5..4,
-    /// and a layout that is only right in the middle of that is a
-    /// layout that is wrong for somebody.
-    #[test]
-    fn no_thumb_button_is_drawn_over_the_hotbar_at_any_interface_size() {
-        use crate::ui::hotbar;
-
-        let size = phone();
-        let (w, h) = (size.width as f32, size.height as f32);
-        let per_unit = h / 2.0;
-
-        for (scale, wheel_open) in [0.5f32, 1.0, 1.5, 2.0, 3.0, 4.0]
-            .into_iter()
-            .flat_map(|scale| [(scale, false), (scale, true)])
-        {
-            let layout =
-                Layout::for_size(size, crate::settings::TouchLayout::default(), scale, wheel_open);
-            // The bar as drawn: grown about the bottom edge.
-            let grown = |y: f32| -1.0 + (y + 1.0) * scale;
-            let half_width = hotbar::RIGHT * scale * per_unit;
-            let bar_left = w / 2.0 - half_width;
-            let bar_right = w / 2.0 + half_width;
-            let bar_top = (1.0 - grown(hotbar::TOP)) * per_unit;
-
-            for slot in 0..crate::settings::TouchLayout::BUTTONS {
-                let button = &layout.buttons[slot];
-                if !button.shown {
-                    continue;
-                }
-                let (left, right) = (button.centre.0 - button.half.0, button.centre.0 + button.half.0);
-                let bottom = button.centre.1 + button.half.1;
-                assert!(
-                    right <= bar_left || left >= bar_right || bottom <= bar_top,
-                    "at interface size {scale} (wheel open: {wheel_open}) button {slot} ({:?}) covers                      the hotbar: it spans {left}..{right} and down to {bottom}, against a bar of                      {bar_left}..{bar_right} with its top at {bar_top}",
-                    button.emits,
-                );
-            }
-        }
-    }
-
-    /// No two controls are ever drawn through one another.
-    ///
-    /// **This is the check that was missing, and a player found what
-    /// it was missing.** On a phone at INTERFACE SIZE 1.45 the three
-    /// buttons along the top edge were drawn overlapping -- CHAT's
-    /// frame across MENU's, F3's across CHAT's, and the word CHAT cut
-    /// off by the frame that was standing on it. Every layout test in
-    /// this file was written against one interface size, or against
-    /// one arrangement, and none of them ever asked the plainest
-    /// question there is about a set of boxes.
-    ///
-    /// So it asks it across the whole range the setting allows
-    /// (`ClientSettings::sanitize` clamps INTERFACE SIZE to 0.5..4),
-    /// over several screen shapes, and with the wheel both shut and
-    /// open -- because the wheel is the arrangement's tightest moment
-    /// and the one the player is looking at while they choose.
-    ///
-    /// Boxes rather than hit areas: the reach deliberately overlaps
-    /// (see `button_at`), and what must not overlap is what is drawn.
-    #[test]
-    fn no_two_controls_are_drawn_on_top_of_one_another_at_any_interface_size() {
-        for (w, h) in [(2712, 1220), (2400, 1080), (1280, 720), (2960, 1440), (1080, 2400)] {
-            for scale in [0.5f32, 1.0, 1.25, 1.45, 1.5, 1.65, 2.0, 3.0, 4.0] {
-                for wheel_open in [false, true] {
-                    let layout = Layout::for_size(
-                        Size::new(w, h),
-                        crate::settings::TouchLayout::default(),
-                        scale,
-                        wheel_open,
-                    );
-                    // The stick is a control too: a button drawn over
-                    // the ring is a button a left thumb sets off.
-                    let mut drawn: Vec<(String, Placed)> = vec![("stick".to_string(), layout.stick)];
-                    for slot in 0..crate::settings::TouchLayout::BUTTONS {
-                        drawn.push((format!("{:?}", layout.buttons[slot].emits), layout.buttons[slot]));
-                    }
-                    drawn.retain(|(_, placed)| placed.shown);
-
-                    // **Measured to the drawn edge, not to the box,
-                    // and with air demanded rather than mere absence of
-                    // overlap.** The box is what is hit-tested; the
-                    // frame is drawn a stroke and a half outside it, on
-                    // every side -- see `hud::frame_overhang`, and see
-                    // the picture the player sent, in which two buttons
-                    // 33 px apart were six pixels of air from touching
-                    // and read as one bar.
-                    let short = w.min(h) as f32;
-                    for (index, (name, one)) in drawn.iter().enumerate() {
-                        for (other, two) in &drawn[index + 1..] {
-                            assert!(
-                                !crowds(one, two, short),
-                                "at {w}x{h}, interface size {scale}, wheel open {wheel_open}: \
-                                 {name} at {:?} and {other} at {:?} are drawn into one another",
-                                one.centre,
-                                two.centre,
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    /// ...and the stick is left where the hand rests.
-    ///
-    /// The rule that lifts a control off the bar has to be a rule about
-    /// *overlapping* it, not about being near the bottom. The movement
-    /// stick sits in the bottom-left corner, well outside a centred
-    /// bar, and a rule that pushed everything up would take the corner
-    /// a left thumb lives in and give back nothing.
-    #[test]
-    fn the_stick_is_not_moved_by_a_bar_it_does_not_touch() {
-        let size = phone();
-        let plain = Layout::for_size(size, crate::settings::TouchLayout::default(), 1.0, false);
-        let grown = Layout::for_size(size, crate::settings::TouchLayout::default(), 3.0, false);
-        assert_eq!(
-            plain.stick.centre, grown.stick.centre,
-            "the stick moved when the hotbar grew, and it never overlapped it",
-        );
-    }
-
-    /// A control dragged to a point is written down as that point.
-    ///
-    /// **The one thing the arrangement editor cannot get wrong.** It
-    /// moves a control with a finger and writes an arrangement; the game
-    /// then draws the control from that arrangement. If the two
-    /// conversions disagree by so much as a pixel, the control jumps out
-    /// from under the finger the moment it is let go -- and a player
-    /// aiming a button at their thumb would be chasing it.
-    ///
-    /// Swept over the whole glass, corners included, because the corner
-    /// a placement is measured from changes across the middle and the
-    /// seam is exactly where an inverse stops being one.
-    #[test]
-    fn a_control_dragged_to_a_point_is_written_down_as_that_point() {
-        let size = phone();
-        let (w, h) = (size.width as f32, size.height as f32);
-        let was = crate::settings::TouchLayout::default().buttons[0];
-
-        for across in 0..=12 {
-            for down in 0..=12 {
-                let wanted = (
-                    w * across as f32 / 12.0,
-                    h * down as f32 / 12.0,
-                );
-                let written = placement_for(wanted, size, was);
-                let landed = place_one(&written, size).centre;
-                // Where it *can* go: a control cannot hang off the
-                // edge, so the honest target is the clamped point.
-                let (half_w, half_h) = written.half();
-                let short = w.min(h);
-                let expected = (
-                    keep_inside(wanted.0, w, half_w * short),
-                    keep_inside(wanted.1, h, half_h * short),
-                );
-                assert!(
-                    (landed.0 - expected.0).abs() < 0.01
-                        && (landed.1 - expected.1).abs() < 0.01,
-                    "dragged to {wanted:?}, written as {written:?}, landed at {landed:?}                      instead of {expected:?}",
-                );
-            }
-        }
-    }
-
-    /// A control carried across the middle changes which corner it is
-    /// measured from.
-    ///
-    /// That is the whole reason a corner is part of a placement: a
-    /// button on the right is two thumbs in *from the right*, so it is
-    /// still under the right thumb on a screen of another shape. A
-    /// button moved to the other thumb has to be re-cornered or it
-    /// drifts across the glass the first time the phone is turned.
-    #[test]
-    fn a_button_carried_to_the_other_thumb_is_measured_from_that_corner() {
-        use crate::settings::Corner;
-        let size = phone();
-        let (w, h) = (size.width as f32, size.height as f32);
-        let was = crate::settings::TouchLayout::default().buttons[0];
-
-        let bottom_left = placement_for((w * 0.1, h * 0.9), size, was);
-        assert_eq!(bottom_left.corner, Corner::BottomLeft);
-        let bottom_right = placement_for((w * 0.9, h * 0.9), size, was);
-        assert_eq!(bottom_right.corner, Corner::BottomRight);
-        let top_left = placement_for((w * 0.1, h * 0.1), size, was);
-        assert_eq!(top_left.corner, Corner::TopLeft);
-
-        // ...and the two bottom ones are the same distance in from
-        // their own edges, which is what "the same place, mirrored"
-        // means and what makes the arrangement survive a rotation.
-        assert!(
-            (bottom_left.inset.0 - bottom_right.inset.0).abs() < 0.01,
-            "{:?} vs {:?}",
-            bottom_left.inset,
-            bottom_right.inset,
-        );
-    }
-
-    /// Every thumb button is somewhere a thumb can get to.
-    ///
-    /// A phone held sideways is held by its two bottom corners, and the
-    /// thumbs swing from there. A control in the top half is on screen
-    /// and unreachable, which is the same as missing -- and it was:
-    /// with the buttons stacked four high the top of the block stood at
-    /// 86% of the way up the glass, and the pack was one of the two up
-    /// there.
-    ///
-    /// **Only the ones pressed while moving.** The rule used to be
-    /// "every button", and that was right when every button was one a
-    /// player needs mid-stride. It is wrong now, and wrong in a way
-    /// worth stating: a button that *stops the game* -- the pause menu,
-    /// the chat box -- must not be where the playing thumb rests, or it
-    /// gets opened by a mis-aimed swing. Those are deliberately out of
-    /// reach; reaching for them means letting go, which is the right
-    /// cost for an action that interrupts the game anyway.
-    ///
-    /// So the test splits by what the button does. Jump and the pack
-    /// have to be under the thumb. Escape, chat and the debug readout
-    /// have to be clear of both bottom corners, where the two thumbs
-    /// live.
-    #[test]
-    fn the_buttons_pressed_while_moving_are_the_ones_under_the_thumb() {
-        use crate::platform::Key;
-        use crate::settings::Emits;
-
-        let size = phone();
-        let (w, h) = (size.width as f32, size.height as f32);
-
-        // **Both states, and both are needed.** The wheel members are
-        // three of the buttons that must not be under a playing thumb,
-        // and they are somewhere else entirely while it is open; the
-        // buttons that must be *under* the thumb are on the glass while
-        // it is shut, and an open wheel can take one of them off (see
-        // `yield_to_the_wheel`), where an unshown button is skipped.
-        // Either half alone leaves one of the two rules unchecked.
-        for wheel_open in [false, true] {
-        let layout =
-            Layout::for_size(size, crate::settings::TouchLayout::default(), 1.5, wheel_open);
-        for slot in 0..crate::settings::TouchLayout::BUTTONS {
-            let button = &layout.buttons[slot];
-            if !button.shown {
-                continue;
-            }
-            // Pixel coordinates run down the screen, so a small y is
-            // high up and far from the hand.
-            let top = button.centre.1 - button.half.1;
-            let bottom = button.centre.1 + button.half.1;
-            match button.emits {
-                // Wanted mid-stride: within a thumb's swing of the
-                // bottom. The line is generous on purpose -- it is here
-                // to fail when a column grows tall again, not to pin the
-                // arrangement in place.
-                // The modifier is in this half of the split and not
-                // the other, and that is the whole argument for where
-                // it sits: shift is held *while* placing, dropping or
-                // running, so a shift out of reach of the thumb that
-                // holds it is a shift nobody can use. It is the one
-                // mid-stride control on the left, above the stick --
-                // see the spot in `settings::TouchLayout::default`.
-                Emits::Key(Key::Space) | Emits::Key(Key::KeyI) | Emits::Key(Key::ShiftLeft) => assert!(
-                    top >= h * 0.45,
-                    "{:?} reaches {top} up a {h}-tall screen and is meant to be under a thumb",
-                    button.emits,
-                ),
-                // Everything else takes the player out of the world, so
-                // it must be clear of both bottom corners.
-                _ => {
-                    let in_a_bottom_corner = bottom > h * 0.55
-                        && (button.centre.0 < w * 0.25 || button.centre.0 > w * 0.75);
-                    assert!(
-                        !in_a_bottom_corner,
-                        "{:?} sits at {:?} -- in a bottom corner, where a thumb is playing",
-                        button.emits,
-                        button.centre,
-                    );
-                }
-            }
-        }
-        }
-    }
-
-    /// A thumb between two buttons gets the one it is nearer to.
-    ///
-    /// The reach that makes a button easier to hit also makes buttons
-    /// that are close together overlap each other's claims. This used
-    /// to be resolved by slot number, and mine was the slot below
-    /// place -- so the whole band between them, including the half
-    /// sitting against place's own edge, dug a block out instead of
-    /// placing one. The block a player destroyed that way was the one
-    /// they were standing on.
-    ///
-    /// **The arrangement is built here rather than taken from the
-    /// defaults**, and that is a fix of its own. It used to walk the
-    /// shipped layout looking for a pair whose reaches meet, which
-    /// worked only for as long as the shipped layout had one: the
-    /// buttons were spaced further apart to stop their frames reading
-    /// as one bar (see `CLEARANCE`), the reaches stopped meeting, and a
-    /// test about what happens when they do had nothing left to look
-    /// at. A player can still put two buttons that close, and the rule
-    /// still has to hold when they do.
-    #[test]
-    fn a_thumb_landing_between_two_buttons_presses_the_nearer_one() {
-        use crate::settings::{Corner, Emits, Placement};
-
-        let size = phone();
-        let short = size.shorter() as f32;
-        // Two buttons in a column with a bare gap narrower than twice
-        // the reach, so both of them claim the middle of it.
-        const SIDE: f32 = 0.18;
-        let gap = REACH * 1.2;
-        let mut arrangement = crate::settings::TouchLayout::default();
-        for button in arrangement.buttons.iter_mut() {
-            button.shown = false;
-        }
-        arrangement.buttons[0] = Placement {
-            corner: Corner::TopLeft,
-            inset: (0.5, 0.5),
-            width: SIDE,
-            height: SIDE,
-            shown: true,
-            emits: Emits::Mine,
-            in_wheel: false,
-        };
-        arrangement.buttons[1] = Placement {
-            corner: Corner::TopLeft,
-            inset: (0.5, 0.5 + SIDE + gap),
-            width: SIDE,
-            height: SIDE,
-            shown: true,
-            emits: Emits::Place,
-            in_wheel: false,
-        };
-        let layout = Layout::for_size(size, arrangement, 1.5, false);
-
-        let (upper, lower) = (0, 1);
-        let (above, below) = (&layout.buttons[upper], &layout.buttons[lower]);
-        // `above` is the one further up the glass, so its edge is the
-        // smaller y.
-        let (top, bottom) = (above.centre.1 + above.half.1, below.centre.1 - below.half.1);
-        assert!(bottom > top, "the fixture put the two buttons on top of each other");
-        assert!(
-            bottom - top < 2.0 * REACH * short,
-            "the fixture left a gap neither button can reach into, which is not what \
-             this is about",
-        );
-        let x = below.centre.0;
-
-        // A hair on each side of the middle of the gap: the two points
-        // are all but the same place, and they must answer with
-        // different buttons.
-        let middle = (top + bottom) / 2.0;
-        assert_eq!(
-            layout.button_at(x, middle - 1.0),
-            Some(upper),
-            "just above the middle of the gap belongs to button {upper}",
-        );
-        assert_eq!(
-            layout.button_at(x, middle + 1.0),
-            Some(lower),
-            "just below the middle of the gap belongs to button {lower}",
-        );
-
-        // And being *on* a button is never overruled by a neighbour
-        // reaching across it.
-        assert_eq!(layout.button_at(x, above.centre.1), Some(upper));
-        assert_eq!(layout.button_at(x, below.centre.1), Some(lower));
-    }
-
-    /// Reaching past an edge never reaches past the halfway line.
-    ///
-    /// The generous hit area exists so a button is easy to hit, not so
-    /// that it steals from the button beside it. Whatever the spacing,
-    /// every point in the gap belongs to whichever button it is nearer
-    /// -- which is the property that makes the reach safe to widen.
-    #[test]
-    fn no_button_answers_for_a_touch_that_is_nearer_to_another_one() {
-        // Open, because that is when there are most of them: the wheel
-        // puts three more buttons on an arc round a fourth, which is
-        // the tightest the glass ever gets.
-        let layout = Layout::for_size(phone(), crate::settings::TouchLayout::default(), 1.5, true);
-        for slot in 0..crate::settings::TouchLayout::BUTTONS {
-            if !layout.buttons[slot].shown {
-                continue;
-            }
-            let button = &layout.buttons[slot];
-            // A grid over the button and well past its edges, so the
-            // sweep covers the whole band it can reach into.
-            let span = button.half.1 * 3.0;
-            for step in 0..=60 {
-                let y = button.centre.1 - span + span * 2.0 * step as f32 / 60.0;
-                let x = button.centre.0;
-                let Some(answer) = layout.button_at(x, y) else {
-                    continue;
-                };
-                let mine = layout.buttons[answer].distance_outside(x, y);
-                for other in 0..crate::settings::TouchLayout::BUTTONS {
-                    if other == answer || !layout.buttons[other].shown {
-                        continue;
-                    }
-                    let theirs = layout.buttons[other].distance_outside(x, y);
-                    assert!(
-                        mine <= theirs,
-                        "at ({x}, {y}) button {answer} answered at {mine} away                          while button {other} was nearer at {theirs}",
-                    );
-                }
-            }
-        }
-    }
-
-    /// A finger the game stopped listening to still has to be let go
-    /// of.
-    ///
-    /// The sequence that used to leave a key held down for ever: a
-    /// thumb presses the button that opens the inventory, the screen
-    /// opens, and *the screen* now owns touches -- so the lift is
-    /// delivered to the menu pointer and never reaches here. The slot
-    /// stays in `held`, the key it emulates is never released, and the
-    /// player comes back from the inventory still mining.
-    ///
-    /// `release_all` is the way out, and this is what says it works. It
-    /// is called wherever the world stops owning the glass.
-    #[test]
-    fn a_button_is_let_go_of_when_the_game_stops_watching_the_finger() {
-        let mut touch = Touch::default();
-        touch.resize(Size::new(2400, 1080), crate::settings::TouchLayout::default(), 1.5);
-        let (bx, by) = touch.layout.buttons[0].centre;
-
-        touch.handle(1, TouchPhase::Started, bx, by, moment(0));
-        assert!(touch.is_held(0));
-
-        // The lift never arrives -- a screen took the finger.
-        touch.release_all();
-        assert!(!touch.is_held(0));
-        assert_eq!(touch.held_slots().count(), 0);
-        assert_eq!(touch.stick(), (0.0, 0.0), "the stick was still pushed");
-    }
-
-    /// A thumb that lands on a button and lifts reports both edges.
-    ///
-    /// The reason `Hit` carries a release at all. A button emulates a
-    /// key, and the game turns `Pressed` into a key going down; without
-    /// the matching `Released` the key stays down for ever and the
-    /// player keeps mining, or keeps running, long after their thumb
-    /// has left the glass. `up` has to look the slot up *before* it
-    /// forgets the finger, which is the part easiest to lose in a
-    /// tidy-up.
-    #[test]
-    fn a_button_reports_the_lift_as_well_as_the_press() {
-        let mut touch = Touch::default();
-        touch.resize(Size::new(2400, 1080), crate::settings::TouchLayout::default(), 1.5);
-        let (bx, by) = touch.layout.buttons[0].centre;
-
-        assert_eq!(touch.handle(1, TouchPhase::Started, bx, by, moment(0)), Hit::Pressed(0));
-        assert!(touch.is_held(0));
-        assert_eq!(touch.handle(1, TouchPhase::Ended, bx, by, moment(0)), Hit::Released(0));
-        assert!(!touch.is_held(0));
-
-        // A finger that never touched a button has nothing to release.
-        assert_eq!(touch.handle(2, TouchPhase::Ended, 5.0, 5.0, moment(0)), Hit::Nothing);
-    }
-
-    #[test]
-    fn a_tap_is_a_click_and_says_where_it_landed() {
-        // **The third time a touch change made the interface do
-        // nothing, and the mechanism each time was different**: the
-        // stick swallowing every touch, then the panels unable to grow,
-        // then this -- the pointer cleared on the very event that sent
-        // the click, so every screen worked out what was pressed from a
-        // pointer that had just been set to nothing.
-        //
-        // What has to hold is both halves at once. A tap is a press
-        // *and* it is somewhere.
-        let mut pointer = Pointer::default();
-        pointer.handle(phone(), 1, TouchPhase::Started, 900.0, 500.0, moment(0));
-        // A little travel, well inside the slop: a real thumb rolls.
-        let moved = pointer.handle(phone(), 1, TouchPhase::Moved, 906.0, 496.0, moment(0));
-        assert!(moved.carries_a_point(), "the finger is on the glass");
-        assert!(!moved.was_a_press(), "nothing has been decided yet");
-
-        let lifted = pointer.handle(phone(), 1, TouchPhase::Ended, 904.0, 498.0, moment(0));
-        assert!(lifted.was_a_press(), "a finger that stayed put pressed nothing");
-        assert!(
-            lifted.carries_a_point(),
-            "the click arrived with no pointer under it, which is how a \
-             screen drops it in silence",
-        );
-
-        // ...and the other way round: a drag ends with no point and no
-        // click, so the row the finger started on is neither pressed nor
-        // left lit under a thumb that has gone.
-        let mut dragged = Pointer::default();
-        dragged.handle(phone(), 1, TouchPhase::Started, 900.0, 900.0, moment(0));
-        dragged.handle(phone(), 1, TouchPhase::Moved, 900.0, 500.0, moment(0));
-        let end = dragged.handle(phone(), 1, TouchPhase::Ended, 900.0, 500.0, moment(0));
-        assert!(!end.was_a_press() && !end.carries_a_point(), "got {end:?}");
-    }
-
-    #[test]
-    fn a_finger_that_stays_put_is_a_tap() {
-        // Including one that rolls a little, which every firm press
-        // does: a tap that misses because the thumb flexed is a button
-        // the player presses twice and blames the game for.
-        let out = gesture(&[(600.0, 400.0), (604.0, 397.0), (602.0, 401.0)]);
-        assert_eq!(out.last(), Some(&Gesture::Tapped(Chord::Plain)), "got {out:?}");
-    }
-
-    #[test]
-    fn a_finger_that_travels_scrolls_and_is_never_also_a_tap() {
-        // **The whole point.** A scroll that also presses whatever it
-        // started on is worse than a list that does not scroll.
-        let out = gesture(&[
-            (600.0, 800.0),
-            (600.0, 700.0),
-            (600.0, 600.0),
-            (600.0, 500.0),
-        ]);
-        assert!(
-            out.iter().any(|g| matches!(g, Gesture::Scrolled(_))),
-            "nothing scrolled: {out:?}",
-        );
-        assert_eq!(out.last(), Some(&Gesture::Nothing), "the drag also tapped");
-    }
-
-    #[test]
-    fn the_list_follows_the_finger_rather_than_running_from_it() {
-        // Dragging up shows what was below, the way a sheet of paper
-        // moves. `MouseWheel` counts that direction as negative.
-        let mut pointer = Pointer::default();
-        pointer.handle(phone(), 1, TouchPhase::Started, 600.0, 900.0, moment(0));
-        let mut total = 0.0;
-        for y in [800.0f32, 700.0, 600.0] {
-            if let Gesture::Scrolled(lines) = pointer.handle(phone(), 1, TouchPhase::Moved, 600.0, y, moment(0))
-            {
-                total += lines;
-            }
-        }
-        assert!(total < 0.0, "dragging up scrolled by {total}");
-
-        // ...and the other way round, symmetrically.
-        let mut back = Pointer::default();
-        back.handle(phone(), 1, TouchPhase::Started, 600.0, 200.0, moment(0));
-        let mut down = 0.0;
-        for y in [300.0f32, 400.0, 500.0] {
-            if let Gesture::Scrolled(lines) = back.handle(phone(), 1, TouchPhase::Moved, 600.0, y, moment(0)) {
-                down += lines;
-            }
-        }
-        assert!(down > 0.0, "dragging down scrolled by {down}");
-    }
-
-    #[test]
-    fn a_drag_that_wanders_home_is_still_a_drag() {
-        // The player has already scrolled the list; pressing whatever
-        // has ended up under their thumb is the surprise this exists to
-        // prevent.
-        let out = gesture(&[
-            (600.0, 600.0),
-            (600.0, 300.0),
-            (600.0, 600.0),
-            (600.0, 600.0),
-        ]);
-        assert_eq!(out.last(), Some(&Gesture::Nothing), "got {out:?}");
-    }
-
-    #[test]
-    fn a_cancelled_finger_presses_nothing() {
-        let mut pointer = Pointer::default();
-        pointer.handle(phone(), 1, TouchPhase::Started, 600.0, 400.0, moment(0));
-        let out = pointer.handle(phone(), 1, TouchPhase::Cancelled, 600.0, 400.0, moment(0));
-        assert_eq!(out, Gesture::Nothing);
-    }
-
-    #[test]
-    fn a_second_finger_cannot_steal_a_drag_in_progress() {
-        // A palm resting on the glass half way through a scroll.
-        let mut pointer = Pointer::default();
-        pointer.handle(phone(), 1, TouchPhase::Started, 600.0, 800.0, moment(0));
-        pointer.handle(phone(), 1, TouchPhase::Moved, 600.0, 500.0, moment(0));
-        pointer.handle(phone(), 2, TouchPhase::Started, 200.0, 200.0, moment(0));
-        // The first finger still owns the screen, and still ends as the
-        // drag it was.
-        assert_eq!(
-            pointer.handle(phone(), 1, TouchPhase::Ended, 600.0, 500.0, moment(0)),
-            Gesture::Nothing,
-        );
-    }
-
-    #[test]
-    fn the_threshold_is_a_distance_rather_than_a_pixel_count() {
-        // The same drag in millimetres has to mean the same thing on a
-        // screen with four times the pixels.
-        let small = Size { width: 1280, height: 720 };
-        let large = Size { width: 2712, height: 1220 };
-        for size in [small, large] {
-            let short = size.height as f32;
-            let mut pointer = Pointer::default();
-            pointer.handle(size, 1, TouchPhase::Started, 400.0, short * 0.5, moment(0));
-            // A tenth of the screen: a drag on any device.
-            let moved = pointer.handle(size, 1, TouchPhase::Moved, 400.0, short * 0.4, moment(0));
-            assert!(
-                matches!(moved, Gesture::Scrolled(_)),
-                "{size:?} did not scroll on a tenth of the screen: {moved:?}",
-            );
-        }
-    }
-
-    use super::*;
-
-    /// Whether a gesture was a press of some kind, whichever kind.
-    ///
-    /// A test's own shorthand rather than a method on `Gesture`: the
-    /// game is never allowed to ask this -- see the note where
-    /// `is_click` used to be -- and a test asking it is asking about
-    /// the shape of the answer, not acting on it.
-    trait WasAPress {
-        fn was_a_press(self) -> bool;
-    }
-
-    impl WasAPress for Gesture {
-        fn was_a_press(self) -> bool {
-            matches!(self, Gesture::Tapped(_))
-        }
-    }
-
-    fn controls() -> Touch {
-        let mut touch = Touch::default();
-        touch.resize(Size::new(2400, 1080), crate::settings::TouchLayout::default(), 1.5);
-        touch
-    }
-
-    #[test]
-    fn a_thumb_at_rest_does_not_walk() {
-        // A finger on the glass that has not moved is a hand holding a
-        // phone, not a player asking to go somewhere.
-        let mut touch = controls();
-        touch.handle(1, TouchPhase::Started, 200.0, 800.0, moment(0));
-        assert_eq!(touch.stick(), (0.0, 0.0));
-
-        // And a twitch inside the dead zone is still not walking.
-        touch.handle(1, TouchPhase::Moved, 205.0, 800.0, moment(0));
-        assert_eq!(touch.stick(), (0.0, 0.0));
-    }
-
-    #[test]
-    fn pushing_the_stick_forward_walks_forward() {
-        let mut touch = controls();
-        let (ox, oy) = (200.0, 800.0);
-        touch.handle(1, TouchPhase::Started, ox, oy, moment(0));
-        // Straight up the screen is forward.
-        touch.handle(1, TouchPhase::Moved, ox, oy - touch.layout.stick.radius(), moment(0));
-        let (x, y) = touch.stick();
-        assert!(y > 0.5, "forward push gave {y}");
-        assert!(x.abs() < 0.01, "forward push drifted sideways: {x}");
-    }
-
-    #[test]
-    fn running_diagonally_is_not_faster_than_running_forwards() {
-        // The classic bug: clamping each axis on its own lets a
-        // diagonal reach 1.41x the length of a straight push, so the
-        // fastest way across the world is to walk at 45 degrees.
-        let mut touch = controls();
-        let (ox, oy) = (200.0, 800.0);
-        let far = touch.layout.stick.radius() * 4.0;
-
-        touch.handle(1, TouchPhase::Started, ox, oy, moment(0));
-        touch.handle(1, TouchPhase::Moved, ox, oy - far, moment(0));
-        let straight = touch.stick();
-        let straight_len = (straight.0 * straight.0 + straight.1 * straight.1).sqrt();
-
-        touch.handle(1, TouchPhase::Ended, ox, oy - far, moment(0));
-        touch.handle(2, TouchPhase::Started, ox, oy, moment(0));
-        touch.handle(2, TouchPhase::Moved, ox + far, oy - far, moment(0));
-        let diagonal = touch.stick();
-        let diagonal_len = (diagonal.0 * diagonal.0 + diagonal.1 * diagonal.1).sqrt();
-
-        assert!(
-            (diagonal_len - straight_len).abs() < 0.02,
-            "diagonal {diagonal_len} against straight {straight_len}",
-        );
-        assert!(straight_len <= 1.001, "the stick pushed past full: {straight_len}");
-    }
-
-    /// A moment `ms` milliseconds after an arbitrary start.
-    ///
-    /// The clock is handed to `handle` rather than read inside it for
-    /// exactly this: place-or-mine is decided by elapsed time, and a
-    /// rule about time that can only be tested by sleeping is a rule
-    /// that gets tested once.
-    fn moment(ms: u64) -> std::time::Instant {
-        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-        *START.get_or_init(std::time::Instant::now) + std::time::Duration::from_millis(ms)
-    }
-
-    /// Where a finger can look without landing on a button.
-    ///
-    /// **Searched for rather than written down.** It was a fixed point
-    /// at 72% across and 25% down, which was empty glass until the
-    /// buttons were spread out and the top-right corner stopped being
-    /// empty. A fixture that names a coordinate is a fixture that
-    /// quietly starts testing something else when the layout moves.
-    fn empty_look_spot(touch: &Touch) -> (f32, f32) {
-        let size = touch.layout.size.non_zero();
-        let (w, h) = (size.width as f32, size.height as f32);
-        for across in 1..20 {
-            for down in 1..20 {
-                let point = (w * across as f32 / 20.0, h * down as f32 / 20.0);
-                if touch.layout.is_look_area(point.0, point.1)
-                    && touch.layout.button_at(point.0, point.1).is_none()
-                {
-                    return point;
-                }
-            }
-        }
-        panic!("the look area is entirely covered by buttons");
-    }
-
-    /// A short tap in the look area puts a block down.
-    ///
-    /// The right mouse button, and the whole reason `PLACE` is not a
-    /// button on the glass any more.
-    #[test]
-    fn a_short_tap_in_the_look_area_places_and_does_not_mine() {
-        let mut touch = controls();
-        let (x, y) = empty_look_spot(&touch);
-        touch.handle(1, TouchPhase::Started, x, y, moment(0));
-        assert!(!touch.is_mining(moment(80)), "a tap started mining");
-        touch.handle(1, TouchPhase::Ended, x, y, moment(90));
-        assert!(touch.take_place(), "a short tap did not place");
-        assert!(!touch.take_place(), "one tap placed twice");
-    }
-
-    /// A finger that rests starts mining, and keeps mining until it
-    /// lifts.
-    #[test]
-    fn a_resting_finger_in_the_look_area_mines_until_it_lifts() {
-        let mut touch = controls();
-        let (x, y) = empty_look_spot(&touch);
-        touch.handle(1, TouchPhase::Started, x, y, moment(0));
-        assert!(!touch.is_mining(moment(100)), "mining began before the hold was up");
-        assert!(touch.is_mining(moment(300)), "a rested finger did not start mining");
-        assert!(touch.is_mining(moment(5_000)), "mining stopped while the finger was down");
-        touch.handle(1, TouchPhase::Ended, x, y, moment(5_100));
-        assert!(!touch.is_mining(moment(5_200)), "mining outlived the finger");
-        assert!(
-            !touch.take_place(),
-            "a finger that mined also placed a block when it lifted",
-        );
-    }
-
-    /// A finger that travels turns the camera and touches nothing.
-    ///
-    /// The failure this stops: looking around and putting a block down
-    /// at the end of every swipe, which on a phone is most of what a
-    /// player does.
-    #[test]
-    fn a_finger_that_drags_the_camera_neither_places_nor_mines() {
-        let mut touch = controls();
-        let (x, y) = empty_look_spot(&touch);
-        let far = touch.layout.size.non_zero().shorter() as f32 * TAP_SLOP * 4.0;
-        touch.handle(1, TouchPhase::Started, x, y, moment(0));
-        touch.handle(1, TouchPhase::Moved, x + far, y, moment(20));
-        assert!(touch.take_look_delta() != (0.0, 0.0), "the camera did not turn");
-        assert!(!touch.is_mining(moment(400)), "a drag started mining");
-        touch.handle(1, TouchPhase::Ended, x + far, y, moment(500));
-        assert!(!touch.take_place(), "a drag placed a block when it ended");
-    }
-
-    /// ...but looking around *while* mining keeps mining.
-    ///
-    /// A mouse held down does not let go because the mouse moved, and a
-    /// player breaking a block is allowed to watch what they are doing.
-    #[test]
-    fn looking_around_while_mining_does_not_put_the_pick_down() {
-        let mut touch = controls();
-        let (x, y) = empty_look_spot(&touch);
-        let far = touch.layout.size.non_zero().shorter() as f32 * TAP_SLOP * 4.0;
-        touch.handle(1, TouchPhase::Started, x, y, moment(0));
-        assert!(touch.is_mining(moment(300)));
-        touch.handle(1, TouchPhase::Moved, x + far, y, moment(320));
-        assert!(touch.is_mining(moment(340)), "mining stopped because the view moved");
-    }
-
-    /// A screen opening lets go of whatever the hand was doing.
-    ///
-    /// The same rule the buttons keep: a finger that was mining when
-    /// the world stopped owning the glass must not leave the player
-    /// breaking a block from inside their inventory.
-    #[test]
-    fn opening_a_screen_stops_the_hand_mining() {
-        let mut touch = controls();
-        let (x, y) = empty_look_spot(&touch);
-        touch.handle(1, TouchPhase::Started, x, y, moment(0));
-        assert!(touch.is_mining(moment(300)));
-        touch.release_all();
-        assert!(!touch.is_mining(moment(400)), "still mining after the screen took the glass");
-        assert!(!touch.take_place(), "a swallowed tap was owed to the screen");
-    }
-
-    /// Which button the shipped arrangement puts shift on.
-    ///
-    /// Looked up by what it *sends* rather than by its index, because
-    /// the index is an implementation detail of the array and the
-    /// property under test is about the modifier.
-    fn modifier_slot(touch: &Touch) -> Slot {
-        use crate::platform::Key;
-        use crate::settings::Emits;
-        (0..crate::settings::TouchLayout::BUTTONS)
-            .find(|slot| matches!(touch.layout.buttons[*slot].emits, Emits::Key(Key::ShiftLeft)))
-            .expect("the shipped arrangement carries a modifier button")
-    }
-
-    /// "Добавь эмуляцию shift путем удерживания": the button is held,
-    /// and it lets go.
-    ///
-    /// Both edges and nothing in between, which for *this* button is the
-    /// whole of it: a modifier whose lift never arrives is a shift held
-    /// down for the rest of the session, and every tap after it means
-    /// something other than what the player aimed at -- a log goes onto
-    /// a pile, a stack leaves the pack whole. The general rule is
-    /// `a_button_reports_the_lift_as_well_as_the_press`; this is the
-    /// button where breaking it is silent.
-    #[test]
-    fn the_modifier_button_holds_shift_down_and_lets_go_of_it() {
-        let mut touch = controls();
-        let slot = modifier_slot(&touch);
-        assert!(touch.layout.buttons[slot].shown, "the modifier ships switched off");
-        let (bx, by) = touch.layout.buttons[slot].centre;
-        assert_eq!(touch.handle(1, TouchPhase::Started, bx, by, moment(0)), Hit::Pressed(slot));
-        assert!(touch.is_held(slot), "the modifier was not held while the thumb was on it");
-        assert_eq!(touch.handle(1, TouchPhase::Ended, bx, by, moment(900)), Hit::Released(slot));
-        assert!(!touch.is_held(slot), "shift stayed down after the thumb left");
-    }
-
-    /// Holding the modifier breaks none of the three things a player was
-    /// already doing.
-    ///
-    /// **Three fingers at once, which is the case a shared handler gets
-    /// wrong.** Walking, aiming and the modifier are three zones that do
-    /// not overlap, each following its own touch id; the failure this
-    /// forbids is the one the module header describes -- a second or
-    /// third finger landing and the first one's meaning going with it.
-    #[test]
-    fn the_modifier_is_held_while_the_stick_walks_and_the_other_thumb_mines() {
-        let mut touch = controls();
-        let slot = modifier_slot(&touch);
-        let (bx, by) = touch.layout.buttons[slot].centre;
-
-        // The left thumb is walking...
-        touch.handle(1, TouchPhase::Started, 200.0, 900.0, moment(0));
-        touch.handle(1, TouchPhase::Moved, 200.0, 900.0 - touch.layout.stick.radius(), moment(5));
-        // ...a second finger takes the modifier...
-        assert_eq!(touch.handle(2, TouchPhase::Started, bx, by, moment(10)), Hit::Pressed(slot));
-        // ...and the right thumb rests on the world and breaks a block.
-        let (lx, ly) = empty_look_spot(&touch);
-        touch.handle(3, TouchPhase::Started, lx, ly, moment(20));
-
-        assert!(touch.is_mining(moment(400)), "the pick stopped swinging while shift was held");
-        assert!(touch.stick().1 > 0.5, "the walk stopped when the modifier went down");
-        assert!(touch.is_held(slot), "the modifier let go when another finger landed");
-
-        // And letting the modifier go leaves the other two alone.
-        assert_eq!(touch.handle(2, TouchPhase::Ended, bx, by, moment(500)), Hit::Released(slot));
-        assert!(touch.is_mining(moment(520)), "letting shift go put the pick down");
-        assert!(touch.stick().1 > 0.5, "letting shift go stopped the walk");
-    }
-
-    #[test]
-    fn a_finger_on_a_button_does_not_also_turn_the_camera() {
-        // The buttons sit inside the look area. Tested first, or every
-        // tap on dig would also spin the view.
-        let mut touch = controls();
-        let (bx, by) = touch.layout.buttons[0].centre;
-        assert_eq!(touch.handle(1, TouchPhase::Started, bx, by, moment(0)), Hit::Pressed(0));
-        touch.handle(1, TouchPhase::Moved, bx + 2.0, by + 2.0, moment(0));
-        assert_eq!(touch.take_look_delta(), (0.0, 0.0));
-        assert!(touch.is_held(0));
-    }
-
-    #[test]
-    fn a_thumb_that_slides_off_a_button_stops_pressing_it() {
-        let mut touch = controls();
-        let (bx, by) = touch.layout.buttons[2].centre;
-        touch.handle(1, TouchPhase::Started, bx, by, moment(0));
-        assert!(touch.is_held(2));
-        touch.handle(1, TouchPhase::Moved, bx, by - touch.layout.buttons[0].radius() * 8.0, moment(0));
-        assert!(!touch.is_held(2), "the button stayed held after the thumb left");
-    }
-
-    #[test]
-    fn dragging_the_right_of_the_screen_turns_the_camera() {
-        let mut touch = controls();
-        touch.handle(1, TouchPhase::Started, 1600.0, 400.0, moment(0));
-        touch.handle(1, TouchPhase::Moved, 1650.0, 420.0, moment(0));
-        let (dx, dy) = touch.take_look_delta();
-        assert_eq!((dx, dy), (50.0, 20.0));
-        // Drained, not remembered: the camera has had it.
-        assert_eq!(touch.take_look_delta(), (0.0, 0.0));
-    }
-
-    #[test]
-    fn losing_the_window_forgets_every_finger() {
-        // Touch-up never arrives for a finger that was down when the
-        // activity went away, so without this the player comes back
-        // walking into a wall.
-        let mut touch = controls();
-        touch.handle(1, TouchPhase::Started, 200.0, 800.0, moment(0));
-        touch.handle(1, TouchPhase::Moved, 200.0, 600.0, moment(0));
-        touch.handle(2, TouchPhase::Started, touch.layout.buttons[0].centre.0, touch.layout.buttons[0].centre.1, moment(0));
-        touch.release_all();
-        assert_eq!(touch.stick(), (0.0, 0.0));
-        assert!(!touch.is_held(0));
-        assert_eq!(touch.take_look_delta(), (0.0, 0.0));
-    }
-
-    // ---- the two-finger and the rested press ----
-
-    /// The finger already on the glass is the modifier; the one that
-    /// lands after it is the click.
-    ///
-    /// This is the whole of shift-clicking on a phone. Without it the
-    /// only way to move forty pieces of flint out of a chest was forty
-    /// taps -- and "a mechanic should create a decision, not a chore"
-    /// is the rule this game settles arguments with.
-    #[test]
-    fn a_finger_already_on_the_glass_makes_the_next_tap_move_the_whole_stack() {
-        let mut pointer = Pointer::default();
-        // The modifier lands first, the way a hand reaches for shift.
-        pointer.handle(phone(), 1, TouchPhase::Started, 300.0, 900.0, moment(0));
-        pointer.handle(phone(), 2, TouchPhase::Started, 1400.0, 500.0, moment(120));
-        assert_eq!(
-            pointer.handle(phone(), 2, TouchPhase::Ended, 1402.0, 501.0, moment(200)),
-            Gesture::Tapped(Chord::Quick),
-        );
-        // ...and the hand that was holding it is not a second click.
-        assert_eq!(
-            pointer.handle(phone(), 1, TouchPhase::Ended, 300.0, 900.0, moment(260)),
-            Gesture::Nothing,
-            "the modifier finger clicked as well, so one gesture did two things",
-        );
-    }
-
-    /// A modifier that is still down modifies the next tap too.
-    ///
-    /// The point of holding it rather than tapping it: unloading a
-    /// chest is a run of these, and a modifier that had to be renewed
-    /// between every one would be the chore back again in a new shape.
-    #[test]
-    fn the_modifier_finger_keeps_modifying_until_it_leaves() {
-        let mut pointer = Pointer::default();
-        pointer.handle(phone(), 1, TouchPhase::Started, 300.0, 900.0, moment(0));
-        for (finger, at) in [(2, 120u64), (3, 400), (4, 700)] {
-            pointer.handle(phone(), finger, TouchPhase::Started, 1400.0, 500.0, moment(at));
-            assert_eq!(
-                pointer.handle(phone(), finger, TouchPhase::Ended, 1400.0, 500.0, moment(at + 80)),
-                Gesture::Tapped(Chord::Quick),
-                "tap {finger} was not modified",
-            );
-        }
-    }
-
-    /// Lifting the modifier first is a change of mind, not a click.
-    ///
-    /// **Where the click would have landed is the whole argument.** The
-    /// modifier finger is resting wherever it fell -- for a right-handed
-    /// player, off the panel entirely, which is where "cancel" and
-    /// "close" live on every screen in this game. A rule that let the
-    /// elder finger click would put a cancel under a thumb that was
-    /// only being a modifier.
-    ///
-    /// The younger one is still on the glass and still on whatever it
-    /// was pointing at, so it stays live and its own lift is an
-    /// ordinary press.
-    #[test]
-    fn lifting_the_modifier_first_presses_nothing_and_leaves_the_other_finger_working() {
-        let mut pointer = Pointer::default();
-        pointer.handle(phone(), 1, TouchPhase::Started, 300.0, 900.0, moment(0));
-        pointer.handle(phone(), 2, TouchPhase::Started, 1400.0, 500.0, moment(120));
-        assert_eq!(
-            pointer.handle(phone(), 1, TouchPhase::Ended, 300.0, 900.0, moment(200)),
-            Gesture::Nothing,
-        );
-        assert_eq!(
-            pointer.handle(phone(), 2, TouchPhase::Ended, 1400.0, 500.0, moment(300)),
-            Gesture::Tapped(Chord::Plain),
-            "the finger that was left could no longer press anything",
-        );
-    }
-
-    /// A finger that rests and then lifts is the other mouse button.
-    ///
-    /// Half of one stack rather than all of it: the right button, which
-    /// a phone has no way of naming otherwise. Half a second, because
-    /// that is what Android has called a long press since there were
-    /// Androids, and an ordinary tap has to stay an ordinary tap.
-    #[test]
-    fn a_finger_that_rests_before_it_lifts_is_the_other_button() {
-        for (held_for, expected) in [
-            (90u64, Chord::Plain),
-            (200, Chord::Plain),
-            (499, Chord::Plain),
-            (500, Chord::Secondary),
-            (900, Chord::Secondary),
-        ] {
-            let mut pointer = Pointer::default();
-            pointer.handle(phone(), 1, TouchPhase::Started, 1400.0, 500.0, moment(0));
-            assert_eq!(
-                pointer.handle(phone(), 1, TouchPhase::Ended, 1403.0, 498.0, moment(held_for)),
-                Gesture::Tapped(expected),
-                "a press held for {held_for} ms",
-            );
-        }
-    }
-
-    /// A palm landing during a scroll can neither modify nor press.
-    ///
-    /// The rule that was already here -- a second finger cannot steal a
-    /// drag in progress -- said nothing about a second finger that
-    /// *is* the drag's undoing. Now that a second finger means
-    /// something, the palm has to be refused twice: it must not become
-    /// a modifier, and its own lift must not become the press that the
-    /// scroll was never going to be.
-    #[test]
-    fn a_palm_landing_during_a_scroll_neither_modifies_nor_presses() {
-        let mut pointer = Pointer::default();
-        pointer.handle(phone(), 1, TouchPhase::Started, 600.0, 900.0, moment(0));
-        pointer.handle(phone(), 1, TouchPhase::Moved, 600.0, 400.0, moment(100));
-        pointer.handle(phone(), 2, TouchPhase::Started, 200.0, 200.0, moment(150));
-        assert_eq!(
-            pointer.handle(phone(), 2, TouchPhase::Ended, 200.0, 200.0, moment(200)),
-            Gesture::Nothing,
-            "the palm pressed something at the end of a scroll",
-        );
-        assert_eq!(
-            pointer.handle(phone(), 1, TouchPhase::Ended, 600.0, 400.0, moment(260)),
-            Gesture::Nothing,
-        );
-    }
-
-    /// A modifier finger does not scroll the list as well.
-    ///
-    /// Two fingers each handing out lines would move a list twice as far
-    /// as either of them travelled, which is a list that outruns the
-    /// hand on it.
-    #[test]
-    fn only_one_of_two_fingers_scrolls() {
-        let mut pointer = Pointer::default();
-        pointer.handle(phone(), 1, TouchPhase::Started, 600.0, 900.0, moment(0));
-        pointer.handle(phone(), 2, TouchPhase::Started, 900.0, 900.0, moment(50));
-        let mut lines = 0.0;
-        for (finger, y) in [(1, 800.0f32), (2, 800.0), (1, 700.0), (2, 700.0)] {
-            if let Gesture::Scrolled(by) =
-                pointer.handle(phone(), finger, TouchPhase::Moved, 600.0, y, moment(100))
-            {
-                lines += by;
-            }
-        }
-        // The first finger travelled two hundred pixels, which at this
-        // size is three lines. Had the second been listened to as well
-        // it would be six.
-        let short = phone().shorter() as f32;
-        let expected = (-200.0f32 / (SCROLL_LINE * short)).trunc();
-        assert_eq!(lines, expected, "both fingers scrolled the same list");
-    }
-
-    // ---- the wheel ----
-
-    /// Which slot opens the wheel in the arrangement the game ships.
-    fn hub_slot() -> Slot {
-        let arrangement = crate::settings::TouchLayout::default();
-        (0..crate::settings::TouchLayout::BUTTONS)
-            .find(|slot| matches!(arrangement.buttons[*slot].emits, crate::settings::Emits::More))
-            .expect("the shipped arrangement has a wheel")
-    }
-
-    /// ...and which slots are inside it.
-    fn member_slots() -> Vec<Slot> {
-        let arrangement = crate::settings::TouchLayout::default();
-        (0..crate::settings::TouchLayout::BUTTONS)
-            .filter(|slot| arrangement.buttons[*slot].in_wheel)
-            .collect()
-    }
-
-    /// A shut wheel is not a set of invisible buttons.
-    ///
-    /// The failure this exists for is the one the arrangement is laid
-    /// out to avoid in the first place: a thumb swinging for the look
-    /// area opening the chat box. A member that were hit-tested while
-    /// it is not drawn would be exactly that, and worse, because there
-    /// would be nothing on the glass to explain it.
-    #[test]
-    fn a_shut_wheel_has_nothing_on_the_glass_to_press() {
-        let shut = Layout::for_size(phone(), crate::settings::TouchLayout::default(), 1.5, false);
-        for slot in member_slots() {
-            assert!(!shut.buttons[slot].shown, "member {slot} is drawn with the wheel shut");
-            let (x, y) = shut.buttons[slot].centre;
-            assert_ne!(
-                shut.button_at(x, y),
-                Some(slot),
-                "member {slot} answered a touch through a shut wheel",
-            );
-        }
-    }
-
-    /// ...and an open one is pressable exactly where it is drawn.
-    ///
-    /// The inverse of the drawing, which is the rule this whole
-    /// interface is held to: `hud::touch_controls` draws every button
-    /// the layout says is shown, at the box the layout gives it, so
-    /// this is the same rectangle from the other side.
-    #[test]
-    fn every_button_the_open_wheel_puts_out_is_pressed_where_it_is_drawn() {
-        let open = Layout::for_size(phone(), crate::settings::TouchLayout::default(), 1.5, true);
-        let members = member_slots();
-        assert!(members.len() > 1, "a wheel of one is not a wheel");
-        for slot in &members {
-            assert!(open.buttons[*slot].shown);
-            let (x, y) = open.buttons[*slot].centre;
-            assert_eq!(open.button_at(x, y), Some(*slot));
-        }
-        // ...and the members do not sit on top of one another or on the
-        // hub, which is what an arc that is too small looks like.
-        let mut all = members.clone();
-        all.push(hub_slot());
-        for (index, a) in all.iter().enumerate() {
-            for b in &all[index + 1..] {
-                let (one, two) = (&open.buttons[*a], &open.buttons[*b]);
-                let apart_x = (one.centre.0 - two.centre.0).abs() - (one.half.0 + two.half.0);
-                let apart_y = (one.centre.1 - two.centre.1).abs() - (one.half.1 + two.half.1);
-                assert!(
-                    apart_x > 0.0 || apart_y > 0.0,
-                    "wheel buttons {a} and {b} overlap: {one:?} against {two:?}",
-                );
-            }
-        }
-    }
-
-    /// Pressing the `...` button opens the wheel and pressing it again
-    /// puts it away.
-    ///
-    /// On the press rather than on the lift, because everything else on
-    /// this glass happens when the thumb lands, and one control that
-    /// waits for the lift is one control that feels broken.
-    #[test]
-    fn the_wheel_opens_under_the_thumb_that_asked_for_it() {
-        let mut touch = controls();
-        let hub = hub_slot();
-        let (x, y) = touch.layout.buttons[hub].centre;
-
-        assert_eq!(touch.handle(1, TouchPhase::Started, x, y, moment(0)), Hit::Pressed(hub));
-        assert!(touch.wheel_open, "the wheel did not open");
-        for slot in member_slots() {
-            assert!(touch.layout.buttons[slot].shown, "member {slot} stayed away");
-        }
-        touch.handle(1, TouchPhase::Ended, x, y, moment(80));
-        assert!(touch.wheel_open, "the wheel shut again when the thumb left it");
-
-        touch.handle(2, TouchPhase::Started, x, y, moment(400));
-        assert!(!touch.wheel_open, "a second press did not put the wheel away");
-    }
-
-    /// Choosing something from the wheel puts the wheel away.
-    ///
-    /// On the lift and not on the press, so the button is still there,
-    /// and still drawn as held, for as long as the thumb is on it --
-    /// a control that vanishes underneath the finger pressing it gives
-    /// no sign that it was pressed at all.
-    #[test]
-    fn choosing_from_the_wheel_shuts_it_when_the_thumb_lifts() {
-        let mut touch = controls();
-        let hub = hub_slot();
-        let member = member_slots()[0];
-        let (hx, hy) = touch.layout.buttons[hub].centre;
-        touch.handle(1, TouchPhase::Started, hx, hy, moment(0));
-        touch.handle(1, TouchPhase::Ended, hx, hy, moment(80));
-
-        let (mx, my) = touch.layout.buttons[member].centre;
-        assert_eq!(
-            touch.handle(2, TouchPhase::Started, mx, my, moment(200)),
-            Hit::Pressed(member),
-        );
-        assert!(touch.wheel_open, "the wheel went away under the thumb pressing it");
-        assert_eq!(
-            touch.handle(2, TouchPhase::Ended, mx, my, moment(280)),
-            Hit::Released(member),
-            "the key the member emulates was never released",
-        );
-        assert!(!touch.wheel_open, "the wheel stayed open after a choice was made");
-    }
-
-    /// A touch beside an open wheel puts it away and does nothing else.
-    ///
-    /// Dismissing is what a finger outside an open menu means on every
-    /// phone there is. Doing nothing else with the same touch is the
-    /// part worth stating: the wheel sits over the look area, so a
-    /// dismissal that also counted as a tap there would put a block in
-    /// a wall the player never meant to build.
-    #[test]
-    fn a_touch_beside_an_open_wheel_dismisses_it_and_places_nothing() {
-        let mut touch = controls();
-        let hub = hub_slot();
-        let (hx, hy) = touch.layout.buttons[hub].centre;
-        touch.handle(1, TouchPhase::Started, hx, hy, moment(0));
-        touch.handle(1, TouchPhase::Ended, hx, hy, moment(80));
-        assert!(touch.wheel_open);
-
-        let (x, y) = empty_look_spot(&touch);
-        touch.handle(2, TouchPhase::Started, x, y, moment(200));
-        assert!(!touch.wheel_open, "the wheel ignored a touch beside it");
-        assert!(!touch.is_mining(moment(900)), "the dismissal started mining");
-        touch.handle(2, TouchPhase::Ended, x, y, moment(950));
-        assert!(!touch.take_place(), "the dismissal put a block down");
-    }
-
-    /// A screen opening takes the wheel with it.
-    ///
-    /// A player who opens their pack and comes back to a wheel they
-    /// left out two minutes ago has been handed a control they did not
-    /// choose, sitting where they are about to aim.
-    #[test]
-    fn the_wheel_does_not_survive_the_world_losing_the_glass() {
-        let mut touch = controls();
-        let hub = hub_slot();
-        let (hx, hy) = touch.layout.buttons[hub].centre;
-        touch.handle(1, TouchPhase::Started, hx, hy, moment(0));
-        assert!(touch.wheel_open);
-        touch.release_all();
-        assert!(!touch.wheel_open);
-        for slot in member_slots() {
-            assert!(!touch.layout.buttons[slot].shown);
-        }
-    }
-
-    /// A thumb that slides off a button lets go of the key it was
-    /// holding.
-    ///
-    /// **The release used to be dropped on the floor here**, and the
-    /// bug was the one `Hit::Released` exists to prevent, one level
-    /// further in: the slot came out of `held` and nothing was
-    /// returned, so the key the button emulates was never released. A
-    /// thumb that pressed JUMP and slid off towards the stick left
-    /// SPACE down for the rest of the session.
-    #[test]
-    fn a_thumb_sliding_off_a_button_reports_letting_go_of_it() {
-        let mut touch = controls();
-        let (bx, by) = touch.layout.buttons[0].centre;
-        touch.handle(1, TouchPhase::Started, bx, by, moment(0));
-        // Somewhere that is on no button at all, found rather than
-        // guessed: the first version of this slid straight up and
-        // landed on the wheel, which is a finger that moved from one
-        // button to another and is not what this is about.
-        let (ax, ay) = empty_look_spot(&touch);
-        assert_eq!(
-            touch.handle(1, TouchPhase::Moved, ax, ay, moment(60)),
-            Hit::Released(0),
-            "the button stopped being held and nobody was told",
-        );
-        assert!(!touch.is_held(0));
-    }
-
-    #[test]
-    fn the_controls_stay_on_screen_whatever_the_shape() {
-        // A phone is not one aspect ratio. Every control has to be
-        // somewhere a thumb can reach and the glass actually is.
-        for ((w, h), wheel_open) in [(2400, 1080), (1080, 2400), (1280, 720), (2960, 1440)]
-            .into_iter()
-            .flat_map(|shape| [(shape, false), (shape, true)])
-        {
-            let layout = Layout::for_size(
-                Size::new(w, h),
-                crate::settings::TouchLayout::default(),
-                1.5,
-                wheel_open,
-            );
-            let (fw, fh) = (w as f32, h as f32);
-            let on_screen = |(x, y): (f32, f32), r: f32| {
-                x - r >= 0.0 && y - r >= 0.0 && x + r <= fw && y + r <= fh
-            };
-            assert!(
-                on_screen(layout.stick.centre, layout.stick.radius()),
-                "stick off screen at {w}x{h}",
-            );
-            for (index, button) in layout.buttons.iter().enumerate() {
-                assert!(
-                    on_screen(button.centre, button.radius()),
-                    "button {index} off screen at {w}x{h}",
-                );
-            }
-        }
-    }
-}
-
+#[path = "touch_tests.rs"]
+mod tests;

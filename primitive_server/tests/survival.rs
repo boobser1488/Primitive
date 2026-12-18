@@ -12,8 +12,10 @@ use primitive_server::settings::ServerSettings;
 use primitive_server::survival::MAX_HEALTH;
 use primitive_server::RunOptions;
 use primitive_shared::net::{read_message, write_message};
-use primitive_shared::protocol::{ClientMessage, ServerMessage, PROTOCOL_VERSION};
-use tokio::net::TcpStream;
+use primitive_shared::protocol::{ClientMessage, ServerMessage};
+
+/// A sealed connection: what every client speaks since protocol sixty.
+type Sealed = primitive_shared::secure::SecureStream<tokio::net::TcpStream>;
 
 fn test_settings() -> ServerSettings {
     ServerSettings {
@@ -35,7 +37,7 @@ fn test_settings() -> ServerSettings {
 }
 
 struct Client {
-    socket: TcpStream,
+    socket: Sealed,
     spawn: (f32, f32, f32),
     sequence: u32,
     /// This connection's player id, which is what another client has to
@@ -49,16 +51,9 @@ impl Client {
     }
 
     async fn connect_as(address: &str, username: &str) -> Self {
-        let mut socket = TcpStream::connect(address).await.expect("connect");
-        write_message(
-            &mut socket,
-            &ClientMessage::Hello {
-                protocol_version: PROTOCOL_VERSION,
-                username: username.to_string(),
-            },
-        )
+        let (mut socket, _) = primitive_shared::secure::connect(address, &primitive_shared::secure::Login::named(username))
         .await
-        .expect("hello");
+        .expect("connect");
 
         let (spawn, id) = match read_message::<_, ServerMessage>(&mut socket)
             .await
@@ -80,6 +75,24 @@ impl Client {
         write_message(&mut self.socket, &message)
             .await
             .expect("send");
+    }
+
+    /// Reports a position `dx` blocks east of the spawn at height `y` (west
+    /// for a negative one: the test walks west, inside the spawn's own
+    /// chunk, which the server has loaded for it).
+    async fn move_along(&mut self, dx: f32, y: f32, on_ground: bool) {
+        self.sequence += 1;
+        let (x, _, z) = self.spawn;
+        self.send(ClientMessage::UpdateTransform {
+            x: f64::from(x + dx),
+            y: f64::from(y),
+            z: f64::from(z),
+            yaw: 0.0,
+            pitch: 0.0,
+            on_ground,
+            sequence: self.sequence,
+        })
+        .await;
     }
 
     /// Reports a position, which is what drives the fall tracker.
@@ -449,6 +462,30 @@ use primitive_shared::inventory::Inventory;
 use primitive_shared::types::{block_drop, BLOCK_AIR};
 
 impl Client {
+    /// **Bends down for what fell out of `cell`**: waits until the drops
+    /// lying round it are seen, and reaches for each (`ClientMessage::PickUp`).
+    /// Nothing reaches a pack by walking over it.
+    async fn pick_up_what_fell(&mut self, cell: (i32, i32, i32)) {
+        let lying = self
+            .wait_for(|m| match m {
+                ServerMessage::Entities { states, .. } => {
+                    let ids: Vec<_> = states
+                        .iter()
+                        .filter(|s| matches!(s.kind, primitive_shared::protocol::EntityKind::Item { .. }))
+                        .filter(|s| (s.x - (f64::from(cell.0) + 0.5)).abs() < 2.0 && (s.z - (f64::from(cell.2) + 0.5)).abs() < 2.0)
+                        .map(|s| s.id)
+                        .collect();
+                    (!ids.is_empty()).then_some(ids)
+                }
+                _ => None,
+            })
+            .await
+            .unwrap_or_default();
+        for entity in lying {
+            self.send(ClientMessage::PickUp { entity }).await;
+        }
+    }
+
     /// Waits for the next inventory snapshot.
     async fn wait_for_inventory(&mut self) -> Option<Inventory> {
         self.wait_for(|m| match m {
@@ -489,7 +526,7 @@ async fn a_new_player_is_sent_an_empty_inventory() {
 }
 
 #[tokio::test]
-async fn breaking_a_block_drops_it_and_walking_over_it_picks_it_up() {
+async fn breaking_a_block_drops_it_and_a_hand_reached_for_it_picks_it_up() {
     let server = primitive_server::start(test_settings(), RunOptions::embedded())
         .await
         .expect("start");
@@ -516,13 +553,14 @@ async fn breaking_a_block_drops_it_and_walking_over_it_picks_it_up() {
 
     client.break_block(cell).await;
 
-    // Stand in the hole that just appeared, which is where a real
-    // player ends up, and keep reporting it: pickup runs on the tick
-    // loop against the last position the server accepted.
+    // Stand in the hole that just appeared, which is where a real player
+    // ends up -- walking there takes nothing -- and reach for what fell,
+    // which the server measures from the last place it accepted.
     for _ in 0..40 {
         client.move_to(y - 1.0, true).await;
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    client.pick_up_what_fell(cell).await;
 
     let inventory = client
         .wait_for_inventory()
@@ -617,10 +655,14 @@ async fn a_returning_player_is_put_back_where_they_left() {
     let spawn = client.spawn;
     client.wait_for_inventory().await.expect("opening inventory");
 
-    // Wander off and stop somewhere.
+    // Wander off and stop somewhere -- **out of sight of the spawn**, and not
+    // merely up over it: a first visit that ends within eight blocks of the
+    // spawn with nothing done is not kept (`Profiles::forget_if_idle`, so
+    // one address cannot fill the save with names). A player who walked a
+    // dozen blocks off is a player whose place is owed back.
     let away = spawn.1 + 6.0;
-    for _ in 0..6 {
-        client.move_to(away, true).await;
+    for step in 1..=12 {
+        client.move_along(-(step as f32), away, true).await;
         tokio::time::sleep(Duration::from_millis(30)).await;
     }
     drop(client);
@@ -691,11 +733,28 @@ async fn every_block_that_drops_something_drops_something_usable() {
     // them: fibre cannot be placed, but three of it is a tuft of grass
     // again. `types` checks that side of it; here we only need to know
     // that mining cannot produce a block with nothing to do.
+    //
+    // A block that cannot be set down passes if a recipe wants it, the
+    // rule `types::every_drop_is_something_you_can_put_back_or_use`
+    // took on when the sea floor went into the pack: a shell or a
+    // starfish drops itself, is never placed (it is a cell of water with
+    // something in it, and a liquid is not placed) and is spent as lime
+    // in the kiln. Without that clause this test called a shell dead
+    // weight while the shared one, which owns the rule, did not.
+    //
+    // A hare, a bird or a fox carried whole is the last clause, for the
+    // same reason: it is spent by a knife in the pack
+    // (`carcass::carried_whole`), not by a recipe or a hand setting it
+    // down, and the shared rule took that clause first.
     for &(id, name) in primitive_shared::types::ALL_BLOCK_IDS {
         if let Some(drop) = block_drop(id) {
             assert!(
-                primitive_shared::types::is_placeable(drop)
-                    || primitive_shared::types::is_item(drop),
+                primitive_shared::carcass::carried_whole(drop)
+                    || primitive_shared::types::is_placeable(drop)
+                    || primitive_shared::types::is_item(drop)
+                    || primitive_shared::crafting::RECIPES
+                        .iter()
+                        .any(|r| r.inputs.iter().any(|&(block, _)| block == drop)),
                 "{name} drops something that can neither be placed nor used"
             );
         }
@@ -994,7 +1053,7 @@ async fn dying_with_something_on_you_leaves_it_on_your_body() {
     client.wait_for_inventory().await.expect("opening inventory");
 
     // Something to lose. The ground under the spawn point, dug up and
-    // walked over, which is the only way to fill a pack from out here.
+    // picked up by hand, which is the only way to fill a pack from out here.
     let (x, y, z) = client.spawn;
     let cell = (x.floor() as i32, y.floor() as i32 - 1, z.floor() as i32);
     client
@@ -1011,6 +1070,7 @@ async fn dying_with_something_on_you_leaves_it_on_your_body() {
         client.move_to(y - 1.0, true).await;
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    client.pick_up_what_fell(cell).await;
     let mut carried_items = 0;
     for _ in 0..8 {
         let pack = client.wait_for_inventory().await.expect("no inventory");
@@ -1040,7 +1100,7 @@ async fn dying_with_something_on_you_leaves_it_on_your_body() {
                 ServerMessage::InventoryState { inventory } if inventory.is_empty() => {
                     emptied = true
                 }
-                ServerMessage::BlockUpdate(change) if change.block_id == BLOCK_CORPSE => {
+                ServerMessage::BlockUpdate(change) if primitive_shared::types::block_kind(change.block_id) == BLOCK_CORPSE => {
                     placed = Some((change.global_x, change.global_y, change.global_z))
                 }
                 _ => {}
@@ -1119,6 +1179,7 @@ async fn the_way_back_points_at_the_body_and_is_forgotten_once_it_is_emptied() {
         client.move_to(y - 1.0, true).await;
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    client.pick_up_what_fell(cell).await;
     let mut carrying = false;
     for _ in 0..8 {
         let pack = client.wait_for_inventory().await.expect("no inventory");
@@ -1140,7 +1201,7 @@ async fn the_way_back_points_at_the_body_and_is_forgotten_once_it_is_emptied() {
     let mut placed = None;
     let pointed_at = client
         .wait_for(|m| match m {
-            ServerMessage::BlockUpdate(change) if change.block_id == BLOCK_CORPSE => {
+            ServerMessage::BlockUpdate(change) if primitive_shared::types::block_kind(change.block_id) == BLOCK_CORPSE => {
                 placed = Some((change.global_x, change.global_y, change.global_z));
                 None
             }
@@ -1203,7 +1264,7 @@ async fn dying_with_nothing_on_you_leaves_nothing_behind() {
     let littered = tokio::time::timeout(
         Duration::from_millis(1200),
         client.wait_for(|m| match m {
-            ServerMessage::BlockUpdate(change) if change.block_id == BLOCK_CORPSE => Some(()),
+            ServerMessage::BlockUpdate(change) if primitive_shared::types::block_kind(change.block_id) == BLOCK_CORPSE => Some(()),
             _ => None,
         }),
     )

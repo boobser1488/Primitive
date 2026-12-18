@@ -12,19 +12,40 @@
 //! map, against the land -- with north found off the sky, or off a water
 //! compass in the hand once there is iron (`logic::bearing`).
 //!
-//! ## What a cell is
+//! ## What is drawn, and where it is drawn
 //!
-//! One block, while blocks are big enough to see. Zoomed out past that,
-//! a cell is two, four, eight blocks -- **a power of two, lined up with
-//! the world's own grid**, and drawn from the column at its corner. Any
-//! other sampling shimmers: a cell that took whichever column happened to
-//! fall under its middle would take a different column every time the map
-//! moved by less than a cell, and panning would make the coast boil.
+//! A sketch on paper: the land in ink and wash, cut into tiles that are
+//! drawn once and kept (`map_sketch`), laid over a sheet of paper that
+//! moves with them. This file decides only *where*: which tiles the view
+//! wants ([`wanted`]), where each lands on the page, and the marks, the
+//! walk and the buttons drawn over them. A tile is placed through
+//! [`MapView::to_screen`], the same function every mark and every
+//! hit-test goes through, so the land under the cursor is the land the
+//! drag and the wheel think is there --
+//! `a_tile_is_drawn_where_its_ground_is` holds the two to each other.
 //!
-//! Runs of one colour along a row are one quad. Land is mostly runs, and
-//! that is what keeps a zoomed-out map to a few thousand quads rather
-//! than tens of thousands; `drawing_a_screen_of_land_stays_a_few_thousand_quads`
-//! says so.
+//! It was flat colour once: a quad for every run of one ground along a
+//! row of cells, laid out again on every frame the map moved. Cells are
+//! still **a power of two of blocks, lined up with the world's own grid,
+//! and drawn from the column at their corner** once a block is smaller
+//! than a texel, for the reason they were then: any other sampling makes
+//! the coast boil as the map is dragged.
+//!
+//! ## On a globe the map is the walked grid, and that is the projection
+//!
+//! A planet of the `Globe` edition closes each chunk row round its own
+//! parallel (`wrap::Wrap::rings_about_home`), so the paper laid flat under
+//! a block a column is **a sinusoidal projection centred on home**: true
+//! underfoot, true north-south everywhere, and leaning by λ·sin φ the
+//! further east or west of home the ground is. Nothing here reprojects it.
+//! The map is for the walk back, and a walk is made in blocks: a chart
+//! bent to some other projection would draw a lake beside the path where
+//! the path does not pass it. Every row is wrapped by its own ring --
+//! the tiles' columns (`ExploredMap::sample`), the walk, the marks and the
+//! question whether a tile was walked at all (`ExploredMap::walked_any`) --
+//! so across the server's range edge, half a ring from home, the ground
+//! runs on as it does underfoot. The one line where neighbouring rows meet
+//! out of step is the seam, and it is under open sea (`worldgen::seam`).
 //!
 //! ## Buttons *and* a pinch, and why the old argument stopped holding
 //!
@@ -50,8 +71,9 @@
 //! the two numbers a map needs: how far apart the fingers are, and where
 //! the middle of them is. See [`Pinch`].
 
-use crate::logic::map::{ExploredMap, Ground, Landmarks};
+use crate::logic::map::{ExploredMap, Landmarks};
 use crate::ui::hotbar::{HotbarVertex, UNTEXTURED};
+use crate::ui::map_sketch::{self, Sketchbook, TileKey};
 use primitive_shared::trail::MarkKind;
 
 use crate::ui::lang::{Language, Msg};
@@ -91,35 +113,42 @@ pub const MAX_SCALE: f32 = 0.08;
 /// What a fresh map opens at: about a hundred and forty blocks top to
 /// bottom, which is the view distance and then some.
 const DEFAULT_SCALE: f32 = 0.012;
-/// How small a cell may be drawn before cells start standing for more
-/// than one block. About five pixels on a 720-line window.
-const MIN_CELL: f32 = 0.014;
 /// How much one press of `+` or one line of the wheel zooms.
 const ZOOM_STEP: f32 = 1.5;
-/// A ceiling on cells sampled for one picture, whatever the window. A
-/// phone held sideways is twice as wide as a monitor in interface units,
-/// and it is the one with the weakest processor.
-const MAX_CELLS: f32 = 40_000.0;
 
-const UNSEEN: [f32; 4] = [0.07, 0.065, 0.06, 1.0];
-const FRAME: [f32; 4] = [0.30, 0.27, 0.22, 1.0];
-const PLAYER: [f32; 4] = [1.0, 0.86, 0.30, 1.0];
-const BAG: [f32; 4] = [0.90, 0.22, 0.16, 1.0];
-const SPAWN: [f32; 4] = [0.96, 0.96, 0.96, 1.0];
-const OUTLINE: [f32; 4] = [0.0, 0.0, 0.0, 0.9];
-const CAIRN: [f32; 4] = [0.80, 0.78, 0.72, 1.0];
-/// A blaze: the pale wood under the bark it was cut out of, and the bark
-/// it is a stripe *on* -- the forest's own colour, a shade down, so the
-/// mark reads as a cut in a trunk rather than as a stick.
-const BLAZE: [f32; 4] = [0.85, 0.72, 0.47, 1.0];
-const FOREST_TRUNK: [f32; 4] = [0.22, 0.16, 0.10, 1.0];
-/// What a cairn's name is written on, so it reads over snow and forest
-/// alike.
-const LABEL_PLATE: [f32; 4] = [0.0, 0.0, 0.0, 0.55];
+// The colours drawn over the paper, in the linear light the interface's
+// numbers are (`widgets::contrast`). Sepia ink, as the tiles' own
+// strokes are (`map_sketch::INK`), a red-brown for the walk, and yellow
+// for the arrow.
+/// The pen: sRGB 66, 47, 32.
+const INK: [f32; 4] = [0.0545, 0.0284, 0.0144, 1.0];
+/// The pen, lighter, for a line of help written on the paper.
+const FADED_INK: [f32; 4] = [0.155, 0.102, 0.061, 0.95];
+const FRAME: [f32; 4] = INK;
+const FRAME_FINE: [f32; 4] = [0.0545, 0.0284, 0.0144, 0.55];
+/// The arrow: sRGB 240, 196, 40, in an ink outline.
+///
+/// **Yellow again.** It was yellow before the map was paper, and the paper
+/// made it the walk's red-brown, "the same hand's" -- and the owner, who had
+/// known it as the yellow arrow, looked for it and reported it gone. A
+/// brown arrow on a sepia sheet over a red-brown line ending under it is
+/// an arrow the eye has to hunt for; this is the one thing on the page a
+/// player looks for first. A saturated yellow, not the old pale one,
+/// because the old one was drawn on a dark map and the sheet is the colour
+/// of sand.
+const PLAYER: [f32; 4] = [0.871, 0.552, 0.021, 1.0];
+const OUTLINE: [f32; 4] = [0.0545, 0.0284, 0.0144, 0.95];
+/// The walk: sRGB 150, 52, 36, a red-brown pen line.
+const WALK: [f32; 4] = [0.305, 0.034, 0.018, 0.9];
+/// What a cairn's name is written on: a slip of paper a shade paler than
+/// the sheet, so it reads over a wood and over the sea alike.
+const LABEL_PLATE: [f32; 4] = [0.871, 0.791, 0.610, 0.88];
 /// How big a cairn's name is written: a note about something else on
-/// the page, which is what `size::NOTE` is. It was 0.7, a size nothing
+/// the page, which is what `size::note()` is. It was 0.7, a size nothing
 /// else in the game used.
-const LABEL_SCALE: f32 = widgets::size::NOTE;
+fn label_scale() -> f32 {
+    widgets::size::note()
+}
 
 /// A button laid over the corner of the map.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -157,25 +186,6 @@ pub fn control_at(at: (f32, f32), body: Rect) -> Option<Control> {
 /// the ground's forward `(cos yaw, sin yaw)` is drawn as `(cos, -sin)`.
 pub fn heading(yaw: f32) -> (f32, f32) {
     (yaw.cos(), -yaw.sin())
-}
-
-/// A column's colour, lit from the north.
-///
-/// A column higher than the one north of it faces the light and is drawn
-/// brighter; lower, darker. That one comparison is what turns a field of
-/// flat colours into hills and valleys, and it is why the height is kept
-/// at all. Water is left flat -- a lake is level whatever its bed does.
-///
-/// Stepped in twenty-fifths rather than continuous, so two neighbouring
-/// columns on a gentle slope come out the same colour and share a quad.
-pub fn shade(ground: Ground, height: u8, north: u8) -> [f32; 4] {
-    let [r, g, b] = ground.colour();
-    if ground == Ground::Water {
-        return [r, g, b, 1.0];
-    }
-    let rise = (height as f32 - north as f32) * 0.07;
-    let factor = 1.0 + (rise.clamp(-0.28, 0.28) * 25.0).round() / 25.0;
-    [(r * factor).min(1.0), (g * factor).min(1.0), (b * factor).min(1.0), 1.0]
 }
 
 /// Two fingers on the map, as the only two numbers a pinch is made of.
@@ -381,73 +391,218 @@ impl MapView {
     }
 }
 
-/// How many blocks one cell stands for at this scale: the smallest power
-/// of two that is at least `MIN_CELL` across. See the module docs.
-pub fn step_for(scale: f32) -> i32 {
-    let mut step = 1;
-    while (step as f32) * scale < MIN_CELL && step < 1 << 12 {
-        step *= 2;
+/// Which tiles the view wants, and at which level: the level whose texels
+/// are nearest the screen's pixels (`map_sketch::level_for`), unless that
+/// would be more tiles than are kept, in which case the next one up.
+///
+/// One function for the drawing and for `Journal::prepare_map`, which
+/// draws what this asks for: two copies of "which tiles are on the page"
+/// would be a page with holes where they disagree.
+pub fn wanted(view: &MapView, player: PlayerMark, body: Rect, pixels_per_unit: f32) -> Vec<TileKey> {
+    let nw = view.to_world(body, player, (body.x0, body.y1));
+    let se = view.to_world(body, player, (body.x1, body.y0));
+    let rect = (nw.0, nw.1, se.0, se.1);
+    let mut level = map_sketch::level_for(view.scale * pixels_per_unit);
+    loop {
+        let keys = map_sketch::tiles_over(level, rect);
+        // Three quarters of the room, so the tiles that just left the page
+        // are still there when a drag brings them back.
+        if keys.len() <= map_sketch::SLOTS * 3 / 4 || level + 1 >= map_sketch::LEVELS {
+            return keys;
+        }
+        level += 1;
     }
-    step
 }
 
-/// The land inside `body`, as quads: one per run of one colour along a
-/// row of cells.
-///
-/// A pure function of the map and the view, so the tests can ask what is
-/// drawn without reading vertices back out of a painter.
-pub fn land_quads(view: &MapView, map: &ExploredMap, player: PlayerMark, body: Rect) -> Vec<(Rect, [f32; 4])> {
-    let mut quads = Vec::new();
-    if map.surveyed() == 0 {
-        return quads;
-    }
-    let scale = view.scale;
+/// The paper under the whole page: one texel a screen pixel, anchored to
+/// the world's origin so it moves with the land when the map is dragged
+/// -- it is the sheet being moved, not a window over it.
+fn paper(p: &mut Painter, view: &MapView, player: PlayerMark, body: Rect, pixels_per_unit: f32) {
     let (cx, cz) = view.centre(player);
-    let half_w = body.width() / 2.0 / scale;
-    let half_h = body.height() / 2.0 / scale;
-    let mut step = step_for(scale);
-    while (half_w * 2.0 / step as f32) * (half_h * 2.0 / step as f32) > MAX_CELLS {
-        step *= 2;
+    let side = map_sketch::TILE as f64 / f64::from(pixels_per_unit);
+    // Where the world's origin is on the screen, in f64: a planet's far
+    // side puts it thousands of units away, and the share of a sheet a
+    // point is at is a small difference of two large numbers.
+    let origin_x = f64::from(body.centre_x()) - f64::from(cx) * f64::from(view.scale);
+    let origin_y = f64::from(body.centre_y()) + f64::from(cz) * f64::from(view.scale);
+    let u0 = (f64::from(body.x0) - origin_x) / side;
+    let v0 = (origin_y - f64::from(body.y1)) / side;
+    // Brought back near zero by whole sheets, which the sampler's repeat
+    // makes the same picture.
+    let (u0, v0) = (u0 - u0.floor(), v0 - v0.floor());
+    let u1 = u0 + f64::from(body.width()) / side;
+    let v1 = v0 + f64::from(body.height()) / side;
+    p.picture(body, map_sketch::MAP_BASE + map_sketch::PAPER_LAYER, (u0 as f32, v0 as f32, u1 as f32, v1 as f32), [1.0; 4]);
+}
+
+/// The tiles on the page: the page the view wants, if every tile of it is
+/// drawn; otherwise the last whole page there was, at its own level,
+/// stretched or squeezed to the view -- never a mix of the two, and never
+/// the new page a square at a time (see "A page is shown whole" in
+/// `map_sketch`).
+pub fn on_the_page(view: &MapView, player: PlayerMark, body: Rect, sketch: &Sketchbook, pixels_per_unit: f32) -> Vec<(TileKey, u32)> {
+    let keys = wanted(view, player, body, pixels_per_unit);
+    let whole = keys.iter().all(|&key| sketch.is_blank(key) || sketch.shown_layer(key).is_some());
+    if whole {
+        return keys.into_iter().filter_map(|key| sketch.shown_layer(key).map(|layer| (key, layer))).collect();
     }
-    let cell = step as f32 * scale;
+    sketch.page_level().map_or_else(Vec::new, |level| sketch.shown_at(level))
+}
 
-    let first_x = ((cx - half_w).floor() as i32).div_euclid(step) * step;
-    let last_x = (cx + half_w).ceil() as i32;
-    let first_z = ((cz - half_h).floor() as i32).div_euclid(step) * step;
-    let last_z = (cz + half_h).ceil() as i32;
+/// One tile onto the page, cut to the frame.
+fn tile(p: &mut Painter, view: &MapView, player: PlayerMark, body: Rect, key: TileKey, layer: u32) {
+    let uv = (0.0, 0.0, 1.0, 1.0);
+    let (x0, z0) = key.origin();
+    let b = map_sketch::blocks_across(key.level) as f32;
+    let nw = view.to_screen(body, player, (x0 as f32, z0 as f32));
+    let se = view.to_screen(body, player, (x0 as f32 + b, z0 as f32 + b));
+    let clipped = Rect::new(nw.0.max(body.x0), se.1.max(body.y0), se.0.min(body.x1), nw.1.min(body.y1));
+    if clipped.x1 <= clipped.x0 || clipped.y1 <= clipped.y0 {
+        return;
+    }
+    // The cut's share of the tile, carried into the tile's own share of
+    // whichever picture is standing for it.
+    let (w, h) = (se.0 - nw.0, nw.1 - se.1);
+    let share = |x: f32, y: f32| ((x - nw.0) / w, (nw.1 - y) / h);
+    let (a, b) = (share(clipped.x0, clipped.y1), share(clipped.x1, clipped.y0));
+    let (du, dv) = (uv.2 - uv.0, uv.3 - uv.1);
+    p.picture(
+        clipped,
+        map_sketch::MAP_BASE + layer,
+        (uv.0 + a.0 * du, uv.1 + a.1 * dv, uv.0 + b.0 * du, uv.1 + b.1 * dv),
+        [1.0; 4],
+    );
+}
 
-    let colour_at = |gx: i32, gz: i32| -> Option<[f32; 4]> {
-        let (ground, height) = map.at(gx, gz)?;
-        let north = map.at(gx, gz - step).map_or(height, |(_, h)| h);
-        Some(shade(ground, height, north))
-    };
+/// One mark off the ink sheet, centred on `at`, `size` across.
+pub fn stamp(p: &mut Painter, index: usize, at: (f32, f32), size: f32) {
+    p.picture(
+        Rect::centred(at.0, at.1, size, size),
+        map_sketch::MAP_BASE + map_sketch::INK_LAYER,
+        map_sketch::ink_uv(index),
+        [1.0; 4],
+    );
+}
 
-    let mut gz = first_z;
-    while gz <= last_z {
-        // The row's top edge is its northern edge, which is its smaller z.
-        let top = body.centre_y() - (gz as f32 - cz) * scale;
-        let (y0, y1) = ((top - cell).max(body.y0), top.min(body.y1));
-        if y1 > y0 {
-            let mut run: Option<(f32, [f32; 4])> = None;
-            let mut gx = first_x;
-            while gx <= last_x + step {
-                let x = body.centre_x() + (gx as f32 - cx) * scale;
-                let colour = if gx <= last_x { colour_at(gx, gz) } else { None };
-                if run.map(|(_, c)| Some(c)) != Some(colour) {
-                    if let Some((start, c)) = run.take() {
-                        let (x0, x1) = (start.max(body.x0), x.min(body.x1));
-                        if x1 > x0 {
-                            quads.push((Rect::new(x0, y0, x1, y1), c));
-                        }
-                    }
-                    run = colour.map(|c| (x, c));
-                }
-                gx += step;
+/// The walk, dotted: the way this player actually went with a map on them,
+/// as their own client watched them go (`ExploredMap::walked_to`).
+///
+/// **The newest stretch is left off while the player does not know where
+/// they are.** The pen line ends where the feet are, and a line that always
+/// ended at the player would be the arrow under another name -- the very
+/// thing `Journal::placed` keeps off the paper until a mark of their own is
+/// in sight. A sight's length of it goes missing instead, which is about
+/// what the cleared ground round it already gives away and no more.
+fn walk(p: &mut Painter, view: &MapView, map: &ExploredMap, player: PlayerMark, body: Rect, pixels_per_unit: f32) {
+    let points = map.walk();
+    if points.is_empty() {
+        return;
+    }
+    let pixel = 1.0 / pixels_per_unit.max(1.0);
+    let (dash, gap, half) = (7.0 * pixel, 5.0 * pixel, 0.9 * pixel);
+    let wrap = map.wrap();
+    // How much of the end to leave off, in blocks of path.
+    let mut hidden = if player.known { 0.0 } else { primitive_shared::trail::SIGHT as f32 };
+    let mut end = points.len();
+    while hidden > 0.0 && end >= 2 {
+        let (a, b) = (points[end - 2], points[end - 1]);
+        if a == BREAK || b == BREAK {
+            end -= 1;
+            continue;
+        }
+        hidden -= ((a.0 - b.0) as f32).hypot((a.1 - b.1) as f32);
+        end -= 1;
+    }
+    let mut last: Option<(f32, f32)> = None;
+    let mut previous_world: Option<f64> = None;
+    let mut phase = 0.0f32;
+    for &point in &points[..end] {
+        if point == BREAK {
+            last = None;
+            previous_world = None;
+            continue;
+        }
+        // Each point a lap away from the one before it never, whichever
+        // side of the date line the walk crossed (`Wrap::near`).
+        let x = wrap.near(f64::from(point.0) + 0.5, primitive_shared::wrap::Row::of_block(point.1), previous_world.unwrap_or(f64::from(player.x)));
+        previous_world = Some(x);
+        let here = view.to_screen(body, player, (x as f32, point.1 as f32 + 0.5));
+        let Some(from) = last else {
+            last = Some(here);
+            continue;
+        };
+        // Points closer than three pixels are one point: a walk zoomed
+        // out is thousands of them on a few hundred pixels.
+        let length = (here.0 - from.0).hypot(here.1 - from.1);
+        if length < 3.0 * pixel {
+            continue;
+        }
+        last = Some(here);
+        let Some((a, b)) = clip(from, here, body) else {
+            phase = (phase + length) % (dash + gap);
+            continue;
+        };
+        // The dashes run on along the whole walk rather than starting
+        // afresh at every point, or a walk sampled every few blocks would
+        // be a row of equal stubs, one a point.
+        let period = dash + gap;
+        let s0 = (a.0 - from.0).hypot(a.1 - from.1);
+        let s1 = s0 + (b.0 - a.0).hypot(b.1 - a.1);
+        let dir = ((here.0 - from.0) / length, (here.1 - from.1) / length);
+        let side = (-dir.1 * half, dir.0 * half);
+        let mut k = ((phase + s0) / period).floor();
+        loop {
+            let begin = k * period - phase;
+            if begin >= s1 {
+                break;
+            }
+            ink_dash(p, from, dir, side, begin.max(s0), (begin + dash).min(s1));
+            k += 1.0;
+        }
+        phase = (phase + length) % period;
+    }
+}
+
+/// Where a walk is broken -- a death, a bed slept in far away, a teleport
+/// -- so the pen lifts instead of ruling a line across the country.
+pub use crate::logic::map::WALK_BREAK as BREAK;
+
+fn ink_dash(p: &mut Painter, from: (f32, f32), dir: (f32, f32), side: (f32, f32), start: f32, stop: f32) {
+    if stop <= start {
+        return;
+    }
+    let a = (from.0 + dir.0 * start, from.1 + dir.1 * start);
+    let b = (from.0 + dir.0 * stop, from.1 + dir.1 * stop);
+    let corners = [
+        (a.0 + side.0, a.1 + side.1),
+        (b.0 + side.0, b.1 + side.1),
+        (b.0 - side.0, b.1 - side.1),
+        (a.0 - side.0, a.1 - side.1),
+    ];
+    triangle(p, corners[0], corners[1], corners[2], WALK);
+    triangle(p, corners[0], corners[2], corners[3], WALK);
+}
+
+/// A segment cut to a rectangle (Liang and Barsky), or `None` if none of
+/// it is inside.
+fn clip(a: (f32, f32), b: (f32, f32), r: Rect) -> Option<((f32, f32), (f32, f32))> {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let (mut t0, mut t1) = (0.0f32, 1.0f32);
+    for (p, q) in [(-dx, a.0 - r.x0), (dx, r.x1 - a.0), (-dy, a.1 - r.y0), (dy, r.y1 - a.1)] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+        } else {
+            let t = q / p;
+            if p < 0.0 {
+                t0 = t0.max(t);
+            } else {
+                t1 = t1.min(t);
             }
         }
-        gz += step;
     }
-    quads
+    (t0 < t1).then_some(((a.0 + dx * t0, a.1 + dy * t0), (a.0 + dx * t1, a.1 + dy * t1)))
 }
 
 /// One triangle, counter-clockwise whatever order it was given in -- the
@@ -466,7 +621,7 @@ fn triangle(p: &mut Painter, a: (f32, f32), b: (f32, f32), c: (f32, f32), tint: 
     }
 }
 
-/// An arrow at `at` pointing along `dir`, with a dark copy behind it so it
+/// An arrow at `at` pointing along `dir`, with an ink copy behind it so it
 /// reads over snow and over forest alike.
 ///
 /// **Notched, not a plain triangle.** It was a triangle first, and a
@@ -491,55 +646,37 @@ pub fn arrow(p: &mut Painter, at: (f32, f32), dir: (f32, f32), size: f32, tint: 
     }
 }
 
-/// A marked square: a bag, the spawn.
-fn marker(p: &mut Painter, at: (f32, f32), size: f32, tint: [f32; 4]) {
-    p.quad(Rect::centred(at.0, at.1, size * 1.5, size * 1.5), OUTLINE);
-    p.quad(Rect::centred(at.0, at.1, size, size), tint);
-}
-
-/// A cairn: three stones stacked, a wide one, a smaller, a smallest --
-/// the shape the thing in the world is, so the legend is hardly needed.
-fn cairn(p: &mut Painter, at: (f32, f32), size: f32) {
-    let stones = [(1.0, -0.33), (0.7, 0.0), (0.4, 0.3)];
-    for (width, up) in stones {
-        p.quad(Rect::centred(at.0, at.1 + up * size, size * width + 0.006, size * 0.36 + 0.006), OUTLINE);
-    }
-    for (width, up) in stones {
-        p.quad(Rect::centred(at.0, at.1 + up * size, size * width, size * 0.36), CAIRN);
-    }
-}
-
-/// A blaze: a trunk with a pale stripe cut down it, which is what one
-/// looks like from the path. Drawn tall where the cairn is drawn wide, so
-/// the two are told apart at a glance and without reading anything.
-fn blaze(p: &mut Painter, at: (f32, f32), size: f32) {
-    p.quad(Rect::centred(at.0, at.1, size * 0.62 + 0.006, size * 1.5 + 0.006), OUTLINE);
-    p.quad(Rect::centred(at.0, at.1, size * 0.62, size * 1.5), FOREST_TRUNK);
-    p.quad(Rect::centred(at.0, at.1, size * 0.28, size * 0.9), BLAZE);
-}
-
-/// Draws the map into `body`.
-#[allow(clippy::too_many_arguments)] // a view, the land, three marks, a place, a pointer, a language
+/// Draws the map into `body`: the paper, the tiles over it, the walk, the
+/// marks and the buttons.
+#[allow(clippy::too_many_arguments)] // a view, the land and its drawing, three marks, a place, a pointer, a language, the pixels
 pub fn paint(
     p: &mut Painter,
     view: &MapView,
     map: &ExploredMap,
+    sketch: &Sketchbook,
     player: PlayerMark,
     landmarks: &Landmarks,
     body: Rect,
     cursor: Option<(f32, f32)>,
     language: Language,
+    pixels_per_unit: f32,
 ) {
-    p.quad(body, UNSEEN);
-    for (rect, colour) in land_quads(view, map, player, body) {
-        p.quad(rect, colour);
+    paper(p, view, player, body, pixels_per_unit);
+    if map.surveyed() > 0 {
+        for (key, layer) in on_the_page(view, player, body, sketch, pixels_per_unit) {
+            tile(p, view, player, body, key, layer);
+        }
     }
+    walk(p, view, map, player, body, pixels_per_unit);
 
     // Marks are kept inside the frame: a bag off the edge of the map is
     // drawn at the edge, smaller, on the line towards it -- which is more
     // use than not drawing it at all.
     let inset = 0.03;
     let place = |world: (f32, f32)| -> ((f32, f32), bool) {
+        // The copy beside the player on a planet: a mark is kept in the
+        // server's range, and a player a lap east of it is still beside it.
+        let world = (map.wrap().near(f64::from(world.0), primitive_shared::wrap::Row::of(world.1), f64::from(player.x)) as f32, world.1);
         let (x, y) = view.to_screen(body, player, world);
         let inside = x > body.x0 + inset && x < body.x1 - inset && y > body.y0 + inset && y < body.y1 - inset;
         (
@@ -549,11 +686,11 @@ pub fn paint(
     };
     if let Some(spawn) = landmarks.spawn {
         let (at, inside) = place((spawn.0 as f32 + 0.5, spawn.2 as f32 + 0.5));
-        marker(p, at, if inside { 0.022 } else { 0.014 }, SPAWN);
+        stamp(p, map_sketch::cell::SPAWN, at, if inside { 0.06 } else { 0.04 });
     }
     for bag in &landmarks.bags {
         let (at, inside) = place((bag.0 as f32 + 0.5, bag.2 as f32 + 0.5));
-        marker(p, at, if inside { 0.028 } else { 0.018 }, BAG);
+        stamp(p, map_sketch::cell::BAG, at, if inside { 0.065 } else { 0.045 });
     }
     // **The marks, only where they are on the map.** A bag off the edge
     // is drawn at the edge because it is the one place a player must get
@@ -562,28 +699,28 @@ pub fn paint(
     // read. A cairn is drawn as its own heap of stones and a blaze as a
     // trunk with a stripe down it, so the two are told apart without
     // reading anything. Named ones carry their name beside them, on a
-    // plate, clipped at the frame.
+    // slip of paper, clipped at the frame.
     for mark in map.marks() {
         let (at, inside) = place((mark.at.0 as f32 + 0.5, mark.at.2 as f32 + 0.5));
         if !inside {
             continue;
         }
         match mark.kind {
-            MarkKind::Cairn => cairn(p, at, 0.03),
-            MarkKind::Blaze => blaze(p, at, 0.022),
+            MarkKind::Cairn => stamp(p, map_sketch::cell::CAIRN, at, 0.06),
+            MarkKind::Blaze => stamp(p, map_sketch::cell::BLAZE, at, 0.055),
         }
         if mark.name.is_empty() {
             continue;
         }
-        let left = at.0 + 0.025;
-        let text = widgets::fit(&mark.name, LABEL_SCALE, (body.x1 - inset - left).max(0.0));
+        let left = at.0 + 0.032;
+        let text = widgets::fit(&mark.name, label_scale(), (body.x1 - inset - left).max(0.0));
         if text.is_empty() {
             continue;
         }
-        let cap = widgets::PIXEL * LABEL_SCALE * crate::engine::font::CAP_HEIGHT as f32;
-        let ink = widgets::ink_width(&text, LABEL_SCALE);
+        let cap = widgets::PIXEL * label_scale() * crate::engine::font::CAP_HEIGHT as f32;
+        let ink = widgets::ink_width(&text, label_scale());
         p.quad(Rect::new(left - 0.006, at.1 - cap / 2.0 - 0.008, left + ink + 0.006, at.1 + cap / 2.0 + 0.008), LABEL_PLATE);
-        p.text(&text, left, at.1 + cap / 2.0, LABEL_SCALE, widgets::TEXT);
+        p.text(&text, left, at.1 + cap / 2.0, label_scale(), INK);
     }
     // **The arrow is drawn only when the player knows where they are.**
     // What decides that is `Journal::placed`: a mark of their own within
@@ -604,11 +741,11 @@ pub fn paint(
     // fills in" while they stand on ground they walked yesterday would be
     // the game lying about its own rule.
     if map.trail().is_empty() {
-        let text = widgets::fit(language.text(Msg::MapNoWalk), widgets::size::BODY, body.width() - 0.3);
-        p.text_centred(&text, body.centre_x(), body.centre_y() + 0.1, widgets::size::BODY, widgets::TEXT_DIM);
+        let text = widgets::fit(language.text(Msg::MapNoWalk), widgets::size::body(), body.width() - 0.3);
+        p.text_centred(&text, body.centre_x(), body.centre_y() + 0.1, widgets::size::body(), FADED_INK);
     } else if map.surveyed() == 0 {
-        let text = widgets::fit(language.text(Msg::MapUnexplored), widgets::size::BODY, body.width() - 0.3);
-        p.text_centred(&text, body.centre_x(), body.centre_y() + 0.1, widgets::size::BODY, widgets::TEXT_DIM);
+        let text = widgets::fit(language.text(Msg::MapUnexplored), widgets::size::body(), body.width() - 0.3);
+        p.text_centred(&text, body.centre_x(), body.centre_y() + 0.1, widgets::size::body(), FADED_INK);
     }
 
     for control in CONTROLS {
@@ -625,352 +762,34 @@ pub fn paint(
         p.button(rect, label, lit, true);
     }
 
-    p.border(body, 0.005, FRAME);
+    // The sheet's edge: a ruled line and a finer one inside it, the frame
+    // a map drawn by hand is given.
+    p.border(body, 0.006, FRAME);
+    let inner = Rect::new(body.x0 + 0.012, body.y0 + 0.012, body.x1 - 0.012, body.y1 - 0.012);
+    p.border(inner, 0.002, FRAME_FINE);
 }
 
 /// The legend along the bottom of the journal: five marks and their
-/// names, left to right from `left`.
-pub fn legend(p: &mut Painter, left: f32, middle: f32, language: Language) {
-    let scale = widgets::size::NOTE;
+/// names, left to right from `left`. Answers where the last name ends,
+/// so the help line beside it can keep clear of it.
+pub fn legend(p: &mut Painter, left: f32, middle: f32, language: Language) -> f32 {
+    let scale = widgets::size::note();
     let mut x = left;
     let mut entry = |p: &mut Painter, draw: &dyn Fn(&mut Painter, (f32, f32)), text: &str| {
         draw(p, (x + 0.015, middle));
         let cap = widgets::PIXEL * scale * crate::engine::font::CAP_HEIGHT as f32;
-        p.text(text, x + 0.045, middle + cap / 2.0, scale, widgets::TEXT_DIM);
+        p.text(text, x + 0.045, middle + cap / 2.0, scale, widgets::ink::faded());
         x += 0.07 + widgets::measure(text, scale);
     };
     entry(p, &|p, at| arrow(p, at, (0.0, 1.0), 0.02, PLAYER), language.text(Msg::MapYou));
-    entry(p, &|p, at| marker(p, at, 0.018, BAG), language.text(Msg::MapBag));
-    entry(p, &|p, at| marker(p, at, 0.016, SPAWN), language.text(Msg::MapSpawn));
-    entry(p, &|p, at| cairn(p, at, 0.024), language.text(Msg::MapCairn));
-    entry(p, &|p, at| blaze(p, at, 0.017), language.text(Msg::MapBlaze));
+    entry(p, &|p, at| stamp(p, map_sketch::cell::BAG, at, 0.045), language.text(Msg::MapBag));
+    entry(p, &|p, at| stamp(p, map_sketch::cell::SPAWN, at, 0.045), language.text(Msg::MapSpawn));
+    entry(p, &|p, at| stamp(p, map_sketch::cell::CAIRN, at, 0.045), language.text(Msg::MapCairn));
+    entry(p, &|p, at| stamp(p, map_sketch::cell::BLAZE, at, 0.045), language.text(Msg::MapBlaze));
+    // `x` has run one entry's gap past the last name.
+    x - 0.07 + 0.045
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::logic::map::{ExploredMap, Tile};
-    use primitive_shared::types::ChunkPos;
-
-    fn body() -> Rect {
-        Rect::new(-1.6, -0.8, 1.6, 0.7)
-    }
-
-    fn standing_at(x: f32, z: f32) -> PlayerMark {
-        PlayerMark { x, z, yaw: 0.0, known: true }
-    }
-
-    /// Every colour drawn into `body` by one paint of the map.
-    fn painted(map: &ExploredMap, player: PlayerMark) -> Vec<[f32; 4]> {
-        let font = crate::engine::texture::FontAtlas::for_size(32, 1_000);
-        let mut p = Painter::onto_themed(font, Vec::new(), widgets::Theme::DARK);
-        paint(&mut p, &MapView::default(), map, player, &Landmarks::default(), body(), None, Language::English);
-        p.vertices.iter().map(|v| v.tint).collect()
-    }
-
-    #[test]
-    fn the_arrow_is_drawn_only_for_a_player_who_knows_where_they_are() {
-        // The map has north and it has the land; what it does not have is
-        // "you are here" for somebody who has written nothing down. See
-        // `Journal::placed`, which is what decides `known`.
-        let mut map = ExploredMap::new();
-        map.insert(ChunkPos::new(0, 0), Tile::uniform(Ground::Grass, 64));
-        map.pretend_walked(Vec::new());
-        let yellow = |tints: &[[f32; 4]]| tints.contains(&PLAYER);
-        assert!(yellow(&painted(&map, standing_at(8.0, 8.0))), "a player who knows where they are has no arrow");
-        let lost = PlayerMark { known: false, ..standing_at(8.0, 8.0) };
-        assert!(!yellow(&painted(&map, lost)), "the map said you are here to somebody who could not know");
-    }
-
-    #[test]
-    fn every_map_button_is_pressed_where_it_is_drawn() {
-        for aspect_body in [body(), Rect::new(-0.9, -0.8, 0.9, 0.7), Rect::new(-2.3, -0.8, 2.3, 0.7)] {
-            for control in CONTROLS {
-                let rect = control_rect(control, aspect_body);
-                assert_eq!(control_at((rect.centre_x(), rect.centre_y()), aspect_body), Some(control));
-                assert!(rect.x0 > aspect_body.x0 && rect.x1 < aspect_body.x1, "{control:?} left the map");
-                assert!(rect.y0 > aspect_body.y0 && rect.y1 < aspect_body.y1, "{control:?} left the map");
-            }
-            for (i, a) in CONTROLS.iter().enumerate() {
-                for b in &CONTROLS[i + 1..] {
-                    let (ra, rb) = (control_rect(*a, aspect_body), control_rect(*b, aspect_body));
-                    assert!(ra.y1 <= rb.y0 || rb.y1 <= ra.y0, "{a:?} and {b:?} overlap");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn the_map_buttons_are_a_finger_wide_on_a_phone() {
-        widgets::as_a_phone(|| {
-            for control in CONTROLS {
-                let rect = control_rect(control, body());
-                assert!(rect.width() >= widgets::FINGER_SIDE - 1e-5, "{control:?} is {} wide", rect.width());
-            }
-        });
-    }
-
-    #[test]
-    fn unexplored_land_is_drawn_as_nothing_at_all() {
-        let map = ExploredMap::new();
-        assert!(land_quads(&MapView::default(), &map, standing_at(0.0, 0.0), body()).is_empty());
-    }
-
-    #[test]
-    fn north_is_up_the_screen_and_east_is_to_the_right() {
-        let mut map = ExploredMap::new();
-        // One chunk north of a player standing in the middle of chunk
-        // (0, 0), and one to the east.
-        map.insert(ChunkPos::new(0, -1), Tile::uniform(Ground::Water, 60));
-        map.insert(ChunkPos::new(1, 0), Tile::uniform(Ground::Snow, 90));
-        map.pretend_walked(Vec::new());
-        let player = standing_at(8.0, 8.0);
-        let quads = land_quads(&MapView::default(), &map, player, body());
-        let water = Ground::Water.colour();
-        let middle = (body().centre_x(), body().centre_y());
-        let (mut north, mut east) = (false, false);
-        for (rect, colour) in &quads {
-            if colour[..3] == water {
-                assert!(rect.y0 >= middle.1 - 1e-4, "the chunk to the north was drawn below the player");
-                north = true;
-            } else {
-                assert!(rect.x0 >= middle.0 - 1e-4, "the chunk to the east was drawn left of the player");
-                east = true;
-            }
-        }
-        assert!(north && east, "a chunk that has been seen was not drawn");
-    }
-
-    #[test]
-    fn dragging_moves_the_land_with_the_pointer() {
-        let mut view = MapView::default();
-        let player = standing_at(100.0, -40.0);
-        let lake = (130.0, -60.0);
-        let before = view.to_screen(body(), player, lake);
-        view.drag_by(0.25, -0.1, player);
-        let after = view.to_screen(body(), player, lake);
-        assert!((after.0 - before.0 - 0.25).abs() < 1e-3, "moved {} across for a drag of 0.25", after.0 - before.0);
-        assert!((after.1 - before.1 + 0.1).abs() < 1e-3, "moved {} up for a drag of -0.1", after.1 - before.1);
-        assert!(!view.is_following(), "a dragged map snapped back to the player");
-    }
-
-    #[test]
-    fn zooming_keeps_the_ground_under_the_pointer_where_it_is() {
-        let mut view = MapView::default();
-        let player = standing_at(12.0, 7.0);
-        let pointer = (0.9, -0.3);
-        let under = view.to_world(body(), player, pointer);
-        view.wheel(-2.0, Some(pointer), body(), player);
-        let after = view.to_screen(body(), player, under);
-        assert!((after.0 - pointer.0).abs() < 1e-3 && (after.1 - pointer.1).abs() < 1e-3, "{after:?}");
-    }
-
-    /// One notch of the wheel away from the player brings the land
-    /// closer, the way it does on every other map there is.
-    ///
-    /// **It went the other way for as long as the map existed**, and the
-    /// reason was a comment rather than an event: `wheel` said "away
-    /// from the player is negative", while `platform::Event::MouseWheel`
-    /// says positive is away and the hotbar two arms up in `lib.rs`
-    /// reads it that way. Nothing had ever asserted the direction --
-    /// `zooming_keeps_the_ground_under_the_pointer_where_it_is` passes
-    /// whichever way round it is -- so the sign lived on a comment.
-    #[test]
-    fn pushing_the_wheel_away_from_the_player_brings_the_map_closer() {
-        let player = standing_at(0.0, 0.0);
-        let mut away = MapView::default();
-        away.wheel(1.0, None, body(), player);
-        assert!(
-            away.scale() > DEFAULT_SCALE,
-            "a notch away from the player zoomed out, to {}",
-            away.scale(),
-        );
-        let mut back = MapView::default();
-        back.wheel(-1.0, None, body(), player);
-        assert!(
-            back.scale() < DEFAULT_SCALE,
-            "a notch back towards the player zoomed in, to {}",
-            back.scale(),
-        );
-    }
-
-    /// Two fingers spreading is closer in, and closing is further out.
-    #[test]
-    fn spreading_two_fingers_brings_the_land_closer_and_closing_them_takes_it_away() {
-        let player = standing_at(40.0, 40.0);
-        let centre = (body().centre_x(), body().centre_y());
-        let apart = |span: f32| {
-            Pinch::between((centre.0 - span / 2.0, centre.1), (centre.0 + span / 2.0, centre.1))
-        };
-
-        let mut view = MapView::default();
-        view.pinch(apart(0.4), apart(0.8), body(), player);
-        assert!(
-            (view.scale() / DEFAULT_SCALE - 2.0).abs() < 1e-3,
-            "fingers twice as far apart gave {} rather than twice {DEFAULT_SCALE}",
-            view.scale(),
-        );
-
-        let mut closing = MapView::default();
-        closing.pinch(apart(0.8), apart(0.4), body(), player);
-        assert!(
-            (closing.scale() / DEFAULT_SCALE - 0.5).abs() < 1e-3,
-            "fingers half as far apart gave {}",
-            closing.scale(),
-        );
-    }
-
-    /// The ground half way between the fingers does not move while they
-    /// do, which is what makes a pinch feel like paper rather than like
-    /// a slider.
-    #[test]
-    fn the_ground_between_two_pinching_fingers_stays_between_them() {
-        let player = standing_at(-120.0, 64.0);
-        let before = Pinch::between((-0.5, -0.2), (0.3, 0.4));
-        let after = Pinch::between((-0.7, -0.3), (0.9, 0.5));
-        let mut view = MapView::default();
-        // Already dragged somewhere, because a map that is following the
-        // player has a centre it can silently fall back to.
-        view.drag_by(0.3, -0.2, player);
-        let under = view.to_world(body(), player, before.mid);
-        view.pinch(before, after, body(), player);
-        let drawn = view.to_screen(body(), player, under);
-        assert!(
-            (drawn.0 - after.mid.0).abs() < 1e-3 && (drawn.1 - after.mid.1).abs() < 1e-3,
-            "the ground under the middle of the pinch moved from {:?} to {drawn:?}",
-            after.mid,
-        );
-    }
-
-    /// Two fingers landing on the same point do not divide by nothing.
-    ///
-    /// A double tap that arrives as two touches a pixel apart used to be
-    /// a span of about zero, and the scale is multiplied by a ratio of
-    /// spans: the map's centre came out NaN and nothing was ever drawn
-    /// again for the rest of the session.
-    #[test]
-    fn two_fingers_in_one_place_are_not_an_infinite_zoom() {
-        let player = standing_at(0.0, 0.0);
-        let mut view = MapView::default();
-        let pinched = Pinch::between((0.1, 0.1), (0.1, 0.1));
-        view.pinch(pinched, Pinch::between((0.0, 0.0), (0.6, 0.0)), body(), player);
-        assert!((view.scale() - DEFAULT_SCALE).abs() < 1e-9, "{}", view.scale());
-        view.pinch(Pinch::between((0.0, 0.0), (0.6, 0.0)), pinched, body(), player);
-        assert!(view.scale().is_finite() && view.centre(player).0.is_finite());
-    }
-
-    /// A pinch that asks for more than the map has stops where the
-    /// buttons stop, rather than running off to a scale nothing draws at.
-    #[test]
-    fn a_pinch_cannot_push_the_scale_past_either_end() {
-        let player = standing_at(0.0, 0.0);
-        let mut view = MapView::default();
-        for _ in 0..20 {
-            view.pinch(
-                Pinch::between((-0.1, 0.0), (0.1, 0.0)),
-                Pinch::between((-0.4, 0.0), (0.4, 0.0)),
-                body(),
-                player,
-            );
-        }
-        assert!((view.scale() - MAX_SCALE).abs() < 1e-6, "{}", view.scale());
-        for _ in 0..40 {
-            view.pinch(
-                Pinch::between((-0.4, 0.0), (0.4, 0.0)),
-                Pinch::between((-0.1, 0.0), (0.1, 0.0)),
-                body(),
-                player,
-            );
-        }
-        assert!((view.scale() - MIN_SCALE).abs() < 1e-6, "{}", view.scale());
-    }
-
-    #[test]
-    fn zooming_stops_at_both_ends() {
-        let mut view = MapView::default();
-        for _ in 0..40 {
-            view.press(Control::ZoomIn, body(), PlayerMark::default());
-        }
-        assert!((view.scale() - MAX_SCALE).abs() < 1e-6);
-        for _ in 0..80 {
-            view.press(Control::ZoomOut, body(), PlayerMark::default());
-        }
-        assert!((view.scale() - MIN_SCALE).abs() < 1e-6);
-    }
-
-    #[test]
-    fn the_arrow_points_the_way_the_player_walks() {
-        // The camera walks along (cos yaw, sin yaw) on the ground; on the
-        // map that is x to the right and z *down* the screen.
-        for yaw in [0.0f32, 0.7, 1.9, 3.1, -2.2] {
-            let (sx, sy) = heading(yaw);
-            let (wx, wz) = (yaw.cos(), yaw.sin());
-            let player = standing_at(0.0, 0.0);
-            let view = MapView::default();
-            let ahead = view.to_screen(body(), player, (wx * 10.0, wz * 10.0));
-            let here = view.to_screen(body(), player, (0.0, 0.0));
-            let drawn = (ahead.0 - here.0, ahead.1 - here.1);
-            let length = drawn.0.hypot(drawn.1);
-            assert!((drawn.0 / length - sx).abs() < 1e-3 && (drawn.1 / length - sy).abs() < 1e-3, "yaw {yaw}");
-        }
-    }
-
-    #[test]
-    fn following_the_player_survives_a_zoom_from_the_buttons() {
-        let mut view = MapView::default();
-        view.press(Control::ZoomIn, body(), standing_at(5.0, 5.0));
-        assert!(view.is_following());
-        view.drag_by(0.1, 0.0, standing_at(5.0, 5.0));
-        view.press(Control::Centre, body(), standing_at(5.0, 5.0));
-        assert!(view.is_following(), "ME did not put the map back on the player");
-    }
-
-    #[test]
-    fn drawing_a_screen_of_land_stays_a_few_thousand_quads() {
-        // A bad case: every column seen, and the ground changing every
-        // eight blocks along both axes so a run cannot outlast half a
-        // chunk. **Not a column checkerboard**: cells are sampled at a
-        // power-of-two grid, so a pattern that alternates every column
-        // is sampled at one parity and draws as one colour -- which is
-        // what the first version of this test did, and it measured
-        // seventy-six quads.
-        let mut map = ExploredMap::new();
-        for cx in -60..60 {
-            for cz in -40..40 {
-                let mut tile = Tile::uniform(Ground::Grass, 64);
-                for lx in 0..16 {
-                    for lz in 0..16 {
-                        if (lx / 8 + lz / 8 + i32::rem_euclid(cx + cz, 2) as usize).is_multiple_of(2) {
-                            tile.set(lx, lz, Ground::Rock, 70 + (lx % 3) as u8);
-                        }
-                    }
-                }
-                map.insert(ChunkPos::new(cx, cz), tile);
-            }
-        }
-        let wide = Rect::new(-2.3, -0.8, 2.3, 0.7);
-        for zoom_outs in [0, 3, 6, 20] {
-            let mut view = MapView::default();
-            for _ in 0..zoom_outs {
-                view.press(Control::ZoomOut, body(), PlayerMark::default());
-            }
-            let started = std::time::Instant::now();
-            let quads = land_quads(&view, &map, PlayerMark::default(), wide);
-            println!(
-                "[map] {} quads in {:?}, {} blocks a cell",
-                quads.len(),
-                started.elapsed(),
-                step_for(view.scale())
-            );
-            assert!(quads.len() as f32 <= MAX_CELLS, "{} quads", quads.len());
-        }
-    }
-
-    #[test]
-    fn a_slope_facing_north_is_brighter_than_one_facing_south() {
-        let up = shade(Ground::Grass, 70, 66);
-        let down = shade(Ground::Grass, 66, 70);
-        assert!(up[1] > down[1]);
-        assert_eq!(shade(Ground::Water, 70, 60), shade(Ground::Water, 60, 70), "a lake was shaded as a hill");
-    }
-}
+#[path = "map_screen_tests.rs"]
+mod tests;

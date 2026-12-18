@@ -167,11 +167,30 @@ fn landforms_world() -> Scenario {
 /// How many columns a rise is walked over.
 const RISE_RUN: i32 = 10;
 
+/// Waits until every chunk this client streams round the spawn is in.
+///
+/// **The searches below read eighty blocks of ground, and the world is
+/// ready when nine chunks are** (`is_area_ready`). A column in a chunk not
+/// yet streamed reads as nothing and is passed over, so on a loaded machine
+/// the search walked past the line it always took and met another --
+/// one, as it happened, a set-down short enough to race the transform in
+/// the socket (`anticheat::TELEPORT_FENCE`). The line walked is now the
+/// same line on every machine.
+fn the_ground_round_the_spawn_arrived(s: &mut Scenario) {
+    let centre = ChunkPos::from_world(s.feet().x, s.feet().z);
+    let reach = s.chunks.render_distance();
+    let all_in = |s: &Scenario| {
+        (-reach..=reach).all(|dx| (-reach..=reach).all(|dz| !s.chunks.inside(dx, dz) || s.chunks.is_loaded(ChunkPos::new(centre.x + dx, centre.z + dz))))
+    };
+    assert!(s.until(20.0, all_in), "the ground round the spawn never all arrived");
+}
+
 /// A straight line of meadow along +x round the spawn, [`RISE_RUN`] columns
 /// long, climbing two whole blocks or more with no step taller than a body
 /// takes and at least two lips on it: its first column, its z, and the
 /// surface of each column.
-fn gentle_rise(s: &Scenario) -> (i32, i32, Vec<(i32, f64, BlockId)>) {
+fn gentle_rise(s: &mut Scenario) -> (i32, i32, Vec<(i32, f64, BlockId)>) {
+    the_ground_round_the_spawn_arrived(s);
     let spawn = cell_of(s.feet());
     let step = f64::from(primitive_shared::geometry::PLAYER_STEP_HEIGHT);
     for z in spawn.2 - 40..spawn.2 + 40 {
@@ -221,7 +240,8 @@ const CROSS_RUN: i32 = 24;
 /// walked with no wall and no correction; which lines are rampable is what
 /// `a_gentle_generated_slope_has_no_whole_block_step_a_player_must_jump`
 /// counts.
-fn open_run(s: &Scenario, shape: i32) -> (i32, i32, Vec<(i32, f64, BlockId)>) {
+fn open_run(s: &mut Scenario, shape: i32) -> (i32, i32, Vec<(i32, f64, BlockId)>) {
+    the_ground_round_the_spawn_arrived(s);
     let spawn = cell_of(s.feet());
     let step = f64::from(primitive_shared::geometry::PLAYER_STEP_HEIGHT);
     for z in spawn.2 - 40..spawn.2 + 40 {
@@ -291,7 +311,7 @@ fn a_generated_hill_is_walked_up_without_a_jump() {
     // jump never pressed. Before the lips every block of that rise was a
     // step a body does not take without jumping.
     let mut s = landforms_world();
-    let (x0, z, line) = gentle_rise(&s);
+    let (x0, z, line) = gentle_rise(&mut s);
     let start = (x0 as f64 + 0.5, line[0].1, z as f64 + 0.5);
     s.stand_at(start);
     s.face(0.0);
@@ -378,7 +398,7 @@ fn the_grain_of_the_open_country_is_walked_over_and_never_walked_into() {
     // crosses them at a walk; a wall the grain built in the middle of a
     // meadow would stop the body here and this would say where.
     let mut s = landforms_world();
-    let (x0, z, line) = open_run(&s, 3);
+    let (x0, z, line) = open_run(&mut s, 3);
     s.stand_at((x0 as f64 + 0.5, line[0].1, z as f64 + 0.5));
     s.face(0.0);
     s.camera.pitch = -0.2;
@@ -446,7 +466,7 @@ fn a_winter_hillside_of_lips_is_white_all_over_is_walked_up_and_is_swept_back_to
     // field of lips); the rain keeps the thaw off it while the player works.
     let mut s = landforms_world();
     s.server().console_command("/weather rain");
-    let (x0, z, line) = gentle_rise(&s);
+    let (x0, z, line) = gentle_rise(&mut s);
     let start = (x0 as f64 + 0.5, line[0].1, z as f64 + 0.5);
 
     // The ground in sight, and the air over it.
@@ -774,6 +794,45 @@ fn a_swimmer_climbs_out_onto_a_bank_one_block_up_without_a_correction() {
     no_corrections(&s);
 }
 
+/// **A swimmer lies along the water**: glides over a ledge a metre under the
+/// surface that the old collider -- a man standing in the pool -- met with its
+/// shins, and stands up where the water is a ford deep, onto the bed and not
+/// into it. With the real server watching, so a body whose feet were under the
+/// ledge, and which stood up in one frame, is one the anti-cheat lets be.
+#[test]
+fn a_swimmer_glides_over_a_sunk_ledge_and_stands_up_in_the_shallows() {
+    let mut s = Scenario::new();
+    let (x0, z) = FIELD;
+    let g = GROUND;
+    s.stand_at(feet_on(x0 - 2, z));
+    // A pool three cells deep, its surface at the field's level; a ledge of
+    // slabs across it whose top is half a cell under the deep water's floor
+    // line, and past it the shallows, one cell of water on stone.
+    s.fill((x0, g - 2, z - 2), (x0 + 9, g, z + 2), t::BLOCK_WATER);
+    s.fill((x0 + 4, g - 2, z - 2), (x0 + 5, g - 2, z + 2), t::BLOCK_STONE);
+    s.fill((x0 + 4, g - 1, z - 2), (x0 + 5, g - 1, z + 2), t::BLOCK_TILE_SLAB);
+    s.fill((x0 + 7, g - 2, z - 2), (x0 + 9, g - 1, z + 2), t::BLOCK_STONE);
+    s.stand_at((x0 as f64 + 1.5, (g - 1) as f64, z as f64 + 0.5));
+    s.face(0.0);
+    s.seconds(1.5);
+    assert!(s.player.lying_along, "a body afloat in a pool is not lying along it: feet at {:?}", s.feet());
+    s.hold(Action::Forward);
+    let mut stood_over_the_ledge = false;
+    let over = s.until(8.0, |s| {
+        stood_over_the_ledge |= s.feet().x > (x0 + 4) as f64 && s.feet().x < (x0 + 6) as f64 && !s.player.lying_along;
+        s.feet().x > (x0 + 6) as f64
+    });
+    assert!(over, "the swimmer stopped at the ledge: at {:?}", s.feet());
+    assert!(!stood_over_the_ledge, "a swimmer stood up in water a metre and more deep over the ledge");
+    let stood = s.until(8.0, |s| !s.player.lying_along && s.player.grounded && s.feet().x > (x0 + 7) as f64 + 0.4);
+    s.release_all();
+    s.seconds(1.0);
+    s.shot("swim_stood_up");
+    assert!(stood, "the swimmer never stood up in the shallows: at {:?}, lying {}", s.feet(), s.player.lying_along);
+    assert!((s.feet().y - g as f64).abs() < 0.05, "stood up somewhere but on the shallows' bed: feet at {:?}", s.feet());
+    no_corrections(&s);
+}
+
 #[test]
 fn stakes_are_waded_through_slowly_and_they_cut() {
     let mut s = Scenario::new();
@@ -803,6 +862,72 @@ fn stakes_are_waded_through_slowly_and_they_cut() {
     );
     let cut = s.heard_any(|m| matches!(m, ServerMessage::Staked { .. }));
     assert!(cut, "walked through a stand of stakes and nothing cut them");
+    no_corrections(&s);
+}
+
+/// **"Ставлю несколько слоёв блоков под себя -- резко дёргает вверх."** A
+/// player jumps and lays a block under their own feet at every jump, four
+/// times, the way a column is climbed. The block goes in as soon as the
+/// feet are half a block up it (`geometry::block_overlaps_player`), the
+/// physics stands them on it in that frame (`settle_onto_step`) -- and it
+/// used to hand the jump on as it was, so every layer threw the player
+/// half a block higher than their own jump goes. Now each jump tops out
+/// where a plain jump from the same floor does, the column is four high,
+/// and the server agrees with every step of it.
+#[test]
+fn a_player_laying_blocks_under_their_own_jump_rises_no_higher_than_the_jump() {
+    let mut s = Scenario::new();
+    let (x, z) = FIELD;
+    s.stand_at(feet_on(x, z));
+    s.give(t::BLOCK_PLANKS, 8);
+    s.select(t::BLOCK_PLANKS);
+
+    // A plain jump first: how high this body goes off a floor.
+    let floor = s.feet().y;
+    s.hold(Action::Jump);
+    s.frame();
+    s.release(Action::Jump);
+    let mut plain = 0.0f64;
+    for _ in 0..120 {
+        s.frame();
+        plain = plain.max(s.feet().y - floor);
+        if s.player.grounded && s.player.velocity.y <= 0.0 {
+            break;
+        }
+    }
+    assert!(plain > 1.0, "a plain jump only rose {plain:.2}: no block could go under it");
+
+    for layer in 0..4 {
+        let floor = s.feet().y;
+        let cell = (x, floor.floor() as i32, z);
+        s.hold(Action::Jump);
+        s.frame();
+        s.release(Action::Jump);
+        let mut top = 0.0f64;
+        let mut placed = false;
+        // Looking straight down at the floor, the click held: the block goes
+        // in on the first frame the game lets it.
+        for _ in 0..120 {
+            if !placed {
+                s.look_at_face((cell.0, cell.1 - 1, cell.2), (0, 1, 0));
+                s.use_aimed();
+            }
+            s.frame();
+            placed |= s.block(cell) == Some(t::BLOCK_PLANKS);
+            top = top.max(s.feet().y - floor);
+            if placed && s.player.grounded && s.player.velocity.y <= 0.0 {
+                break;
+            }
+        }
+        assert!(placed, "layer {layer}: no block went in under the jump");
+        assert!(
+            top <= plain + 0.02,
+            "layer {layer}: the jump topped out {top:.2} over its floor against {plain:.2} for a plain one"
+        );
+    }
+    let column = (0..4).filter(|i| s.block((x, GROUND + 1 + i, z)) == Some(t::BLOCK_PLANKS)).count();
+    assert_eq!(column, 4, "the column is not four blocks");
+    assert!((s.feet().y - (GROUND + 5) as f64).abs() < 0.05, "standing at {:.2}, not on the column", s.feet().y);
     no_corrections(&s);
 }
 
@@ -1031,7 +1156,49 @@ fn a_dull_axe_is_honed_sharp_at_the_honing_stone_for_less_than_the_whetstone_tak
 }
 
 #[test]
-fn turf_peels_to_earth_and_the_earth_comes_away_in_quarters() {
+fn a_flower_picked_off_the_turf_leaves_stubble_with_no_blades_in_the_same_frame() {
+    // The owner's report: «если что-то ломаю, например цветок, траву,
+    // камень, на этом месте сразу возникает трава, которая ничего не даёт
+    // при ломании». The blades are the mesher's (`engine::meadow`), grown
+    // on any turf with air over it that is not mown -- so the turf has to
+    // be mown by the time the flower's cell is air on *this* client, not a
+    // message later (`turf_under_my_break`, `garden::presses_the_turf`).
+    let mut s = Scenario::new();
+    let (x0, z) = FIELD;
+    let turf = (x0 + 1, GROUND, z);
+    let flower = (x0 + 1, GROUND + 1, z);
+    s.stand_at(feet_on(x0, z));
+    s.build(&[(turf, t::BLOCK_GRASS), (flower, t::BLOCK_FLOWER)]);
+    s.frames(2);
+    assert!(
+        crate::engine::meadow::may_grow_on(s.block(turf).unwrap()),
+        "the turf under the flower grows no blades to begin with"
+    );
+    s.look_at_face(flower, (0, 1, 0));
+    s.input.breaking = true;
+    let mut gone = false;
+    for _ in 0..(10.0 / FRAME) as usize {
+        s.frame();
+        if s.block(flower) == Some(t::BLOCK_AIR) {
+            gone = true;
+            break;
+        }
+    }
+    s.input.breaking = false;
+    assert!(gone, "the flower never came off: {:?}", s.block(flower).map(t::block_name));
+    let under = s.block(turf).unwrap();
+    assert!(
+        primitive_shared::garden::is_mown(under),
+        "the flower's cell is air and the turf under it is a lawn: {}",
+        t::block_name(under)
+    );
+    assert!(!crate::engine::meadow::may_grow_on(under), "blades grow on the turf the flower stood on");
+    // ...and on the turf's own clock it is a lawn again.
+    assert!(crate::engine::meadow::may_grow_on(primitive_shared::garden::regrown(under)));
+}
+
+#[test]
+fn turf_is_mown_then_peels_to_earth_and_the_earth_comes_away_in_quarters() {
     let mut s = Scenario::new();
     let (x0, z) = FIELD;
     let cell = (x0 + 1, GROUND, z);
@@ -1045,8 +1212,20 @@ fn turf_peels_to_earth_and_the_earth_comes_away_in_quarters() {
         s.frame();
         let now = s.block(cell).unwrap_or(t::BLOCK_AIR);
         if seen.last() != Some(&now) {
+            // The grass is one press and the sod another (`Mining::update`):
+            // the button comes up once the turf is mown, as a player's does.
+            if primitive_shared::garden::is_mown(now) {
+                s.input.breaking = false;
+                s.frame();
+                s.input.breaking = true;
+            }
             seen.push(now);
-            tops.push(s.drawn_bounds(cell, cell).map(|(_, hi)| hi[1]));
+            // Not once the cell is air: what is drawn in it then is the lips
+            // of the turf round the hole (`mesh::TurfLip`), a sixteenth
+            // proud of each new cut, and their top is the meadow's.
+            if now != t::BLOCK_AIR {
+                tops.push(s.drawn_bounds(cell, cell).map(|(_, hi)| hi[1]));
+            }
             // Keep looking at what is left of it as it sinks.
             s.look_at(glam::DVec3::new(cell.0 as f64 + 0.5, cell.1 as f64 + 0.2, cell.2 as f64 + 0.5));
         }
@@ -1057,7 +1236,9 @@ fn turf_peels_to_earth_and_the_earth_comes_away_in_quarters() {
     s.input.breaking = false;
     let names: Vec<String> = seen.iter().map(|&b| format!("{} {b:#x}", t::block_name(b))).collect();
     assert_eq!(seen.last(), Some(&t::BLOCK_AIR), "the dig never finished: {names:?}");
-    assert_eq!(seen.get(1).map(|&b| t::block_kind(b)), Some(t::BLOCK_DIRT), "the first swing did not peel the turf: {names:?}");
+    // The grass first (`garden::MOWN`), then the sod, then the earth.
+    assert!(seen.get(1).is_some_and(|&b| primitive_shared::garden::is_mown(b)), "the first swing did not mow the turf: {names:?}");
+    assert_eq!(seen.get(2).map(|&b| t::block_kind(b)), Some(t::BLOCK_DIRT), "the second swing did not peel the turf: {names:?}");
     let bites = seen.iter().filter(|&&b| primitive_shared::dig::is_dug(b)).count();
     assert!(bites >= 2, "the earth came away whole rather than a slice at a time: {names:?}");
     // The floor sinks as it goes: every drawn top at or below the last.
@@ -1270,6 +1451,93 @@ fn a_cave_wall_reads_as_beds_of_rock_and_a_column_of_dripstone_stands_in_it() {
     assert_eq!(at(g + 1), Some(t::BLOCK_GRANITE));
     assert_eq!(at(g + 3), Some(t::BLOCK_SANDSTONE));
     assert_eq!(at(g + 5), Some(t::BLOCK_LIMESTONE));
+    no_corrections(&s);
+}
+
+/// **A cave is lime**: a gour and a sheet of flowstone on a limestone
+/// floor, snapped off by hand, come up as calcite, and a piece of calcite
+/// in a lit kiln comes out as three of quicklime -- one more than a block of
+/// limestone gives. The whole of the reason to go into a cave before there
+/// is ore in one, played: the hand, the pick-up, the kiln's squares and its
+/// fire (`dripstone`'s module note).
+#[test]
+fn dripstone_snapped_off_by_hand_is_calcite_and_a_kiln_burns_it_to_three_of_quicklime() {
+    use primitive_shared::dripstone::{formed, Form};
+    use primitive_shared::hearth::{FUEL_SLOT, INPUT_SLOTS, OUTPUT_SLOTS};
+    let mut s = Scenario::new();
+    s.server().hold_wild_spawning();
+    let (x0, z) = FIELD;
+    let g = GROUND;
+    s.stand_at(feet_on(x0, z));
+    s.input.mouse_grabbed = true;
+    // A limestone floor in front of the player with a gour and a lobe of
+    // flowstone standing on it.
+    let (gour, lobe) = ((x0 + 2, g + 1, z), (x0 + 2, g + 1, z + 1));
+    s.fill((x0 + 1, g, z - 1), (x0 + 3, g, z + 2), t::BLOCK_LIMESTONE);
+    s.build(&[(gour, formed(t::BLOCK_STALAGMITE, Form::Rimstone)), (lobe, formed(t::BLOCK_STALAGMITE, Form::Flowstone))]);
+    s.frames(10);
+    s.shot("caves/forms-on-the-floor");
+    for cell in [gour, lobe] {
+        s.look_at(DVec3::new(cell.0 as f64 + 0.5, cell.1 as f64 + 0.1, cell.2 as f64 + 0.5));
+        s.frames(4);
+        assert_eq!(s.aimed().map(|(at, _)| at), Some(cell), "the crosshair is not on the form at {cell:?}");
+        s.input.breaking = true;
+        let gone = s.until(6.0, |s| s.block(cell) == Some(t::BLOCK_AIR));
+        s.input.breaking = false;
+        assert!(gone, "a hand never snapped off the form at {cell:?}");
+    }
+    s.pick_up_round(3.5);
+    assert!(
+        s.until(3.0, |s| s.inventory.count(t::BLOCK_CALCITE) == 2),
+        "two forms broken and {} calcite in the pack",
+        s.inventory.count(t::BLOCK_CALCITE)
+    );
+    assert_eq!(s.inventory.count(t::BLOCK_PEBBLE), 0, "dripstone still breaks into rubble");
+
+    // ---- the kiln: a piece of calcite and charcoal, struck alight ----
+    s.give(t::BLOCK_KILN, 1);
+    s.give(t::BLOCK_COAL, 6);
+    s.give(t::BLOCK_FLINT, 1);
+    s.give(t::BLOCK_PEBBLE, 1);
+    s.seconds(0.3);
+    let kiln = (x0 - 2, g + 1, z + 2);
+    s.select(t::BLOCK_KILN);
+    s.look_at_face((kiln.0, g, kiln.2), (0, 1, 0));
+    s.use_aimed();
+    assert!(s.until(3.0, |s| s.block(kiln).map(t::block_kind) == Some(t::BLOCK_KILN)), "the kiln was not set down");
+    s.select(t::BLOCK_PEBBLE);
+    s.look_at_face(kiln, (1, 0, 0));
+    s.use_aimed();
+    assert!(s.until(3.0, |s| s.chest_screen.is_open()), "the kiln never opened");
+    // One piece in the tray: the recipe is one calcite, and a stack of two
+    // would be two batches -- the count asked of the tray below is one's.
+    let mut inputs = INPUT_SLOTS;
+    load_hearth(&mut s, t::BLOCK_CALCITE, inputs.next().expect("a free input square"));
+    load_hearth(&mut s, t::BLOCK_COAL, FUEL_SLOT);
+    s.close_screens();
+    s.select(t::BLOCK_FLINT);
+    s.look_at_face(kiln, (1, 0, 0));
+    s.use_aimed();
+    assert!(
+        s.until(3.0, |s| s.block(kiln).map(t::block_kind) == Some(t::BLOCK_KILN_LIT)),
+        "flint struck on a loaded kiln did not light it: {:?}",
+        s.heard.iter().rev().take(4).collect::<Vec<_>>()
+    );
+    s.select(t::BLOCK_PEBBLE);
+    s.look_at_face(kiln, (1, 0, 0));
+    s.use_aimed();
+    assert!(s.until(3.0, |s| s.chest_screen.is_open()), "the lit kiln never opened");
+    let lime = |s: &Scenario| {
+        OUTPUT_SLOTS
+            .clone()
+            .filter(|&slot| last_contents(s).block_in(slot).map(t::block_kind) == Some(t::BLOCK_QUICKLIME))
+            .map(|slot| last_contents(s).count_in(slot))
+            .sum::<u32>()
+    };
+    let burnt = s.until(240.0, |s| lime(s) >= 3);
+    assert!(burnt, "four minutes of a lit kiln and {} quicklime from a piece of calcite: {:?}", lime(&s), last_contents(&s));
+    assert!(lime(&s) % 3 == 0, "a piece of calcite burnt to {} quicklime, not three a piece", lime(&s));
+    s.shot("caves/calcite-burnt");
     no_corrections(&s);
 }
 
@@ -1515,6 +1783,61 @@ fn a_cairn_piled_on_the_meadow_asks_its_name_and_is_on_the_map_over_the_grass() 
     no_corrections(&s);
 }
 
+/// **A granite cairn goes up on the meadow, a second will not go up on it,
+/// and the first comes apart into granite pebbles** -- the owner's «ставить
+/// можно только на твердую поверхность а не на друг друга и сделай из
+/// разных пород», played through the frame's own gestures, the server
+/// deciding each.
+#[test]
+fn a_granite_cairn_stands_on_the_meadow_refuses_a_second_on_top_and_comes_apart_into_granite_pebbles() {
+    let mut s = Scenario::new();
+    let (x0, z) = FIELD;
+    s.stand_at(feet_on(x0, z));
+    let granite = primitive_shared::ground::ROCKS.iter().position(|r| r.pebble == t::BLOCK_GRANITE_PEBBLE).unwrap();
+    let granite_cairn = primitive_shared::campfire::in_rock(t::BLOCK_CAIRN, granite);
+    s.give(granite_cairn, 2);
+    s.select(granite_cairn);
+    let ground = (x0 + 2, GROUND, z);
+    let cairn = (x0 + 2, GROUND + 1, z);
+    s.look_at_face(ground, (0, 1, 0));
+    s.use_aimed();
+    assert!(s.until(3.0, |s| s.block(cairn) == Some(granite_cairn)), "the granite cairn never went up: {:?}", s.block(cairn));
+    let _ = s.mining.take_piled_cairn();
+    // On top of it: the top face of the cairn, aimed and used.
+    let over = (cairn.0, cairn.1 + 1, cairn.2);
+    s.look_at_face(cairn, (0, 1, 0));
+    s.use_aimed();
+    s.seconds(1.5);
+    assert!(s.block(over).is_none_or(|b| t::block_kind(b) != t::BLOCK_CAIRN), "a cairn went up on top of a cairn");
+    assert_eq!(s.inventory.count(granite_cairn), 1, "the refused cairn left the hand");
+    // Taken apart by hand: six granite pebbles in the pack, none common.
+    let pebbles = |s: &Scenario| s.inventory.count(t::BLOCK_GRANITE_PEBBLE);
+    // At the bottom stone: the heap is three quarters of a cell tall, and a
+    // look at the cell's top goes over it.
+    s.look_at(DVec3::new(cairn.0 as f64 + 0.5, cairn.1 as f64 + 0.2, cairn.2 as f64 + 0.5));
+    s.input.breaking = true;
+    let gone = s.until(5.0, |s| s.block(cairn).is_none_or(|b| t::block_kind(b) != t::BLOCK_CAIRN));
+    s.input.breaking = false;
+    assert!(gone, "the cairn would not come apart");
+    s.seconds(1.0);
+    let lying: Vec<_> = s
+        .in_view
+        .iter()
+        .filter_map(|e| match e.kind {
+            primitive_shared::protocol::EntityKind::Item { block, .. } => Some((block, DVec3::new(e.x, e.y, e.z))),
+            _ => None,
+        })
+        .collect();
+    println!("[cairn] lying where it stood: {:?}", lying.iter().map(|(b, _)| t::block_name(*b)).collect::<Vec<_>>());
+    for (_, at) in lying {
+        s.pick_up_at(at);
+        s.seconds(0.3);
+    }
+    assert!(s.until(3.0, |s| pebbles(s) == 6), "taking the granite cairn apart gave {} granite pebbles", pebbles(&s));
+    assert_eq!(s.inventory.count(t::BLOCK_PEBBLE), 0, "the granite cairn came apart into common stone");
+    no_corrections(&s);
+}
+
 
 // ----------------------------------------------------- the road, and the map
 
@@ -1719,10 +2042,10 @@ fn a_mark_written_down_is_still_there_when_the_player_comes_back_next_evening() 
     no_corrections(&again);
 }
 
-// ---------------------------------------------------------------- the stall
+// ---------------------------------------------------------------- container screens
 
 /// The pack square holding `block`, as the screen's hit test finds it.
-fn pack_square(s: &Scenario, block: t::BlockId) -> (f32, f32) {
+pub(super) fn pack_square(s: &Scenario, block: t::BlockId) -> (f32, f32) {
     let slot = (0..crate::logic::inventory::SLOTS)
         .find(|&slot| s.inventory.block_in(slot).is_some_and(|b| t::block_kind(b) == t::block_kind(block)))
         .unwrap_or_else(|| panic!("no {} in the pack", t::block_name(block)));
@@ -1730,12 +2053,12 @@ fn pack_square(s: &Scenario, block: t::BlockId) -> (f32, f32) {
     (rect.centre_x(), rect.centre_y())
 }
 
-fn centre(rect: crate::ui::widgets::Rect) -> (f32, f32) {
+pub(super) fn centre(rect: crate::ui::widgets::Rect) -> (f32, f32) {
     (rect.centre_x(), rect.centre_y())
 }
 
 /// What the last `ChestState` a client was sent says is in the container.
-fn last_contents(s: &Scenario) -> primitive_shared::inventory::Inventory {
+pub(super) fn last_contents(s: &Scenario) -> primitive_shared::inventory::Inventory {
     s.heard
         .iter()
         .rev()
@@ -1744,108 +2067,6 @@ fn last_contents(s: &Scenario) -> primitive_shared::inventory::Inventory {
             _ => None,
         })
         .expect("never told what is in the container")
-}
-
-#[test]
-fn a_stall_put_down_by_one_player_is_traded_at_by_another_through_both_screens() {
-    use crate::ui::chest_screen::{stall_control_rect, stall_slot_rect, StallControl};
-    use primitive_shared::stall::{Offer, Refusal, STOCK, TAKINGS};
-    let mut owner = Scenario::new();
-    let mut buyer = owner.join("buyer");
-    let (x0, z) = FIELD;
-    let stall = (x0 + 2, GROUND + 1, z);
-
-    // The owner builds it, with their own hands, so the server knows whose.
-    owner.stand_at(feet_on(x0, z));
-    owner.give(t::BLOCK_STALL, 1);
-    owner.select(t::BLOCK_STALL);
-    owner.look_at_face((stall.0, GROUND, stall.2), (0, 1, 0));
-    owner.use_aimed();
-    assert!(
-        owner.until_both(&mut buyer, 3.0, |o, _| o.block(stall).is_some_and(|b| t::block_kind(b) == t::BLOCK_STALL)),
-        "the stall never went down"
-    );
-
-    // Stocks it, and prices it: four flint for a hide, named by holding a
-    // flint off the counter and a hide out of the pack up to the squares.
-    owner.give(t::BLOCK_FLINT, 8);
-    owner.give(t::BLOCK_HIDE, 1);
-    owner.look_at_face(stall, (-1, 0, 0));
-    owner.use_aimed();
-    assert!(
-        owner.until_both(&mut buyer, 3.0, |o, _| o.chest_screen.stall().is_some_and(|v| v.yours)),
-        "the owner's stall did not open as theirs"
-    );
-    let flint = pack_square(&owner, t::BLOCK_FLINT);
-    owner.chest_shift_click(flint);
-    assert!(
-        owner.until_both(&mut buyer, 3.0, |o, _| last_contents(o).count_within(STOCK, t::BLOCK_FLINT) == 8),
-        "the flint never went onto the counter"
-    );
-    owner.chest_click(centre(stall_slot_rect(STOCK.start).unwrap()));
-    owner.chest_click(centre(stall_control_rect(StallControl::Give(0))));
-    for _ in 0..3 {
-        owner.chest_click(centre(stall_control_rect(StallControl::Step { row: 0, take: false, up: true })));
-    }
-    let hide = pack_square(&owner, t::BLOCK_HIDE);
-    owner.chest_click(hide);
-    owner.chest_click(centre(stall_control_rect(StallControl::Take(0))));
-    let price = Offer { give: t::BLOCK_FLINT, give_count: 4, take: t::BLOCK_HIDE, take_count: 1 };
-    assert!(
-        owner.until_both(&mut buyer, 3.0, |o, _| o.chest_screen.stall().is_some_and(|v| v.offers[0] == Some(price))),
-        "the price never reached the server: {:?}",
-        owner.chest_screen.stall()
-    );
-    assert_eq!(owner.inventory.count(t::BLOCK_HIDE), 1, "naming the price spent the sample");
-    owner.shot("stall_owner");
-
-    // The buyer walks up with two hides, opens it, and sees it is not theirs.
-    buyer.stand_at(feet_on(stall.0, stall.2 + 2));
-    buyer.give(t::BLOCK_HIDE, 2);
-    buyer.look_at_face(stall, (0, 0, 1));
-    assert_eq!(buyer.aimed().map(|(cell, _)| cell), Some(stall), "the buyer is not looking at the stall");
-    buyer.use_aimed();
-    assert!(
-        buyer.until_both(&mut owner, 3.0, |b, _| b.chest_screen.stall().is_some_and(|v| !v.yours && v.offers[0] == Some(price))),
-        "the buyer never saw the price: {:?}",
-        buyer.chest_screen.stall()
-    );
-
-    // TRADE, where the screen draws it.
-    buyer.chest_click(centre(stall_control_rect(StallControl::Action(0))));
-    assert!(
-        buyer.until_both(&mut owner, 3.0, |b, _| b.inventory.count(t::BLOCK_FLINT) == 4),
-        "the trade never came back"
-    );
-    assert_eq!(buyer.inventory.count(t::BLOCK_HIDE), 1, "the buyer did not pay exactly the price");
-    // ...and the owner, still at the counter, saw it happen.
-    assert!(
-        owner.until_both(&mut buyer, 3.0, |o, _| {
-            let store = last_contents(o);
-            store.count_within(TAKINGS, t::BLOCK_HIDE) == 1 && store.count_within(STOCK, t::BLOCK_FLINT) == 4
-        }),
-        "the owner's screen never showed the sale"
-    );
-
-    // The buyer cannot help themselves to the rest.
-    buyer.send(ClientMessage::ChestMove { from: (primitive_shared::protocol::Side::Chest, 0), to: (primitive_shared::protocol::Side::Pack, 25), half: false });
-    assert!(
-        buyer.until_both(&mut owner, 3.0, |b, _| b.heard_any(|m| matches!(m, ServerMessage::StallRefused { why: Refusal::NotYours }))),
-        "a stranger reaching into the counter was not refused"
-    );
-    assert_eq!(buyer.inventory.count(t::BLOCK_FLINT), 4, "a stranger took goods off the counter");
-
-    // The owner empties the till.
-    owner.chest_shift_click(centre(stall_slot_rect(TAKINGS.start).unwrap()));
-    assert!(
-        owner.until_both(&mut buyer, 3.0, |o, _| o.inventory.count(t::BLOCK_HIDE) == 2),
-        "the owner never collected the hide"
-    );
-    let store = owner.server().container_at(stall.0, stall.1, stall.2);
-    assert_eq!(store.count_within(TAKINGS, t::BLOCK_HIDE), 0);
-    assert_eq!(store.count_within(STOCK, t::BLOCK_FLINT), 4);
-    no_corrections(&owner);
-    no_corrections(&buyer);
 }
 
 // ---------------------------------------------------------------- building
@@ -1879,10 +2100,20 @@ fn earth_dug_out_comes_as_four_handfuls_and_four_handfuls_heap_back_into_the_hol
     let cell = (x0 + 1, GROUND, z);
     s.stand_at(feet_on(x0, z));
     s.look_at_face(cell, (0, 1, 0));
+    // The grass first, and that is one press (`Mining::update`); then the
+    // sod and the earth under it, held.
+    s.input.breaking = true;
+    let mown = s.until(5.0, |s| s.block(cell).is_some_and(primitive_shared::garden::is_mown));
+    assert!(mown, "the first press never mowed the turf: {:?}", s.block(cell).map(t::block_name));
+    s.input.breaking = false;
+    s.frame();
     s.input.breaking = true;
     let dug = s.until(40.0, |s| s.block(cell) == Some(t::BLOCK_AIR));
     s.input.breaking = false;
     assert!(dug, "the dig never finished: {:?}", s.block(cell).map(t::block_name));
+    // ...and what came off it, bent down for: nothing is walked up.
+    s.seconds(0.6);
+    s.pick_up_round(3.5);
     let got = s.until(5.0, |s| s.inventory.count(t::BLOCK_HANDFUL_EARTH) >= 4);
     assert!(got, "a cell of earth gave {} handfuls", s.inventory.count(t::BLOCK_HANDFUL_EARTH));
     assert_eq!(s.inventory.count(t::BLOCK_DIRT), 0, "the whole block came out as well as its handfuls");
@@ -1980,7 +2211,7 @@ fn a_course_of_dry_stone_is_laid_with_one_stone_in_the_hand_and_the_rest_in_the_
 
 /// A broken horse with a saddle on, standing on the field two blocks along
 /// from where the player stands, facing along the strip.
-fn saddled_horse(s: &mut Scenario, x: i32, z: i32, bags: bool) -> primitive_shared::protocol::EntityId {
+pub(super) fn saddled_horse(s: &mut Scenario, x: i32, z: i32, bags: bool) -> primitive_shared::protocol::EntityId {
     use primitive_shared::husbandry::Keeping;
     let at = ((x + 2) as f32 + 0.5, (GROUND + 1) as f32, z as f32 + 0.5);
     let horse = s.server().spawn_animal(primitive_shared::animals::Species::Horse, at).expect("no room for a horse");
@@ -1999,7 +2230,7 @@ fn saddled_horse(s: &mut Scenario, x: i32, z: i32, bags: bool) -> primitive_shar
 
 /// Where the ridden horse is and what the server said about it, for a
 /// failure message.
-fn horse_story(s: &Scenario) -> String {
+pub(super) fn horse_story(s: &Scenario) -> String {
     format!(
         "horse at {:?} doing {:?} with {:?} wind, player at {:?}, corrections {:?}, said {:?}",
         s.horseback.as_ref().map(|h| h.feet()),
@@ -2016,7 +2247,7 @@ fn horse_story(s: &Scenario) -> String {
 
 /// Gets on `horse` the way the click does, and waits until the client is
 /// riding it.
-fn mount(s: &mut Scenario, horse: primitive_shared::protocol::EntityId) {
+pub(super) fn mount(s: &mut Scenario, horse: primitive_shared::protocol::EntityId) {
     s.send(ClientMessage::Mount { horse });
     let on = s.until(3.0, |s| s.horseback.as_ref().is_some_and(|h| h.horse == horse));
     assert!(on, "never got on the horse: {:?}", s.heard.iter().rev().take(4).collect::<Vec<_>>());
@@ -2037,18 +2268,19 @@ fn a_rider_gallops_a_saddled_horse_past_any_sprint_and_the_anticheat_never_corre
     s.hold(Action::Forward);
     s.hold(Action::Sprint);
     let mut top = 0.0f32;
-    for _ in 0..(5.0 / FRAME) as usize {
+    for _ in 0..(6.0 / FRAME) as usize {
         s.frame();
         top = top.max(s.horseback.as_ref().expect("fell off").body.speed());
     }
     s.release_all();
     let covered = (s.feet() - start).length();
-    // A sprinting player covers 6.45 a second. Five seconds of a gallop from
-    // a standstill -- two of them getting up to it -- is past what the same
-    // five seconds on foot could be, and the pace at the end is half as fast
-    // again as the sprint.
+    // A sprinting player covers 6.45 a second. Six seconds of a gallop from
+    // a standstill -- nearly four of them getting up to it, a gait at a time
+    // (`horse::gait_acceleration`) -- is past what the same six seconds on
+    // foot could be, and the pace at the end is half as fast again as the
+    // sprint.
     let sprint = f64::from(primitive_shared::animals::NOMINAL_SPRINT_SPEED);
-    assert!(covered > sprint * 5.0 * 1.2, "five seconds of gallop covered {covered:.1} blocks");
+    assert!(covered > sprint * 6.0 * 1.1, "six seconds of gallop covered {covered:.1} blocks");
     assert!(f64::from(top) > sprint * 1.5, "a gallop under a rider was {top:.1} blocks a second: {}", horse_story(&s));
     // The server's horse is where the client rode it, give or take a round trip.
     s.seconds(1.5);
@@ -2060,13 +2292,62 @@ fn a_rider_gallops_a_saddled_horse_past_any_sprint_and_the_anticheat_never_corre
     no_corrections(&s);
 }
 
+/// The first-person body as this frame would draw it, in world blocks.
+pub(super) fn own_body_corners(s: &Scenario) -> Vec<glam::Vec3> {
+    let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+    s.own_body.build_into(glam::Vec3::ZERO, &primitive_shared::lighting::LightMap::new(), &mut vertices, &mut indices);
+    vertices.iter().map(|v| glam::Vec3::from(v.position)).collect()
+}
+
+/// «Сделай так, чтобы было видно тело от первого лица». Against the real
+/// server, so the posture and the clothes are the ones the snapshot tells
+/// everybody else: a walker looking down has their soles on the grass under
+/// them, and the same player in the saddle has a leg down each side of the
+/// horse -- and never, in either, a box above the eye.
 #[test]
-fn a_horse_stops_at_the_bank_of_deep_water_and_its_rider_gets_down_beside_it() {
+fn looking_down_a_walker_sees_their_feet_and_a_rider_sees_a_leg_each_side_of_the_horse() {
     let mut s = Scenario::new();
     let (x0, z) = FIELD;
     s.stand_at(feet_on(x0, z));
-    // A river three deep across the strip, eight blocks on.
-    s.fill((x0 + 10, GROUND - 2, z - 4), (x0 + 13, GROUND, z + 4), t::BLOCK_WATER);
+    s.camera.pitch = -1.4;
+    s.seconds(0.5);
+    let walker = own_body_corners(&s);
+    assert!(!walker.is_empty(), "no body under the eye on foot");
+    let eye = s.camera.position.as_vec3();
+    let soles = walker.iter().map(|v| v.y).fold(f32::MAX, f32::min);
+    assert!((soles - s.feet().y as f32).abs() < 0.05, "the walker's soles are at {soles}, their feet at {}", s.feet().y);
+    assert!(walker.iter().all(|v| v.y < eye.y - 0.09), "a box of the walker's body is at the eye");
+
+    let horse = saddled_horse(&mut s, x0, z, false);
+    mount(&mut s, horse);
+    s.camera.pitch = -1.4;
+    s.seconds(0.6);
+    let pose = s.own_body.pose().copied().expect("no body in the saddle");
+    assert_eq!(pose.posture, primitive_shared::protocol::Posture::Mounted, "the snapshot never put the player in the saddle");
+    let horseback = s.horseback.as_ref().expect("fell off");
+    assert!((pose.yaw - horseback.body.yaw).abs() < 1e-4, "the rider faces {} on a horse facing {}", pose.yaw, horseback.body.yaw);
+    // Across the horse, from its middle: a leg is a box whose lowest corner
+    // hangs below the saddle, and there must be one either side.
+    let middle = horseback.feet().as_vec3();
+    let across = glam::Vec3::new(-horseback.body.yaw.sin(), 0.0, horseback.body.yaw.cos());
+    let rider = own_body_corners(&s);
+    let eye = s.camera.position.as_vec3();
+    let low: Vec<f32> = rider.iter().filter(|v| v.y < eye.y - 1.0).map(|v| (*v - middle).dot(across)).collect();
+    assert!(low.iter().any(|&side| side > 0.2), "no leg down the right flank: {low:?}");
+    assert!(low.iter().any(|&side| side < -0.2), "no leg down the left flank: {low:?}");
+    assert!(rider.iter().all(|v| v.y < eye.y - 0.09), "a box of the rider's body is at the eye");
+    no_corrections(&s);
+}
+
+#[test]
+fn a_horse_stops_at_a_wall_and_its_rider_gets_down_beside_it() {
+    let mut s = Scenario::new();
+    let (x0, z) = FIELD;
+    s.stand_at(feet_on(x0, z));
+    // A wall three high across the strip, eight blocks on. (It was a river
+    // three deep, when a horse refused deep water; it swims it now --
+    // `horse_tests::a_rider_wades_a_ford_swims_a_river_...`.)
+    s.fill((x0 + 10, GROUND + 1, z - 4), (x0 + 13, GROUND + 3, z + 4), t::BLOCK_COBBLESTONE);
     let horse = saddled_horse(&mut s, x0, z, false);
     mount(&mut s, horse);
     s.hold(Action::Forward);
@@ -2074,8 +2355,8 @@ fn a_horse_stops_at_the_bank_of_deep_water_and_its_rider_gets_down_beside_it() {
     s.release_all();
     s.seconds(1.0);
     let feet = s.horseback.as_ref().expect("fell off").feet();
-    assert!(feet.x < (x0 + 10) as f64, "the horse went into the river: {feet:?}");
-    assert!(feet.y >= (GROUND + 1) as f64 - 0.01, "the horse is in the water: {feet:?}");
+    assert!(feet.x < (x0 + 10) as f64, "the horse went through the wall: {feet:?}");
+    assert!(feet.y >= (GROUND + 1) as f64 - 0.01, "the horse is in the ground: {feet:?}");
     // Down, with the rein key, standing.
     s.hold(Action::Rein);
     s.frames(2);
@@ -2086,6 +2367,39 @@ fn a_horse_stops_at_the_bank_of_deep_water_and_its_rider_gets_down_beside_it() {
     assert!(s.player.grounded, "got down into the air");
     let from_horse = (s.feet().x - feet.x).hypot(s.feet().z - feet.z);
     assert!(from_horse > 0.6 && from_horse < 2.0, "got down {from_horse:.2} from the horse");
+    no_corrections(&s);
+}
+
+/// **Getting down is one press, at any pace, and lands on the ground beside
+/// the horse.** The owner found it "unclear or impossible": the rein key got
+/// a rider off only with the horse already stood, so at a trot it was a walk
+/// and nothing more. Asked at a trot here, with a wall along the side a rider
+/// is put down on first.
+#[test]
+fn a_rider_who_asks_to_get_down_at_a_trot_is_stood_down_beside_the_horse_on_the_ground() {
+    let mut s = Scenario::new();
+    let (x0, z) = FIELD;
+    s.stand_at(feet_on(x0, z));
+    // Two high along the horse's left, the first side `step_down_from` tries.
+    s.fill((x0 - 2, GROUND + 1, z - 1), (x0 + 40, GROUND + 2, z - 1), t::BLOCK_COBBLESTONE);
+    let horse = saddled_horse(&mut s, x0, z, false);
+    mount(&mut s, horse);
+    s.hold(Action::Forward);
+    s.seconds(2.0);
+    let trotting = s.horseback.as_ref().expect("fell off").body.speed();
+    assert!(trotting > 4.0, "the horse is not trotting: {trotting:.2}");
+    s.release(Action::Forward);
+    s.hold(Action::Rein);
+    s.frames(2);
+    s.release(Action::Rein);
+    let down = s.until(4.0, |s| s.horseback.is_none() && s.server().player_riding().is_none());
+    assert!(down, "one press of the rein key at a trot did not get the rider down");
+    s.seconds(1.0);
+    assert!(s.player.grounded, "got down into the air");
+    let (hx, _, hz) = s.server().animal_position(horse).expect("the horse is gone");
+    let from_horse = (s.feet().x - f64::from(hx)).hypot(s.feet().z - f64::from(hz));
+    assert!(from_horse > 0.6 && from_horse < 2.5, "got down {from_horse:.2} from the horse");
+    assert!(s.feet().z > f64::from(z) + 0.5, "got down into the wall's side: {:?}", s.feet());
     no_corrections(&s);
 }
 
@@ -2553,6 +2867,7 @@ fn a_wet_log_laid_in_the_sun_stays_wet_dries_where_it_stands_and_breaks_out_dry(
     };
     assert!(s.until(5.0, |s| got(s, log) == 1), "a wet log cut out of the wall came back dry");
     s.stand_at(feet_on(x0 + 2, z));
+    s.pick_up_round(3.5);
     assert!(s.until(5.0, |s| s.inventory.count(log) == 1), "the wet log was never picked up");
     s.stand_at(feet_on(x0, z));
 
@@ -2624,9 +2939,9 @@ fn a_flower_on_a_lip_stands_on_the_lip_and_not_over_it() {
 
 // ---------------------------------------------------------------- water
 
-/// A pond four cells long in a stone basin, full to the field, with a bank
-/// of `bank` cells at its +x end and a dry trench past the bank.
-fn a_pond_with_a_bank(s: &mut Scenario, bank: t::BlockId) -> (i32, i32) {
+/// A pond four cells long in a stone basin, `depth` eighths deep, with a
+/// bank of `bank` cells at its +x end and a dry trench past the bank.
+fn a_pond_with_a_bank(s: &mut Scenario, bank: t::BlockId, depth: u8) -> (i32, i32) {
     let (x0, z) = FIELD;
     let g = GROUND;
     s.fill((x0 - 1, g - 2, z - 2), (x0 + 8, g, z + 2), t::BLOCK_STONE);
@@ -2635,41 +2950,88 @@ fn a_pond_with_a_bank(s: &mut Scenario, bank: t::BlockId) -> (i32, i32) {
     s.fill((x0, g, z - 1), (x0 + 3, g, z + 1), t::BLOCK_AIR);
     for x in x0..=x0 + 3 {
         for dz in -1..=1 {
-            s.server().place_block(x, g, z + dz, t::BLOCK_WATER);
+            s.server().place_block(x, g, z + dz, primitive_shared::fluid::with_depth(depth));
         }
     }
     (x0, z)
 }
 
+/// How deep the pond of the two bank scenarios stands: five eighths, so a
+/// bank dug down a quarter (its top at six) stands over the water and one
+/// dug to its last quarter (its top at two) is under it.
+const BANKED_POND: u8 = 5;
+
 #[test]
 fn a_trench_dug_down_beside_a_pond_is_filled_with_handfuls_and_holds_the_pond_back() {
-    // The bank between a pond and a trench, dug down to its last quarter --
-    // what a spade leaves -- used to be washed out by the still water beside
-    // it the moment it was cut, and the pond ran into the trench. Still
-    // water leaves a heap; the player heaps it back up a handful at a time.
+    // The bank between a pond and a trench, dug down a quarter -- what a
+    // spade leaves -- used to be washed out by the still water beside it the
+    // moment it was cut, and the pond ran into the trench. Still water leaves
+    // a heap; the player heaps it back up a handful at a time.
+    //
+    // **The bank stands over the pond's surface now, and that is the
+    // decision written down, not a fixture made easier.** A cut floor holds
+    // water over its top (`held::floor`): this test used to cut the bank to
+    // its *last* quarter beside a pond full to the brim, and still expect it
+    // to hold -- a handful a quarter high holding back a whole block of
+    // water, because the cut was a wall to the flow then. Water a block deep
+    // goes over a quarter of earth, and running water carries a heap off
+    // (`a_bank_cut_below_a_ponds_surface_is_overtopped_and_the_pond_runs_into_the_trench`).
+    // The house rule picks the real answer. What this is for stays: a bank
+    // whose top is still over the water holds it, and a player can make it
+    // whole again with handfuls before the water reaches it -- the same
+    // decision as `a_heap_beside_still_water_holds_and_nothing_is_carried`
+    // on the server.
     let mut s = Scenario::new();
     let g = GROUND;
     s.stand_at(feet_on(FIELD.0 + 5, FIELD.1 + 2));
-    let (x0, z) = a_pond_with_a_bank(&mut s, primitive_shared::dig::heaped(t::BLOCK_DIRT));
+    let (x0, z) = a_pond_with_a_bank(&mut s, primitive_shared::dig::lowered(t::BLOCK_DIRT, 3), BANKED_POND);
     s.give(t::BLOCK_HANDFUL_EARTH, 3);
     s.select(t::BLOCK_HANDFUL_EARTH);
     s.seconds(3.0);
     for dz in -1..=1 {
+        let bank = (x0 + 4, g, z + dz);
         assert!(
-            s.block((x0 + 4, g, z + dz)).is_some_and(primitive_shared::dig::is_dug),
-            "still water took the heap at {dz}: {:?}",
-            s.block((x0 + 4, g, z + dz)).map(t::block_name)
+            s.block(bank).is_some_and(primitive_shared::dig::is_dug),
+            "still water took the bank at {dz}: {:?}",
+            s.block(bank).map(t::block_name)
+        );
+        assert_eq!(
+            s.server().held_water_at(bank.0, bank.1, bank.2),
+            Some(0),
+            "the pond came over a bank whose top stands over its surface at {dz}"
         );
     }
-    let bank = (x0 + 4, g, z);
-    let stages = lay_on(&mut s, (bank.0, g - 1, bank.2), bank, 3);
-    assert_eq!(stages.last().copied(), Some(t::BLOCK_DIRT), "three handfuls heaped into {stages:?}");
+    for dz in -1..=1 {
+        let bank = (x0 + 4, g, z + dz);
+        // From the stone at the end of the bank on the cell's own side,
+        // looking down on its top: from further off, the line to a cell's
+        // top three quarters up meets the top of the bank cell in front of it.
+        s.stand_at(feet_on(bank.0, if dz < 0 { z - 2 } else { z + 2 }));
+        s.frames(3);
+        let stages = lay_on(&mut s, (bank.0, g - 1, bank.2), bank, 1);
+        assert_eq!(stages.last().copied(), Some(t::BLOCK_DIRT), "a handful heaped the bank at {dz} into {stages:?}");
+    }
     s.seconds(3.0);
     for dz in -1..=1 {
         let trench = (x0 + 5, g, z + dz);
         assert_eq!(s.block(trench), Some(t::BLOCK_AIR), "the pond got past the bank into the trench at {dz}");
     }
     s.shot("a_trench_by_a_pond_holds");
+    no_corrections(&s);
+}
+
+#[test]
+fn a_bank_cut_below_a_ponds_surface_is_overtopped_and_the_pond_runs_into_the_trench() {
+    // The other half of the decision above: the bank dug to its last
+    // quarter, its top two eighths up beside a pond five deep. The pond
+    // stands over it (`held::floor`), runs off it into the dry trench, and
+    // the trench is wet -- nothing a quarter of earth could have stopped.
+    let mut s = Scenario::new();
+    let g = GROUND;
+    s.stand_at(feet_on(FIELD.0 + 5, FIELD.1 + 2));
+    let (x0, z) = a_pond_with_a_bank(&mut s, primitive_shared::dig::heaped(t::BLOCK_DIRT), BANKED_POND);
+    let wet = |s: &Scenario| (-1..=1).any(|dz| s.block((x0 + 5, g, z + dz)).is_some_and(t::is_liquid));
+    assert!(s.until(20.0, wet), "a pond five eighths deep stood behind a bank two eighths high and never came over it");
     no_corrections(&s);
 }
 
@@ -2802,7 +3164,7 @@ fn a_swimmer_beside_a_cut_in_a_pond_is_carried_toward_it() {
 // ---------------------------------------------------------------- the larder, the trapline and the pack
 
 /// Crafts the row called `name` once, from the pack, the way the menu does.
-fn craft(s: &mut Scenario, name: &str) {
+pub(super) fn craft(s: &mut Scenario, name: &str) {
     let index = primitive_shared::crafting::RECIPES
         .iter()
         .position(|r| r.name == name)
@@ -2863,6 +3225,51 @@ fn a_snare_in_the_long_grass_takes_a_hare_only_while_nobody_is_near_and_gives_it
     let hare = primitive_shared::animals::carcass_at_stage(primitive_shared::animals::Species::Hare, 0);
     assert!(s.until(3.0, |s| s.block(cell) == Some(hare)), "the hare was not laid down: {:?}", s.block(cell).map(t::block_name));
     assert!(s.until(2.0, |s| s.inventory.count(t::BLOCK_SNARE) == 1), "the snare did not come back into the pack");
+    no_corrections(&s);
+}
+
+/// **A hare is carried home whole and taken apart in the pack**
+/// ("собирать маленьких животных в виде тушек и разделывать их прямо в
+/// инвентаре"). The fist on it lifts it where it used to destroy it, the hand
+/// picks it up, and a knife dropped on it in the pack makes the cuts a knife
+/// makes in the grass, one at a time and in their order -- the skin, the
+/// sinew, the bone, the meat -- until nothing of it is left in the slot.
+#[test]
+fn a_hare_is_lifted_whole_and_taken_apart_in_the_pack_with_a_knife() {
+    use primitive_shared::animals::{carcass_at_stage, Species};
+    let mut s = Scenario::new();
+    let (x0, z) = FIELD;
+    let cell = (x0 + 2, GROUND + 1, z);
+    s.stand_at(feet_on(x0, z));
+    s.build(&[(cell, carcass_at_stage(Species::Hare, 0))]);
+    s.look_at(DVec3::new(cell.0 as f64 + 0.5, cell.1 as f64 + 0.05, cell.2 as f64 + 0.5));
+    s.until(3.0, |s| s.aimed().is_some());
+    s.input.breaking = true;
+    let lifted = s.until(6.0, |s| s.block(cell) == Some(t::BLOCK_AIR));
+    s.input.breaking = false;
+    assert!(lifted, "the hare would not come up off the grass");
+    // Seen lying before it is reached for, as a player does: the drop comes
+    // down the wire a snapshot after the cell went.
+    let lying = |s: &Scenario| s.in_view.iter().any(|e| matches!(e.kind, primitive_shared::protocol::EntityKind::Item { block, .. } if t::block_kind(block) == t::BLOCK_CARCASS_HARE));
+    assert!(s.until(2.0, lying), "the hare came off the grass and was not seen lying");
+    s.pick_up_round(3.5);
+    assert!(s.until(2.0, |s| slot_of(s, t::BLOCK_CARCASS_HARE).is_some()), "the hare did not go into the pack");
+    s.give(t::BLOCK_FLINT_KNIFE, 1);
+    s.seconds(0.3);
+    let knife = slot_of(&s, t::BLOCK_FLINT_KNIFE).expect("the knife is not in the pack");
+    let cuts = [t::BLOCK_PELT, t::BLOCK_SINEW, t::BLOCK_BONE, t::BLOCK_HARE_MEAT];
+    let counts = |s: &Scenario| cuts.map(|cut| s.inventory.count(cut));
+    let mut came = Vec::new();
+    for cut in 0..cuts.len() {
+        let hare = slot_of(&s, t::BLOCK_CARCASS_HARE).unwrap_or_else(|| panic!("the hare was gone before cut {cut}"));
+        let before = counts(&s);
+        s.send(ClientMessage::ButcherInPack { carcass: hare as u8, blade: knife as u8 });
+        assert!(s.until(2.0, |s| counts(s) != before), "cut {cut} gave nothing");
+        let after = counts(&s);
+        came.extend(cuts.iter().zip(before.iter().zip(after.iter())).filter(|(_, (b, a))| a > b).map(|(&cut, _)| cut));
+    }
+    assert_eq!(came, cuts.to_vec(), "the hare did not come apart skin, sinew, bone, meat");
+    assert!(s.until(1.0, |s| slot_of(s, t::BLOCK_CARCASS_HARE).is_none()), "a hare cut four times is still in the pack");
     no_corrections(&s);
 }
 
@@ -2987,20 +3394,13 @@ fn snowshoes_cross_a_drift_far_faster_than_bare_feet() {
     no_corrections(&s);
 }
 
+// The cheese that was pressed here by hand is made in a barrel now, and is
+// played whole in `keeping_tests` (the ewe, the jug, the rennet, the cellar).
 #[test]
-fn milk_pressed_with_salt_ripens_to_cheese_in_a_cellar_and_mead_warms_a_cold_drinker() {
+fn mead_warms_a_cold_drinker_and_pemmican_is_pounded_by_hand() {
     let mut s = Scenario::new();
     let (x0, z) = FIELD;
     s.stand_at(feet_on(x0, z));
-    // Cheese: two bowls and a handful of salt, the bowls back.
-    s.give(t::BLOCK_BOWL_MILK, 2);
-    s.give(t::BLOCK_SALT, 1);
-    craft(&mut s, "press cheese");
-    assert!(s.until(3.0, |s| slot_of(s, t::BLOCK_CURD).is_some()), "no young cheese was pressed");
-    assert_eq!(s.inventory.count(t::BLOCK_BOWL), 2, "the bowls were not given back");
-    // Two days in a cellar's air.
-    s.server().work_pack(8, 8.0);
-    assert!(s.until(2.0, |s| s.inventory.count(t::BLOCK_CHEESE) == 1), "two days in the cellar did not ripen it");
     // Mead: two combs in a jug of the river, a day in the warm.
     s.give(t::BLOCK_HONEY, 2);
     s.give(t::jug_of(primitive_shared::body::Water::Fresh), 1);
@@ -3053,7 +3453,8 @@ fn a_knife_takes_bark_off_a_birch_and_a_willow_and_bast_off_a_nettle_and_the_bar
     let cut = s.until(8.0, |s| s.block(nettle) == Some(t::BLOCK_AIR));
     s.input.breaking = false;
     assert!(cut, "the nettle was not cut");
-    s.stand_at(feet_on(nettle.0, nettle.2));
+    s.seconds(0.6);
+    s.pick_up_round(3.5);
     assert!(s.until(4.0, |s| s.inventory.count(t::BLOCK_NETTLE_BAST) == 1), "the nettle gave no bast");
     assert_eq!(s.inventory.count(t::BLOCK_FIBER), 0, "the knife took fibre as well as bast");
     // A bruised leg, and the bark bound on it.
@@ -3349,7 +3750,14 @@ fn nothing_is_put_or_set_down_over_the_air_of_a_partial_top() {
             // ...except a thing set down, which has no foot to hang and lies
             // on any level top at its height (`types::set_down_drop`): the
             // slab, the tread, the floor dug down and the heap. Not the fire.
-            let whole = ground == t::BLOCK_STONE || (set_down && t::set_down_drop(ground).is_some());
+            // And a thing on legs -- the chair, the barrel -- stands on any
+            // level top a cell across, drawn and collided at its height
+            // (`types::standing_drop`): the slab, the dug floor, the heap, but
+            // not the tread, where two legs would be in the riser. It was
+            // refused on every lip of a hillside once.
+            let whole = ground == t::BLOCK_STONE
+                || (set_down && t::set_down_drop(ground).is_some())
+                || (t::is_standing_model(thing) && t::standing_drop(ground).is_some());
             let went = there.is_some_and(|b| !t::is_air(b));
             assert_eq!(
                 went,
@@ -3398,6 +3806,10 @@ fn a_thing_set_down_on_a_lip_a_slab_and_a_stair_lies_on_it_and_is_picked_up_agai
         let aim = DVec3::new(f64::from(cell.0) + across, f64::from(cell.1) + f64::from(top), f64::from(cell.2) + 0.5);
         s.select(t::BLOCK_COPPER_KNIFE);
         s.look_at(aim);
+        // **Given the frames the cell takes to arrive.** Asked at once, it
+        // was asked of a chunk a busy machine had not meshed yet, and the
+        // full suite saw "not aiming" about one run in two.
+        s.until(2.0, |s| s.aimed().map(|(c, _)| c) == Some(cell));
         assert_eq!(s.aimed().map(|(c, _)| c), Some(cell), "not aiming at the {}", t::block_name(ground));
         let before = s.inventory.count(t::BLOCK_COPPER_KNIFE);
         s.hold(Action::Sprint);
@@ -3433,6 +3845,71 @@ fn a_thing_set_down_on_a_lip_a_slab_and_a_stair_lies_on_it_and_is_picked_up_agai
         assert!(back, "the knife on a {} did not come back to the hand", t::block_name(ground));
     }
     no_corrections(&s);
+}
+
+/// **"предметы не подбираются, если их выкинул игрок".** A stack thrown a
+/// little ahead lands inside the thrower's reach, and the thrower walked
+/// onto it and it stayed on the ground -- under the timers that kept a throw
+/// from being walked straight back up. There is no walking things up now:
+/// standing still or walking over it, a throw stays down (that is the
+/// firepit), and a hand reaching for it takes it -- the thrower's, or a
+/// friend's for the next throw.
+#[test]
+fn a_stack_thrown_ahead_stays_down_until_a_hand_takes_it_the_throwers_or_a_friends() {
+    let mut host = Scenario::new();
+    let mut friend = host.join("friend");
+    let (x0, z) = FIELD;
+    let stone = t::BLOCK_COBBLESTONE;
+    host.stand_at(feet_on(x0, z));
+    friend.stand_at(feet_on(x0 + 8, z));
+    // The same four both times: the second throw is what the first one
+    // brought back.
+    let throw = |host: &mut Scenario| {
+        if host.inventory.count(stone) == 0 {
+            host.give(stone, 4);
+        }
+        host.select(stone);
+        // Ahead and down, the way a stack is let go at the ground in front.
+        host.look_at(DVec3::new(x0 as f64 + 1.5, GROUND as f64 + 1.0, z as f64 + 0.5));
+        // Long enough for the server to have the look: a throw goes where
+        // the server thinks the head is pointing.
+        host.seconds(0.3);
+        host.send(ClientMessage::DropSlot { slot: host.input.hotbar_slot as u8, whole_stack: true });
+    };
+
+    throw(&mut host);
+    host.until_both(&mut friend, 2.5, |_, _| false);
+    assert_eq!(host.inventory.count(stone), 0, "a thrower standing still took the throw straight back");
+    let feet = host.feet();
+    let lies = host.server().items_of(stone);
+    assert!(
+        lies.iter().any(|at| ((at.0 - feet.x).powi(2) + (at.2 - feet.z).powi(2)).sqrt() < 1.4),
+        "the throw landed out of reach, which never was the bug: {lies:?} from {feet:?}"
+    );
+    // Walked over, it stays down: things are bent down for now.
+    host.face(0.0);
+    host.hold(Action::Forward);
+    host.until_both(&mut friend, 1.0, |_, _| false);
+    host.release_all();
+    assert_eq!(host.inventory.count(stone), 0, "walking over the throw picked it up");
+    // Back to it, and bent down for.
+    let at = host.server().items_of(stone)[0];
+    host.stand_at((at.0 + 1.2, f64::from(GROUND + 1), at.2));
+    host.pick_up_at(DVec3::new(at.0, at.1, at.2));
+    let back = host.until_both(&mut friend, 3.0, |h, _| h.inventory.count(stone) == 4);
+    assert!(back, "the thrower reached for their throw and it stayed on the ground: {:?}", host.server().items_of(stone));
+
+    host.stand_at(feet_on(x0, z));
+    throw(&mut host);
+    host.until_both(&mut friend, 1.5, |_, _| false);
+    friend.stand_at(feet_on(x0 + 3, z));
+    let at = host.server().items_of(stone)[0];
+    friend.pick_up_at(DVec3::new(at.0, at.1, at.2));
+    let took = host.until_both(&mut friend, 4.0, |_, f| f.inventory.count(stone) == 4);
+    assert!(took, "a friend reached for the host's throw and it stayed on the ground: {:?}", host.server().items_of(stone));
+    assert_eq!(host.inventory.count(stone), 0, "the host took back what the friend was walking to");
+    no_corrections(&host);
+    no_corrections(&friend);
 }
 
 /// Looks from `eye` at `target` for a picture, without moving the body.
@@ -3649,6 +4126,36 @@ fn a_computer_that_slept_wakes_up_still_in_the_world() {
     came_back_to_the_same_world(&s, feet, &ground);
 }
 
+/// **A player standing still through slow frames is not timed out.** The
+/// same short fuse -- a ping a second, out after two seconds of silence --
+/// on the server every other scenario has, whose ticks come from the
+/// frames, and every frame fifty milliseconds of wall longer than it should
+/// be: a debug build with three more copies of itself beside it. Standing
+/// still, a player sends no transform, so all they say is the answer to each
+/// ping, a second of ticks apart -- four seconds of this wall. The server
+/// counted that silence by the wall and threw them out after the first one;
+/// see the keepalive in the server's tick loop.
+#[test]
+fn a_player_standing_still_through_slow_frames_is_not_timed_out() {
+    let mut s = Scenario::with_long_frames(
+        primitive_server::settings::ServerSettings {
+            keepalive_interval_secs: 1.0,
+            client_timeout_secs: 2.0,
+            ..super::scenario_settings()
+        },
+        1,
+    );
+    s.stand_at(feet_on(FIELD.0, FIELD.1));
+    s.seconds(1.0);
+    let feet = s.feet();
+    let ground = around(&s, feet);
+    for _ in 0..(3.0 / FRAME) as usize {
+        std::thread::sleep(Duration::from_millis(50));
+        s.frame();
+    }
+    came_back_to_the_same_world(&s, feet, &ground);
+}
+
 // ------------------------------------------------------------- the storm
 
 /// A lone tree standing on the field: four logs and a crown over them.
@@ -3845,6 +4352,55 @@ fn a_player_wades_out_to_a_mussel_bed_strips_it_and_is_left_looking_at_bare_rock
 }
 
 #[test]
+fn a_starfish_prised_off_a_flooded_floor_comes_up_in_the_water_and_into_the_pack() {
+    // «В море проблемы с выпадением предметов: сломать и получить морскую
+    // звезду нельзя.» A starfish gave nothing at all (`blocks`, its row),
+    // and the swing at it read as the sea swallowing the drop. Played in
+    // water, because water is where the drop has to survive: the cell it
+    // leaves is the water it stood in (`types::block_residue`), the drop
+    // is born in that water and has to come up where a swimmer's reach is.
+    let mut s = Scenario::new();
+    let (x0, z) = FIELD;
+    // A flooded hole two deep in the turf with the player wading in it, and
+    // beside them a starfish on a floor a block shallower with water over
+    // it: the sea bed in miniature, walled by the ground.
+    let star = (x0 + 1, GROUND - 1, z);
+    s.stand_at(feet_on(x0, z));
+    s.build(&[
+        ((x0, GROUND - 1, z), t::BLOCK_WATER),
+        ((x0, GROUND, z), t::BLOCK_WATER),
+        (star, t::BLOCK_STARFISH),
+        ((x0 + 1, GROUND, z), t::BLOCK_WATER),
+    ]);
+    s.stand_at((f64::from(x0) + 0.5, f64::from(GROUND - 1), f64::from(z) + 0.5));
+    s.frames(2);
+    // At the flat thing itself, a hair above the floor it lies on.
+    s.look_at(DVec3::new(f64::from(star.0) + 0.5, f64::from(star.1) + 0.03, f64::from(star.2) + 0.5));
+    // The swing's own aim, which looks through water (`aimed_block_to_mine`);
+    // a click from above the surface would be a drink.
+    assert_eq!(
+        crate::aimed_block_to_mine(&s.chunks, &s.camera).map(|(cell, _)| cell),
+        Some(star),
+        "the swing does not reach the starfish through the water"
+    );
+    s.input.breaking = true;
+    let gone = s.until(6.0, |s| s.block(star).is_some_and(|b| t::block_kind(b) != t::BLOCK_STARFISH));
+    s.input.breaking = false;
+    assert!(gone, "the starfish never came off: {:?}", s.block(star).map(t::block_name));
+    // ...and is reached for where it came up in the water.
+    s.seconds(1.0);
+    s.pick_up_round(3.0);
+    assert!(
+        s.until(6.0, |s| s.inventory.count(t::BLOCK_STARFISH) >= 1),
+        "the starfish came off the floor and never reached the pack"
+    );
+    // ...and the seagrass beside it gives what its row says: dried seagrass,
+    // a coast's thatch and bedding (the owner's choice over fibre).
+    assert_eq!(t::block_drop(t::BLOCK_SEAGRASS), Some(t::BLOCK_DRIED_SEAGRASS), "seagrass cut under water does not give dried seagrass");
+    assert_eq!(t::block_drop(t::BLOCK_SHELL), Some(t::BLOCK_SHELL), "a shell prised off gives nothing");
+}
+
+#[test]
 fn a_monkey_that_reaches_a_player_holding_food_takes_one_and_the_player_is_told() {
     use primitive_shared::animals::Species;
     // **The troop's whole point, end to end.** A monkey decides in the
@@ -3884,7 +4440,7 @@ fn a_monkey_that_reaches_a_player_holding_food_takes_one_and_the_player_is_told(
 /// server's own state, because the line over the belt is drawn from the
 /// client's copy and a client that never got the list would show the wrong
 /// prompt forever.
-fn knowledge(s: &Scenario) -> primitive_shared::discovery::Discovered {
+pub(super) fn knowledge(s: &Scenario) -> primitive_shared::discovery::Discovered {
     s.heard
         .iter()
         .rev()
@@ -3918,18 +4474,20 @@ fn break_by_hand(s: &mut Scenario, cell: (i32, i32, i32)) {
     assert!(gone, "{:?} would not break by hand", s.block(cell).map(t::block_name));
 }
 
-/// Breaks what is at `cell` from two steps away and then walks over the
-/// spot to pick it up.
+/// Breaks what is at `cell` from two steps away and then bends down for
+/// what fell.
 ///
-/// **The walk is not a formality.** A break leaves the thing lying on the
+/// **The reach is not a formality.** A break leaves the thing lying on the
 /// ground as an item (`spawn_block_drop`); nothing goes straight into the
-/// pack. A test that skipped the walk would be testing a game this is not.
+/// pack but a crop, and nothing is walked up. A test that skipped the reach
+/// would be testing a game this is not.
 fn take_by_hand(s: &mut Scenario, cell: (i32, i32, i32)) {
     s.stand_at((cell.0 as f64 + 2.5, cell.1 as f64, cell.2 as f64 + 0.5));
     s.seconds(0.3);
     break_by_hand(s, cell);
-    s.stand_at((cell.0 as f64 + 0.5, cell.1 as f64, cell.2 as f64 + 0.5));
-    s.seconds(0.8);
+    s.seconds(0.6);
+    s.pick_up_round(3.0);
+    s.seconds(0.3);
 }
 
 /// **A new player is told the first three things and does them.**
@@ -3989,22 +4547,26 @@ fn a_player_who_has_just_woken_up_is_shown_three_things_to_do_and_then_left_alon
 
     // A flint off the gravel, knapped: a third of the strikes shatter the
     // nodule, so there are several of them, exactly as there would be on a
-    // riverbank.
-    let flints: Vec<_> = (0..6).map(|n| ((x0 + 3, g + 1, z + 1 + n), t::BLOCK_FLINT)).collect();
+    // riverbank. **Ten, not six.** The die is the server's, from the clock
+    // (`acts::crafting`), and with six laid and four or five of them
+    // coming up, every one shattering is a chance in seventy: "six nodules
+    // and not one flake" went red once in a full run and never alone. Ten
+    // is a chance in thirty thousand.
+    let flints: Vec<_> = (0..10).map(|n| ((x0 + 3, g + 1, z + 1 + n), t::BLOCK_FLINT)).collect();
     s.build(&flints);
     s.seconds(0.3);
     for &(cell, _) in &flints {
         take_by_hand(&mut s, cell);
     }
     assert!(s.until(3.0, |s| s.inventory.count(t::BLOCK_FLINT) >= 4), "the flint did not come up");
-    for _ in 0..6 {
-        if s.inventory.count(t::BLOCK_FLINT_FLAKE) > 0 {
+    for _ in 0..10 {
+        if s.inventory.count(t::BLOCK_FLINT_FLAKE) > 0 || s.inventory.count(t::BLOCK_FLINT) == 0 {
             break;
         }
         craft(&mut s, "flint flakes");
         s.seconds(0.4);
     }
-    assert!(s.inventory.count(t::BLOCK_FLINT_FLAKE) > 0, "six nodules and not one flake");
+    assert!(s.inventory.count(t::BLOCK_FLINT_FLAKE) > 0, "ten nodules and not one flake");
     assert!(
         s.until(3.0, |s| first_step(&knowledge(s)).is_none()),
         "all three were done and the game was still prompting: {:?}",
@@ -4088,6 +4650,74 @@ fn hay_built_into_a_stack_by_the_pen_keeps_a_ewe_through_a_winter_week_and_the_e
         s.block(stack).and_then(t::hay_in_stack).is_some(),
         "one ewe ate a stack of eight in a week: {:?}",
         s.block(stack).map(t::block_kind)
+    );
+    // ...and lower by what she ate, to the eye: the stack is drawn as tall
+    // as its hay (`types::block_layers`). It was the whole cube in the
+    // night check's picture of this scenario, five bites in.
+    let left = s.block(stack).and_then(t::hay_in_stack).expect("the stack is gone");
+    let (_, top) = s.drawn_bounds(stack, stack).expect("nothing is drawn of the stack");
+    let height = f32::from(left) / f32::from(t::HAYSTACK_HOLDS);
+    assert!(
+        (top[1] - (stack.1 as f32 + height)).abs() < 0.02,
+        "a stack with {left} hay of {} left is drawn {} high",
+        t::HAYSTACK_HOLDS,
+        top[1] - stack.1 as f32
+    );
+    no_corrections(&s);
+}
+
+/// **A stack eaten to half is half a block high, wherever it is asked.**
+/// Drawn, walked onto, stood on and aimed at, as a player meets one in the
+/// pen after a flock has had four days of it: the night check's picture of
+/// the winter scenario showed a whole cube five bites in, because the stack
+/// was its row's cube whatever was eaten (`types::block_layers`). Walked at,
+/// the half stack is a step up -- `PLAYER_STEP_HEIGHT` is half a block --
+/// and the player stands on the hay that is left, not on the air over it
+/// where the whole cube used to hold them, with the server agreeing all the
+/// way: one collider on both sides (`geometry::for_each_block_box`), and the
+/// anticheat's ground under the feet.
+#[test]
+fn a_haystack_eaten_to_half_is_walked_onto_and_stood_on_half_a_block_up_without_a_correction() {
+    let mut s = Scenario::new();
+    let (x0, z) = FIELD;
+    let g = GROUND;
+    let stack = (x0 + 3, g + 1, z);
+    s.stand_at(feet_on(x0, z));
+    s.build(&[(stack, t::haystack_holding(t::HAYSTACK_HOLDS))]);
+    let middle = DVec3::new(f64::from(stack.0) + 0.5, f64::from(stack.1) + 0.4, f64::from(stack.2) + 0.5);
+    let view = middle + DVec3::new(-3.2, 1.9, 2.6);
+    photograph(&mut s, view, middle, "haystack_whole");
+    // Four days of one ewe, written as the server's own bites would leave it.
+    let half = t::HAYSTACK_HOLDS / 2;
+    s.build(&[(stack, t::haystack_holding(half))]);
+    photograph(&mut s, view, middle, "haystack_eaten_to_half");
+    let (_, top) = s.drawn_bounds(stack, stack).expect("nothing is drawn of the stack");
+    let half_up = g as f32 + 1.5;
+    assert!((top[1] - half_up).abs() < 0.02, "a half stack is drawn up to {}, not {half_up}", top[1]);
+
+    // The ray: aimed at the hay, it is the stack; aimed over it, through
+    // where the whole stack's top used to be, it is the ground beyond.
+    s.look_at(DVec3::new(f64::from(stack.0) + 0.5, f64::from(half_up) - 0.2, f64::from(stack.2) + 0.5));
+    assert_eq!(s.aimed().map(|(cell, _)| cell), Some(stack), "the hay that is left is not aimed at");
+    s.look_at(DVec3::new(f64::from(stack.0) + 0.5, f64::from(half_up) + 0.25, f64::from(stack.2) + 0.5));
+    let over = s.aimed();
+    assert!(over.is_none_or(|(cell, _)| cell != stack), "the crosshair stopped at the eaten half of the stack: {over:?}");
+
+    // Walked at, it is a step up, and the feet come to rest on the hay.
+    s.face(0.0);
+    s.hold(Action::Forward);
+    let on = s.until(4.0, |s| {
+        let feet = s.feet();
+        feet.x.floor() as i32 == stack.0 && (feet.y - f64::from(half_up)).abs() < 1e-3 && s.player.grounded
+    });
+    s.release_all();
+    assert!(on, "the player never stood on the half stack: feet at {:?}", s.feet());
+    s.seconds(1.0);
+    let feet = s.feet();
+    assert!(
+        (feet.y - f64::from(half_up)).abs() < 1e-3 && s.player.grounded,
+        "standing on a half stack, the feet are at {} and not on the hay at {half_up}",
+        feet.y
     );
     no_corrections(&s);
 }
@@ -4220,7 +4850,7 @@ fn age_of(s: &Scenario) -> Option<primitive_shared::ladder::Age> {
 
 /// Puts the pack's stack of `block` into hearth square `slot` the way a
 /// player drags it: picked up off the pack, put down on the square.
-fn load_hearth(s: &mut Scenario, block: t::BlockId, slot: usize) {
+pub(super) fn load_hearth(s: &mut Scenario, block: t::BlockId, slot: usize) {
     let square = crate::ui::chest_screen::hearth_slot_rect(slot).expect("a hearth square");
     let from = pack_square(s, block);
     s.chest_click(from);
@@ -4247,7 +4877,7 @@ fn load_hearth(s: &mut Scenario, block: t::BlockId, slot: usize) {
 /// hand, because digging is a scenario of its own
 /// (`earth_dug_out_comes_as_four_handfuls_and_four_handfuls_heap_back_into_the_hole`)
 /// and a mine is a walk this harness cannot make in real time. The pot and
-/// the mould are given fired: a firing is 110 seconds of a hearth's clock
+/// the mould are given fired: a firing is four minutes of a hearth's clock
 /// each (`hearth::batch_seconds`), the smelt here runs the same batch code,
 /// and a scenario that took eight minutes would be one nobody runs.
 #[test]
@@ -4490,6 +5120,7 @@ fn a_night_by_a_lit_firepit_keeps_the_wolves_at_the_edge_of_its_light_and_the_sl
     assert!(s.health >= health, "somebody sitting by a lit firepit was bitten: {health} -> {}", s.health);
 
     // Down on the straw by the fire, and the worst roll there is.
+    let before_sleep = s.server().world_days();
     let bed = (x0, GROUND + 1, z + 1);
     s.server().place_block(bed.0, bed.1, bed.2, t::BLOCK_STRAW_BED);
     assert!(s.until(2.0, |s| s.block(bed) == Some(t::BLOCK_STRAW_BED)), "the straw never arrived");
@@ -4499,6 +5130,7 @@ fn a_night_by_a_lit_firepit_keeps_the_wolves_at_the_edge_of_its_light_and_the_sl
         s.heard_any(|m| matches!(m, ServerMessage::TimeSync { time_of_day, .. } if (*time_of_day - 0.25).abs() < 1e-3))
     });
     assert!(dawn, "a night asleep by a lit firepit never reached the morning");
+    assert!(s.server().world_days() > before_sleep, "the sun rose but the calendar went back to yesterday");
     assert!(
         !s.heard_any(|m| matches!(m, ServerMessage::Notice { what: Notice::WokenByWolves })),
         "woken by wolves beside a lit firepit"
@@ -4696,9 +5328,8 @@ fn a_player_who_walks_to_the_brink_of_a_bank_sees_the_clay_in_its_face() {
         "digging down from the meadow behind the bank went through {taken:?} and never reached clay"
     );
     assert!(taken.len() <= 3, "the clay was {} spadefuls down: {taken:?}", taken.len());
-    // The lump has to be walked over before it is in the pack, and the
-    // player is standing in the hole it came out of: give it the moment
-    // that takes.
+    // The lump lies in the hole it came out of, and is bent down for.
+    s.pick_up_round(3.0);
     assert!(
         s.until(5.0, |s| s.inventory.count(t::BLOCK_HANDFUL_CLAY) > before),
         "the clay came out of the ground and never reached the pack"
@@ -4756,20 +5387,34 @@ fn a_tumbleweed_rolls_before_a_storm_and_stops_at_a_wall_across_its_way() {
     no_corrections(&s);
 }
 
+/// **A tumbleweed blown into a player rolls on by, and is caught by hand.**
+/// It used to go into the pack of whoever it touched; nothing does that now
+/// -- a ball of dry stems bumps a shin and goes on with the wind -- and a
+/// hand reaching for it as it passes takes it.
 #[test]
-fn a_tumbleweed_blown_into_a_player_ends_up_in_the_pack() {
+fn a_tumbleweed_blown_into_a_player_rolls_on_and_is_caught_by_hand() {
     let mut s = Scenario::new();
     s.server().console_command("/weather storm");
     let ((dx, dz), _) = storm_wind(&s);
     let start = (FIELD.0 as f64 + 0.5, (GROUND + 1) as f64 + 0.4, FIELD.1 as f64 + 0.5);
-    // Standing six blocks down the wind: the ball comes to the player.
-    s.stand_at(feet_on((start.0 + dx * 6.0).floor() as i32, (start.2 + dz * 6.0).floor() as i32));
+    // Standing three blocks down the wind: the ball comes to the player.
+    s.stand_at(feet_on((start.0 + dx * 3.0).floor() as i32, (start.2 + dz * 3.0).floor() as i32));
     assert!(s.server().drop_item(t::BLOCK_TUMBLEWEED, start), "the store refused the ball");
-    assert!(
-        s.until(10.0, |s| s.inventory.count(t::BLOCK_TUMBLEWEED) > 0),
-        "the ball never reached the pack; it is at {:?}",
-        nearest_ball(&s, start)
-    );
+    // Reached for, through the game's own hand, while it is within reach.
+    let mut caught = false;
+    for _ in 0..(10.0 / FRAME) as usize {
+        let feet = s.feet();
+        if let Some(ball) = nearest_ball(&s, start).filter(|b| ((b.0 - feet.x).powi(2) + (b.2 - feet.z).powi(2)).sqrt() < 2.5) {
+            s.pick_up_at(DVec3::new(ball.0, ball.1, ball.2));
+        } else {
+            s.frame();
+        }
+        if s.inventory.count(t::BLOCK_TUMBLEWEED) > 0 {
+            caught = true;
+            break;
+        }
+    }
+    assert!(caught, "the ball was never caught; it is at {:?}", nearest_ball(&s, start));
     no_corrections(&s);
 }
 
@@ -5073,6 +5718,160 @@ fn a_hare_the_player_walks_at_bolts_and_is_not_caught() {
     no_corrections(&s);
 }
 
+/// **A boar that charges stops, turns where it stands, and comes again -- and
+/// never gores while it is still coming round.** The owner's complaint, as a
+/// player sees it: "it charges, then turns round on a perfect arc, runs
+/// back and strikes while it is still turning, like a robot". Played: a
+/// boar provoked at close range, a sidestep as it arrives, and eight seconds
+/// of what the client is sent -- where the boar is, which way it faces, and
+/// every blow that takes health off. See `animals::GROUND_TURN_ACCEL` for
+/// the body under it and `hunter::gore` for the blow.
+#[test]
+fn a_boar_charging_a_player_who_sidesteps_stops_turns_and_comes_again_and_never_gores_mid_turn() {
+    use primitive_shared::animals::Species;
+    use primitive_shared::protocol::EntityKind;
+    let mut s = Scenario::new();
+    s.server().hold_wild_spawning();
+    let (x0, z) = FIELD;
+    s.stand_at(feet_on(x0, z));
+    s.seconds(0.5);
+    s.face(0.0);
+    let feet = s.feet();
+    let boar = s
+        .server()
+        .spawn_animal(Species::Boar, (feet.x as f32 + 2.8, feet.y as f32, feet.z as f32 + 0.3))
+        .expect("no boar would come");
+    // What the player is shown, a frame at a time: the boar's middle, its
+    // facing, the player's own feet and health.
+    struct Seen {
+        boar: DVec3,
+        yaw: f32,
+        feet: DVec3,
+        health: f32,
+    }
+    let look = |s: &Scenario| {
+        let state = s.entities.get(&boar)?;
+        let EntityKind::Animal { yaw, .. } = state.kind else {
+            return None;
+        };
+        Some(Seen { boar: DVec3::new(state.x, state.y, state.z), yaw, feet: s.feet(), health: s.health })
+    };
+    // The sidestep, as soon as it is seen coming: it spawned 2.8 off, and a
+    // tenth of a block nearer is a boar that has wound up and set off. Late
+    // enough that some runs take the tusks and some see it go past -- the
+    // properties below are asked of both.
+    let coming = s.until(8.0, |s| look(s).is_some_and(|b| apart_on_the_ground(b.boar, b.feet) < 2.7));
+    assert!(coming, "a boar a few blocks off never came at the player");
+    let mut seen: Vec<Seen> = Vec::new();
+    s.hold(Action::Left);
+    for _ in 0..(0.6 / FRAME) as u32 {
+        s.frame();
+        seen.extend(look(&s));
+    }
+    s.release(Action::Left);
+    for _ in 0..(8.0 / FRAME) as u32 {
+        s.frame();
+        seen.extend(look(&s));
+    }
+    // **...and then it is gone up to.** A boar that is not angry only comes
+    // at somebody inside its provoking range (`Species::provoke_range`,
+    // three), and a sidestep that carried the player out of it leaves a
+    // boar watching, which is its design and not this scenario's question.
+    // So the player walks back up to it, and it has to come again rather
+    // than stand there -- the blows of this part are judged with the rest.
+    let back_at = |seen: &[Seen]| {
+        seen.iter().skip(60).any(|b| apart_on_the_ground(b.boar, b.feet) < 2.3)
+            || seen.windows(2).any(|w| w[1].health < w[0].health - 0.05)
+    };
+    if !back_at(&seen) {
+        if let Some(b) = look(&s) {
+            s.face(((b.boar.z - b.feet.z) as f32).atan2((b.boar.x - b.feet.x) as f32));
+        }
+        s.hold(Action::Forward);
+        for _ in 0..(6.0 / FRAME) as u32 {
+            s.frame();
+            seen.extend(look(&s));
+            if seen.last().is_some_and(|b| apart_on_the_ground(b.boar, b.feet) < 2.8) {
+                break;
+            }
+        }
+        s.release(Action::Forward);
+        for _ in 0..(4.0 / FRAME) as u32 {
+            s.frame();
+            seen.extend(look(&s));
+        }
+    }
+    let swing = |from: f32, to: f32| {
+        let d = (to - from).rem_euclid(std::f32::consts::TAU);
+        if d > std::f32::consts::PI { d - std::f32::consts::TAU } else { d }
+    };
+    // **Every blow came from a boar facing the player and settled.** Judged
+    // against where the player stood over the last few frames, the nearest
+    // of them to its nose: a client's own feet run ahead of the ones the
+    // server judged the blow by, by the round trip, and a player strafing
+    // at a block from the tusks is a tenth of a radian a frame. The
+    // allowance over `STRIKE_AIM` is for the facing, which is the last one
+    // sent.
+    let mut blows = 0;
+    for i in 1..seen.len() {
+        // A blow, not the bleeding after one: a gore is a fifth of the bar
+        // at once, and the wound it leaves takes health off a hair a frame.
+        if seen[i].health >= seen[i - 1].health - 0.05 {
+            continue;
+        }
+        blows += 1;
+        let b = &seen[i - 1];
+        let off = (1..=i.min(8))
+            .map(|k| {
+                let p = &seen[i - k];
+                let toward = ((p.feet.z - b.boar.z) as f32).atan2((p.feet.x - b.boar.x) as f32);
+                swing(b.yaw, toward).abs()
+            })
+            .fold(f32::MAX, f32::min);
+        let back = i.min(6);
+        let turned = swing(seen[i - back].yaw, b.yaw).abs() / ((back - 1).max(1) as f32 * FRAME);
+        assert!(off < 0.65, "a blow landed at frame {i} from a boar {off:.2} rad off facing the player");
+        assert!(turned < 1.8, "a blow landed at frame {i} from a boar turning at {turned:.2} rad/s");
+    }
+    // **It stopped before it came round.** Speed over six frames, because
+    // what the client holds is the last snapshot and it moves in steps of
+    // three frames. The charge's line is the facing at its fastest; from
+    // there until its nose is three quarters round, every moment it is
+    // between a quarter and three quarters off that line it is shown at no
+    // more than a walk.
+    let speed = |i: usize| apart_on_the_ground(seen[i - 6].boar, seen[i].boar) / (6.0 * f64::from(FRAME));
+    let peak = (6..seen.len()).max_by(|&a, &b| speed(a).total_cmp(&speed(b))).expect("a run");
+    let charged = seen[peak].yaw;
+    let mut fastest_round = 0.0f64;
+    for (i, b) in seen.iter().enumerate().skip(peak) {
+        let off = swing(charged, b.yaw).abs();
+        if off >= std::f32::consts::FRAC_PI_4 * 3.0 {
+            break;
+        }
+        if off > std::f32::consts::FRAC_PI_4 {
+            fastest_round = fastest_round.max(speed(i));
+        }
+    }
+    assert!(
+        speed(peak) > f64::from(Species::Boar.walk_speed()) * 1.5,
+        "the boar never ran: {:.1} blocks a second at the most",
+        speed(peak)
+    );
+    assert!(
+        fastest_round < f64::from(Species::Boar.walk_speed()),
+        "the boar came round at {fastest_round:.1} blocks a second -- an arc, not a stop and a turn"
+    );
+    // **...and came again.** It is back at the player or has struck them:
+    // a boar that ran off and stayed off would pass everything above by
+    // never fighting.
+    let came = blows > 0 || seen.iter().skip(60).any(|b| apart_on_the_ground(b.boar, b.feet) < 2.3);
+    assert!(came, "the boar that missed never came at the player again");
+    if let Some(b) = seen.last() {
+        photograph(&mut s, b.feet + DVec3::new(-3.0, 2.5, 3.0), b.boar, "animals/boar_after_the_sidestep");
+    }
+    no_corrections(&s);
+}
+
 #[test]
 fn a_bear_eating_at_a_wild_hive_in_autumn_comes_at_a_player_who_walks_up() {
     use primitive_shared::animals::Species;
@@ -5133,6 +5932,11 @@ fn a_fox_takes_a_grouse_out_of_a_coop_left_open_and_carries_it_off() {
     use primitive_shared::animals::Species;
     use primitive_shared::horse::TACK_CARRYING;
     let mut s = Scenario::new();
+    // **Only the fox and the grouse.** A run that went red had two wild hares
+    // in the field beside the coop, and a hare in sight is quarry to a fox
+    // as much as a grouse is: whatever the scenario is asking, it is not
+    // asking about those.
+    s.server().hold_wild_spawning();
     let (x0, z) = FIELD;
     // **A coop**: stone walls round a three-by-three floor, a roof two blocks
     // up, and the door left open -- one cell wide, the full two high, on the
@@ -5242,6 +6046,108 @@ fn a_flock_of_ducks_goes_up_off_the_pond_when_a_player_comes_down_the_bank() {
 }
 
 #[test]
+fn a_duck_put_up_off_a_deep_pond_goes_up_smoothly_on_the_screen_and_never_under() {
+    // **What the owner saw**: ducks that "twitch and dive at random as they
+    // fly off". Two things, both the server's. The water was a switch, so a
+    // duck on a still pond bounced four tenths of a block twice a second; and
+    // a duck's flight was held over the pond's *bed*, so off a deep pond the
+    // fright took it down to the mud with its wings open. Both are read here
+    // where the player reads them: the position the client draws, frame by
+    // frame, between the snapshots it is sent.
+    use primitive_shared::animals::Species;
+    let mut s = Scenario::new();
+    let (x0, z) = FIELD;
+    s.stand_at(feet_on(x0, z));
+    s.seconds(1.0);
+    // Four deep and twenty across, its surface level with the grass round it:
+    // wide enough that the duck is still over it when it reads the ground
+    // ahead (`flight_floor`'s look-ahead), which is where a flight held over
+    // the bed took it down. In pieces, because one fill that size can outlast
+    // the wait for the server to say it was built.
+    for (dx, dz) in [(12, -9), (22, -9), (12, 1), (22, 1)] {
+        s.fill((x0 + dx, GROUND - 3, z + dz), (x0 + dx + 9, GROUND, z + dz + 9), t::BLOCK_WATER);
+    }
+    // Six and a half blocks out from the near bank -- further than a bird
+    // looks ahead (`AIR_LOOK_AHEAD`, five), so whichever way it is facing
+    // when it goes up, all it can see under it is water -- and the player
+    // stops on the grass at the edge, inside how far it notices somebody.
+    let duck = s
+        .server()
+        .spawn_animal(Species::Duck, (x0 as f32 + 18.5, GROUND as f32 + 0.6, z as f32 + 0.5))
+        .expect("no duck would come");
+    let surface = f64::from(GROUND) + f64::from(primitive_shared::fluid::surface_height(t::BLOCK_WATER));
+    // What the client draws is the body's *middle* (`Entities::drawn_at`; the
+    // feet are half a height under it), so "on the water" is the middle at
+    // the surface and "off it" is the feet over it.
+    let half = f64::from(Species::Duck.height()) * 0.5;
+    let settled = s.until(10.0, |s| s.sim.drawn_at(duck).is_some_and(|at| (at.y - surface).abs() < 0.3));
+    assert!(settled, "the duck never settled on the pond");
+    s.seconds(2.0);
+    let shots = std::env::var("PRIMITIVE_SCENARIO_SHOTS").is_ok();
+    // Pictures, when asked for: the duck sitting, close and at the water's
+    // level, every sixth frame (two snapshots) for a second; then its going,
+    // from the far bank, every fifth of a second once it is off its spot.
+    let bank = DVec3::new(f64::from(x0) + 26.0, surface + 1.0, f64::from(z) + 7.0);
+    // Sitting first: the bounce was there before anybody came.
+    let mut track = Vec::new();
+    for frame in 0..120 {
+        s.frame();
+        let at = s.sim.drawn_at(duck).expect("the duck went from the screen");
+        track.push(at);
+        if shots && frame % 6 == 0 && frame < 60 {
+            let close = DVec3::new(track[0].x + 1.4, surface + 0.35, track[0].z + 1.4);
+            let look = DVec3::new(track[0].x, surface + 0.15, track[0].z);
+            photograph(&mut s, close, look, &format!("animals/duck_sitting_{:02}", frame / 6));
+        }
+    }
+    let (low, high) = track.iter().fold((f64::MAX, f64::MIN), |(l, h), at| (l.min(at.y), h.max(at.y)));
+    // Then the walk down to the water, and every frame of what it does.
+    s.face(0.0);
+    s.hold(Action::Forward);
+    let mut shot = 1;
+    for frame in 0..(7 * 60) {
+        if s.feet().x > f64::from(x0) + 11.6 {
+            s.release(Action::Forward);
+        }
+        s.frame();
+        let Some(at) = s.sim.drawn_at(duck) else { break };
+        track.push(at);
+        if shots && frame % 12 == 0 && shot <= 16 && (at - track[119]).length() > 0.3 {
+            photograph(&mut s, bank, at, &format!("animals/duck_flush_{shot:02}"));
+            shot += 1;
+        }
+    }
+    s.release(Action::Forward);
+    let lowest = track.iter().map(|at| at.y - surface).fold(f64::MAX, f64::min);
+    let highest = track.iter().map(|at| at.y - half - surface).fold(f64::MIN, f64::max);
+    // **The bounce, as the eye takes it: the body turning round in the
+    // vertical.** A rise of more than a hair a frame followed by a fall of
+    // the same, or the other way: the bounce did it every third of a second,
+    // and a flight's own climb and glide (`AIR_CYCLE`, seven seconds) does it
+    // once or twice in the whole walk. Counted rather than measured, because
+    // a snapshot that reaches this harness a frame late stalls the body for
+    // a frame -- a jolt, but not a turn.
+    let rises: Vec<f64> = track.windows(2).map(|w| w[1].y - w[0].y).filter(|dy| dy.abs() > 0.004).collect();
+    let turns = rises.windows(2).filter(|w| w[0].signum() != w[1].signum()).count();
+    let jolt = track.windows(3).map(|w| ((w[2] - w[1]) - (w[1] - w[0])).length()).fold(0.0, f64::max);
+    eprintln!(
+        "duck flush: sitting {:.3} up and down, lowest middle {lowest:+.2} of the surface, highest feet {highest:+.2}, {turns} turns in the vertical, worst jolt {jolt:.3} a frame",
+        high - low
+    );
+    // With the pictures, the numbers that go under them: a tenth of a second
+    // apart, where the middle is and how far it moved in that frame.
+    if shots {
+        for (frame, w) in track.windows(2).enumerate().filter(|(f, _)| f % 6 == 0) {
+            eprintln!("duck frame {frame}: middle {:+.3} over the surface, step {:.4}", w[1].y - surface, (w[1] - w[0]).length());
+        }
+    }
+    assert!(high - low < 0.05, "a duck sitting on a still pond went up and down {:.2} of a block on the screen", high - low);
+    assert!(highest > 2.5, "the duck never got up off the pond ({highest:.2} over it)");
+    assert!(lowest > -0.3, "a duck put up off a deep pond went {:.2} under its surface", -lowest);
+    assert!(turns <= 4, "a duck on and off a pond turned up and down {turns} times in nine seconds on the screen");
+}
+
+#[test]
 fn a_frog_at_the_marsh_goes_quiet_when_a_player_walks_up_at_night() {
     use primitive_shared::animals::Species;
     use primitive_shared::protocol::Attitude;
@@ -5267,6 +6173,42 @@ fn a_frog_at_the_marsh_goes_quiet_when_a_player_walks_up_at_night() {
     assert!(hushed, "a frog went on singing with a player walking up to it");
     let distance = seen_animal(&s, frog).map_or(0.0, |(at, _, _)| apart_on_the_ground(at, s.feet()));
     assert!(distance > 5.0, "the frog only went quiet with the player {distance:.1} blocks off, on top of it");
+}
+
+/// **A frog sitting in the pond goes quiet too.** The server hushed it, but
+/// a body afloat was shown `Swimming` whatever its mind said, and the chorus
+/// is sung by every frog not shown `Alert` (`soundscape::calls`): a frog in
+/// the water sang on with a player standing over it -- the marsh's one
+/// warning gone wherever the frogs were in it, which is where frogs are.
+/// It was the marsh scenario above going red one run in three: the frog had
+/// wandered off the bank into the water.
+#[test]
+fn a_frog_in_the_pond_goes_quiet_when_a_player_walks_up_at_night() {
+    use primitive_shared::animals::Species;
+    use primitive_shared::protocol::Attitude;
+    let mut s = Scenario::new();
+    s.server().set_time_of_day(0.9);
+    let (x0, z) = FIELD;
+    s.stand_at(feet_on(x0, z));
+    s.seconds(1.0);
+    dig_a_pond(&mut s, x0 + 18, z - 5, 11, 12);
+    let frog = s
+        .server()
+        .spawn_animal(Species::Frog, (x0 as f32 + 23.5, GROUND as f32 - 0.5, z as f32 + 0.5))
+        .expect("no frog would come");
+    s.seconds(3.0);
+    assert!(
+        seen_animal(&s, frog).is_some_and(|(_, attitude, _)| attitude == Attitude::Swimming),
+        "the frog is not sitting in the pond: {:?}",
+        seen_animal(&s, frog)
+    );
+    s.face(0.0);
+    s.hold(Action::Forward);
+    let hushed = s.until(8.0, |s| seen_animal(s, frog).is_some_and(|(_, attitude, _)| attitude == Attitude::Alert));
+    s.release(Action::Forward);
+    assert!(hushed, "a frog in the pond went on singing with a player walking up to it: {:?}", seen_animal(&s, frog));
+    let distance = seen_animal(&s, frog).map_or(0.0, |(at, _, _)| apart_on_the_ground(at, s.feet()));
+    assert!(distance > 5.0, "the frog in the pond only went quiet with the player {distance:.1} blocks off");
 }
 
 #[test]
@@ -5349,4 +6291,2025 @@ fn the_woods_and_the_waters_five_stand_for_their_picture() {
     let middle = DVec3::new(x0 as f64 + 13.5, GROUND as f64 + 1.1, z as f64 + 1.5);
     photograph(&mut s, middle + DVec3::new(-6.5, 1.6, 1.0), middle, "animals/the_five");
     assert!(s.entities.len() >= 5, "only {} of the five were ever seen", s.entities.len());
+}
+
+// ---------------------------------------------------------------- the garden
+
+/// The point to look at to aim at the plant standing in `cell`: where it is
+/// drawn (`plant_spot`), a third of the way up.
+fn plant_point(cell: (i32, i32, i32), plant: t::BlockId) -> DVec3 {
+    let spot = primitive_shared::plant_spot::spot([cell.0, cell.1, cell.2], plant);
+    DVec3::new(
+        f64::from(cell.0) + f64::from(spot.middle[0]),
+        f64::from(cell.1) + f64::from(spot.height) * 0.35,
+        f64::from(cell.2) + f64::from(spot.middle[1]),
+    )
+}
+
+/// The first rooted plant in the pack, if any (`garden::is_rooted`).
+fn rooted_in_pack(s: &Scenario) -> Option<t::BlockId> {
+    s.inventory.slots().iter().flatten().map(|stack| stack.block).find(|&b| primitive_shared::garden::is_rooted(b))
+}
+
+/// Selects the hotbar square holding exactly `block` -- stage and all, where
+/// `Scenario::select` takes the first of its kind: a rooted flower and a cut
+/// one are the same kind, and planting the wrong one is refused.
+fn select_exactly(s: &mut Scenario, block: t::BlockId) {
+    let slot = (0..crate::logic::inventory::HOTBAR_SLOTS)
+        .find(|&i| s.inventory.block_in(i) == Some(block))
+        .unwrap_or_else(|| panic!("{block:#x} is not on the hotbar"));
+    s.input.hotbar_slot = slot;
+    s.net.send(ClientMessage::SelectSlot { slot: slot as u8 });
+    s.frames(3);
+}
+
+/// Holds the swing on whatever is aimed at until `cell` holds something else,
+/// and says how many frames that took.
+fn swing_until_it_changes(s: &mut Scenario, cell: (i32, i32, i32), seconds: f32) -> Option<u32> {
+    let was = s.block(cell);
+    s.input.breaking = true;
+    let mut frames = None;
+    for frame in 1..=(seconds / FRAME) as u32 {
+        s.frame();
+        if s.block(cell) != was {
+            frames = Some(frame);
+            break;
+        }
+    }
+    s.input.breaking = false;
+    s.frames(2);
+    frames
+}
+
+#[test]
+fn a_meadow_mown_with_a_knife_gives_cut_grass_and_grows_back_and_a_bare_hand_only_tears_it() {
+    // "Почему-то трава не ломается": the first swing at a meadow takes the
+    // grass off it and leaves the turf, a knife gathers what it cut, a hand
+    // gathers nothing, and the server grows it back.
+    let mut s = Scenario::new();
+    s.server().console_command("/time noon");
+    let (x0, z) = FIELD;
+    let g = GROUND;
+    let cut = (x0 + 2, g, z);
+    let torn = (x0 + 2, g, z + 1);
+    for cell in [cut, torn] {
+        s.server().place_block(cell.0, cell.1, cell.2, t::BLOCK_GRASS);
+        s.server().place_block(cell.0, cell.1 + 1, cell.2, t::BLOCK_AIR);
+    }
+    // A patch of tufts and flowers beside it, for the picture of where plants
+    // stand in their cells now (`plant_spot`): no two on the same spot.
+    let mut patch = Vec::new();
+    for dx in 4..9 {
+        for dz in -2..3 {
+            let plant = if (dx + dz) % 3 == 0 { t::BLOCK_FLOWER } else { t::BLOCK_TALL_GRASS };
+            s.server().place_block(x0 + dx, g, z + dz, t::BLOCK_GRASS);
+            s.server().place_block(x0 + dx, g + 1, z + dz, plant);
+            patch.push((x0 + dx, g + 1, z + dz));
+        }
+    }
+    s.stand_at(feet_on(x0 + 1, z));
+    assert!(s.until(5.0, |s| s.block(cut) == Some(t::BLOCK_GRASS)), "the meadow never arrived");
+    assert!(s.until(5.0, |s| patch.iter().all(|&c| s.block(c).is_some_and(t::is_cross))), "the patch never arrived");
+    let middle = DVec3::new(f64::from(x0) + 6.5, f64::from(g) + 1.0, f64::from(z) + 0.5);
+    photograph(&mut s, middle + DVec3::new(-3.5, 2.2, 0.8), middle, "garden/plants_off_the_grid");
+    s.shot("garden/meadow_before_the_mow");
+
+    s.give(t::BLOCK_FLINT_KNIFE, 1);
+    s.select(t::BLOCK_FLINT_KNIFE);
+    s.look_at_face(cut, (0, 1, 0));
+    assert!(swing_until_it_changes(&mut s, cut, 5.0).is_some(), "the knife never took the grass off");
+    let mown = s.block(cut).unwrap();
+    assert!(primitive_shared::garden::is_mown(mown), "the first swing left {mown:#x}, not mown turf");
+    assert!(
+        s.until(4.0, |s| s.inventory.count(t::BLOCK_FIBER) > 0 || !s.server().items_of(t::BLOCK_FIBER).is_empty()),
+        "a knife mowed a meadow and nothing was gathered"
+    );
+    s.shot("garden/meadow_after_the_mow");
+
+    // A bare hand: the grass comes off, and nothing with it.
+    let fibre_before = s.server().items_of(t::BLOCK_FIBER).len() as u32 + s.inventory.count(t::BLOCK_FIBER);
+    s.input.hotbar_slot = (0..crate::logic::inventory::HOTBAR_SLOTS).find(|&i| s.inventory.block_in(i).is_none()).expect("an empty hand");
+    s.net.send(ClientMessage::SelectSlot { slot: s.input.hotbar_slot as u8 });
+    s.frames(3);
+    s.look_at_face(torn, (0, 1, 0));
+    assert!(swing_until_it_changes(&mut s, torn, 5.0).is_some(), "a hand never tore the grass off");
+    assert!(primitive_shared::garden::is_mown(s.block(torn).unwrap()), "a hand's swing did not leave mown turf");
+    s.seconds(1.0);
+    let fibre_after = s.server().items_of(t::BLOCK_FIBER).len() as u32 + s.inventory.count(t::BLOCK_FIBER);
+    assert_eq!(fibre_after, fibre_before, "a bare hand gathered cut grass");
+
+    // ...and it grows back, on the server, where everybody sees it.
+    s.server().advance_growth(primitive_shared::garden::MOWN_REGROW_SECONDS * 1.4);
+    assert!(
+        s.until(3.0, |s| s.block(cut) == Some(t::BLOCK_GRASS) && s.block(torn) == Some(t::BLOCK_GRASS)),
+        "the mown meadow never grew back: {:?} {:?}",
+        s.block(cut),
+        s.block(torn)
+    );
+    no_corrections(&s);
+}
+
+#[test]
+fn a_meadow_the_water_stood_on_comes_out_of_it_bare_earth_and_has_not_grown_back_an_hour_later() {
+    // "После затопления трава снова появляется": the water over a meadow
+    // only hid its blades, and the frame it went they were all there again.
+    // Now the turf it stood on drowns (`garden::drowned`): bare earth, no
+    // blades, greening over from its rim as stubble first and growing its
+    // blades on the mown clock after that -- so an hour on it is not a
+    // meadow yet.
+    let mut s = Scenario::new();
+    s.server().console_command("/time noon");
+    let (x0, z) = FIELD;
+    let centre = (x0 + 4, GROUND, z);
+    open_meadow(&s, centre, t::BLOCK_GRASS);
+    // A kerb of stone round the middle three by three, so the water stays
+    // where it is poured instead of running off over the field.
+    for dx in -2..=2i32 {
+        for dz in -2..=2i32 {
+            if dx.abs() == 2 || dz.abs() == 2 {
+                s.server().place_block(centre.0 + dx, GROUND + 1, centre.2 + dz, t::BLOCK_STONE);
+            }
+        }
+    }
+    let pond: Vec<(i32, i32, i32)> =
+        (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| (centre.0 + dx, GROUND, centre.2 + dz))).collect();
+    s.stand_at(feet_on(x0, z));
+    assert!(
+        s.until(5.0, |s| pond.iter().all(|&c| s.block(c) == Some(t::BLOCK_GRASS))
+            && s.block((centre.0 + 2, GROUND + 1, centre.2)) == Some(t::BLOCK_STONE)),
+        "the meadow never arrived"
+    );
+    assert!(s.blades_over(centre) > 0, "no blades stood on the meadow before the flood");
+
+    // The flood: the middle and its four sides full, the corners filled from them.
+    for (dx, dz) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
+        s.server().place_block(centre.0 + dx, GROUND + 1, centre.2 + dz, t::BLOCK_WATER);
+    }
+    assert!(
+        s.until(10.0, |s| pond.iter().all(|&c| s.block(c) == Some(t::BLOCK_DIRT))),
+        "the turf under the flood never drowned: {:?}",
+        pond.iter().map(|&c| s.block(c).map(t::block_name)).collect::<Vec<_>>()
+    );
+    // ...and the water let out.
+    for &(x, y, z) in &pond {
+        s.server().place_block(x, y + 1, z, t::BLOCK_AIR);
+    }
+    assert!(
+        s.until(5.0, |s| pond.iter().all(|&(x, y, z)| s.block((x, y + 1, z)) == Some(t::BLOCK_AIR))),
+        "the water never went"
+    );
+    s.frames(10);
+    for &cell in &pond {
+        assert_eq!(s.blades_over(cell), 0, "the meadow stood at {cell:?} the moment the water went");
+    }
+    s.shot("grass-bugs/meadow_after_the_flood");
+
+    // An hour on -- the time a mown meadow takes, short of its jitter --
+    // the earth may have greened at its rim, but only as stubble.
+    s.server().advance_growth(primitive_shared::garden::MOWN_REGROW_SECONDS * 0.7);
+    s.frames(30);
+    for &cell in &pond {
+        let ground = s.block(cell).unwrap_or(t::BLOCK_AIR);
+        assert!(
+            ground == t::BLOCK_DIRT || primitive_shared::garden::is_mown(ground),
+            "the drowned turf at {cell:?} is {} an hour after the flood",
+            t::block_name(ground)
+        );
+        assert_eq!(s.blades_over(cell), 0, "the meadow grew back at {cell:?} within the hour");
+    }
+    no_corrections(&s);
+}
+
+/// A patch of open meadow round `centre`: turf with air over it, so the
+/// blades grow there as they do in a field (`engine::meadow`).
+fn open_meadow(s: &Scenario, centre: (i32, i32, i32), ground: t::BlockId) {
+    for dx in -2..=2 {
+        for dz in -2..=2 {
+            s.server().place_block(centre.0 + dx, centre.1, centre.2 + dz, ground);
+            s.server().place_block(centre.0 + dx, centre.1 + 1, centre.2 + dz, t::BLOCK_AIR);
+        }
+    }
+}
+
+/// What a player holding the button on a meadow sees and hears, frame by
+/// frame: when the grass went, whether the blades were gone in that very
+/// frame, what was heard and whether anything flew.
+struct Mow {
+    /// Frames from the press to the frame the mown turf arrived.
+    frames: u32,
+    blades_before: usize,
+    /// Blades on the turf in the frame the server's word was applied.
+    blades_then: usize,
+    rustled: bool,
+    thudded: bool,
+    specks: usize,
+    /// What the turf was when the button had been held `held` seconds.
+    after: t::BlockId,
+}
+
+/// Holds the button on `turf` for `held` seconds through `breaking` -- a
+/// mouse button, or a thumb rested on the glass -- and watches.
+fn hold_on_the_meadow(s: &mut Scenario, turf: (i32, i32, i32), held: f32, mut breaking: impl FnMut(&mut Scenario) -> bool) -> Mow {
+    use crate::audio::bank::{Impact, Material};
+    let blades_before = s.blades_over(turf);
+    let heard_before = s.sounds().len();
+    let specks_before = s.specks_thrown();
+    let mut mown_at = None;
+    let mut blades_then = usize::MAX;
+    for frame in 1..=(held / FRAME) as u32 {
+        s.input.breaking = breaking(s);
+        s.frame();
+        if mown_at.is_none() && s.block(turf).is_some_and(primitive_shared::garden::is_mown) {
+            mown_at = Some(frame);
+            blades_then = s.blades_over(turf);
+        }
+    }
+    s.input.breaking = false;
+    s.frames(2);
+    let heard: Vec<crate::audio::Sfx> = s.sounds()[heard_before..].to_vec();
+    let grass = Material::of(t::BLOCK_TALL_GRASS);
+    Mow {
+        frames: mown_at.unwrap_or(0),
+        blades_before,
+        blades_then,
+        rustled: heard.contains(&crate::audio::Sfx::Material(Impact::Break, grass)),
+        thudded: heard.iter().any(|sfx| matches!(sfx, crate::audio::Sfx::Material(Impact::Place, _))),
+        specks: s.specks_thrown() - specks_before,
+        after: s.block(turf).unwrap_or(t::BLOCK_AIR),
+    }
+}
+
+#[test]
+fn grass_held_under_the_button_is_cut_in_the_frame_the_server_says_so_with_a_rustle_and_the_turf_stays() {
+    // **"Трава не ломается", the second time.** The mow was there and every
+    // test of it passed; what the owner saw was a player's: the button held
+    // on a meadow for as long as it takes to "break the grass", the quarter
+    // second of the mow lost inside it, no sound but the thud of a turf being
+    // *set down*, nothing flying -- and the hold rolling straight on into the
+    // sod, so after three seconds the grass was gone the way it always went,
+    // with the earth. Asked here as the player asks it: holding the button.
+    let mut s = Scenario::new();
+    s.server().console_command("/time noon");
+    let (x0, z) = FIELD;
+    let turf = (x0 + 3, GROUND, z);
+    open_meadow(&s, turf, t::BLOCK_GRASS);
+    s.stand_at(feet_on(x0, z));
+    assert!(s.until(5.0, |s| s.block(turf) == Some(t::BLOCK_GRASS) && s.block((turf.0, turf.1 + 1, turf.2)) == Some(t::BLOCK_AIR)), "the meadow never arrived");
+    s.look_at_face(turf, (0, 1, 0));
+    assert_eq!(s.aimed().map(|(c, _)| c), Some(turf), "the crosshair is not on the turf");
+    s.shot("grass-bugs/meadow_before_the_swing");
+
+    let mow = hold_on_the_meadow(&mut s, turf, 6.0, |_| true);
+    s.shot("grass-bugs/meadow_after_the_swing");
+    assert!(mow.blades_before > 0, "no blades stood on the open turf to be cut");
+    assert!(mow.frames > 0, "a held button never cut the grass");
+    assert!(
+        (mow.frames as f32) * FRAME < primitive_shared::garden::mow_seconds(None).unwrap() + 0.3,
+        "the grass took {} frames to go",
+        mow.frames
+    );
+    assert_eq!(mow.blades_then, 0, "the blades were still standing in the frame the mown turf arrived");
+    assert!(mow.rustled, "the grass went without the sound of grass being cut");
+    assert!(!mow.thudded, "the mow was heard as a turf being set down");
+    assert!(mow.specks > 0, "the grass went and nothing flew");
+    assert!(
+        primitive_shared::garden::is_mown(mow.after),
+        "six seconds of the button held on grass ended as {} -- the hold went on into the sod",
+        t::block_name(mow.after)
+    );
+    // ...and the sod is a second press, as the design says.
+    assert!(swing_until_it_changes(&mut s, turf, 6.0).is_some(), "a second press never lifted the sod");
+    assert_eq!(s.block(turf).map(t::block_kind), Some(t::BLOCK_DIRT), "the second press left {:?}", s.block(turf));
+    no_corrections(&s);
+}
+
+#[test]
+fn on_glass_a_thumb_rested_on_the_meadow_cuts_the_grass_and_goes_no_further() {
+    use crate::platform::touch::Touch;
+    use crate::platform::{Size, TouchPhase};
+    // The phone draws no blades by default (`settings::grass_reach`), so
+    // what tells a thumb its grass is cut is the stubble on the turf's top,
+    // the rustle and the cut grass flying -- and a thumb is held longer than
+    // a click, which is the hold most likely to go on into the sod.
+    let mut s = Scenario::new();
+    s.server().console_command("/time noon");
+    let (x0, z) = FIELD;
+    let turf = (x0 + 3, GROUND, z + 1);
+    open_meadow(&s, turf, t::BLOCK_GRASS);
+    s.stand_at(feet_on(x0, z + 1));
+    assert!(s.until(5.0, |s| s.block(turf) == Some(t::BLOCK_GRASS)), "the meadow never arrived");
+    s.look_at_face(turf, (0, 1, 0));
+    let phone = Size { width: 2712, height: 1220 };
+    let mut touch = Touch::default();
+    touch.resize(phone, crate::settings::TouchLayout::default(), 1.0);
+    // A thumb in the look area, well right of the stick and below the
+    // buttons' column: where a player rests it to break what is aimed at.
+    let thumb = (phone.width as f32 * 0.62, phone.height as f32 * 0.45);
+    touch.handle(3, TouchPhase::Started, thumb.0, thumb.1, std::time::Instant::now());
+    let mow = hold_on_the_meadow(&mut s, turf, 6.0, |_| touch.is_mining(std::time::Instant::now()));
+    touch.handle(3, TouchPhase::Ended, thumb.0, thumb.1, std::time::Instant::now());
+    assert!(mow.frames > 0, "a thumb rested on the meadow never cut the grass");
+    assert!(mow.rustled && !mow.thudded, "the thumb's mow was not heard as grass cut (rustle {}, thud {})", mow.rustled, mow.thudded);
+    assert!(mow.specks > 0, "the thumb cut the grass and nothing flew");
+    assert!(
+        primitive_shared::garden::is_mown(mow.after),
+        "a thumb rested six seconds on grass ended as {} -- it went on into the sod",
+        t::block_name(mow.after)
+    );
+    no_corrections(&s);
+}
+
+#[test]
+fn a_row_of_tufts_comes_away_half_a_second_each_and_gives_fibre_and_leaves_no_blades() {
+    // The other half of "трава не ломается": the tufts are blocks, and a
+    // player swinging at one has to see it go quickly and get its fibre --
+    // from about one tuft in two, by design (`fibrous` on the server: a
+    // meadow that paid a strand a tuft paid for every tool in a minute), so
+    // a row of them, as a player pulls a row.
+    let mut s = Scenario::new();
+    s.server().console_command("/time noon");
+    let (x0, z) = FIELD;
+    // Within reach, and each one in the clear when its turn comes: the last
+    // stands behind the first.
+    let tufts: Vec<(i32, i32, i32)> = [(2, 2), (2, 1), (2, 3), (3, 2)].iter().map(|&(dx, dz)| (x0 + dx, GROUND + 1, z + dz)).collect();
+    for &tuft in &tufts {
+        s.server().place_block(tuft.0, tuft.1 - 1, tuft.2, t::BLOCK_GRASS);
+        s.server().place_block(tuft.0, tuft.1, tuft.2, t::BLOCK_TALL_GRASS);
+    }
+    s.stand_at(feet_on(x0, z + 2));
+    assert!(s.until(5.0, |s| tufts.iter().all(|&c| s.block(c) == Some(t::BLOCK_TALL_GRASS))), "the tufts never arrived");
+    for &tuft in &tufts {
+        s.look_at(plant_point(tuft, t::BLOCK_TALL_GRASS));
+        assert_eq!(s.aimed().map(|(c, _)| c), Some(tuft), "the crosshair is not on the tuft it is drawn on");
+        let frames = swing_until_it_changes(&mut s, tuft, 4.0).expect("a tuft never came away");
+        assert!((frames as f32) * FRAME < 1.0, "a tuft took {frames} frames by hand");
+        assert_eq!(s.block(tuft), Some(t::BLOCK_AIR), "the tuft left {:?}", s.block(tuft));
+        // ...and the turf under it is left mown, not standing in blades.
+        assert_eq!(s.blades_over((tuft.0, tuft.1 - 1, tuft.2)), 0, "blades stood where a tuft was pulled");
+    }
+    assert!(
+        s.until(4.0, |s| s.inventory.count(t::BLOCK_FIBER) > 0 || !s.server().items_of(t::BLOCK_FIBER).is_empty()),
+        "four pulled tufts gave no fibre at all"
+    );
+    no_corrections(&s);
+}
+
+#[test]
+fn a_flower_dug_up_with_sprint_takes_three_times_as_long_comes_up_rooted_and_wilts_in_the_pack() {
+    let mut s = Scenario::new();
+    s.server().console_command("/time noon");
+    let (x0, z) = FIELD;
+    let g = GROUND;
+    let picked = (x0 + 2, g + 1, z);
+    let dug = (x0 + 2, g + 1, z + 1);
+    for cell in [picked, dug] {
+        s.server().place_block(cell.0, cell.1 - 1, cell.2, t::BLOCK_GRASS);
+        s.server().place_block(cell.0, cell.1, cell.2, t::BLOCK_FLOWER);
+    }
+    s.stand_at(feet_on(x0 + 1, z));
+    assert!(s.until(5.0, |s| s.block(dug) == Some(t::BLOCK_FLOWER)), "the flowers never arrived");
+
+    // Picked the ordinary way: the flower, cut.
+    s.look_at(plant_point(picked, t::BLOCK_FLOWER));
+    assert_eq!(s.aimed().map(|(c, _)| c), Some(picked), "the crosshair is not on the flower it is drawn on");
+    let plain = swing_until_it_changes(&mut s, picked, 5.0).expect("the flower was never picked");
+
+    // Dug up, sprint held: three times the swing, and it comes up whole.
+    s.look_at(plant_point(dug, t::BLOCK_FLOWER));
+    assert_eq!(s.aimed().map(|(c, _)| c), Some(dug), "the crosshair is not on the flower it is drawn on");
+    s.hold(Action::Sprint);
+    let careful = swing_until_it_changes(&mut s, dug, 10.0).expect("the flower was never dug up");
+    s.release(Action::Sprint);
+    let ratio = careful as f32 / plain as f32;
+    assert!((2.5..3.6).contains(&ratio), "a careful dig took {careful} frames against {plain}: {ratio} times");
+    assert!(s.until(3.0, |s| rooted_in_pack(s).is_some()), "the dug-up flower never reached the pack");
+    let rooted = rooted_in_pack(&s).unwrap();
+    assert_eq!(t::block_kind(rooted), t::BLOCK_FLOWER);
+    assert!(
+        primitive_shared::garden::is_mown(s.block((dug.0, dug.1 - 1, dug.2)).unwrap()),
+        "the clod came out of the turf and left it unmarked"
+    );
+
+    // Planted, it is the flower again, its clock stopped.
+    let bed = (x0 + 2, g, z + 2);
+    s.server().place_block(bed.0, bed.1, bed.2, t::BLOCK_GRASS);
+    s.server().place_block(bed.0, bed.1 + 1, bed.2, t::BLOCK_AIR);
+    s.frames(10);
+    select_exactly(&mut s, rooted);
+    s.look_at_face(bed, (0, 1, 0));
+    s.use_aimed();
+    let above = (bed.0, bed.1 + 1, bed.2);
+    assert!(s.until(3.0, |s| s.block(above) == Some(t::BLOCK_FLOWER)), "the rooted flower did not go in: {:?}, aimed {:?}, heard {:?}", s.block(above), s.aimed(), s.heard.iter().filter(|m| matches!(m, ServerMessage::Notice { .. })).collect::<Vec<_>>());
+
+    // A cut flower has no root, and says so.
+    if s.until(3.0, |s| s.inventory.count(t::BLOCK_FLOWER) > 0) {
+        select_exactly(&mut s, t::BLOCK_FLOWER);
+        let other = (x0 + 3, g, z + 2);
+        s.server().place_block(other.0, other.1, other.2, t::BLOCK_GRASS);
+        s.server().place_block(other.0, other.1 + 1, other.2, t::BLOCK_AIR);
+        s.frames(10);
+        s.look_at_face(other, (0, 1, 0));
+        s.use_aimed();
+        assert!(
+            s.until(3.0, |s| s.heard_any(|m| matches!(m, ServerMessage::Notice { what: Notice::NoRootToPlant }))),
+            "a cut flower was not refused with its reason"
+        );
+        assert_eq!(s.block((other.0, other.1 + 1, other.2)), Some(t::BLOCK_AIR), "a cut flower took root");
+    }
+
+    // Out of the ground, it wilts: a day and more in a warm pack is dead stalks.
+    s.give(rooted, 1);
+    s.server().work_pack(u64::from(primitive_shared::food::ROT_STEPS_PER_DAY) * 3, 20.0);
+    assert!(
+        s.until(3.0, |s| rooted_in_pack(s).is_none() && s.inventory.count(t::BLOCK_WITHERED_CROP) > 0),
+        "a flower three days out of the ground was still alive"
+    );
+    no_corrections(&s);
+}
+
+#[test]
+fn a_pot_is_planted_fed_overfed_dug_up_whole_and_put_down_again_with_its_plant_and_its_earth() {
+    use primitive_shared::garden::{fertility, potted_contents, rooted};
+    let mut s = Scenario::new();
+    s.server().console_command("/time noon");
+    let (x0, z) = FIELD;
+    let g = GROUND;
+    let pot = (x0 + 2, g + 1, z);
+    s.server().place_block(pot.0, pot.1 - 1, pot.2, t::BLOCK_GRASS);
+    s.server().place_block(pot.0, pot.1, pot.2, t::BLOCK_PLANTER);
+    s.server().place_block(pot.0, pot.1 + 1, pot.2, t::BLOCK_AIR);
+    s.stand_at(feet_on(x0, z));
+    assert!(s.until(5.0, |s| s.block(pot) == Some(t::BLOCK_PLANTER)), "the pot never arrived");
+
+    // Planted with a bush dug up whole.
+    let bush = rooted(t::BLOCK_BERRY_BUSH).unwrap();
+    s.give(bush, 1);
+    s.select(bush);
+    s.look_at_face(pot, (0, 1, 0));
+    s.use_aimed();
+    let over = (pot.0, pot.1 + 1, pot.2);
+    assert!(s.until(3.0, |s| s.block(over) == Some(t::BLOCK_BERRY_BUSH)), "the bush did not go into the pot");
+
+    // Fed with ash, once and then too often.
+    s.give(t::BLOCK_ASH, 3);
+    s.select(t::BLOCK_ASH);
+    s.look_at_face(pot, (-1, 0, 0));
+    s.use_aimed();
+    assert!(s.until(3.0, |s| s.block(pot).map(fertility) == Some(1)), "ash did not feed the pot");
+    assert!(s.heard_any(|m| matches!(m, ServerMessage::Notice { what: Notice::PotFed })), "feeding the pot said nothing");
+    for level in 2..=3 {
+        s.use_aimed();
+        assert!(s.until(3.0, |s| s.block(pot).map(fertility) == Some(level)), "the pot did not take dose {level}");
+    }
+    assert!(s.heard_any(|m| matches!(m, ServerMessage::Notice { what: Notice::PotOverfed })), "an overfed pot was not called one");
+    s.shot("garden/a_bush_in_a_pot");
+
+    // Dug up whole, sprint held: the pot and its bush, and its earth as fed.
+    s.hold(Action::Sprint);
+    s.look_at_face(pot, (-1, 0, 0));
+    assert!(swing_until_it_changes(&mut s, pot, 20.0).is_some(), "the pot was never lifted");
+    s.release(Action::Sprint);
+    assert_eq!(s.block(over), Some(t::BLOCK_AIR), "the bush was left behind when the pot came up");
+    let carried = |s: &Scenario| {
+        s.inventory
+            .slots()
+            .iter()
+            .flatten()
+            .find(|stack| t::block_kind(stack.block) == t::BLOCK_POTTED_PLANT)
+            .and_then(potted_contents)
+    };
+    assert!(s.until(3.0, |s| carried(s).is_some()), "the pot never reached the pack");
+    assert_eq!(carried(&s), Some((t::BLOCK_BERRY_BUSH, 3)), "the pot came up without its bush or its earth");
+
+    // Put down somewhere else: the pot, as fed, and the bush over it.
+    let floor = (x0 + 2, g, z + 2);
+    s.server().place_block(floor.0, floor.1, floor.2, t::BLOCK_GRASS);
+    s.server().place_block(floor.0, floor.1 + 1, floor.2, t::BLOCK_AIR);
+    s.server().place_block(floor.0, floor.1 + 2, floor.2, t::BLOCK_AIR);
+    s.frames(10);
+    s.select(t::BLOCK_POTTED_PLANT);
+    s.look_at_face(floor, (0, 1, 0));
+    s.use_aimed();
+    let down = (floor.0, floor.1 + 1, floor.2);
+    assert!(
+        s.until(3.0, |s| s.block(down).map(fertility) == Some(3)
+            && s.block(down).map(t::block_kind) == Some(t::BLOCK_PLANTER)
+            && s.block((down.0, down.1 + 1, down.2)) == Some(t::BLOCK_BERRY_BUSH)),
+        "the pot was not put down with its bush and its earth: {:?} {:?}",
+        s.block(down),
+        s.block((down.0, down.1 + 1, down.2))
+    );
+    no_corrections(&s);
+}
+
+#[test]
+fn on_glass_the_dig_up_button_is_there_only_at_a_plant_is_pressed_where_it_is_drawn_and_lifts_it_whole() {
+    use crate::platform::touch::{Hit, Touch};
+    use crate::platform::{Size, TouchPhase};
+    let mut s = Scenario::new();
+    s.server().console_command("/time noon");
+    let (x0, z) = FIELD;
+    let g = GROUND;
+    let fern = (x0 + 2, g + 1, z);
+    s.server().place_block(fern.0, fern.1 - 1, fern.2, t::BLOCK_GRASS);
+    s.server().place_block(fern.0, fern.1, fern.2, t::BLOCK_FERN);
+    s.stand_at(feet_on(x0 + 1, z));
+    assert!(s.until(5.0, |s| s.block(fern) == Some(t::BLOCK_FERN)), "the fern never arrived");
+
+    let phone = Size { width: 2712, height: 1220 };
+    let mut touch = Touch::default();
+    let arrangement = crate::settings::TouchLayout::default();
+    let slot = (0..crate::settings::TouchLayout::BUTTONS)
+        .find(|&i| arrangement.buttons[i].emits == crate::settings::Emits::Act)
+        .expect("the arrangement has no act button");
+    // The glass, as the frame keeps it: laid out, and told what is aimed at.
+    let glass = |s: &Scenario, touch: &mut Touch| {
+        touch.resize(phone, arrangement, 1.0);
+        let here = crate::aimed_block_to_mine(&s.chunks, &s.camera).is_some_and(|((x, y, z), block)| {
+            primitive_shared::garden::uproots(block, s.chunks.block_at(x, y + 1, z).unwrap_or(t::BLOCK_AIR))
+        });
+        touch.set_uproot_here(here);
+    };
+
+    // Looking at the bare field: no button.
+    s.look_at_face((x0 + 4, g, z + 3), (0, 1, 0));
+    glass(&s, &mut touch);
+    assert!(!touch.layout().buttons[slot].shown, "the dig-up button stood on the glass with nothing to dig up");
+
+    // At the fern: the button, pressed where it is drawn.
+    s.look_at(plant_point(fern, t::BLOCK_FERN));
+    glass(&s, &mut touch);
+    let button = touch.layout().buttons[slot];
+    assert!(button.shown, "the dig-up button did not come at a plant");
+    assert_eq!(
+        crate::settings::Emits::Act.label_as(touch.layout().act(), crate::ui::lang::Language::English),
+        "DIG UP",
+        "the act button at a plant with no bow is not DIG UP"
+    );
+    assert!(button.half.0 * 2.0 >= 1220.0 * crate::ui::widgets::FINGER_SIDE, "the dig-up button is narrower than a finger");
+    let hit = touch.handle(7, TouchPhase::Started, button.centre.0, button.centre.1, std::time::Instant::now());
+    assert_eq!(hit, Hit::Pressed(slot), "a thumb on the drawn button pressed something else");
+
+    // Held, it digs the fern up whole: the frame's own polling, a frame at a
+    // time -- and the thumb stays down for two seconds more after the fern
+    // is out, which is what a player's thumb does, with the crosshair now
+    // on the turf.
+    let mut lifted = false;
+    let mut after = 0;
+    for _ in 0..(10.0 / FRAME) as usize {
+        glass(&s, &mut touch);
+        s.input.uprooting = touch.is_uprooting();
+        s.input.breaking = s.input.uprooting;
+        s.frame();
+        if s.block(fern) != Some(t::BLOCK_FERN) {
+            lifted = true;
+        }
+        if lifted {
+            after += 1;
+            if after as f32 * FRAME > 2.0 {
+                break;
+            }
+        }
+    }
+    touch.handle(7, TouchPhase::Ended, button.centre.0, button.centre.1, std::time::Instant::now());
+    s.input.uprooting = false;
+    s.input.breaking = false;
+    assert!(lifted, "a thumb held on the dig-up button never lifted the fern");
+    assert!(s.until(3.0, |s| rooted_in_pack(s).is_some_and(|b| t::block_kind(b) == t::BLOCK_FERN)), "the fern did not come up with its root");
+    // ...and with the fern gone, the button is gone, and the held thumb dug
+    // nothing after it: the turf under it is only mown by the clod.
+    glass(&s, &mut touch);
+    assert!(!touch.layout().buttons[slot].shown, "the dig-up button stayed after the plant was gone");
+    assert_eq!(s.block((fern.0, fern.1 - 1, fern.2)).map(t::block_kind), Some(t::BLOCK_GRASS), "the held button went on into the turf");
+    no_corrections(&s);
+}
+
+/// **The third round of plants, for two players**: high grass breaks as one
+/// plant and pays one strand, a bine of hop comes down when its leaf does, a
+/// cloudberry is picked and stays a plant, and a knife cuts camelthorn
+/// without the thorns -- each seen the same by the one who did not do it.
+#[test]
+fn two_players_see_the_high_grass_the_hop_and_the_cloudberry_come_and_go_the_same() {
+    let mut host = Scenario::new();
+    let mut friend = host.join("friend");
+    host.server().console_command("/time noon");
+    let (x0, z) = FIELD;
+    let g = GROUND;
+    let grass = (x0 + 2, g + 1, z);
+    let berry = (x0 + 2, g + 1, z + 2);
+    let thorn = (x0 + 4, g + 1, z + 2);
+    let leaf = (x0 + 4, g + 5, z - 2);
+    for (x, _, zz) in [grass, berry, thorn] {
+        host.server().place_block(x, g, zz, t::BLOCK_GRASS);
+    }
+    host.server().place_block(thorn.0, g, thorn.2, t::BLOCK_SAND);
+    host.server().place_block(grass.0, grass.1, grass.2, t::BLOCK_HIGH_GRASS);
+    host.server().place_block(grass.0, grass.1 + 1, grass.2, t::BLOCK_HIGH_GRASS | t::PLANT_TOP);
+    host.server().place_block(berry.0, berry.1, berry.2, t::BLOCK_CLOUDBERRY);
+    host.server().place_block(thorn.0, thorn.1, thorn.2, t::BLOCK_CAMELTHORN);
+    host.server().place_block(leaf.0, leaf.1, leaf.2, t::BLOCK_LEAVES);
+    for y in leaf.1 - 3..leaf.1 {
+        host.server().place_block(leaf.0, y, leaf.2, t::BLOCK_HOP);
+    }
+    // Beside each plant in turn, inside the reach a drop is picked up from.
+    host.stand_at(feet_on(x0 + 1, z));
+    friend.stand_at(feet_on(x0 + 6, z + 1));
+    let hop_low = (leaf.0, leaf.1 - 3, leaf.2);
+    assert!(
+        host.until_both(&mut friend, 8.0, |h, f| {
+            [h, f].iter().all(|p| p.block(berry) == Some(t::BLOCK_CLOUDBERRY) && p.block(hop_low) == Some(t::BLOCK_HOP))
+        }),
+        "the plants never reached both players"
+    );
+
+    // The host pulls the high grass up by its lower half: both halves go,
+    // for both, and one strand comes of it -- the meadow grown to the chest,
+    // the first cord's fibre (`blocks`, `BLOCK_HIGH_GRASS`'s row).
+    let fibre_before = host.inventory.count(t::BLOCK_FIBER);
+    host.look_at(plant_point(grass, t::BLOCK_HIGH_GRASS));
+    host.input.breaking = true;
+    let gone = host.until_both(&mut friend, 6.0, |h, _| h.block(grass) == Some(t::BLOCK_AIR));
+    host.input.breaking = false;
+    assert!(gone, "the host never pulled the high grass up");
+    let top = (grass.0, grass.1 + 1, grass.2);
+    assert!(
+        host.until_both(&mut friend, 3.0, |h, f| [h, f].iter().all(|p| p.block(grass) == Some(t::BLOCK_AIR) && p.block(top) == Some(t::BLOCK_AIR))),
+        "half a high grass was left standing: host {:?}, friend {:?}",
+        host.block(top),
+        friend.block(top)
+    );
+    let _ = host.until_both(&mut friend, 1.0, |_, _| false); // a second for the strand to come down
+    host.pick_up_round(4.0);
+    assert_eq!(
+        host.inventory.count(t::BLOCK_FIBER),
+        fibre_before + 1,
+        "high grass did not pay its one strand"
+    );
+
+    // The host picks the cloudberry: the plant stays, bare, for both.
+    host.stand_at(feet_on(x0 + 1, z + 2));
+    host.look_at(plant_point(berry, t::BLOCK_CLOUDBERRY));
+    host.input.breaking = true;
+    let picked = host.until_both(&mut friend, 6.0, |h, _| h.block(berry) == Some(t::BLOCK_CLOUDBERRY_BARE));
+    host.input.breaking = false;
+    assert!(picked, "the host never picked the cloudberry: {:?}", host.block(berry));
+    assert!(
+        host.until_both(&mut friend, 3.0, |_, f| f.block(berry) == Some(t::BLOCK_CLOUDBERRY_BARE)),
+        "the friend never saw the cloudberry picked"
+    );
+    assert!(host.until_both(&mut friend, 4.0, |h, _| h.inventory.count(t::BLOCK_CLOUDBERRIES) > 0), "no cloudberries in the pack");
+
+    // The friend breaks the leaf the hop hangs from: the whole bine comes
+    // down, and the host sees it go.
+    friend.stand_at(feet_on(leaf.0, leaf.2 + 2));
+    friend.look_at_face(leaf, (0, 0, 1));
+    friend.input.breaking = true;
+    let leaf_gone = friend.until_both(&mut host, 8.0, |f, _| f.block(leaf) == Some(t::BLOCK_AIR));
+    friend.input.breaking = false;
+    assert!(leaf_gone, "the friend never broke the leaf");
+    assert!(
+        host.until_both(&mut friend, 3.0, |h, f| (leaf.1 - 3..leaf.1)
+            .all(|y| h.block((leaf.0, y, leaf.2)) == Some(t::BLOCK_AIR) && f.block((leaf.0, y, leaf.2)) == Some(t::BLOCK_AIR))),
+        "the bine was left hanging from nothing: host {:?}",
+        (leaf.1 - 3..leaf.1).map(|y| host.block((leaf.0, y, leaf.2))).collect::<Vec<_>>()
+    );
+}
+
+/// **Cutting the lowest cell of a bine takes that cell and nothing else**
+/// ("если сломать нижний кусок лианы, падает вся лиана"). A bine is held by
+/// the bough it hangs off (`types::support_at`), so what hangs over the cut
+/// is still held: three cells of hop left hanging from the leaf, for as long
+/// as the scenario watches, and the cut cell's two strands in the pack. The
+/// run up from a broken cell used to ask the bine above it whether it could
+/// grow on the air the cut left, and the whole bine came down.
+#[test]
+fn cutting_the_lowest_cell_of_a_bine_leaves_the_rest_hanging() {
+    let mut s = Scenario::new();
+    s.server().console_command("/time noon");
+    let (x0, z) = FIELD;
+    let g = GROUND;
+    let leaf = (x0 + 3, g + 5, z);
+    s.server().place_block(leaf.0, leaf.1, leaf.2, t::BLOCK_LEAVES);
+    for y in g + 1..leaf.1 {
+        s.server().place_block(leaf.0, y, leaf.2, t::BLOCK_HOP);
+    }
+    let lowest = (leaf.0, g + 1, leaf.2);
+    // A block off, within a hand's reach of what falls.
+    s.stand_at(feet_on(x0 + 2, z));
+    assert!(s.until(8.0, |s| s.block(lowest) == Some(t::BLOCK_HOP)), "the bine never reached the player");
+    // At the middle of the box the crosshair stops at, a third of the way up.
+    let (lo, hi) = primitive_shared::geometry::block_box_for_aim(t::BLOCK_HOP, lowest.0, lowest.1, lowest.2, false).unwrap();
+    s.look_at(DVec3::new(
+        f64::from(lo[0] + hi[0]) * 0.5,
+        f64::from(lo[1]) + f64::from(hi[1] - lo[1]) * 0.35,
+        f64::from(lo[2] + hi[2]) * 0.5,
+    ));
+    let fibre_before = s.inventory.count(t::BLOCK_FIBER);
+    s.input.breaking = true;
+    let cut = s.until(6.0, |s| s.block(lowest) == Some(t::BLOCK_AIR));
+    s.input.breaking = false;
+    assert!(cut, "the player never cut the lowest cell of the bine: {:?}", s.block(lowest));
+    // Two seconds for a collapse to arrive, if one were coming.
+    let fell = s.until(2.0, |s| (g + 2..leaf.1).any(|y| s.block((leaf.0, y, leaf.2)) != Some(t::BLOCK_HOP)));
+    assert!(
+        !fell,
+        "cutting the lowest cell took the bine above it: {:?}",
+        (g + 2..leaf.1).map(|y| s.block((leaf.0, y, leaf.2))).collect::<Vec<_>>()
+    );
+    assert_eq!(s.block(leaf), Some(t::BLOCK_LEAVES), "the leaf the bine hangs from went too");
+    // What fell is bent down for.
+    s.pick_up_round(3.0);
+    assert!(
+        s.until(4.0, |s| s.inventory.count(t::BLOCK_FIBER) == fibre_before + 2),
+        "one cell of bine is two strands, and the pack has {} more",
+        s.inventory.count(t::BLOCK_FIBER) - fibre_before
+    );
+    no_corrections(&s);
+}
+
+/// **A prickly pear, for two players** (`opuntia`): the host picks the fruit
+/// off a clump in fruit with a bare hand -- three fruit in the pack, a prick
+/// for it, and the clump left standing bare, which the friend sees; the friend
+/// cuts it with a knife -- its pads and no prick; and a pad set on the sand is
+/// a cutting for both. Written before the clump could be picked at all: the
+/// column was broken or nothing.
+/// **A prickly pear tree felled at its foot, for two players** (`opuntia`,
+/// "the tree"): the host breaks the trunk's lowest piece by hand -- cactus
+/// wood is ribs, no axe wanted -- and the whole tree comes down for both:
+/// trunk, limbs and every clump of pads in its crown, none left in the air,
+/// and cactus wood lying on the sand where it fell.
+#[test]
+fn two_players_see_a_prickly_pear_tree_felled_whole() {
+    use primitive_shared::opuntia::tree_cells;
+    let mut host = Scenario::new();
+    let mut friend = host.join("friend");
+    host.server().console_command("/time noon");
+    let (x0, z) = FIELD;
+    let g = GROUND;
+    let root = (x0 + 6, g + 1, z);
+    for dz in -3..=3 {
+        for dx in -6..=3 {
+            host.server().place_block(root.0 + dx, g, root.2 + dz, t::BLOCK_SAND);
+            for dy in 1..10 {
+                host.server().place_block(root.0 + dx, g + dy, root.2 + dz, t::BLOCK_AIR);
+            }
+        }
+    }
+    let cells: Vec<((i32, i32, i32), t::BlockId)> = tree_cells(3, 0x40, |_, _| 0)
+        .unwrap()
+        .into_iter()
+        .map(|((dx, dy, dz), id)| ((root.0 + dx, g + dy, root.2 + dz), id))
+        .collect();
+    // Wood over pads, as the world writes a tree.
+    for &(at, id) in cells.iter().filter(|(_, id)| !t::is_branch(*id)) {
+        host.server().place_block(at.0, at.1, at.2, id);
+    }
+    for &(at, id) in cells.iter().filter(|(_, id)| t::is_branch(*id)) {
+        host.server().place_block(at.0, at.1, at.2, id);
+    }
+    let crown: Vec<(i32, i32, i32)> = cells.iter().filter(|(_, id)| t::block_kind(*id) == t::BLOCK_CACTUS).map(|&(at, _)| at).collect();
+    // Off the diagonal: the grown tree's four limbs and their forks lie
+    // along the axes, and a step west of the trunk is under a limb.
+    host.stand_at(feet_on(root.0 - 2, root.2 - 2));
+    friend.stand_at(feet_on(root.0 - 4, root.2 + 4));
+    assert!(
+        host.until_both(&mut friend, 8.0, |h, f| crown.iter().all(|&c| h.block(c).map(t::block_kind) == Some(t::BLOCK_CACTUS) && f.block(c).map(t::block_kind) == Some(t::BLOCK_CACTUS))),
+        "the tree never reached both players"
+    );
+    host.shot("opuntia_tree_before_felling");
+    host.look_at(DVec3::new(f64::from(root.0) + 0.5, f64::from(root.1) + 0.5, f64::from(root.2) + 0.5));
+    assert_eq!(host.aimed().map(|(cell, _)| cell), Some(root), "the host is not aiming at the trunk's foot");
+    host.input.breaking = true;
+    let felled = host.until_both(&mut friend, 20.0, |h, f| [h, f].iter().all(|p| crown.iter().all(|&c| p.block(c).map(t::block_kind) != Some(t::BLOCK_CACTUS))));
+    host.input.breaking = false;
+    assert!(
+        felled,
+        "the crown was left in the air: host {:?}",
+        crown.iter().map(|&c| host.block(c)).collect::<Vec<_>>()
+    );
+    // Cactus wood on the sand, for both.
+    let lying = |p: &Scenario| {
+        (-6..=6).any(|dx: i32| (-6..=6).any(|dz: i32| p.block((root.0 + dx, g + 1, root.2 + dz)).map(t::block_kind) == Some(t::BLOCK_CACTUS_LOG)))
+    };
+    assert!(host.until_both(&mut friend, 3.0, |h, f| lying(h) && lying(f)), "no cactus wood lies where the tree fell");
+    host.shot("opuntia_tree_after_felling");
+    no_corrections(&host);
+    no_corrections(&friend);
+}
+
+#[test]
+fn two_players_see_a_prickly_pear_picked_cut_and_planted_the_same() {
+    use primitive_shared::opuntia::{at_stage, Stage, CUTTING, FRUIT_ON_A_CLUMP};
+    let mut host = Scenario::new();
+    let mut friend = host.join("friend");
+    host.server().console_command("/time noon");
+    let (x0, z) = FIELD;
+    let g = GROUND;
+    let clump = (x0 + 3, g + 1, z);
+    let bed = (x0 + 3, g + 1, z + 2);
+    for (x, _, zz) in [clump, bed] {
+        host.server().place_block(x, g, zz, t::BLOCK_SAND);
+        host.server().place_block(x, g + 1, zz, t::BLOCK_AIR);
+    }
+    host.server().place_block(clump.0, clump.1, clump.2, at_stage(Stage::Fruiting));
+    host.stand_at(feet_on(x0 + 1, z));
+    friend.stand_at(feet_on(x0 + 5, z + 1));
+    assert!(
+        host.until_both(&mut friend, 8.0, |h, f| [h, f].iter().all(|p| p.block(clump) == Some(at_stage(Stage::Fruiting)))),
+        "the clump in fruit never reached both players"
+    );
+    // The middle of the first pad, which stands on the middle of the cell's
+    // floor whichever way the cell turns the clump.
+    let heart = DVec3::new(f64::from(clump.0) + 0.5, f64::from(clump.1) + 0.3, f64::from(clump.2) + 0.5);
+    host.shot("opuntia_scenario_before");
+
+    // The host picks with a bare hand: the fruit, a prick, and the clump bare.
+    let health = host.health;
+    host.look_at(heart);
+    assert_eq!(host.aimed().map(|(cell, _)| cell), Some(clump), "the host is not aiming at the clump");
+    host.use_aimed();
+    assert!(
+        host.until_both(&mut friend, 4.0, |h, f| [h, f].iter().all(|p| p.block(clump) == Some(at_stage(Stage::Grown)))),
+        "the clump was not left standing bare for both: host {:?}, friend {:?}",
+        host.block(clump),
+        friend.block(clump)
+    );
+    assert!(
+        host.until(3.0, |h| h.inventory.count(t::BLOCK_PRICKLY_PEAR) == u32::from(FRUIT_ON_A_CLUMP)),
+        "picked {} fruit, not {FRUIT_ON_A_CLUMP}",
+        host.inventory.count(t::BLOCK_PRICKLY_PEAR)
+    );
+    assert!(host.until(3.0, |h| h.health < health), "a bare hand picked a prickly pear and was not pricked");
+    host.shot("opuntia_scenario_picked");
+
+    // The friend cuts it with a knife: its pads, and no prick.
+    friend.give(t::BLOCK_FLINT_KNIFE, 1);
+    friend.select(t::BLOCK_FLINT_KNIFE);
+    // A step off, inside the reach a drop is picked up from.
+    friend.stand_at(feet_on(clump.0 + 1, clump.2));
+    let friends_health = friend.health;
+    friend.look_at(heart);
+    friend.input.breaking = true;
+    let cut = friend.until_both(&mut host, 8.0, |f, h| f.block(clump) == Some(t::BLOCK_AIR) && h.block(clump) == Some(t::BLOCK_AIR));
+    friend.input.breaking = false;
+    assert!(cut, "the friend never cut the clump: {:?}", friend.block(clump));
+    friend.until_both(&mut host, 0.6, |_, _| false);
+    friend.pick_up_round(3.0);
+    assert!(friend.until(4.0, |f| f.inventory.count(t::BLOCK_CACTUS) == 3), "a grown clump cut gave {} pads, not three", friend.inventory.count(t::BLOCK_CACTUS));
+    assert!(friend.health >= friends_health, "a knife was pricked: {friends_health} -> {}", friend.health);
+
+    // ...and plants one: a cutting in the sand, for both.
+    friend.select(t::BLOCK_CACTUS);
+    friend.stand_at(feet_on(bed.0 + 2, bed.2));
+    friend.look_at_face((bed.0, bed.1 - 1, bed.2), (0, 1, 0));
+    friend.use_aimed();
+    assert!(
+        friend.until_both(&mut host, 4.0, |f, h| f.block(bed) == Some(CUTTING) && h.block(bed) == Some(CUTTING)),
+        "the pad did not go in as a cutting: friend {:?}, host {:?}",
+        friend.block(bed),
+        host.block(bed)
+    );
+    assert_eq!(friend.inventory.count(t::BLOCK_CACTUS), 2, "planting a pad did not spend one");
+
+    // **A stand cut at its foot drops everything it held**: the clump in
+    // fruit on top comes down with the one it stood on, as its pads and its
+    // fruit -- not a harvest deleted by cutting low.
+    let foot = (x0 + 3, g + 1, z - 2);
+    let top = (foot.0, foot.1 + 1, foot.2);
+    host.server().place_block(foot.0, g, foot.2, t::BLOCK_SAND);
+    host.server().place_block(foot.0, foot.1, foot.2, at_stage(Stage::Grown));
+    host.server().place_block(top.0, top.1, top.2, at_stage(Stage::Fruiting));
+    assert!(
+        friend.until_both(&mut host, 4.0, |f, h| [f, h].iter().all(|p| p.block(top) == Some(at_stage(Stage::Fruiting)))),
+        "the stand never reached both players"
+    );
+    friend.stand_at(feet_on(foot.0 + 1, foot.2));
+    let (pads, fruit) = (friend.inventory.count(t::BLOCK_CACTUS), friend.inventory.count(t::BLOCK_PRICKLY_PEAR));
+    friend.look_at(DVec3::new(f64::from(foot.0) + 0.5, f64::from(foot.1) + 0.3, f64::from(foot.2) + 0.5));
+    friend.input.breaking = true;
+    let felled = friend.until_both(&mut host, 8.0, |f, h| {
+        [f, h].iter().all(|p| p.block(foot) == Some(t::BLOCK_AIR) && p.block(top) == Some(t::BLOCK_AIR))
+    });
+    friend.input.breaking = false;
+    assert!(felled, "the stand was not taken whole: foot {:?}, top {:?}", host.block(foot), host.block(top));
+    friend.until_both(&mut host, 1.0, |_, _| false);
+    friend.pick_up_round(3.5);
+    assert!(
+        friend.until(6.0, |f| f.inventory.count(t::BLOCK_CACTUS) == pads + 6
+            && f.inventory.count(t::BLOCK_PRICKLY_PEAR) == fruit + u32::from(FRUIT_ON_A_CLUMP)),
+        "cutting the foot of a stand gave {} pads and {} fruit, not six and {FRUIT_ON_A_CLUMP}",
+        friend.inventory.count(t::BLOCK_CACTUS) - pads,
+        friend.inventory.count(t::BLOCK_PRICKLY_PEAR) - fruit
+    );
+    no_corrections(&host);
+    no_corrections(&friend);
+}
+
+#[test]
+fn two_players_see_the_same_mown_turf_the_same_dug_up_plant_and_the_same_pot_growing() {
+    use primitive_shared::garden::potted_contents;
+    let mut host = Scenario::new();
+    let mut friend = host.join("friend");
+    host.server().console_command("/time noon");
+    let (x0, z) = FIELD;
+    let g = GROUND;
+    let turf = (x0 + 2, g, z);
+    let flower = (x0 + 2, g + 1, z + 1);
+    let pot = (x0 + 3, g + 1, z - 1);
+    host.server().place_block(turf.0, turf.1, turf.2, t::BLOCK_GRASS);
+    host.server().place_block(turf.0, turf.1 + 1, turf.2, t::BLOCK_AIR);
+    host.server().place_block(flower.0, flower.1 - 1, flower.2, t::BLOCK_GRASS);
+    host.server().place_block(flower.0, flower.1, flower.2, t::BLOCK_FLOWER);
+    host.server().place_block(pot.0, pot.1 - 1, pot.2, t::BLOCK_GRASS);
+    host.server().place_block(pot.0, pot.1, pot.2, t::BLOCK_PLANTER);
+    host.server().place_block(pot.0, pot.1 + 1, pot.2, t::BLOCK_BARE_BUSH);
+    host.stand_at(feet_on(x0 + 1, z));
+    friend.stand_at(feet_on(x0 + 5, z + 2));
+    assert!(
+        host.until_both(&mut friend, 8.0, |h, f| h.block(flower) == Some(t::BLOCK_FLOWER) && f.block(flower) == Some(t::BLOCK_FLOWER)),
+        "the garden never reached both players"
+    );
+
+    // The host mows: the friend sees stubble.
+    host.look_at_face(turf, (0, 1, 0));
+    host.input.breaking = true;
+    let mown = host.until_both(&mut friend, 5.0, |h, _| h.block(turf).is_some_and(primitive_shared::garden::is_mown));
+    host.input.breaking = false;
+    assert!(mown, "the host never mowed the turf");
+    assert!(
+        host.until_both(&mut friend, 3.0, |_, f| f.block(turf).is_some_and(primitive_shared::garden::is_mown)),
+        "the friend never saw the mown turf: {:?}",
+        friend.block(turf)
+    );
+
+    // The host digs the flower up whole: the friend sees it gone.
+    host.look_at(plant_point(flower, t::BLOCK_FLOWER));
+    host.hold(Action::Sprint);
+    host.input.breaking = true;
+    let up = host.until_both(&mut friend, 8.0, |h, _| h.block(flower) == Some(t::BLOCK_AIR));
+    host.input.breaking = false;
+    host.release(Action::Sprint);
+    assert!(up, "the host never dug the flower up");
+    assert!(host.until_both(&mut friend, 3.0, |_, f| f.block(flower) == Some(t::BLOCK_AIR)), "the friend still sees the flower");
+    assert!(host.until_both(&mut friend, 3.0, |h, _| rooted_in_pack(h).is_some()), "the flower did not reach the host's pack");
+
+    // The host lifts the pot with its picked bush and puts it down by the
+    // friend: the friend sees the pot and the bush, and both see it fill.
+    host.look_at_face(pot, (-1, 0, 0));
+    host.hold(Action::Sprint);
+    host.input.breaking = true;
+    let lifted = host.until_both(&mut friend, 15.0, |h, _| h.block(pot) == Some(t::BLOCK_AIR));
+    host.input.breaking = false;
+    host.release(Action::Sprint);
+    assert!(lifted, "the host never lifted the pot");
+    let carried = |h: &Scenario| {
+        h.inventory.slots().iter().flatten().find(|stack| t::block_kind(stack.block) == t::BLOCK_POTTED_PLANT).and_then(potted_contents)
+    };
+    assert!(host.until_both(&mut friend, 3.0, |h, _| carried(h).is_some()), "the pot never reached the host's pack");
+    // Within a hand's reach of where the host stands (`combat::BLOCK_REACH`,
+    // three and a half from the eye): the top of a cell two over and three
+    // along was four away, and the pot was never put down.
+    let floor = (x0 + 3, g, z + 2);
+    host.server().place_block(floor.0, floor.1, floor.2, t::BLOCK_GRASS);
+    host.server().place_block(floor.0, floor.1 + 1, floor.2, t::BLOCK_AIR);
+    host.server().place_block(floor.0, floor.1 + 2, floor.2, t::BLOCK_AIR);
+    host.until_both(&mut friend, 0.3, |_, _| false);
+    host.select(t::BLOCK_POTTED_PLANT);
+    host.look_at_face(floor, (0, 1, 0));
+    host.use_aimed();
+    let (down, bush) = ((floor.0, floor.1 + 1, floor.2), (floor.0, floor.1 + 2, floor.2));
+    assert!(
+        host.until_both(&mut friend, 3.0, |h, f| {
+            [h, f].iter().all(|p| p.block(down).map(t::block_kind) == Some(t::BLOCK_PLANTER) && p.block(bush) == Some(t::BLOCK_BARE_BUSH))
+        }),
+        "the pot put down by one was not the pot the other saw: host {:?} {:?}, friend {:?} {:?}",
+        host.block(down),
+        host.block(bush),
+        friend.block(down),
+        friend.block(bush)
+    );
+    host.server().advance_growth(3600.0 * 2.0);
+    assert!(
+        host.until_both(&mut friend, 3.0, |h, f| h.block(bush) == Some(t::BLOCK_BERRY_BUSH) && f.block(bush) == Some(t::BLOCK_BERRY_BUSH)),
+        "the potted bush did not fill for both: host {:?}, friend {:?}",
+        host.block(bush),
+        friend.block(bush)
+    );
+    no_corrections(&host);
+    no_corrections(&friend);
+}
+
+// ------------------------------------------------- two friends and the wild
+
+/// Both clients' last word on an animal: where each was told it is, and in
+/// what pose.
+type Sighting = (DVec3, primitive_shared::protocol::Attitude);
+
+fn both_see(a: &Scenario, b: &Scenario, id: primitive_shared::protocol::EntityId) -> Option<(Sighting, Sighting)> {
+    let (pa, aa, _) = seen_animal(a, id)?;
+    let (pb, ab, _) = seen_animal(b, id)?;
+    Some(((pa, aa), (pb, ab)))
+}
+
+/// **Two friends see one ostrich on its nest in the same place and the same
+/// pose, and the bird goes for the one who walked up on it.**
+///
+/// The game is a server with two people on it as often as one, and an animal
+/// is the one thing in the world that decides something on its own -- so the
+/// question this asks is whether the deciding is the server's alone: both
+/// clients are told the same bird sitting on the same scrape, and when one of
+/// them walks in, the kick lands on that one and the other, twenty blocks
+/// off, is never touched.
+#[test]
+fn two_friends_see_one_ostrich_on_its_nest_alike_and_it_kicks_the_one_who_came_near() {
+    use primitive_shared::animals::Species;
+    use primitive_shared::protocol::Attitude;
+    let mut host = Scenario::new();
+    let mut friend = host.join("friend");
+    host.server().set_time_of_day(0.45);
+    let (x0, z) = FIELD;
+    host.stand_at(feet_on(x0, z));
+    friend.stand_at(feet_on(x0, z + 3));
+    let nest = (x0 + 24, GROUND + 1, z + 1);
+    host.build(&[(nest, t::ostrich_nest(t::OSTRICH_CLUTCH))]);
+    let hen = host
+        .server()
+        .spawn_animal(Species::Ostrich, (nest.0 as f32 + 0.5, (GROUND + 1) as f32, nest.2 as f32 + 0.5))
+        .expect("no ostrich would come");
+    host.server().give_nest(hen, nest, true);
+    let alike = host.until_both(&mut friend, 10.0, |a, b| {
+        both_see(a, b, hen).is_some_and(|((pa, aa), (pb, ab))| aa == Attitude::Resting && ab == Attitude::Resting && (pa - pb).length() < 0.05)
+    });
+    assert!(alike, "the two friends were not shown one hen sitting on one nest");
+    if let Some((at, _, _)) = seen_animal(&host, hen) {
+        photograph(&mut host, at + DVec3::new(-5.0, 1.8, 3.0), at, "animals/two_friends_and_the_hen");
+    }
+
+    let host_name = host.name.clone();
+    let host_health = host.server().health_named(&host_name).expect("the host");
+    let friend_health = host.server().health_named("friend").expect("the friend");
+    // **Up to the nest and no further.** The friend used to keep walking
+    // with forward held for the whole fifteen seconds, which carried them
+    // past the scrape at a walk while the hen came at them -- and a charge
+    // is run at where its target was when it was decided (`start_charge`),
+    // so whether it met a body walking straight through it depended on how
+    // many ticks old the server's picture of that body was. On a loaded
+    // machine the transform arrives a tick or two later, the charge went
+    // by a block and a half behind the friend, and the friend walked on
+    // out of the guard: 3 runs in 50 under load. Stopping inside the
+    // guard is the "came near" this is about; the walk past it was a
+    // dodge nobody meant.
+    friend.face(0.0);
+    friend.hold(Action::Forward);
+    let near = (nest.0 - 4) as f64;
+    let arrived = host.until_both(&mut friend, 10.0, |_, f| f.feet().x >= near);
+    friend.release(Action::Forward);
+    assert!(arrived, "the friend never walked up to the nest: at {:?}", friend.feet());
+    let kicked = host.until_both(&mut friend, 15.0, |h, _| h.server().health_named("friend").is_some_and(|hp| hp < friend_health - 1.0));
+    assert!(
+        kicked,
+        "the friend stood at the nest and the hen let them: the friend at {:?}, the hen at {:?} {:?}",
+        friend.feet(),
+        host.server().animal_position(hen),
+        seen_animal(&friend, hen).map(|a| a.1)
+    );
+    host.until_both(&mut friend, 1.0, |_, _| false);
+    assert_eq!(host.server().health_named(&host_name), Some(host_health), "the hen kicked the one who stayed back");
+}
+
+/// **A snake that bites one friend poisons that friend and nobody else**,
+/// and both see it lying in the same place.
+#[test]
+fn an_adder_that_bites_one_friend_poisons_that_friend_and_not_the_other() {
+    use primitive_shared::animals::Species;
+    let mut host = Scenario::new();
+    let mut friend = host.join("friend");
+    host.server().set_time_of_day(0.55);
+    let (x0, z) = FIELD;
+    host.stand_at(feet_on(x0, z));
+    friend.stand_at(feet_on(x0, z + 10));
+    let adder = host
+        .server()
+        .spawn_animal(Species::Adder, (x0 as f32 + 1.4, (GROUND + 1) as f32, z as f32 + 0.5))
+        .expect("no adder would come");
+    let alike = host.until_both(&mut friend, 4.0, |a, b| both_see(a, b, adder).is_some_and(|((pa, _), (pb, _))| (pa - pb).length() < 0.3));
+    assert!(alike, "the two friends were shown the adder in two places");
+    let host_name = host.name.clone();
+    let bitten = host.until_both(&mut friend, 10.0, |h, _| h.server().sick_for_named(&host_name).is_some_and(|s| s > 0.0));
+    assert!(bitten, "a person standing over an adder for ten seconds was not bitten");
+    assert_eq!(host.server().sick_for_named("friend"), Some(0.0), "the venom of a bite on one friend reached the other");
+}
+
+/// **A boot keeps a sand viper's venom out**: two friends each stand beside
+/// a buried viper, one barefoot and one in leather boots, and the barefoot
+/// one is ill far longer.
+#[test]
+fn a_sand_viper_bites_a_bare_foot_far_worse_than_a_booted_one() {
+    use primitive_shared::animals::Species;
+    let mut host = Scenario::new();
+    let mut friend = host.join("friend");
+    host.server().set_time_of_day(0.5);
+    let (x0, z) = FIELD;
+    host.stand_at(feet_on(x0, z));
+    friend.stand_at(feet_on(x0, z + 12));
+    friend.give(t::BLOCK_LEATHER_BOOTS, 1);
+    let slot = (0..primitive_shared::inventory::SLOTS)
+        .find(|&i| friend.inventory.block_in(i) == Some(t::BLOCK_LEATHER_BOOTS))
+        .expect("boots");
+    friend.send(ClientMessage::Equip { slot: slot as u8 });
+    host.until_both(&mut friend, 2.0, |_, _| false);
+    for at in [(x0, z), (x0, z + 12)] {
+        host.server()
+            .spawn_animal(Species::SandViper, (at.0 as f32 + 1.3, (GROUND + 1) as f32, at.1 as f32 + 0.5))
+            .expect("no viper would come");
+    }
+    let host_name = host.name.clone();
+    let both = host.until_both(&mut friend, 10.0, |h, _| {
+        h.server().sick_for_named(&host_name).is_some_and(|s| s > 0.0) && h.server().sick_for_named("friend").is_some_and(|s| s > 0.0)
+    });
+    assert!(both, "two people standing over sand vipers were not both bitten");
+    let (bare, shod) = (
+        host.server().sick_for_named(&host_name).unwrap_or(0.0),
+        host.server().sick_for_named("friend").unwrap_or(0.0),
+    );
+    assert!(shod * 2.5 < bare, "a boot kept out nothing: {shod:.0}s of venom against {bare:.0}s barefoot");
+}
+
+/// **A python holds the friend it seizes, and the other friend's spear frees
+/// them**: the held one walks and goes nowhere; a thrust or two and they are
+/// off.
+#[test]
+fn a_python_holds_one_friend_until_the_other_spears_it() {
+    use primitive_shared::animals::Species;
+    use primitive_shared::protocol::Attitude;
+    let mut host = Scenario::new();
+    let mut friend = host.join("friend");
+    host.server().set_time_of_day(0.5);
+    let (x0, z) = FIELD;
+    host.stand_at(feet_on(x0, z));
+    // Within a spear's reach of the python (`combat::SPEAR_REACH`, four and a
+    // half since reach was made a body's): from four blocks over and three
+    // along the thrust fell short of a python an arm's length off the host.
+    friend.stand_at(feet_on(x0 + 3, z + 2));
+    friend.give(t::BLOCK_FLINT_SPEAR, 1);
+    friend.select(t::BLOCK_FLINT_SPEAR);
+    let python = host
+        .server()
+        .spawn_animal(Species::Python, (x0 as f32 + 1.5, (GROUND + 1) as f32, z as f32 + 0.5))
+        .expect("no python would come");
+    let held = host.until_both(&mut friend, 6.0, |h, _| seen_animal(h, python).is_some_and(|(_, a, _)| a == Attitude::Gripping));
+    assert!(held, "a python with a person beside it took no hold");
+    if let Some((at, _, _)) = seen_animal(&friend, python) {
+        photograph(&mut friend, at + DVec3::new(3.5, 2.2, 3.0), at, "animals/the_python_holds_the_host");
+    }
+    let host_name = host.name.clone();
+    let seized = host.server().position_named(&host_name).expect("the host");
+    host.face(std::f32::consts::PI);
+    host.hold(Action::Forward);
+    host.until_both(&mut friend, 2.0, |_, _| false);
+    let now = host.server().position_named(&host_name).expect("the host");
+    assert!((now.0 - seized.0).hypot(now.2 - seized.2) < 1.0, "a held person walked off from a python");
+    // The friend comes in with the spear.
+    let mut freed = false;
+    for _ in 0..12 {
+        if let Some((at, _, _)) = seen_animal(&friend, python) {
+            friend.look_at(at);
+        }
+        friend.send(ClientMessage::AttackEntity { target: python });
+        freed = host.until_both(&mut friend, 0.6, |h, _| seen_animal(h, python).is_none_or(|(_, a, _)| a != Attitude::Gripping));
+        if freed {
+            break;
+        }
+    }
+    assert!(freed, "a friend's spear did not get the python off");
+    let walked = host.until_both(&mut friend, 3.0, |h, _| {
+        h.server().position_named(&host_name).is_some_and(|p| (p.0 - seized.0).hypot(p.2 - seized.2) > 2.0)
+    });
+    host.release(Action::Forward);
+    assert!(walked, "the freed friend still could not walk away");
+}
+
+/// **The six snakes, the squirrel, the turtle and the ostrich stand for their
+/// picture**, and the poses that are one species' each with them: the cobra
+/// with its hood out, the turtle in its shell. Asserts only that they came.
+#[test]
+fn the_squirrel_the_turtle_the_snakes_and_the_ostrich_stand_for_their_picture() {
+    use primitive_shared::animals::Species;
+    let mut s = Scenario::new();
+    s.server().set_time_of_day(0.45);
+    let (x0, z) = FIELD;
+    s.stand_at(feet_on(x0, z));
+    s.seconds(1.0);
+    let ground = (GROUND + 1) as f32;
+    let at = |dx: f32, dz: f32| (x0 as f32 + dx, ground, z as f32 + dz);
+    let line = [
+        (Species::Squirrel, at(12.5, -3.5)),
+        (Species::Turtle, at(12.5, -1.5)),
+        (Species::GrassSnake, at(13.5, 0.5)),
+        (Species::Adder, at(13.5, 2.5)),
+        (Species::SandViper, at(11.5, 4.5)),
+        (Species::Cobra, at(14.5, 6.5)),
+        (Species::RatSnake, at(13.5, 8.5)),
+        (Species::Python, at(16.5, 11.5)),
+        (Species::Ostrich, at(18.5, -1.5)),
+    ];
+    for (species, spot) in line {
+        s.server().spawn_animal(species, spot).unwrap_or_else(|| panic!("no {} would come", species.name()));
+    }
+    s.seconds(0.6);
+    let middle = DVec3::new(x0 as f64 + 14.0, GROUND as f64 + 1.1, z as f64 + 3.0);
+    photograph(&mut s, middle + DVec3::new(-8.0, 2.4, 0.5), middle, "animals/the_newcomers");
+    assert!(s.entities.len() >= 9, "only {} of the nine were ever seen", s.entities.len());
+}
+
+#[test]
+fn a_torch_put_on_a_wall_burns_there_and_comes_down_with_the_wall() {
+    // **The wall torch, played**: the owner asked for one, and the thing a
+    // player does with it is put a lit torch on a wall, see the light, and
+    // later take the wall down. So: a lit torch in the hand, a right click
+    // on the side of a wall of planks -- the ordinary place action, the one
+    // a phone's button makes -- and the torch is on the wall facing out of
+    // it, its cell is lit, and it is drawn there; then the plank is broken
+    // through a real break and the torch comes down with it, the stick left
+    // on the ground. A click on a floor with the same torch puts nothing
+    // down: a torch on a floor is still nothing (the standing torch stands).
+    let mut s = Scenario::new();
+    let (x0, z) = FIELD;
+    s.stand_at(feet_on(x0, z));
+    let wall = (x0 + 2, GROUND + 2, z);
+    s.build(&[((wall.0, GROUND + 1, wall.2), t::BLOCK_PLANKS), (wall, t::BLOCK_PLANKS)]);
+    // **A twist of grass does not go up** (`types::on_a_wall`): only a
+    // tarred wad lasts long enough to be worth a bracket. Tried, and then
+    // thrown away so the tarred one is the torch in the hand.
+    s.give(t::BLOCK_TORCH_LIT, 1);
+    s.select(t::BLOCK_TORCH_LIT);
+    s.seconds(0.3);
+    s.look_at_face(wall, (-1, 0, 0));
+    s.use_aimed();
+    s.seconds(0.5);
+    assert!(s.block((wall.0 - 1, wall.1, wall.2)).is_some_and(t::is_air), "a grass torch went on the wall");
+    let slot = slot_of(&s, t::BLOCK_TORCH_LIT).expect("the grass torch left the hand");
+    s.look_at(DVec3::new(x0 as f64 - 4.0, GROUND as f64 + 1.2, z as f64 + 0.5));
+    s.send(ClientMessage::DropSlot { slot: slot as u8, whole_stack: true });
+    assert!(s.until(3.0, |s| s.inventory.count(t::BLOCK_TORCH_LIT) == 0), "the grass torch would not be thrown");
+    s.give(t::BLOCK_TORCH_LIT | t::TARRED, 1);
+    s.select(t::BLOCK_TORCH_LIT);
+    s.seconds(0.3);
+
+    // The floor first: nothing happens, and the torch stays in the hand.
+    let floor = (x0 + 1, GROUND, z + 1);
+    s.look_at_face(floor, (0, 1, 0));
+    s.use_aimed();
+    s.seconds(0.5);
+    assert!(s.block((floor.0, floor.1 + 1, floor.2)).is_some_and(t::is_air), "a torch clicked on a floor was put down");
+    assert_eq!(s.inventory.count(t::BLOCK_TORCH_LIT), 1, "the torch left the hand for the floor");
+
+    // The wall's west face.
+    s.look_at_face(wall, (-1, 0, 0));
+    s.use_aimed();
+    let at = (wall.0 - 1, wall.1, wall.2);
+    assert!(
+        s.until(3.0, |s| s.block(at).is_some_and(t::is_wall_torch)),
+        "the torch did not go on the wall: {:?}",
+        s.block(at).map(t::block_name)
+    );
+    let torch = s.block(at).expect("checked above");
+    assert_eq!(t::block_kind(torch), t::BLOCK_WALL_TORCH, "it went on the wall but not alight");
+    let (dx, dy, dz) = t::support_at(torch);
+    assert_eq!((at.0 + dx, at.1 + dy, at.2 + dz), wall, "the torch is held by some other cell than its wall");
+    assert_eq!(s.inventory.count(t::BLOCK_TORCH_LIT), 0, "the torch went on the wall and stayed in the hand");
+    // Lit as the mesher lights it: the chunk's light worked out from the
+    // blocks the client holds, the torch's emission among them.
+    let lit = {
+        let mut light = primitive_shared::lighting::LightMap::new();
+        light.load_chunk(&s.chunks, ChunkPos::new(at.0.div_euclid(16), at.2.div_euclid(16)));
+        light.block(at.0, at.1, at.2)
+    };
+    assert!(lit >= 11, "the torch's cell is lit to {lit}, not by a torch");
+    // With the cell above: the fire's top is there, as a standing torch's
+    // is (`mesh::WALL_TORCH_STICK`), and `drawn_bounds` keeps only what is
+    // wholly inside -- the stick, which goes on into its wall, never is.
+    let (lo, hi) = s.drawn_bounds(at, (at.0, at.1 + 1, at.2)).expect("the torch on the wall is not drawn");
+    assert!(hi[1] - lo[1] > 0.5, "the torch on the wall is drawn {} tall", hi[1] - lo[1]);
+
+    // The wall goes, and the torch with it.
+    s.give(t::BLOCK_COPPER_AXE, 1);
+    s.select(t::BLOCK_COPPER_AXE);
+    s.send(ClientMessage::SetBlock { global_x: wall.0, global_y: wall.1, global_z: wall.2, block_id: t::BLOCK_AIR });
+    assert!(
+        s.until(5.0, |s| s.block(at).is_some_and(t::is_air)),
+        "the torch outlived its wall: {:?}",
+        s.block(at).map(t::block_name)
+    );
+    assert!(
+        s.until(3.0, |s| s
+            .entities
+            .values()
+            .any(|e| matches!(e.kind, primitive_shared::protocol::EntityKind::Item { block, .. } if t::block_kind(block) == t::BLOCK_TORCH_SPENT))),
+        "the torch came off the wall and left no stick behind"
+    );
+    no_corrections(&s);
+}
+
+#[test]
+fn a_standing_torch_put_on_meadow_turf_beside_a_trodden_path_stands_on_its_pole() {
+    // **The homestead's torches by the path were flames on the grass**, and
+    // the question was whose: the builder's, which set the flame alone
+    // straight on the turf (`primitive_server/tests/homestead.rs`), or the
+    // game's, drawing a torch wrongly on that ground. The game's half,
+    // played: the same turf the yard is (`BLOCK_GRASS`, what the builder
+    // reads off the meadow there) with a path of bare earth beside it, a
+    // standing torch in the hand, the ordinary right click on the top of
+    // the turf -- and a pole stands in the cell over it with the flame a
+    // cell over that, drawn the height of both.
+    let mut s = Scenario::new();
+    let (x0, z) = FIELD;
+    s.stand_at(feet_on(x0, z));
+    let turf = (x0 + 2, GROUND, z);
+    s.build(&[(turf, t::BLOCK_GRASS), ((turf.0, GROUND, z + 1), t::BLOCK_DIRT), ((turf.0, GROUND, z - 1), t::BLOCK_DIRT)]);
+    s.give(t::BLOCK_STANDING_TORCH, 1);
+    s.select(t::BLOCK_STANDING_TORCH);
+    s.seconds(0.3);
+    s.look_at_face(turf, (0, 1, 0));
+    s.use_aimed();
+    let (pole, top) = ((turf.0, GROUND + 1, turf.2), (turf.0, GROUND + 2, turf.2));
+    assert!(
+        s.until(3.0, |s| s.block(pole).map(t::block_kind) == Some(t::BLOCK_STANDING_TORCH)),
+        "no pole went into the turf: {:?}",
+        s.block(pole).map(t::block_name)
+    );
+    assert!(
+        s.until(3.0, |s| s.block(top).map(t::block_kind) == Some(t::BLOCK_STANDING_TORCH_LIT)),
+        "the pole stands with no flame over it: {:?}",
+        s.block(top).map(t::block_name)
+    );
+    let (lo, hi) = s.drawn_bounds(pole, top).expect("the standing torch is not drawn");
+    assert!(hi[1] - lo[1] > 1.5, "the standing torch is drawn {} tall, which is a flame on the grass", hi[1] - lo[1]);
+    assert!(lo[1] < GROUND as f32 + 1.1, "the torch is drawn from {} up, off the turf", lo[1]);
+    no_corrections(&s);
+}
+
+#[test]
+fn a_dry_stone_wall_laid_against_a_post_set_by_hand_meets_the_post() {
+    // **The pen's walls stood a quarter of a cell off every post**
+    // ("стены не доходят до балок"), and the question was the torches'
+    // again: the builder's pen or the game's walls. A player's pen, then: a
+    // pit prop stood on the floor by the ordinary right click -- which is
+    // what makes it a post in the middle of its cell -- with a finished
+    // course of dry stone laid either side of it along x. The post's cell
+    // has to be drawn wall to wall along the run at the stone's height
+    // (`types::prop_walls`), and a body walking at the gap is stopped by
+    // what it sees.
+    use primitive_shared::build::lay;
+    let mut s = Scenario::new();
+    let (x0, z) = FIELD;
+    s.stand_at(feet_on(x0, z));
+    let floor = (x0 + 2, GROUND, z + 2);
+    // Bare turf with nothing standing on it, so the click lands on its top.
+    s.build(&[(floor, t::BLOCK_GRASS), ((floor.0, GROUND + 1, floor.2), t::BLOCK_AIR)]);
+    s.give(t::BLOCK_PROP, 1);
+    s.select(t::BLOCK_PROP);
+    s.seconds(0.3);
+    s.look_at_face(floor, (0, 1, 0));
+    assert_eq!(s.aimed().map(|(c, _)| c), Some(floor), "the click would not land on the floor");
+    s.use_aimed();
+    let post = (floor.0, GROUND + 1, floor.2);
+    assert!(
+        s.until(3.0, |s| s.block(post).is_some_and(|b| t::is_prop(b) && b & t::PROP_CENTRED != 0)),
+        "the prop did not stand in the middle of its cell: {:?}",
+        s.block(post).map(|b| (t::block_name(t::block_kind(b)), format!("{b:#x}")))
+    );
+    let mut stone = lay(t::BLOCK_PEBBLE, t::BLOCK_PEBBLE, false, t::BLOCK_GRASS, true).unwrap().result;
+    for _ in 0..3 {
+        stone = lay(stone, t::BLOCK_PEBBLE, false, t::BLOCK_GRASS, true).unwrap().result;
+    }
+    s.build(&[((post.0 - 1, post.1, post.2), stone), ((post.0 + 1, post.1, post.2), stone)]);
+    s.seconds(0.5);
+    // The two faces of the wall, x by x across the post's cell, as the
+    // client draws the chunk: a face looking out of the wall (along z) has
+    // to cover every quarter of the run at the stone's height, the two
+    // beside the post included. (`drawn_bounds` cannot say it: it leaves out
+    // faces lying on a cell's sides, and a wall's faces are nothing else.)
+    let pos = ChunkPos::from_world(post.0, post.2);
+    let mesh = s.mesh(pos);
+    let origin = [pos.x as f32 * 16.0, 0.0, pos.z as f32 * 16.0];
+    let covered = |x: f32, side_z: f32| {
+        let y = post.1 as f32 + 0.5;
+        mesh.indices[..mesh.leaf_end as usize].chunks_exact(3).any(|tri| {
+            let p = [tri[0], tri[1], tri[2]].map(|i| {
+                let v = mesh.vertices[i as usize].position;
+                [v[0] + origin[0], v[1], v[2] + origin[2]]
+            });
+            let flat = p.iter().all(|c| (c[2] - side_z).abs() < 0.01);
+            let (x0, x1) = (p.iter().map(|c| c[0]).fold(f32::MAX, f32::min), p.iter().map(|c| c[0]).fold(f32::MIN, f32::max));
+            let (y0, y1) = (p.iter().map(|c| c[1]).fold(f32::MAX, f32::min), p.iter().map(|c| c[1]).fold(f32::MIN, f32::max));
+            flat && x0 <= x && x <= x1 && y0 <= y && y <= y1
+        })
+    };
+    let mut open = Vec::new();
+    for quarter in [0.125f32, 0.375, 0.625, 0.875] {
+        for side_z in [post.2 as f32, post.2 as f32 + 1.0] {
+            if !covered(post.0 as f32 + quarter, side_z) {
+                open.push(format!("{quarter} along the post's cell, on the face at z {}", side_z - post.2 as f32));
+            }
+        }
+    }
+    assert!(open.is_empty(), "daylight between the wall and the post: nothing drawn at {open:?}");
+    no_corrections(&s);
+}
+
+// ---------------------------------------------------------------- the pack's way to the book
+
+/// **On a phone with no map, the pack is the way to the recipe book and
+/// back.** "Make the recipes and the map simply options in the inventory
+/// menu": a player who has made no map had no way to the book on glass at
+/// all, because the thumb button that opened the journal was MAP and stood
+/// only while a map was carried.
+///
+/// Played as a thumb plays it, on a 2400x1080 phone: the pack opened, the
+/// title band read for what it offers (RECIPES, and no MAP without a map),
+/// RECIPES pressed at the middle of where it is drawn -- grown onto the
+/// glass and read back the way the frame reads a finger -- the book drawn
+/// with a recipe this player knows on it, and Back (which is Escape on a
+/// phone) taking the player to the pack and not to the world. Then a map
+/// is given by the server, and MAP appears and opens the map.
+#[test]
+fn on_a_phone_with_no_map_the_pack_opens_the_recipe_book_and_back_leads_to_the_pack() {
+    use crate::ui::inventory_screen::{self as pack_screen, Button, Intent, InventoryScreen};
+    use crate::ui::journal::{self, Journal, Tab};
+    use crate::ui::lang::Language;
+    let mut s = Scenario::new();
+    s.stand_at(feet_on(FIELD.0, FIELD.1));
+    s.give(t::BLOCK_STICK, 4);
+    s.give(t::BLOCK_FLINT, 2);
+    s.seconds(0.5);
+    crate::ui::widgets::as_a_phone(|| {
+        let layout = crate::ui::widgets::Layout::for_screen(2400.0 / 1080.0, 1.0);
+        pack_screen::lay_out_for(layout);
+        let scale = pack_screen::grow_by(layout);
+        // The journal as `lib.rs` keeps it: what the server says this
+        // player has held, and whether the pack it sent holds a map.
+        let mut journal = Journal::new();
+        journal.set_discovered(knowledge(&s));
+        journal.set_carries_map(primitive_shared::trail::carries_map(&s.inventory));
+        let mut pack = InventoryScreen::new();
+        pack.set_touch(true);
+        let press = |pack: &mut InventoryScreen, inventory: &crate::logic::inventory::Inventory, page: Tab| {
+            let carries = primitive_shared::trail::carries_map(inventory);
+            let rect = pack_screen::journal_button_rect(page, carries).unwrap_or_else(|| panic!("the pack offers no {page:?}"));
+            pack.set_cursor(Some(layout.hit((rect.centre_x() * scale, rect.centre_y() * scale), scale)));
+            pack.click(inventory, Button::Left, false)
+        };
+
+        // PACK on the glass.
+        pack.open_at(Some((0.0, 0.0)));
+        pack.sync(&s.inventory);
+        assert_eq!(pack_screen::journal_button_rect(Tab::Map, false), None, "MAP offered to a player with no map");
+
+        // The making tab, pressed at its middle: RECIPES stands under its
+        // grid and on no other page (`ui::craft_menu`).
+        let making = pack_screen::tabs().iter().position(|&tab| tab == pack_screen::Tab::Make).expect("a making tab");
+        let tab = pack_screen::tab_rect(making);
+        pack.set_cursor(Some(layout.hit((tab.centre_x() * scale, tab.centre_y() * scale), scale)));
+        assert_eq!(pack.click(&s.inventory, Button::Left, false), None);
+        assert_eq!(pack.tab(), pack_screen::Tab::Make, "the making tab did not turn to the making page");
+
+        // RECIPES.
+        let Some(Intent::Journal(page)) = press(&mut pack, &s.inventory, Tab::Recipes) else {
+            panic!("RECIPES in the pack did not ask for the book");
+        };
+        assert_eq!(page, Tab::Recipes);
+        assert!(journal::open_from_the_pack(&mut journal, &mut pack, page), "the book would not open");
+        assert!(!pack.open && journal.page() == Some(Tab::Recipes), "the book is not what is up");
+
+        // The book, with something this player can read in it.
+        let font = crate::engine::texture::FontAtlas::for_size(32, 1_000);
+        let layers = crate::engine::texture::FaceLayers::empty_for_test();
+        let entries = crate::ui::recipe_book::entries(journal.discovered(), Default::default(), "");
+        let first = entries.first().expect("a player holding sticks and flint knows of no recipe at all");
+        let name = crate::ui::names::recipe(primitive_shared::crafting::RECIPES[first.index].name, Language::English).into_owned();
+        let ((), written) = crate::ui::widgets::while_recording_text(|| {
+            let mut out = Vec::new();
+            let mark = crate::ui::map_screen::PlayerMark::default();
+            journal.build_into(font, &layers, &s.inventory, mark, 2400.0 / 1080.0, Language::English, &mut out);
+        });
+        assert!(
+            written.iter().any(|w| w.text == name || (w.text.ends_with("..") && name.starts_with(w.text.trim_end_matches('.')))),
+            "the book was opened and {name:?} is not written on it",
+        );
+
+        // Back -- Escape, which is what a phone's Back gesture is.
+        journal.close();
+        assert!(journal::back_from_the_journal(&mut journal, &mut pack), "Back from the book left the pack shut");
+        assert!(pack.open, "Back from the book went to the world, not to the pack it came from");
+    });
+
+    // A map, made or given: MAP is in the band now, and opens the map.
+    s.give(t::BLOCK_MAP, 1);
+    s.seconds(0.3);
+    crate::ui::widgets::as_a_phone(|| {
+        let layout = crate::ui::widgets::Layout::for_screen(2400.0 / 1080.0, 1.0);
+        pack_screen::lay_out_for(layout);
+        let mut journal = Journal::new();
+        journal.set_carries_map(primitive_shared::trail::carries_map(&s.inventory));
+        let mut pack = InventoryScreen::new();
+        pack.open_at(None);
+        pack.set_tab(pack_screen::Tab::Make);
+        let rect = pack_screen::journal_button_rect(Tab::Map, true).expect("a map in the pack and no MAP");
+        pack.set_cursor(Some((rect.centre_x(), rect.centre_y())));
+        assert_eq!(pack.click(&s.inventory, Button::Left, false), Some(Intent::Journal(Tab::Map)));
+        assert!(journal::open_from_the_pack(&mut journal, &mut pack, Tab::Map), "MAP would not open the map");
+        assert_eq!(journal.page(), Some(Tab::Map));
+    });
+    no_corrections(&s);
+}
+
+/// **A new player with no map opens the recipe book in the first minute --
+/// by B at a keyboard and by RECIPES on the glass -- and the book shows a
+/// row their hands can make now.**
+///
+/// "I found out you get the recipe book/guide only after you get the map":
+/// a phone player on itch, on 1.5.1, where the journal's one door on the
+/// glass was MAP. Played as each player plays it: the line over the belt
+/// read for where the book is; the key looked up in the bindings and taken
+/// to the page it opens (`journal::Tab::opened_by`, the frame's own
+/// answer); on a 2400x1080 phone the RECIPES button found on the glass,
+/// pressed at its middle, turned into the event the frame would send
+/// (`events::glass_button_event`) and that event's key taken to its page.
+/// Each time the book is drawn and a row the pack can make is written on
+/// it -- a page that opened onto rows of things nobody can make yet would
+/// be a book that answers nothing -- and the line over the belt has gone.
+#[test]
+fn a_new_player_with_no_map_opens_the_recipe_book_by_key_and_by_its_button_on_the_glass_and_finds_a_row_to_make() {
+    use crate::platform::{Event, Key, Size, TouchPhase};
+    use crate::platform::touch::{Hit, Touch};
+    use crate::settings::{Emits, TouchLayout};
+    use crate::ui::journal::{Journal, Tab};
+    use crate::ui::keybinds::{Action, Keybinds};
+    use crate::ui::lang::Language;
+    let mut s = Scenario::new();
+    s.stand_at(feet_on(FIELD.0, FIELD.1));
+    // What a first few minutes on the meadow leave in the hands: stones
+    // off the ground and grass torn for fibre. No map, and nothing made.
+    s.give(t::BLOCK_PEBBLE, 4);
+    s.give(t::BLOCK_FIBER, 6);
+    assert!(s.until(3.0, |s| !knowledge(s).is_empty()), "the server never said what this player has held");
+    assert!(!primitive_shared::trail::carries_map(&s.inventory), "the newcomer was handed a map");
+    let keys = Keybinds::default();
+
+    // The rows of the book this pack can make now.
+    let makeable: Vec<String> = crate::ui::recipe_book::entries(&knowledge(&s), Default::default(), "")
+        .into_iter()
+        .filter(|entry| entry.knowledge == primitive_shared::discovery::Knowledge::Known)
+        .map(|entry| &primitive_shared::crafting::RECIPES[entry.index])
+        .filter(|recipe| primitive_shared::crafting::has_ingredients(&s.inventory, recipe))
+        .map(|recipe| crate::ui::names::recipe(recipe.name, Language::English).into_owned())
+        .collect();
+    assert!(!makeable.is_empty(), "four stones and six fibre make nothing the book knows of");
+    let opened_by = |journal: &mut Journal, event: Event| {
+        let Event::Keyboard { key: Some(key), pressed: true, .. } = event else {
+            panic!("not a key going down: {event:?}");
+        };
+        let action = Action::ALL.into_iter().find(|a| keys.key(*a) == Some(key)).unwrap_or_else(|| panic!("{key:?} is bound to nothing"));
+        let page = Tab::opened_by(action).unwrap_or_else(|| panic!("{action:?} opens no page of the journal"));
+        assert!(journal.toggle(page), "{page:?} would not open for a player with no map");
+        assert_eq!(journal.page(), Some(Tab::Recipes), "the key opened {page:?}, not the book");
+    };
+    let written_on = |journal: &Journal, aspect: f32, inventory: &crate::logic::inventory::Inventory| {
+        let font = crate::engine::texture::FontAtlas::for_size(32, 1_000);
+        let layers = crate::engine::texture::FaceLayers::empty_for_test();
+        let ((), written) = crate::ui::widgets::while_recording_text(|| {
+            let mut out = Vec::new();
+            journal.build_into(font, &layers, inventory, crate::ui::map_screen::PlayerMark::default(), aspect, Language::English, &mut out);
+        });
+        makeable.iter().find(|name| written.iter().any(|w| &w.text == *name || (w.text.ends_with("..") && name.starts_with(w.text.trim_end_matches('.'))))).cloned()
+    };
+
+    // ---- at a keyboard: told B, press B ----
+    let mut journal = Journal::new();
+    journal.set_discovered(knowledge(&s));
+    let told = crate::ui::hints::first_minutes(&journal, &s.inventory, Language::English, &keys, false).expect("the newcomer is not told where the book is");
+    assert!(told.contains(keys.label(Action::Recipes)), "the line names no key: {told:?}");
+    opened_by(&mut journal, Event::Keyboard { key: Some(Key::KeyB), text: Default::default(), pressed: true, repeat: false });
+    let row = written_on(&journal, 16.0 / 9.0, &s.inventory);
+    assert!(row.is_some(), "the book opened by B shows none of {makeable:?}");
+    assert_eq!(crate::ui::hints::first_minutes(&journal, &s.inventory, Language::English, &keys, false), None, "the line outlived the book being opened");
+
+    // ---- on a phone: told RECIPES, press RECIPES ----
+    let phone = Size::new(2400, 1080);
+    crate::ui::widgets::as_a_phone(|| {
+        let mut journal = Journal::new();
+        journal.set_discovered(knowledge(&s));
+        journal.set_carries_map(false);
+        let told = crate::ui::hints::first_minutes(&journal, &s.inventory, Language::English, &keys, true).expect("the newcomer on glass is not told where the book is");
+        assert!(told.contains(Emits::Key(Key::KeyB).label_in(Language::English)), "the line names no button: {told:?}");
+        let mut touch = Touch::default();
+        touch.resize(phone, TouchLayout::default(), 1.0);
+        touch.set_holding(Default::default());
+        let slot = (0..TouchLayout::BUTTONS).find(|&i| touch.layout().buttons[i].emits == Emits::Key(Key::KeyB)).expect("no RECIPES on the glass");
+        let button = touch.layout().buttons[slot];
+        assert!(button.shown, "RECIPES is not on the glass of a player with no map");
+        assert_eq!(touch.handle(1, TouchPhase::Started, button.centre.0, button.centre.1, std::time::Instant::now()), Hit::Pressed(slot));
+        let event = crate::frame::events::glass_button_event(button.emits, true, &touch, &mut s.input, &keys).expect("a thumb on RECIPES sent nothing");
+        opened_by(&mut journal, event);
+        let row = written_on(&journal, phone.width as f32 / phone.height as f32, &s.inventory);
+        assert!(row.is_some(), "the book opened by RECIPES on the glass shows none of {makeable:?}");
+        assert_eq!(crate::ui::hints::first_minutes(&journal, &s.inventory, Language::English, &keys, true), None);
+    });
+    no_corrections(&s);
+}
+
+/// **The load is stages a player feels, and the last one is a standstill.**
+/// Fifty kilos of stone and the jump key does nothing; a hundred and twenty
+/// and the walk does nothing either, the server says why the moment the line
+/// is crossed, and throwing the stone down is all it takes to walk again --
+/// with the server's own budget holding a body that does not move, and never
+/// once correcting one that honestly did not.
+#[test]
+fn a_pack_past_what_a_body_can_carry_stands_the_player_still_until_the_stone_is_put_down() {
+    use primitive_shared::load;
+    let mut s = Scenario::new();
+    s.stand_at(feet_on(FIELD.0, FIELD.1));
+    s.face(0.0);
+    s.seconds(0.5);
+    let stone = t::BLOCK_COBBLESTONE;
+    let each = t::block_weight(stone);
+
+    // Fifty kilos: a walk, no jump.
+    let heavy = (50.0 / each).ceil() as u32;
+    s.give(stone, heavy);
+    assert_eq!(load::burden(s.inventory.total_weight()), load::Burden::Heavy);
+    let ground = s.feet().y;
+    s.hold(Action::Jump);
+    s.seconds(0.6);
+    s.release_all();
+    assert!(s.feet().y < ground + 0.1, "a player jumped under {:.0} kg", s.inventory.total_weight());
+    let before = s.feet();
+    s.hold(Action::Forward);
+    s.seconds(1.5);
+    s.release_all();
+    assert!((s.feet() - before).length() > 2.0, "fifty kilos stopped a walk");
+
+    // A hundred and twenty: told, and stood still.
+    let more = (120.0 / each).ceil() as u32 - heavy;
+    s.give(stone, more);
+    assert_eq!(load::burden(s.inventory.total_weight()), load::Burden::Immovable);
+    assert!(
+        s.until(2.0, |s| s.heard_any(|m| matches!(m, ServerMessage::Notice { what: Notice::TooHeavyToMove }))),
+        "nobody said why the player cannot move"
+    );
+    // The last walk's stride run out first.
+    s.seconds(0.5);
+    let stuck = s.feet();
+    s.hold(Action::Forward);
+    s.seconds(2.0);
+    s.release_all();
+    let moved = (s.feet() - stuck).length();
+    assert!(moved < 0.1, "a player walked {moved:.2} blocks under {:.0} kg", s.inventory.total_weight());
+
+    // Thrown ahead, and walked away from the other way.
+    while let Some(slot) = slot_of(&s, stone) {
+        s.send(ClientMessage::DropSlot { slot: slot as u8, whole_stack: true });
+        s.seconds(0.3);
+    }
+    assert!(s.until(3.0, |s| s.inventory.count(stone) == 0), "the stone never left the pack");
+    s.face(std::f32::consts::PI);
+    let freed = s.feet();
+    s.hold(Action::Forward);
+    s.seconds(1.5);
+    s.release_all();
+    assert!((s.feet() - freed).length() > 3.0, "the player was still held with the pack emptied");
+    no_corrections(&s);
+}
+
+/// **Deep water takes a fall, and a puddle over the ground does not.** Two
+/// drops of twelve blocks side by side on the field: one into a pool four
+/// cells deep, which the player climbs out of whole, and one onto a single
+/// cell of water lying on the turf, which is a landing on the turf and
+/// costs what twelve blocks cost. It used to be that any water at all was a
+/// feather bed, from any height.
+#[test]
+fn a_twelve_block_drop_into_a_deep_pool_is_unhurt_and_onto_a_puddle_is_not() {
+    let (x0, z) = FIELD;
+    let g = GROUND;
+    let drop = |pool_depth: i32| {
+        let mut s = Scenario::new();
+        s.stand_at(feet_on(x0, z));
+        s.seconds(0.3);
+        if pool_depth > 1 {
+            s.fill((x0 + 3, g - pool_depth + 1, z - 2), (x0 + 7, g, z + 2), t::BLOCK_WATER);
+        } else {
+            s.fill((x0 + 3, g + 1, z - 2), (x0 + 7, g + 1, z + 2), t::BLOCK_WATER);
+        }
+        s.seconds(0.5);
+        let surface = if pool_depth > 1 { g + 1 } else { g + 2 };
+        s.stand_at((x0 as f64 + 5.5, f64::from(surface + 12), z as f64 + 0.5));
+        assert!(s.until(6.0, |s| s.player.in_water || s.player.grounded), "never came down");
+        s.seconds(2.0);
+        let health = s.health;
+        no_corrections(&s);
+        health
+    };
+    assert!(drop(4) >= 0.999, "a deep pool hurt a twelve-block fall: {}", drop(4));
+    assert!(drop(1) < 0.8, "a puddle on the turf broke a twelve-block fall");
+}
+
+// ---------------------------------------------------------------- a swamp pool round a snag
+
+/// The water lids drawn over the column at `(x, z)`: translucent triangles
+/// lying flat (a tenth of a block of rise at most) whose middle is inside the
+/// column, as the height of their middle in world blocks.
+fn water_lids_over(s: &Scenario, x: i32, z: i32) -> Vec<f32> {
+    let pos = ChunkPos::from_world(x, z);
+    let mesh = s.mesh(pos);
+    let origin = [pos.x as f32 * 16.0, pos.z as f32 * 16.0];
+    let mut out = Vec::new();
+    for tri in mesh.indices[mesh.sprite_end as usize..].chunks(3) {
+        let corners: Vec<&crate::engine::mesh::Vertex> = tri.iter().map(|&i| &mesh.vertices[i as usize]).collect();
+        if corners.iter().any(|v| v.packed & crate::engine::mesh::TRANSLUCENT_BIT == 0) {
+            continue;
+        }
+        let ys: Vec<f32> = corners.iter().map(|v| v.position[1]).collect();
+        let (low, high) = (ys.iter().copied().fold(f32::MAX, f32::min), ys.iter().copied().fold(f32::MIN, f32::max));
+        if high - low > 0.1 {
+            continue;
+        }
+        let mx = corners.iter().map(|v| v.position[0]).sum::<f32>() / 3.0 + origin[0];
+        let mz = corners.iter().map(|v| v.position[2]).sum::<f32>() / 3.0 + origin[1];
+        if mx.floor() as i32 == x && mz.floor() as i32 == z {
+            out.push(ys.iter().sum::<f32>() / 3.0);
+        }
+    }
+    out
+}
+
+/// **A block laid in a swamp pool beside a snag leaves the pool over it
+/// whole.** "Ставлю блок в болоте рядом с мёртвым деревом -- вода над блоком
+/// становится прозрачной."
+///
+/// **Not reproduced as a hole** (2026-10-09), twice. The first version of
+/// this never put a block in the pool at all: aimed at the bed from three
+/// blocks back, the ray met the bank's turf first, and the dirt went on the
+/// bank in front of the camera -- every lid was still there because nothing
+/// had happened to the pool. And it dug its pool by filling the water in
+/// before taking the turf off the top, so the turf over the pool fell into
+/// it (turf falls, `blocks`) and raised its bed by a cell, now here and now
+/// there, depending on which got to the server first.
+///
+/// Now the block is laid the way a player in a swamp lays one -- aimed at
+/// the snag, the one thing standing in the pool to aim at -- and lands in
+/// the water beside its foot with a cell of the pool over it. That lid is
+/// drawn, with the drowned snag and with a dead tree of log cubes, and so is
+/// every other along the pool. What *is* different over the block is how
+/// clear the lid is drawn: it carries a depth of one cell rather than the
+/// pool's two (`mesh::liquid_depth_below`), and over a block lit a cell
+/// nearer the sky -- which is the block seen plainly through the water the
+/// shots show. The mesh side is held for every block kind by
+/// `every_block_laid_beside_a_snag_leaves_the_lid_of_the_pond_whole`.
+#[test]
+fn a_block_laid_in_a_swamp_pool_beside_a_snag_leaves_the_water_over_it_drawn() {
+    for (name, pieces) in [("pieces", true), ("logs", false)] {
+        let mut s = Scenario::new();
+        let (x0, z) = FIELD;
+        let g = GROUND;
+        s.stand_at(feet_on(x0 - 1, z));
+        // A pool two deep in the field, its surface the top of cell g - 1.
+        // The turf comes off first: water put in under it first lets it fall.
+        s.fill((x0 + 1, g, z - 1), (x0 + 7, g, z + 1), t::BLOCK_AIR);
+        s.fill((x0 + 1, g - 2, z - 1), (x0 + 7, g - 1, z + 1), t::BLOCK_WATER);
+        // A snag as the generator stands one (`place_swamp_growth`): drowned
+        // under the surface, dry over it, thinning to a twig -- or a dead
+        // tree of log cubes (`place_tree` with no canopy).
+        let snag = x0 + 4;
+        let mut cells = Vec::new();
+        for (dy, width) in [(-2, 12), (-1, 10), (0, 10), (1, 8), (2, 4)] {
+            let piece = t::branch(width);
+            let id = if !pieces {
+                t::BLOCK_LOG
+            } else if dy < 0 {
+                t::drowned(piece)
+            } else {
+                piece
+            };
+            cells.push(((snag, g + dy, z), id));
+        }
+        s.build(&cells);
+        // From the bank in front of the snag, aimed at its piece just under
+        // the surface: the block goes in the water on this side of it.
+        s.stand_at(feet_on(snag + 1, z + 2));
+        s.give(t::BLOCK_DIRT, 8);
+        s.select(t::BLOCK_DIRT);
+        s.look_at(DVec3::new(snag as f64 + 0.5, g as f64 - 0.5, z as f64 + 0.5));
+        s.seconds(0.5);
+        let aimed = s.aimed();
+        let row = z + 1;
+        let lids_before: Vec<_> = (x0 + 1..=x0 + 7).map(|x| water_lids_over(&s, x, row).len()).collect();
+        s.use_aimed();
+        s.seconds(2.0);
+        let column: Vec<_> = (g - 3..=g).map(|y| s.block((snag, y, row)).map(t::block_name)).collect();
+        let lids_after: Vec<_> = (x0 + 1..=x0 + 7).map(|x| water_lids_over(&s, x, row).len()).collect();
+        s.stand_at(feet_on(snag, z + 2));
+        s.look_at(DVec3::new(snag as f64 + 0.5, (g - 2) as f64, row as f64 + 0.3));
+        s.seconds(0.5);
+        s.shot(&format!("swamp_{name}_after"));
+        // Water over it at whatever level the pool settled to: the dirt
+        // took a cell of it, and the flow spreads the loss.
+        assert!(
+            s.block((snag, g - 2, row)) == Some(t::BLOCK_DIRT) && s.block((snag, g - 1, row)).is_some_and(t::is_liquid),
+            "{name}: the dirt aimed at the snag ({aimed:?}) is not on the bed beside it under a cell of the pool: {column:?}"
+        );
+        assert!(
+            lids_before.iter().zip(&lids_after).all(|(before, after)| after >= before),
+            "{name}: a block laid in the pool took the lid off the water: {lids_before:?} -> {lids_after:?}, the column beside {column:?}"
+        );
+        no_corrections(&s);
+    }
+}
+
+#[test]
+fn a_bolt_in_a_dry_grove_runs_along_the_grass_to_the_next_tree() {
+    // «скинь пару рендеров лесного пожара». A wildfire is the floor
+    // burning as much as the trees: a bolt that lit one trunk and stopped
+    // there would be a lit candle, not a burning wood. Nine trees three
+    // apart with dry grass between them, a bolt into the middle one, and
+    // the property is that the fire reaches a tree the bolt did not touch
+    // -- with `PRIMITIVE_SCENARIO_SHOTS` set, it is also how it looks.
+    let mut s = Scenario::new();
+    let (x0, z0) = FIELD;
+    let (cx, cz) = (x0 + 12, z0);
+    s.stand_at(feet_on(x0, z0));
+    let mut trees = Vec::new();
+    for dx in [-3, 0, 3] {
+        for dz in [-3, 0, 3] {
+            trees.push(plant_a_tree(&mut s, cx + dx, cz + dz));
+        }
+    }
+    for dx in -5..=5 {
+        for dz in -5..=5 {
+            if (dx % 3 != 0 || dz % 3 != 0) && s.block((cx + dx, GROUND + 1, cz + dz)) == Some(t::BLOCK_AIR) {
+                s.server().place_block(cx + dx, GROUND + 1, cz + dz, t::BLOCK_DRY_GRASS);
+            }
+        }
+    }
+    s.server().console_command("/weather clear");
+    s.server().console_command("/time 0.35");
+    s.seconds(0.5);
+    s.look_at(DVec3::new(cx as f64 + 0.5, (GROUND + 3) as f64, cz as f64 + 0.5));
+    s.server().console_command(&format!("/lightning {} {}", cx, cz));
+    s.seconds(3.0);
+    s.shot("wildfire_1_struck");
+
+    let burning = |s: &Scenario, cell: (i32, i32, i32)| {
+        s.block(cell).map(t::block_kind) == Some(t::BLOCK_BURNING_LOG)
+    };
+    let centre = (cx, GROUND + 4, cz);
+    let others: Vec<_> = trees.iter().copied().filter(|&c| c != centre).collect();
+    let spread = s.until(90.0, |s| others.iter().any(|&c| burning(s, c)));
+    s.shot("wildfire_2_spreading");
+    s.seconds(20.0);
+    s.shot("wildfire_3_the_grove");
+    s.server().console_command("/time 0.85");
+    s.seconds(1.0);
+    s.shot("wildfire_4_at_night");
+    assert!(spread, "the fire never left the tree the bolt hit");
+}
+
+#[test]
+fn the_snow_round_a_campfire_melts_and_the_snow_beyond_its_ring_stays() {
+    // «снег рядом с огнём, костром, очагом должен таять». The snowfall's
+    // thaw reads only the climate and the season, so a campfire lit in a
+    // white field sat in the snow all winter. A field of cover with three
+    // quarters of snow banked round the fire; the fire lit; the ring round
+    // it has to open to the ground and the field past it stay white. The
+    // rain holds the snowfall's own thaw off (it waits for a dry sky), and
+    // a slab over the fire keeps the rain off it.
+    let mut s = Scenario::new();
+    let (x0, z0) = FIELD;
+    s.stand_at(feet_on(x0, z0));
+    s.server().console_command("/weather rain");
+    let fire = (x0 + 6, GROUND + 1, z0);
+    for dx in -4..=4 {
+        for dz in -4..=4 {
+            let cell = (fire.0 + dx, fire.1, fire.2 + dz);
+            if (dx, dz) == (0, 0) || s.block(cell) != Some(t::BLOCK_AIR) {
+                continue;
+            }
+            let snow = if dx.abs() <= 1 && dz.abs() <= 1 {
+                primitive_shared::dig::lowered(t::BLOCK_SNOW, 3)
+            } else {
+                t::BLOCK_SNOW_COVER
+            };
+            s.server().place_block(cell.0, cell.1, cell.2, snow);
+        }
+    }
+    s.server().place_block(fire.0, fire.1 + 2, fire.2, t::BLOCK_STONE);
+    s.server().place_block(fire.0, fire.1, fire.2, t::BLOCK_CAMPFIRE_LIT);
+    s.look_at(DVec3::new(fire.0 as f64 + 0.5, fire.1 as f64, fire.2 as f64 + 0.5));
+    s.seconds(0.5);
+    s.shot("snow_by_a_fire_1_lit");
+
+    let ring = [(fire.0 + 1, fire.1, fire.2), (fire.0 - 1, fire.1, fire.2 - 1), (fire.0 + 2, fire.1, fire.2 + 2)];
+    let beyond = [(fire.0 + 4, fire.1, fire.2), (fire.0 - 4, fire.1, fire.2 + 3)];
+    let melted = s.until(30.0, |s| ring.iter().all(|&cell| s.block(cell) == Some(t::BLOCK_AIR)));
+    s.shot("snow_by_a_fire_2_melted");
+    let ring_now: Vec<_> = ring.iter().map(|&cell| s.block(cell).map(t::block_name)).collect();
+    assert!(melted, "the snow beside a campfire did not melt in half a minute: {ring_now:?}");
+    for cell in beyond {
+        assert_eq!(s.block(cell), Some(t::BLOCK_SNOW_COVER), "the snow four blocks from the fire melted too");
+    }
+    assert!(s.block(fire).is_some_and(t::is_burning), "the fire went out in the rain under its slab");
+}
+
+// ---------------------------------------------------------------- running
+
+/// How fast the feet cross the ground, in blocks a second, over `seconds`
+/// of holding `keys` -- from a standstill, with half a second to get going
+/// left out of the measure.
+fn pace(s: &mut Scenario, keys: &[Action], sprint: bool, seconds: f32) -> f64 {
+    s.release_all();
+    s.seconds(0.6);
+    for &key in keys {
+        s.hold(key);
+    }
+    if sprint {
+        s.hold(Action::Sprint);
+    }
+    s.seconds(0.5);
+    let from = s.feet();
+    s.seconds(seconds);
+    let to = s.feet();
+    s.release_all();
+    ((to.x - from.x).powi(2) + (to.z - from.z).powi(2)).sqrt() / f64::from(seconds)
+}
+
+/// **A run is forwards**: the sprint key runs a player ahead and on the
+/// diagonals ahead, and backing away or stepping aside with it held is a
+/// walk -- on this screen and on the server's, which corrects nobody for it.
+/// A second player watching sees the same pace the runner felt.
+#[test]
+fn the_sprint_runs_ahead_and_on_the_diagonals_and_is_a_walk_backwards_and_to_the_side() {
+    let mut s = Scenario::new();
+    let (x0, z) = FIELD;
+    s.stand_at(feet_on(x0 + 20, z));
+    s.face(0.0);
+    s.frames(5);
+    let walk = f64::from(crate::settings::ClientSettings::default().move_speed);
+    let run = walk * f64::from(crate::logic::physics::SPRINT_MULTIPLIER);
+    let ahead = pace(&mut s, &[Action::Forward], true, 1.5);
+    let back = pace(&mut s, &[Action::Back], true, 1.5);
+    let aside = pace(&mut s, &[Action::Left], true, 1.5);
+    let diagonal = pace(&mut s, &[Action::Forward, Action::Right], true, 1.5);
+    let walked_back = pace(&mut s, &[Action::Back], false, 1.5);
+    println!("walk {walk}, run {run}: ahead {ahead:.2}, back {back:.2}, aside {aside:.2}, diagonal {diagonal:.2}, walked back {walked_back:.2}");
+    assert!(ahead > run * 0.9, "a sprint ahead went {ahead:.2} blocks a second against a run of {run:.2}");
+    assert!(diagonal > run * 0.9, "a sprint on the diagonal ahead went {diagonal:.2}");
+    assert!(back < walk * 1.05, "the sprint key ran a player backwards at {back:.2}, a walk is {walk:.2}");
+    assert!(aside < walk * 1.05, "the sprint key ran a player sideways at {aside:.2}");
+    assert!((back - walked_back).abs() < walk * 0.05, "backwards with the sprint key {back:.2}, without it {walked_back:.2}");
+    no_corrections(&s);
+}
+
+/// The same, with the server watching from another client: the runner going
+/// backwards with the sprint key held is seen at a walk, and the server
+/// corrects neither of them.
+#[test]
+fn a_player_backing_away_with_the_sprint_key_held_is_seen_walking_by_another() {
+    let mut runner = Scenario::new();
+    let mut watcher = runner.join("watcher");
+    let (x0, z) = FIELD;
+    runner.stand_at(feet_on(x0 + 20, z));
+    watcher.stand_at(feet_on(x0 + 10, z + 5));
+    runner.face(0.0);
+    runner.until_both(&mut watcher, 0.5, |_, _| false);
+    // The one other player on the field, where the last snapshot put them.
+    let seen = |w: &Scenario| w.remote.iter().next().map(|other| other.target_pos);
+    runner.hold(Action::Back);
+    runner.hold(Action::Sprint);
+    runner.until_both(&mut watcher, 0.6, |_, _| false);
+    let from = seen(&watcher).expect("the watcher cannot see the runner");
+    runner.until_both(&mut watcher, 1.5, |_, _| false);
+    let to = seen(&watcher).expect("the runner went out of sight");
+    runner.release_all();
+    let pace = ((to.x - from.x).powi(2) + (to.z - from.z).powi(2)).sqrt() / 1.5;
+    let walk = f64::from(crate::settings::ClientSettings::default().move_speed);
+    assert!(pace < walk * 1.1, "the watcher saw the runner back away at {pace:.2} blocks a second, a walk is {walk:.2}");
+    assert!(pace > walk * 0.7, "the watcher saw the runner back away at {pace:.2}, which is not a walk either");
+    no_corrections(&runner);
+    no_corrections(&watcher);
+}
+#[test]
+fn moss_can_be_transplanted_to_a_stone_and_scraped_back_off() {
+    let mut s = Scenario::new();
+    let (x, z) = FIELD;
+    let stone = (x + 2, GROUND + 1, z);
+    s.stand_at(feet_on(x, z));
+    s.build(&[(stone, t::BLOCK_STONE)]);
+    s.give(t::BLOCK_MOSS, 1);
+    s.select(t::BLOCK_MOSS);
+    s.look_at_face(stone, (0, 1, 0));
+    s.use_aimed();
+    assert!(s.until(2.0, |s| s.block(stone) == Some(primitive_shared::ground::with_moss(t::BLOCK_STONE))));
+    s.seconds(0.6);
+    s.use_aimed();
+    assert!(s.until(2.0, |s| s.block(stone) == Some(t::BLOCK_STONE)));
 }

@@ -6,7 +6,7 @@
 # mean either building release binaries on every branch push or shipping
 # artifacts nobody asked for.
 #
-# Both platforms are built natively rather than cross-compiled. The
+# Every platform is built natively rather than cross-compiled. The
 # client links a real graphics stack and winit's X11 headers on Linux;
 # cross-compiling that from one host is a toolchain project of its own,
 # and the two runners are free.
@@ -23,6 +23,11 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  mac:
+    uses: ./.github/workflows/mac-check.yml
+    permissions:
+      contents: read
+
   package:
     strategy:
       fail-fast: false
@@ -30,10 +35,10 @@ jobs:
         include:
           - os: windows-latest
             script: pwsh -File package.ps1 -Zip
-            archive: dist/primitive_win64.zip
+            archive: dist/primitive*_win64.zip
           - os: ubuntu-latest
             script: bash package.sh --tar
-            archive: dist/primitive_linux64.tar.gz
+            archive: dist/primitive*_linux64.tar.gz
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -120,19 +125,19 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: package
+    needs: [package, mac]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write
     steps:
-      # Only for RELEASE_NOTES.md. The archives come from the package job;
+      # Only for docs/release/RELEASE_NOTES.md. The archives come from the package job;
       # the checkout is here because the notes live in the tagged tree,
       # next to the code they describe, rather than in a form on GitHub
       # that nobody reviews with the diff.
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: RELEASE_NOTES.md
+          sparse-checkout: docs/release/RELEASE_NOTES.md
           sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v4
         with:
@@ -146,7 +151,7 @@ jobs:
           # Not the CHANGELOG itself either: its release section is
           # thousands of lines of mechanism for whoever works on the game,
           # and the release page is read by whoever is about to play it.
-          body_path: RELEASE_NOTES.md
+          body_path: docs/release/RELEASE_NOTES.md
           # Published at once: a tag is pushed only when the release is
           # meant, and a draft was one more click for a person to make
           # after every build that had already passed its own tests.

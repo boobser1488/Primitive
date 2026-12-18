@@ -185,6 +185,100 @@ impl Drop for Calling {
     }
 }
 
+/// **Who is inside a mod's code right now, and whether anyone else may
+/// still go in** -- the thing that has to be true before a library can be
+/// closed.
+///
+/// The host calls mods from many threads at once: the tick loop, every
+/// connection's task (a player leaving is `PlayerLeft`, fired from the
+/// task that noticed the socket close), every chunk generator
+/// (`decorate`). The shutdown runs on yet another. `dispatch` copies the
+/// function pointers out under the lock and calls them with it released
+/// -- it has to, see the note at the top -- so the lock that `unload_all`
+/// takes says nothing about whether a call copied out a moment earlier
+/// is still running. `dispatch` used to claim it did ("both happen on
+/// this thread"); they did not, and closing the libraries under a hook
+/// still running on a connection's task was the game freezing on LEAVE
+/// WORLD and then dying in `dypt.dll` (a crash dump of the owner's,
+/// 2 October: a tokio worker faulting inside the mod while the main
+/// thread was closing the libraries beside it).
+///
+/// Two counters' worth of state, both atomics, and the order of the two
+/// operations on each side is the whole of the argument: a caller
+/// *counts itself in, then looks at the door*; the closer *shuts the
+/// door, then counts who is in*. With both sequentially consistent, a
+/// caller either sees the door shut and backs out, or is counted -- there
+/// is no interleaving in which it is neither.
+///
+/// Rejected: an `RwLock` held for reading across every call. A mod's hook
+/// may fire another event on the same thread (it runs a command, and the
+/// command breaks a block), and a read lock taken twice on one thread
+/// deadlocks the moment a writer is queued between the two -- which is
+/// exactly the moment a shutdown is. A counter does not care how deep a
+/// thread is nested.
+#[derive(Default)]
+pub struct Gate {
+    shut: std::sync::atomic::AtomicBool,
+    inside: std::sync::atomic::AtomicUsize,
+}
+
+/// One caller inside a mod. Counts itself out when dropped, so an early
+/// return cannot leave the door waiting for someone who has gone.
+pub struct Pass(std::sync::Arc<Gate>);
+
+impl Drop for Pass {
+    fn drop(&mut self) {
+        self.0.inside.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl Gate {
+    /// In, unless the door is shut.
+    pub fn enter(gate: &std::sync::Arc<Gate>) -> Option<Pass> {
+        use std::sync::atomic::Ordering::SeqCst;
+        gate.inside.fetch_add(1, SeqCst);
+        if gate.shut.load(SeqCst) {
+            gate.inside.fetch_sub(1, SeqCst);
+            return None;
+        }
+        Some(Pass(std::sync::Arc::clone(gate)))
+    }
+
+    /// Shuts the door and waits up to `patience` for everyone inside to
+    /// come out. `true` if they did.
+    ///
+    /// **Bounded, because a mod is somebody else's code**: a hook that
+    /// never returns must not turn LEAVE WORLD into a game that never
+    /// leaves. What happens when the wait runs out is the caller's
+    /// decision, and `unload_all` makes it -- the libraries are kept, not
+    /// closed under the hook.
+    pub fn shut_and_wait(&self, patience: std::time::Duration) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.shut.store(true, SeqCst);
+        let deadline = std::time::Instant::now() + patience;
+        while self.inside.load(SeqCst) > 0 {
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        true
+    }
+
+    pub fn is_shut(&self) -> bool {
+        self.shut.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// How long a shutdown waits for hooks still running on other threads.
+///
+/// Longer than any hook a well-behaved mod runs, and longer than the
+/// longest wait a mod in this repository builds in for itself (`dypt`
+/// gives a script's handler a second before it gives up on it) -- and
+/// short enough that a hung mod costs the player a few seconds on the
+/// way out rather than the game.
+pub const UNLOAD_PATIENCE: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// One mod's handler, copied out so it can be called with no lock held.
 #[derive(Clone, Copy)]
 struct Listener {
@@ -219,6 +313,8 @@ pub struct ModHost {
     /// Chunk decorators, in load order. See
     /// `GenerationApi::register_decorator`.
     decorators: Vec<primitive_modapi::ChunkDecorator>,
+    /// Who is inside a mod right now. See [`Gate`].
+    gate: std::sync::Arc<Gate>,
 }
 
 // **Why this is sound, stated rather than assumed.**
@@ -267,6 +363,7 @@ impl ModHost {
             blobs_dirty: false,
             commands: HashMap::new(),
             decorators: Vec::new(),
+            gate: std::sync::Arc::new(Gate::default()),
         }
     }
 
@@ -432,6 +529,12 @@ impl ModHost {
     /// order and why it is that order.
     pub fn load_dir(&mut self, dir: &Path, host: HostContext) -> Report {
         let mut report = Report::new();
+        // A host loaded again after `unload_all` opens a new door rather
+        // than reopening the old one: a caller still holding a pass from
+        // before would otherwise be counted against the new load.
+        if self.gate.is_shut() {
+            self.gate = std::sync::Arc::new(Gate::default());
+        }
 
         let entries = match std::fs::read_dir(dir) {
             Ok(entries) => entries,
@@ -444,6 +547,10 @@ impl ModHost {
             .filter_map(|e| e.ok())
             .map(|e| e.path())
             .filter(|p| p.is_dir())
+            // A Rust mod's folder is the Rust loader's (`crate::rustmod`):
+            // its library has no C entry point, and its marker is not a
+            // `mod.ron` -- reading it here would only be a line saying so.
+            .filter(|p| !p.join(crate::rustmod::MANIFEST_FILE).is_file())
             .collect();
         folders.sort(); // a deterministic starting order under the sort
 
@@ -814,14 +921,22 @@ pub fn decorate(
     seed: u32,
     blocks: &mut [u16],
 ) {
-    let decorators = {
+    let (decorators, gate) = {
         let host = ctx.mods.lock().unwrap_or_else(|e| e.into_inner());
-        host.decorators()
+        (host.decorators(), std::sync::Arc::clone(&host.gate))
     };
+    if decorators.is_empty() {
+        return;
+    }
+    // A generator keeps working through a shutdown -- the pool is joined
+    // after the mods are closed -- so a chunk finished in that gap is
+    // left undecorated rather than handed to a library on its way out.
+    // Nothing is lost: the save has already been written.
+    let Some(_pass) = Gate::enter(&gate) else { return };
     for decorator in decorators {
-        // Safety: the pointer came from a loaded mod's library, which is
-        // still loaded -- `unload_all` clears this list with everything
-        // else, and it takes the lock this just released. The slice is
+        // Safety: the pointer came from a loaded mod's library, and the
+        // pass above is what keeps that library loaded until this
+        // returns -- `unload_all` waits for it (see `Gate`). The slice is
         // the caller's and outlives the call.
         unsafe {
             decorator(
@@ -840,27 +955,48 @@ pub fn decorate(
 /// Returns [`HookResult::Cancel`] if *any* of them cancelled, which is
 /// what makes protection mods composable -- the same convention the
 /// scripted plugins use.
+///
+/// Once the server has begun closing its mods ([`stop_all`]) nothing more
+/// goes in: the answer is `Continue`, as if nobody had subscribed. A mod
+/// has been told the server is stopping by then, and an event arriving
+/// after that -- a player's `PlayerLeft`, from the connection's own task
+/// a moment after the shutdown began -- is one it has already said
+/// goodbye to.
 pub fn dispatch(ctx: &std::sync::Arc<crate::Context>, event: Event, data: &EventData) -> HookResult {
     // Lock, copy out, drop. Three words per interested mod.
-    let listeners = {
+    let (listeners, gate) = {
         let host = ctx.mods.lock().unwrap_or_else(|e| e.into_inner());
-        host.listeners(event)
+        (host.listeners(event), std::sync::Arc::clone(&host.gate))
     };
     if listeners.is_empty() {
         return HookResult::Continue;
     }
+    let Some(_pass) = Gate::enter(&gate) else {
+        return HookResult::Continue;
+    };
+    call_listeners(ctx, event, data, listeners)
+}
 
+/// The calls themselves, for a caller already inside the gate -- or, in
+/// `stop_all`, the one caller allowed through it once it is shut.
+fn call_listeners(
+    ctx: &std::sync::Arc<crate::Context>,
+    event: Event,
+    data: &EventData,
+    listeners: Vec<Listener>,
+) -> HookResult {
     let mut result = HookResult::Continue;
     for listener in listeners {
         // `CURRENT` names the mod on the stack, so an API call made from
         // inside the handler knows who is asking. The guard puts back
         // whatever was there, so a nested dispatch nests.
         let _calling = Calling::mod_at(listener.index);
-        // Safety: the mod is loaded and its library is alive -- nothing
-        // unloads one except `unload_all`, which takes the same lock
-        // this just released and cannot run between the copy and the
-        // call, because both happen on this thread. `data` outlives the
-        // call by construction.
+        // Safety: the mod's library is loaded, and stays so until this
+        // returns. Not because of the lock released above -- this runs on
+        // whatever thread fired the event, which is rarely the one that
+        // shuts the server down -- but because the caller holds a `Pass`
+        // (or *is* the shutdown), and `unload_all` closes nothing while
+        // anyone is inside. `data` outlives the call by construction.
         let answer = unsafe {
             (listener.on_event)(listener.user, event, data as *const EventData)
         };
@@ -936,13 +1072,53 @@ pub fn start_all(ctx: &std::sync::Arc<crate::Context>) -> Report {
     report
 }
 
-/// Tells every mod the server is stopping, in reverse load order, then
-/// closes their libraries.
+/// **The end of a server's mods, in the one order that is safe**: shut
+/// the door, wait for every hook still running on another thread, tell
+/// the mods the server is stopping, call their `on_unload`, close the
+/// libraries.
+///
+/// The order is the fix for a crash, and each step is there because of
+/// what happened without it. `ServerStopping` used to go out through
+/// `dispatch` while the connections and the tick loop were still calling
+/// in beside it, and the libraries were closed straight after -- so a
+/// player's own `PlayerLeft`, fired by the connection's task as LEAVE
+/// WORLD closed the socket, could still be inside `dypt.dll` when the
+/// main thread unmapped it. Shutting the door first means the last thing
+/// a mod hears is `ServerStopping`, and nothing arrives alongside it.
+pub fn stop_all(ctx: &std::sync::Arc<crate::Context>) {
+    let gate = {
+        let host = ctx.mods.lock().unwrap_or_else(|e| e.into_inner());
+        std::sync::Arc::clone(&host.gate)
+    };
+    let quiet = gate.shut_and_wait(UNLOAD_PATIENCE);
+    // Through the shut door: this thread is the shutdown, and it is the
+    // only caller left.
+    let listeners = {
+        let host = ctx.mods.lock().unwrap_or_else(|e| e.into_inner());
+        host.listeners(Event::ServerStopping)
+    };
+    if !listeners.is_empty() {
+        let _ = call_listeners(ctx, Event::ServerStopping, &EventData::default(), listeners);
+    }
+    finish(ctx, quiet);
+}
+
+/// Calls every mod's `on_unload`, in reverse load order, then closes
+/// their libraries -- once nobody is inside one (see [`Gate`]).
 ///
 /// Reverse, because that is the order that lets a mod's dependencies
 /// still be there while it winds up -- the same reason destructors run
 /// in reverse declaration order.
 pub fn unload_all(ctx: &std::sync::Arc<crate::Context>) {
+    let gate = {
+        let host = ctx.mods.lock().unwrap_or_else(|e| e.into_inner());
+        std::sync::Arc::clone(&host.gate)
+    };
+    let quiet = gate.shut_and_wait(UNLOAD_PATIENCE);
+    finish(ctx, quiet);
+}
+
+fn finish(ctx: &std::sync::Arc<crate::Context>, quiet: bool) {
     let count = {
         let host = ctx.mods.lock().unwrap_or_else(|e| e.into_inner());
         host.count()
@@ -960,11 +1136,31 @@ pub fn unload_all(ctx: &std::sync::Arc<crate::Context>) {
     // function pointer is still reachable would be a use-after-free,
     // which is why `descriptor` is declared before `_library` on
     // `LoadedMod` -- Rust drops fields in declaration order.
-    let taken = {
+    let (taken, tables) = {
         let mut host = ctx.mods.lock().unwrap_or_else(|e| e.into_inner());
-        host.take_all()
+        let tables = host.tables.take();
+        (host.take_all(), tables)
     };
-    drop(taken);
+    if quiet {
+        drop(taken);
+        drop(tables);
+    } else {
+        // **A hook is still running after `UNLOAD_PATIENCE`, and its
+        // library stays open for the rest of the process** -- the code
+        // it is executing, and the host tables it may call back into,
+        // with it. That keeps this server's state alive behind it (the
+        // tables hold the context), which is a leak; closing them would
+        // be the hook faulting in code that is no longer there, which is
+        // the crash this whole arrangement exists to prevent. A player
+        // who installed a mod that hangs loses some memory and gets their
+        // menu back.
+        eprintln!(
+            "[mods] a mod's hook was still running {} s into the shutdown; its library is left loaded",
+            UNLOAD_PATIENCE.as_secs()
+        );
+        std::mem::forget(taken);
+        std::mem::forget(tables);
+    }
 }
 
 /// Orders mods so that a mod is loaded after everything it depends on or
@@ -1158,91 +1354,5 @@ impl HostTables {
 
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn manifest(text: &str) -> (PathBuf, ModManifest) {
-        (
-            PathBuf::from("."),
-            ModManifest::parse(text).expect("manifest"),
-        )
-    }
-
-    #[test]
-    fn a_mod_is_loaded_after_what_it_depends_on() {
-        // Declared in the wrong order on purpose: the sort is the whole
-        // point, and a test whose input is already sorted proves
-        // nothing.
-        let found = vec![
-            manifest(r#"(name: "top", version: "1", dependencies: [(name: "middle")])"#),
-            manifest(r#"(name: "middle", version: "1", dependencies: [(name: "base")])"#),
-            manifest(r#"(name: "base", version: "1")"#),
-        ];
-        let (order, cycles) = topological_order(&found);
-        assert!(cycles.is_empty());
-        let names: Vec<&str> = order.iter().map(|&i| found[i].1.name.as_str()).collect();
-        assert_eq!(names, ["base", "middle", "top"]);
-    }
-
-    #[test]
-    fn load_after_orders_without_requiring() {
-        let found = vec![
-            manifest(r#"(name: "second", version: "1", load_after: ["first"])"#),
-            manifest(r#"(name: "first", version: "1")"#),
-        ];
-        let (order, _) = topological_order(&found);
-        let names: Vec<&str> = order.iter().map(|&i| found[i].1.name.as_str()).collect();
-        assert_eq!(names, ["first", "second"]);
-    }
-
-    #[test]
-    fn a_cycle_is_reported_and_nothing_in_it_is_loaded() {
-        // The alternative is picking an arbitrary order, which produces
-        // a load that works on one machine and not another -- the worst
-        // possible way for a dependency mistake to present.
-        let found = vec![
-            manifest(r#"(name: "a", version: "1", dependencies: [(name: "b")])"#),
-            manifest(r#"(name: "b", version: "1", dependencies: [(name: "a")])"#),
-            manifest(r#"(name: "c", version: "1")"#),
-        ];
-        let (order, cycles) = topological_order(&found);
-        let names: Vec<&str> = order.iter().map(|&i| found[i].1.name.as_str()).collect();
-        assert_eq!(names, ["c"], "a cycle took an unrelated mod down with it");
-        let mut cycles = cycles;
-        cycles.sort();
-        assert_eq!(cycles, ["a", "b"]);
-    }
-
-    #[test]
-    fn a_reference_to_something_not_installed_does_not_stall_the_sort() {
-        // Missing dependencies are refused earlier, in `load_dir`. What
-        // reaches the sort may still name something absent -- an
-        // optional dependency, or a `load_after` for a mod nobody has --
-        // and the sort has to ignore it rather than wait for it forever.
-        let found = vec![
-            manifest(r#"(name: "solo", version: "1", load_after: ["ghost"])"#),
-            manifest(
-                r#"(name: "hopeful", version: "1", dependencies: [(name: "ghost", optional: true)])"#,
-            ),
-        ];
-        let (order, cycles) = topological_order(&found);
-        assert!(cycles.is_empty());
-        assert_eq!(order.len(), 2);
-    }
-
-    #[test]
-    fn the_order_is_stable_for_the_same_install() {
-        // Two servers with the same mods have to load them the same way
-        // round, or the day a mod's behaviour turns out to depend on the
-        // order is the day one of them is unreproducible.
-        let found = vec![
-            manifest(r#"(name: "alpha", version: "1")"#),
-            manifest(r#"(name: "beta", version: "1")"#),
-            manifest(r#"(name: "gamma", version: "1")"#),
-        ];
-        let first = topological_order(&found).0;
-        let again = topological_order(&found).0;
-        assert_eq!(first, again);
-        assert_eq!(first, vec![0, 1, 2]);
-    }
-}
+#[path = "mods_tests.rs"]
+mod tests;

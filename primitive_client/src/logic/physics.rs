@@ -16,6 +16,7 @@
 use glam::{DVec3, Vec3};
 
 use crate::logic::chunk_manager::ChunkManager;
+use primitive_shared::collider::{self, BodyBoxes, CellColumn, Cells, Contact};
 
 // Re-exported from the shared crate so the client and the server can't
 // drift apart on what counts as "inside a player".
@@ -23,13 +24,11 @@ pub use primitive_shared::geometry::{
     EYE_HEIGHT, PLAYER_HALF_WIDTH, PLAYER_HEIGHT, PLAYER_STEP_HEIGHT,
 };
 
-/// How much clearance a resolved collision leaves.
-///
-/// A sweep that puts the collider exactly against a face leaves the two
-/// touching, and the next frame's overlap test then has to decide what
-/// "exactly touching" means with numbers that have already been rounded
-/// twice. A tenth of a millimetre is invisible and removes the question.
-const CONTACT_SKIN: f32 = 1e-4;
+/// How much clearance a resolved collision leaves: the engine's sweep's own
+/// (`bad_engine_voxel::collide`, whose note says why a tenth of a
+/// millimetre), named here because the step, the settle and the escape add
+/// it to their own arithmetic and must add the same number the sweep does.
+use primitive_shared::collider::CONTACT_SKIN;
 
 /// How long the view takes to catch up with a step.
 ///
@@ -40,7 +39,25 @@ const CONTACT_SKIN: f32 = 1e-4;
 /// this long. Long enough to read as walking up onto something, short
 /// enough that the view is never meaningfully behind where the player
 /// is.
-const STEP_SMOOTHING_SECONDS: f32 = 0.12;
+///
+/// **Eased, not slid.** The gap used to close at a constant speed over
+/// 0.12 s: the view stood still, then rose at four blocks a second from
+/// the first frame, then stopped dead on the tread -- a change of speed of
+/// 0.069 blocks a frame at each end, which a player walking over a run of
+/// slabs read as being put on each one ("переходит сразу -- слишком
+/// резко"). It is now a critically damped spring ([`StepEase`]) that is
+/// within a twentieth of the step by this long: it starts gently, arrives
+/// gently (0.05 a frame at the sharpest, measured by
+/// `the_view_eases_up_and_down_a_flight_of_steps_while_the_feet_take_each_at_once`),
+/// and never overshoots, because a view that bobbed past the tread and
+/// back would be a second jolt in the other direction. A little longer
+/// than the slide was, because a spring spends its last part arriving.
+const STEP_SMOOTHING_SECONDS: f32 = 0.15;
+
+/// The spring's rate, from [`STEP_SMOOTHING_SECONDS`]: a critically
+/// damped spring let go from rest is within 5% of home after 4.74 of its
+/// time constants.
+const STEP_EASE_RATE: f32 = 4.74 / STEP_SMOOTHING_SECONDS;
 
 /// How far the camera may trail the collider after steps: two of them.
 ///
@@ -54,6 +71,54 @@ const STEP_SMOOTHING_SECONDS: f32 = 0.12;
 /// always was.
 const STEP_LAG_MAX: f32 = 2.0 * PLAYER_STEP_HEIGHT;
 
+/// How far the view trails the feet's height, and how fast the trail is
+/// closing: the eye's own easing over steps, for the player here and for
+/// the figures of others (`remote_players`).
+///
+/// **Only the view.** The collider, the reach, the aim and everything
+/// the server is told are where the feet are; this is subtracted from
+/// what is *drawn* -- the camera, the first-person body, another
+/// player's figure -- and from nothing else. So the anticheat sees the
+/// same steps it always saw.
+///
+/// Positive is the view below the feet (a step up it has not caught up
+/// with), negative above them (a step down).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct StepEase {
+    lag: f32,
+    rate: f32,
+}
+
+impl StepEase {
+    /// How far below where it belongs the view is drawn, in blocks.
+    pub fn lag(&self) -> f32 {
+        self.lag
+    }
+
+    /// The feet moved `rise` up (down, if negative) and the view did not.
+    /// The trail's own motion is kept: a second step taken while the
+    /// first is still closing adds to the gap and does not restart it.
+    pub fn feet_moved(&mut self, rise: f32) {
+        self.lag = (self.lag + rise).clamp(-STEP_LAG_MAX, STEP_LAG_MAX);
+    }
+
+    /// Closes the trail over `dt`, exactly: the closed form of the
+    /// critically damped spring rather than a step of it, because a
+    /// frame of a twentieth of a second is past where an Euler step of
+    /// this stiffness stays stable, and a view that rang after a hitch
+    /// would be worse than the snap this replaced.
+    pub fn settle(&mut self, dt: f32) {
+        let w = STEP_EASE_RATE;
+        let decay = (-w * dt).exp();
+        let carried = self.rate + w * self.lag;
+        self.lag = (self.lag + carried * dt) * decay;
+        self.rate = (self.rate - w * carried * dt) * decay;
+        if self.lag.abs() < 1e-4 && self.rate.abs() < 1e-3 {
+            *self = StepEase::default();
+        }
+    }
+}
+
 /// The furthest a player is moved to get them out of a block they are
 /// already inside.
 ///
@@ -64,8 +129,8 @@ const STEP_LAG_MAX: f32 = 2.0 * PLAYER_STEP_HEIGHT;
 /// `escape_solids`.
 const MAX_ESCAPE: f32 = 1.2;
 
-const GRAVITY: f32 = -22.0;
-const JUMP_VELOCITY: f32 = 8.0;
+pub const GRAVITY: f32 = -22.0;
+pub const JUMP_VELOCITY: f32 = 8.0;
 const TERMINAL_VELOCITY: f32 = -50.0;
 
 // --- water ---
@@ -200,6 +265,71 @@ const _: () = assert!(
     1.0 - primitive_shared::fluid::SURFACE_DROP < SWIM_DEPTH,
     "a single cell of water is now deeper than SWIM_DEPTH: every ford has become a lake",
 );
+
+/// **A swimmer lies along the water, and so does the collider.** The
+/// figure has been drawn face down at the water line for a long while
+/// (`player_pose`, `Posture::Swimming`), and the body that hit things was
+/// still a man standing in the lake: legs a block and a half deep that
+/// caught on every shelf under the surface, so a swimmer stopped short of
+/// a shore with open water in front of the face, and a gap a block high
+/// under a raft or into a flooded cave was a wall. "Во время плавания
+/// менять коллизию игрока, чтобы он принимал горизонтальное положение".
+///
+/// **The top of the body, not a body moved.** The collider keeps its crown
+/// where it was and gives up everything under the chest: `SWIM_BODY` deep,
+/// round the eye and the back the figure draws at the surface. The feet
+/// stay where buoyancy, the drowning check, the anti-cheat and everybody
+/// else's picture of this player already read them -- a point under the
+/// swimmer that may be inside the bed of a shallow, which is where a
+/// swimmer's legs trailing behind them would be if they had any length.
+/// The other way, moving the feet up to the belly on the frame a body
+/// lies down, was weighed and is worse: the feet would jump a block and
+/// more each way (the anti-cheat bills a jump that size as speed), and
+/// every server reading of `feet + EYE_HEIGHT` -- breath, the sky, a hit
+/// -- would have to learn the posture to stay true.
+///
+/// `UPRIGHT` and `LYING` are the collider's span over the feet; see
+/// [`Player::lying_along`] for when a body lies down and gets up, and
+/// [`Player::crouched`] for `CROUCHED`.
+const SWIM_BODY: f32 = 0.6;
+const LYING_ALONG: f32 = PLAYER_HEIGHT - SWIM_BODY;
+
+/// **Where the collider starts and ends over the feet**: its floor and its
+/// crown.
+///
+/// **A span and not a floor alone.** It was one number -- how far over the
+/// feet the box began -- because the only other body there was was the
+/// swimmer's, whose crown stays where it was and whose legs are given up
+/// (`SWIM_BODY`). A crouch is the other way round: the feet stay on the
+/// ground and the crown comes down (`geometry::CROUCH_HEIGHT`). A second
+/// flag beside the floor was weighed and refused: every sweep, push-out and
+/// stand-up check would have had to be handed both and to combine them the
+/// same way, and the one that forgot would be a crouched body that cannot
+/// go under the gap it fits.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Span {
+    low: f32,
+    high: f32,
+}
+const UPRIGHT: Span = Span { low: 0.0, high: PLAYER_HEIGHT };
+const LYING: Span = Span { low: LYING_ALONG, high: PLAYER_HEIGHT };
+const CROUCHED: Span = Span { low: 0.0, high: primitive_shared::geometry::CROUCH_HEIGHT };
+
+/// How long the eye takes to go down into a crouch or up out of one, as the
+/// time constant of an exponential ease, in seconds.
+///
+/// **Eased and not snapped**: the body's box changes in one step -- it has
+/// to, or a crouch under a lintel would be half a frame inside it -- but an
+/// eye that dropped a third of a block in one frame reads as the floor
+/// giving way. A tenth of a second is a knee bending.
+const CROUCH_EASE_SECONDS: f32 = 0.1;
+
+/// How steeply down a stroke has to be aimed, as the sine of its angle
+/// under the level, for the swimmer to be diving rather than swimming at
+/// what is in front of them: about nine degrees. A look held level, or a
+/// little under it as a player's is at rest, still climbs a bank
+/// (`move_axis`); one turned down at the water is going under.
+const DIVING_SLOPE: f32 = 0.15;
 
 /// How slowly you wade when the water is as deep as it can be and still
 /// be walked through.
@@ -366,6 +496,7 @@ const SWIM_UP_SPEED: f32 = 3.0;
 /// because it stops the moment the player is no longer swimming, which
 /// is to say at the surface.
 const LEDGE_CLIMB_SPEED: f32 = 3.0;
+
 /// How fast a player walks, in blocks a second.
 ///
 /// **Five and a half was a run, and the whole game was played at it.**
@@ -388,7 +519,7 @@ const LEDGE_CLIMB_SPEED: f32 = 3.0;
 /// is the failure at the other end and the reason this is not 3.
 ///
 /// Everything downstream of it is a ratio and needed no change: the
-/// anti-cheat ceiling (12 b/s) keeps its headroom, load slows you by a
+/// anti-cheat ceiling (9 b/s) keeps its headroom, load slows you by a
 /// fraction of this, and the animals are compared against it through
 /// `animals::NOMINAL_SPRINT_SPEED` -- which is derived from this and
 /// the sprint multiplier and has to be updated with them.
@@ -404,11 +535,47 @@ pub const DEFAULT_MOVE_SPEED: f32 = 4.3;
 /// player simply travels at, which is what a 1.6 multiplier on a fast
 /// walk had made it.
 ///
-/// Bounded by the server: the anti-cheat allows 12 blocks per second
+/// Bounded by the server: the anti-cheat allows 9 blocks per second
 /// horizontally, which leaves plenty of headroom for the lag spikes the
 /// limit exists to tolerate. Raising this without raising
 /// `max_horizontal_speed` would get sprinting players rubber-banded.
 pub const SPRINT_MULTIPLIER: f32 = 1.5;
+
+/// How far off straight ahead a sprint may still go, as the cosine of the
+/// angle between the way the keys walk and the way the body faces: sixty
+/// degrees either side.
+///
+/// **A run is forwards.** The sprint key used to multiply whatever the keys
+/// asked for, so a player backing away from a boar did it at a full run --
+/// faster than the boar, eyes on it the whole way, which made "run or fight"
+/// a choice with no cost on the running side. Backwards and straight to the
+/// side are a walk now, whatever is held; forward and the diagonals ahead
+/// (forty-five degrees, well inside the sixty) still run, because a runner
+/// leans into a bend without turning round to take it.
+///
+/// Rejected: **a multiplier that fades with the angle** (a full sprint
+/// ahead, half of one at the side). It is smoother and it is a number the
+/// player cannot read: a sidestep at five and a third blocks a second is
+/// neither the walk nor the run, and the boar's 6.1 is measured against
+/// the run. A gate is a rule a player learns in one try.
+///
+/// **The server holds it too** (`anticheat::BACKING_SPEED`): a move more
+/// than this far off the facing is billed against a walk and a fifth, as a
+/// budget a second and a half deep -- a mouse flick or a jump turned round
+/// in the air carries a run backwards for a moment, and a per-sample angle
+/// test would correct exactly those honest players. It was left out at
+/// first for that reason; the owner asked for it, and the budget is the
+/// form of it that does not rubber-band anybody.
+pub const SPRINT_ARC_COS: f32 = 0.5;
+
+/// Whether a wish to move along `wish` may be a sprint, with `ahead` the way
+/// the body faces -- both read flat. Nothing asked is no sprint.
+pub fn sprints_toward(wish: Vec3, ahead: Vec3) -> bool {
+    let wish = Vec3::new(wish.x, 0.0, wish.z);
+    let ahead = Vec3::new(ahead.x, 0.0, ahead.z).normalize_or_zero();
+    let length = wish.length();
+    length > 1e-4 && wish.dot(ahead) / length > SPRINT_ARC_COS
+}
 
 // --- ground movement ---
 //
@@ -424,35 +591,10 @@ pub const SPRINT_MULTIPLIER: f32 = 1.5;
 // Everything interesting falls out of choosing different caps for ground
 // and air.
 
-/// How hard the player accelerates on the ground, per unit of desired
-/// speed.
-///
-/// **Eleven rather than fourteen, and it is the other half of making
-/// the walk feel like a walk.** Fourteen brought a standing player to
-/// full speed inside a tenth of a second, which is not walking, it is
-/// a switch; the body reads as weightless whatever its top speed is.
-/// At eleven it takes about a fifth of a second -- still immediate to
-/// the hand, and long enough that starting to move is a thing that
-/// happens rather than a state change. Much below this and the controls
-/// go soft, which is the failure this number is bounded by at the
-/// bottom.
-///
-/// **It must stay above `GROUND_FRICTION`, and that is not a matter of
-/// taste.** Friction and acceleration are integrated one step at a
-/// time; while acceleration wins, the player reaches the speed cap and
-/// is *clamped* there, which is the same number at every frame rate.
-/// Drop it below friction and there is no clamp any more -- the two
-/// balance somewhere short of the cap, and where they balance depends
-/// on the size of the step. The first attempt at this change set 11
-/// against a friction of 12 and the two frame-rate independence tests
-/// went red immediately: a running jump carried 4.49 blocks at 144 Hz
-/// against 4.73 at 60. So both numbers came down together.
-const GROUND_ACCEL: f32 = 11.0;
-/// Speed bled off per second while standing on something.
-///
-/// Lowered with `GROUND_ACCEL` and for two reasons: the ordering above
-/// has to hold, and a heavier walk that stopped dead would be a body
-/// with mass in one direction only.
+/// Seconds to reach the requested pace from rest on ordinary ground. A
+/// separate drive ramp keeps a softer first step from lengthening a stop.
+const GROUND_RUN_UP: f32 = 0.40;
+/// Speed lost across the requested direction, or in every direction on release.
 const GROUND_FRICTION: f32 = 9.0;
 /// Acceleration available in mid-air.
 const AIR_ACCEL: f32 = 8.0;
@@ -497,22 +639,47 @@ const FLY_CLIMB_FACTOR: f32 = 0.8;
 /// `protocol::ServerMessage::Flight`.
 pub const DEFAULT_FLY_SPEED: f32 = 12.0;
 
-/// What the collider asks of the world: a column of cells, or one cell.
+/// What the collider asks of the world: a column of cells, or one cell
+/// (the engine's [`Cells`], which the sweep walks), and the two things only
+/// this game's player asks besides.
 ///
 /// A trait rather than the chunk store itself so that the same sweep can be
 /// run against the store as it is (the tests, which stand near zero) and
 /// against the store seen from beside the player ([`Local`]), which is what
 /// `update` does.
-pub trait Solids {
-    fn column(&self, bx: i32, bz: i32) -> Option<crate::logic::chunk_manager::Column<'_>>;
-    fn block_at(&self, x: i32, y: i32, z: i32) -> Option<primitive_shared::types::BlockId>;
+pub trait Solids: Cells {
     /// A raft, as this view of the world measures it.
     fn deck(&self, deck: &primitive_shared::raft::Body) -> primitive_shared::raft::Body {
         *deck
     }
+    /// How far this view's cells are moved off the world's, (x, z): what a
+    /// cell is added to name the world cell a shape is hashed from.
+    fn frame(&self) -> (i32, i32) {
+        (0, 0)
+    }
+    /// The water a holder at this cell holds beside its block, in eighths
+    /// (`primitive_shared::held`): nought where the view knows of none.
+    fn held(&self, _x: i32, _y: i32, _z: i32) -> u8 {
+        0
+    }
+    /// **The cell as a body in it meets it** (`held::as_water`): `block`, or
+    /// the water it holds standing in for it. What the client's swimming,
+    /// wading and view under water read -- the same answer the server's
+    /// breath and anticheat read through `World::wet_block`, or a swimmer
+    /// in a flooded campfire's ring is corrected for floating in the air.
+    /// The layer is asked only of a holder.
+    #[inline]
+    fn as_water(&self, x: i32, y: i32, z: i32, block: primitive_shared::types::BlockId) -> primitive_shared::types::BlockId {
+        if primitive_shared::held::holds(block) {
+            primitive_shared::held::as_water(block, self.held(x, y, z))
+        } else {
+            block
+        }
+    }
 }
 
-impl Solids for ChunkManager {
+impl Cells for ChunkManager {
+    type Column<'a> = crate::logic::chunk_manager::Column<'a>;
     #[inline]
     fn column(&self, bx: i32, bz: i32) -> Option<crate::logic::chunk_manager::Column<'_>> {
         ChunkManager::column(self, bx, bz)
@@ -520,6 +687,19 @@ impl Solids for ChunkManager {
     #[inline]
     fn block_at(&self, x: i32, y: i32, z: i32) -> Option<primitive_shared::types::BlockId> {
         ChunkManager::block_at(self, x, y, z)
+    }
+}
+
+impl Solids for ChunkManager {
+    fn held(&self, x: i32, y: i32, z: i32) -> u8 {
+        self.held_water(x, y, z)
+    }
+}
+
+impl CellColumn for crate::logic::chunk_manager::Column<'_> {
+    #[inline]
+    fn block(&self, y: i32) -> primitive_shared::types::BlockId {
+        crate::logic::chunk_manager::Column::block(self, y)
     }
 }
 
@@ -586,6 +766,18 @@ impl<'a> Local<'a> {
 
 }
 
+impl Cells for Local<'_> {
+    type Column<'a> = crate::logic::chunk_manager::Column<'a> where Self: 'a;
+    #[inline]
+    fn column(&self, bx: i32, bz: i32) -> Option<crate::logic::chunk_manager::Column<'_>> {
+        self.chunks.column(bx + self.x, bz + self.z)
+    }
+    #[inline]
+    fn block_at(&self, x: i32, y: i32, z: i32) -> Option<primitive_shared::types::BlockId> {
+        self.chunks.block_at(x + self.x, y, z + self.z)
+    }
+}
+
 impl Solids for Local<'_> {
     /// A raft, moved into the frame.
     fn deck(&self, deck: &primitive_shared::raft::Body) -> primitive_shared::raft::Body {
@@ -595,13 +787,11 @@ impl Solids for Local<'_> {
             ..*deck
         }
     }
-    #[inline]
-    fn column(&self, bx: i32, bz: i32) -> Option<crate::logic::chunk_manager::Column<'_>> {
-        self.chunks.column(bx + self.x, bz + self.z)
+    fn frame(&self) -> (i32, i32) {
+        (self.x, self.z)
     }
-    #[inline]
-    fn block_at(&self, x: i32, y: i32, z: i32) -> Option<primitive_shared::types::BlockId> {
-        self.chunks.block_at(x + self.x, y, z + self.z)
+    fn held(&self, x: i32, y: i32, z: i32) -> u8 {
+        self.chunks.held_water(x + self.x, y, z + self.z)
     }
 }
 
@@ -638,6 +828,42 @@ pub struct Player {
     pub in_water: bool,
     /// There is more water than legs: no walking, only swimming.
     pub swimming: bool,
+    /// The body lies along the water, and only its top half-metre collides
+    /// (`LYING_ALONG`).
+    ///
+    /// **Lying down is asked of the bed under the swimmer, not of the
+    /// feet**: once a body lies along the water its feet are a point that
+    /// may be inside a shallow's sand, and asked of them the water is as
+    /// deep as the swimmer is tall to the last stroke onto the beach. So a
+    /// body lies down where the water is over a wader's waist *from the
+    /// bottom* and gets up where it is not -- the shallows of a shore, a
+    /// ford -- and only where there is room over the bed to stand: in a
+    /// flooded tunnel a block high it swims on.
+    pub lying_along: bool,
+    /// **The crouch key is down** (toggled: see `frame::body`), as whoever
+    /// drives this body says. What the body *is* is [`Player::crouched`]:
+    /// asked for, a body crouches at once; let go, it stands only where
+    /// there is room to.
+    pub crouch_wanted: bool,
+    /// **Crouched**: the collider [`CROUCHED`] high, the pace a third of a
+    /// walk (`geometry::CROUCH_SPEED_SHARE`) and no sprint.
+    ///
+    /// **Never in water past the waist, never flying**: a swimmer lies along
+    /// the water instead (`lying_along`), and a crouch there would be a body
+    /// folded under the surface for no reason a player could see. **Stays
+    /// down under a low roof** even with the key let go -- standing up into
+    /// a slab is a head inside it -- and comes up the frame there is room.
+    pub crouched: bool,
+    /// How far down into the crouch the eye has gone, 0 standing to 1
+    /// crouched, eased (`CROUCH_EASE_SECONDS`). See [`Player::eye_drop`].
+    crouch_ease: f32,
+    /// What the server was last told of [`Player::crouched`]
+    /// (`take_crouch_change`).
+    crouch_told: bool,
+    /// This frame's stroke is aimed down into the water (`DIVING_SLOPE`):
+    /// a diver going down a wall, who is not climbing it. See
+    /// `move_axis`'s ledge climb.
+    diving: bool,
     /// The head is under water (drives the underwater fog).
     pub submerged: bool,
     /// Multiplier on walking and sprinting speed, from carried weight.
@@ -669,10 +895,12 @@ pub struct Player {
     /// for a jump that physics refused is the kind of thing a player
     /// notices and cannot explain.
     pub jumped: bool,
-    /// How far the view is still behind the feet after a step up.
-    ///
-    /// Always positive, always shrinking. See `STEP_SMOOTHING_SECONDS`.
-    step_lag: f32,
+    /// How far the view is still behind the feet after a step up or
+    /// down. See `STEP_SMOOTHING_SECONDS` and [`StepEase`].
+    step_lag: StepEase,
+    /// The feet walked off an edge without jumping and have not landed
+    /// yet: their drop is eased into the view. See the end of `step`.
+    stepping_off: bool,
 
     /// Gravity does not apply, and the player moves where they point.
     ///
@@ -744,6 +972,20 @@ pub struct Player {
     /// to make.
     pub treading: bool,
 
+    /// **The figure behind the eye**, as the eye's own body is drawn this
+    /// frame (`OwnBody::heels`): which way it faces and whether it is
+    /// crouched, or nothing where no figure stands behind the eye -- the
+    /// body not drawn, in bed, astride, downed, seated. Set before `update`,
+    /// like `climb`.
+    ///
+    /// **Part of the player** (`primitive_shared::heels`): a move backward
+    /// stops where the figure's heels and back meet a wall
+    /// (`Heels::travel`), and a turn that puts them in one steps the body
+    /// out of it (`out_of_the_heels_way`). Not swimming, lying along
+    /// the water or flying, whatever is set: the figure is not stood back
+    /// behind the eye there (`own_body::PRONE_BACK`), or not on its feet.
+    pub heels: Option<primitive_shared::heels::Heels>,
+
     /// Which way the water the player is in is running, in blocks a second
     /// as (x, z): a river's current (`WorldGen::river_current`), asked of
     /// the generator by the frame before `update`, like `decks`. Nothing
@@ -766,7 +1008,60 @@ pub struct Player {
     /// ran at a fraction of the current and a swimmer with the current at
     /// more than both together, depending on the frame rate.
     pub current: (f32, f32),
+
+    /// **A python's coils round this body** (`ServerMessage::Held`): where it
+    /// is held and how far from there it may go. `update` keeps the body
+    /// inside them, and a body pressing out against them is straining
+    /// (`take_struggle`), which is what the server is told.
+    ///
+    /// **Kept here, not by the server putting the body back.** It used to be
+    /// the server alone: the client walked on as though nothing held it, got
+    /// a block out, and was moved back -- four or five `PositionCorrection`s
+    /// a second for as long as the hold lasted, each a snap of most of a
+    /// block, and the friend watching saw the same jerking. The server still
+    /// puts back a body that is well past the hold, for a client that does
+    /// not keep to it.
+    ///
+    /// Rejected: the walk refused outright while held, the body frozen. The
+    /// coils give a little and the body twists in them; a player who can
+    /// move a step and is stopped there feels held, and one whose keys do
+    /// nothing at all thinks the game has hung.
+    pub coils: Option<Coils>,
+    /// **The Rust mods' chain over [`Player::update`]**
+    /// (`rustmod::player_step`), or `None` -- which is every player whose
+    /// client runs no mod that wraps the step, and which costs the step one
+    /// test of a pointer. On the body rather than in a static because a
+    /// process holds more than one client (two players in a scenario), and
+    /// one of them turning gravity down must not turn it down for the
+    /// other.
+    pub chain: Option<std::sync::Arc<crate::rustmod::player_step::Hook>>,
 }
+
+/// A python's hold on the player, as the server last said it: see
+/// [`Player::coils`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Coils {
+    /// Where the body is held, feet.
+    pub at: DVec3,
+    /// How far from `at` it may go, across the ground, in blocks.
+    pub reach: f32,
+    /// How much of the way out the player is, 0..1: the server's count of
+    /// the blows on the python and the pulls against it.
+    pub freed: f32,
+    /// Seconds of pressing out against the rim not yet told to the server.
+    pub pulled_for: f32,
+}
+
+/// How long a press against the coils is before it is told
+/// (`ClientMessage::Struggle`), in seconds: half the server's
+/// `snakes::STRUGGLE_EVERY`, so that a message which arrives a tick early
+/// for the server's count is followed by one that does not, and a player who
+/// pulls without stopping is counted at the full rate.
+pub const STRUGGLE_TOLD_EVERY: f32 = 0.125;
+
+/// How near the rim of the coils a body has to be, as a fraction of their
+/// reach, for a push out of them to be a pull against them.
+const COILS_RIM: f32 = 0.95;
 
 impl Player {
     pub fn new(spawn: DVec3, move_speed: f32) -> Self {
@@ -780,23 +1075,123 @@ impl Player {
             submersion: 0.0,
             in_water: false,
             swimming: false,
+            lying_along: false,
+            crouch_wanted: false,
+            crouched: false,
+            crouch_ease: 0.0,
+            crouch_told: false,
+            diving: false,
             submerged: false,
             speed_scale: 1.0,
             snowshoes: false,
             buoyancy: 1.0,
             jumped: false,
-            step_lag: 0.0,
+            step_lag: StepEase::default(),
+            stepping_off: false,
             flying: false,
             fly_speed: DEFAULT_FLY_SPEED,
             climb: 0.0,
             decks: Vec::new(),
             treading: false,
+            heels: None,
             current: (0.0, 0.0),
+            coils: None,
+            chain: None,
+        }
+    }
+
+    /// **Inside the coils** (`coils`), after the body has moved: put back
+    /// onto their rim if it went past it, its speed out of them taken away,
+    /// and the time spent pressing out against them counted.
+    ///
+    /// Across the ground only. A python does not hold a body up off the
+    /// ground or down in the water, and the server measures its hold across
+    /// the ground too.
+    fn keep_to_the_coils(&mut self, wish_dir: Vec3, dt: f32) {
+        let Some(coils) = self.coils.as_mut() else {
+            return;
+        };
+        let reach = f64::from(coils.reach.max(0.05));
+        let out = DVec3::new(self.position.x - coils.at.x, 0.0, self.position.z - coils.at.z);
+        let far = out.length();
+        if far > reach {
+            let back = out * (reach / far);
+            self.position.x = coils.at.x + back.x;
+            self.position.z = coils.at.z + back.z;
+            let outward = (back / reach).as_vec3();
+            let along = self.velocity.dot(outward);
+            if along > 0.0 {
+                self.velocity -= outward * along;
+            }
+        }
+        let outward = if far > 1e-6 { (out / far).as_vec3() } else { Vec3::ZERO };
+        let pressing = far >= reach * f64::from(COILS_RIM) && wish_dir.dot(outward) > 0.3;
+        if pressing {
+            coils.pulled_for += dt;
+        }
+    }
+
+    /// Whether a pull against the coils is due to be told to the server
+    /// (`ClientMessage::Struggle`): once a `STRUGGLE_TOLD_EVERY` of pressing
+    /// out against them. Asked by the frame after the body has moved.
+    pub fn take_struggle(&mut self) -> bool {
+        match self.coils.as_mut() {
+            Some(coils) if coils.pulled_for >= STRUGGLE_TOLD_EVERY => {
+                coils.pulled_for = 0.0;
+                true
+            }
+            _ => false,
         }
     }
 
     pub fn eye_position(&self) -> DVec3 {
-        self.position + DVec3::new(0.0, f64::from(EYE_HEIGHT), 0.0)
+        self.position + DVec3::new(0.0, f64::from(EYE_HEIGHT - self.eye_drop()), 0.0)
+    }
+
+    /// **The crouch key, pressed or not, and whether a crouch may be had at
+    /// all** -- on foot, standing, alive and up.
+    ///
+    /// **A toggle, on a desk as on glass.** A hold was the other way, and
+    /// it is what a sprint is: but a sprint lasts a run, and a stalk lasts
+    /// minutes of a deer lifting and lowering its head, with W under one
+    /// finger and the mouse under the other hand -- C held through all of
+    /// it is a hand that cannot reach anything else. A phone has no held
+    /// key to give it either (`settings::Emits::Crouch`). The latch the
+    /// glass refuses for SHIFT (a modifier outliving the finger is found
+    /// out three actions later) does not bite here, because a crouch says
+    /// so the frame it starts: the view drops a third of a block and the
+    /// pace falls to a third.
+    ///
+    /// **Let go of by anything that takes the feet**: a saddle, a seat, a
+    /// bed, the ground (`may`). A rider who got down to find themselves
+    /// crouched from before they mounted would not know why.
+    pub fn crouch_key(&mut self, pressed: bool, may: bool) {
+        if !may {
+            self.crouch_wanted = false;
+        } else if pressed {
+            self.crouch_wanted = !self.crouch_wanted;
+        }
+    }
+
+    /// **The crouch to tell the server about**, once a change: `Some(true)`
+    /// the step the body went down, `Some(false)` the step it stood -- which
+    /// under a slab may be long after the key was let go. What is told is
+    /// the body, not the key: the server draws the posture and bills the
+    /// pace (`ClientMessage::Crouch`), and both are the body's.
+    pub fn take_crouch_change(&mut self) -> Option<bool> {
+        (self.crouched != self.crouch_told).then(|| {
+            self.crouch_told = self.crouched;
+            self.crouched
+        })
+    }
+
+    /// **How far under the standing eye a crouch has taken it**, eased:
+    /// nothing standing, `EYE_HEIGHT - CROUCH_EYE` crouched, and between the
+    /// two for the tenth of a second the knees take. Part of `eye_position`,
+    /// not only of the view, because the aim goes down with the head: a
+    /// crouched player looking under a ledge is looking from under it.
+    pub fn eye_drop(&self) -> f32 {
+        (EYE_HEIGHT - primitive_shared::geometry::CROUCH_EYE) * self.crouch_ease
     }
 
     /// How far *below* the eye the view should be drawn while a step
@@ -809,7 +1204,7 @@ impl Player {
     /// not looking, and the server, which knows nothing of any of this,
     /// would disagree about what was clicked.
     pub fn view_step_lag(&self) -> f32 {
-        self.step_lag
+        self.step_lag.lag()
     }
 
     /// Server-authoritative reposition (anti-cheat correction, or a future
@@ -882,6 +1277,37 @@ impl Player {
         sprinting: bool,
         dt: f32,
     ) {
+        match self.chain.clone() {
+            None => self.update_native(chunks, other_players, wish_dir, look, jump_pressed, jump_held, sprinting, dt),
+            Some(chain) => chain.call(
+                Player::update_native,
+                self,
+                chunks,
+                other_players,
+                wish_dir,
+                look,
+                jump_pressed,
+                jump_held,
+                sprinting,
+                dt,
+            ),
+        }
+    }
+
+    /// The game's own step, which [`Player::update`] is when no mod wraps
+    /// it, and which the mods' chain ends in when one does.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_native(
+        &mut self,
+        chunks: &ChunkManager,
+        other_players: &[DVec3],
+        wish_dir: Vec3,
+        look: Vec3,
+        jump_pressed: bool,
+        jump_held: bool,
+        sprinting: bool,
+        dt: f32,
+    ) {
         let frame = Local::around(chunks, self.position);
         self.at = frame.local(self.position);
         let mut others = std::mem::take(&mut self.others);
@@ -890,6 +1316,7 @@ impl Player {
         self.step(&frame, &others, wish_dir, look, jump_pressed, jump_held, sprinting, dt);
         self.others = others;
         self.position = frame.world(self.at);
+        self.keep_to_the_coils(wish_dir, dt);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -905,7 +1332,10 @@ impl Player {
         dt: f32,
     ) {
         self.jumped = false;
+        self.diving = false;
         self.refresh_fluid_state(chunks);
+        self.lie_or_stand(chunks, other_players);
+        self.crouch_or_rise(chunks, other_players, dt);
 
         // Sprinting is a land move. Swimming has its own top speed and
         // its own drag, and letting the multiplier through would make
@@ -923,8 +1353,18 @@ impl Player {
         // to walk through is the same idea and is folded in the same
         // way.
         let underfoot = self.surface_drag(chunks) * self.wade_drag() * self.stake_drag(chunks);
-        let base = self.move_speed * self.speed_scale.clamp(0.05, 1.0) * underfoot;
-        let speed = if sprinting && !self.swimming {
+        // **Down to nothing**, where the floor was a twentieth: a load past
+        // what a body can carry (`load::speed_scale`) and a staggering one
+        // out of breath both stand the player still, and a floor was a
+        // quarter of a tonne walked home at a crawl. A NaN is no scale.
+        let scale = if self.speed_scale.is_nan() { 1.0 } else { self.speed_scale.clamp(0.0, 1.0) };
+        let base = self.move_speed * scale * underfoot;
+        let speed = if self.crouched {
+            // **A third of a walk, and no sprint under it**: a crouch is a
+            // stalk, and a stalk that could run would be a sprint nobody
+            // hears. See `geometry::CROUCH_SPEED_SHARE` for why a third.
+            base * primitive_shared::geometry::CROUCH_SPEED_SHARE
+        } else if sprinting && !self.swimming {
             base * SPRINT_MULTIPLIER
         } else {
             base
@@ -1055,7 +1495,9 @@ impl Player {
             // The stroke, which is where the player is looking rather
             // than merely where they are facing -- the only way down
             // there is.
-            self.swim(stroke_direction(wish_dir, look), speed * WATER_MOVE_FACTOR, dt);
+            let stroke = stroke_direction(wish_dir, look);
+            self.diving = stroke.y < -DIVING_SLOPE;
+            self.swim(stroke, speed * WATER_MOVE_FACTOR, dt);
 
             // ...and the water pushes back, as the square of how fast
             // it is being pushed through. This is what sets every top
@@ -1076,8 +1518,12 @@ impl Player {
             // you have to steer through rather than turn on the spot.
             // See `types::surface_grip`.
             let grip = self.surface_grip(chunks);
+            // Keep the traction of the planted foot along its intended step;
+            // otherwise a gentle drive has to fight the brake just to walk.
+            let along = self.velocity.dot(wish_dir).clamp(0.0, speed);
             self.apply_friction(GROUND_FRICTION * grip, dt);
-            self.accelerate(wish_dir, speed, GROUND_ACCEL * grip, dt);
+            let lost = (along - self.velocity.dot(wish_dir).max(0.0)).max(0.0);
+            self.accelerate(wish_dir, speed, lost + speed * grip * dt / GROUND_RUN_UP);
 
             if jump_pressed {
                 self.velocity.y = JUMP_VELOCITY * self.wade_jump();
@@ -1090,7 +1536,7 @@ impl Player {
             // Airborne. No friction -- there is nothing to rub against
             // -- and acceleration capped so hard that it can redirect a
             // jump but never speed one up. See `AIR_CONTROL_SPEED`.
-            self.accelerate(wish_dir, AIR_CONTROL_SPEED, AIR_ACCEL, dt);
+            self.accelerate(wish_dir, AIR_CONTROL_SPEED, AIR_ACCEL * AIR_CONTROL_SPEED * dt);
             let before = self.velocity.y;
             self.velocity.y = (before + GRAVITY * dt).max(TERMINAL_VELOCITY);
             gravity_gained = self.velocity.y - before;
@@ -1190,12 +1636,15 @@ impl Player {
         // has decided anything about this frame.
         let was_grounded = self.grounded;
         self.grounded = false;
+        let feet_before = self.at.y;
 
         // Resolve one axis at a time so hitting a wall doesn't also kill
-        // vertical/other-horizontal motion in the same step.
-        self.move_axis(chunks, other_players, delta.x, X, was_grounded);
-        self.move_axis(chunks, other_players, delta.z, Z, was_grounded);
-        self.move_axis(chunks, other_players, delta.y, Y, was_grounded);
+        // vertical/other-horizontal motion in the same step -- the heels
+        // asked first on a step back against the look (`Heels::travel`).
+        let backing = primitive_shared::heels::backing([look.x, look.z], [delta.x, delta.z]);
+        self.move_axis(chunks, other_players, delta.x, X, backing, was_grounded);
+        self.move_axis(chunks, other_players, delta.z, Z, backing, was_grounded);
+        self.move_axis(chunks, other_players, delta.y, Y, backing, was_grounded);
         self.stand_on_decks(chunks, dt);
 
         // Landing on something while flying is contact, not ground: the
@@ -1208,7 +1657,10 @@ impl Player {
         // Anything shallow enough to stand on that the player is
         // nonetheless inside -- a layer laid under their own feet is the
         // whole of this case -- lifts them rather than trapping them.
-        self.settle_onto_step(chunks, other_players);
+        self.settle_onto_step(chunks, other_players, !was_grounded);
+
+        // Turning can put the drawn figure's heels inside a wall. The
+        // first-person buried-part pass handles that without moving the eye.
 
         // A frame that moved the player no distance downward -- standing
         // still in water, or coming to rest exactly on a surface --
@@ -1217,11 +1669,45 @@ impl Player {
         // frame into a jump is still a hair off the ground, and calling
         // that grounded would hand them a second jump.
         if !self.grounded && !self.flying && self.velocity.y <= 0.0 {
-            let probe = self.at - Vec3::new(0.0, 4.0 * CONTACT_SKIN, 0.0);
-            self.grounded = aabb_intersects_solid(chunks, probe);
+            // Only an upward face at sole height carries weight. Testing the
+            // whole lowered body also counts a wall intersecting the shoulder.
+            let (min, max) = player_box(self.at, self.span());
+            let lo = min - Vec3::Y * (4.0 * CONTACT_SKIN);
+            let hi = Vec3::new(max.x, min.y + CONTACT_SKIN, max.z);
+            for_each_solid(chunks, lo, hi, |a, b| {
+                self.grounded |= b[1] >= lo.y && b[1] <= hi.y &&
+                    b[0] > min.x + CONTACT_SKIN && a[0] < max.x - CONTACT_SKIN &&
+                    b[2] > min.z + CONTACT_SKIN && a[2] < max.z - CONTACT_SKIN;
+            });
         }
 
-        self.step_lag = (self.step_lag - dt / STEP_SMOOTHING_SECONDS * PLAYER_STEP_HEIGHT).max(0.0);
+        // **A step down is eased like a step up.** Walking off a slab is
+        // a drop under gravity that ends against the tread below in one
+        // frame, and the view stopping dead with the feet was the other
+        // half of "too sharp". From the moment the feet walk off an edge
+        // -- no jump, no water, no flight -- until they land, the drop
+        // goes into the trail, so the view follows them down a spring's
+        // length behind and settles onto the tread.
+        //
+        // **Not let go when the drop turns into a fall.** It was, at two
+        // steps, and the spring then closed the trail on top of the fall:
+        // walking down a flight that drops faster than its treads, the
+        // view went down 0.195 a frame while the feet went 0.150 -- the
+        // view outrunning the body it hangs from. Held instead: a spring
+        // tracking a fall never moves faster than the fall, and the trail
+        // is capped at two steps (`STEP_LAG_MAX`), so off a cliff the view
+        // is at most that far behind and lands a tenth of a second late.
+        let fell = feet_before - self.at.y;
+        if fell > 0.0 && was_grounded && !self.flying && !self.in_water && self.velocity.y <= 0.0 {
+            self.stepping_off = true;
+        }
+        if fell > 0.0 && self.stepping_off {
+            self.step_lag.feet_moved(-fell);
+        }
+        if self.grounded || self.flying || self.in_water || self.velocity.y > 0.0 {
+            self.stepping_off = false;
+        }
+        self.step_lag.settle(dt);
 
         // Recompute after moving so the caller (fog, HUD) sees this
         // frame's state, not last frame's.
@@ -1298,7 +1784,7 @@ impl Player {
                 // or the last of the climb would hop them off the planks.
                 self.velocity.y = 0.0;
                 self.grounded = true;
-                self.step_lag = (self.step_lag + under).min(STEP_LAG_MAX);
+                self.step_lag.feet_moved(under);
             } else {
                 self.velocity.y = self.velocity.y.max(LEDGE_CLIMB_SPEED);
             }
@@ -1488,7 +1974,7 @@ impl Player {
             return;
         };
         let reached = self.at + ahead * REACH;
-        let (min, max) = player_box(reached);
+        let (min, max) = player_box(reached, UPRIGHT);
         let mut top = f32::NEG_INFINITY;
         for_each_solid_tagged(chunks, min, max, |bmin, bmax, bark| {
             let touched = min.x < bmax[0] - CONTACT_SKIN
@@ -1517,7 +2003,7 @@ impl Player {
         // was waist deep can stand, and a standing body jumps off the bottom
         // (`wade_jump`) -- once, from the ground. Offered this too, a ford
         // was a place to jump again in mid-air on the way down.
-        if aabb_intersects_solid(chunks, self.at - Vec3::new(0.0, (SWIM_DEPTH - self.submersion).max(0.0) + CONTACT_SKIN, 0.0)) {
+        if aabb_intersects_solid(chunks, self.at - Vec3::new(0.0, (SWIM_DEPTH - self.submersion).max(0.0) + CONTACT_SKIN, 0.0), UPRIGHT) {
             return;
         }
         let needed = (2.0 * -GRAVITY * (rise + CLEARANCE)).sqrt();
@@ -1525,13 +2011,132 @@ impl Player {
             return;
         }
         let lifted = Vec3::new(0.0, rise + CONTACT_SKIN, 0.0);
-        if overlaps_anything(chunks, other_players, self.at + lifted)
-            || overlaps_anything(chunks, other_players, reached + lifted)
+        if overlaps_anything(chunks, other_players, self.at + lifted, UPRIGHT)
+            || overlaps_anything(chunks, other_players, reached + lifted, UPRIGHT)
         {
             return; // no room over the lip, or none to rise into
         }
         self.velocity.y = needed;
         self.jumped = true;
+    }
+
+    /// Where the collider is over the feet this step: see
+    /// [`Player::lying_along`] and [`Player::crouched`].
+    fn span(&self) -> Span {
+        if self.lying_along {
+            LYING
+        } else if self.crouched {
+            CROUCHED
+        } else {
+            UPRIGHT
+        }
+    }
+
+    /// **Crouches the body, or stands it up**, as [`Player::crouch_wanted`]
+    /// and the room over it say, and eases the eye after it.
+    ///
+    /// Down at once -- a smaller box always fits where a bigger one was --
+    /// and up only into room: where the standing box would be inside
+    /// something, the body stays crouched, and the key let go under a slab
+    /// is a crouch that comes up by itself the frame the slab is behind it.
+    /// Never down in deep water or in flight (see [`Player::crouched`]).
+    fn crouch_or_rise(&mut self, chunks: &impl Solids, other_players: &[Vec3], dt: f32) {
+        let wanted = self.crouch_wanted && !self.swimming && !self.lying_along && !self.flying;
+        if wanted {
+            self.crouched = true;
+        } else if self.crouched && !overlaps_anything(chunks, other_players, self.at, UPRIGHT) {
+            self.crouched = false;
+        }
+        // A swimmer under a roof is lying along the water, not crouched in
+        // it: the lying body is the one that collides.
+        if self.lying_along {
+            self.crouched = false;
+        }
+        let target = if self.crouched { 1.0 } else { 0.0 };
+        let blend = 1.0 - (-dt.max(0.0) / CROUCH_EASE_SECONDS).exp();
+        self.crouch_ease += (target - self.crouch_ease) * blend;
+        if (self.crouch_ease - target).abs() < 1e-3 {
+            self.crouch_ease = target;
+        }
+    }
+
+    /// Lays the body along the water, or stands it up on the bed, as the
+    /// depth over the bed says. See [`Player::lying_along`].
+    ///
+    /// **Getting up is a lift onto the bed, eased like a step**: the feet
+    /// of a body lying along a shallow are under its sand, and they come up
+    /// onto it in one frame -- the view follows a spring's length behind
+    /// (`StepEase`), so it reads as standing up out of the water rather
+    /// than as being thrown onto the beach. **Never into a roof**: where
+    /// the body stood up would be inside something, it does not stand, and
+    /// goes on lying along -- swimming on, or out of the water on its belly
+    /// through whatever a block high it swam into.
+    fn lie_or_stand(&mut self, chunks: &impl Solids, other_players: &[Vec3]) {
+        if self.swimming && !self.flying && self.water_over_bed_is_deep(chunks) {
+            self.lying_along = true;
+            return;
+        }
+        if !self.lying_along {
+            return;
+        }
+        let feet = self.at.y;
+        let (min, max) = player_box(self.at, UPRIGHT);
+        let mut floor = feet;
+        for_each_solid_tagged(chunks, min, max, |_, bmax, bark| {
+            if !bark && bmax[1] <= feet + LYING.low {
+                floor = floor.max(bmax[1]);
+            }
+        });
+        let stood = Vec3::new(self.at.x, floor, self.at.z);
+        if overlaps_anything(chunks, other_players, stood, UPRIGHT) {
+            return;
+        }
+        let lift = floor - feet;
+        self.at = stood;
+        self.lying_along = false;
+        if lift > 0.0 {
+            self.velocity.y = self.velocity.y.max(0.0);
+            self.step_lag.feet_moved(lift);
+        }
+    }
+
+    /// Whether the water here is over a wader's waist from the *bed*, which
+    /// is what a body lies along: from the surface down `SWIM_DEPTH`, is the
+    /// slab under the body's footprint still clear of anything solid?
+    ///
+    /// The surface is the true one even for a diver, read up the column
+    /// past the crown: from inside the body's own span a diver a block off
+    /// the bottom of a lake has "the surface" at the top of their head, the
+    /// bed within a waist of it, and stood up on the bottom of the lake.
+    fn water_over_bed_is_deep(&self, chunks: &impl Solids) -> bool {
+        let surface = if self.submersion < PLAYER_HEIGHT {
+            self.at.y + self.submersion
+        } else {
+            let Some(column) = chunks.column(self.at.x.floor() as i32, self.at.z.floor() as i32) else {
+                return false;
+            };
+            let crown = (self.at.y + PLAYER_HEIGHT).floor() as i32;
+            let mut surface = crown as f32;
+            let (x, z) = (self.at.x.floor() as i32, self.at.z.floor() as i32);
+            // A sea is as deep as anybody dives; past this the diver is
+            // simply deep, and the bed is nowhere near the surface.
+            for gy in (crown..).take(64) {
+                let block = chunks.as_water(x, gy, z, column.block(gy));
+                let above = chunks.as_water(x, gy + 1, z, column.block(gy + 1));
+                if !primitive_shared::types::is_liquid(block) {
+                    break;
+                }
+                surface = gy as f32 + primitive_shared::fluid::surface_height_with_above(block, above);
+                if !primitive_shared::types::is_liquid(above) {
+                    break;
+                }
+            }
+            surface
+        };
+        let bed = surface - SWIM_DEPTH;
+        let min = Vec3::new(self.at.x - PLAYER_HALF_WIDTH, bed, self.at.z - PLAYER_HALF_WIDTH);
+        let max = Vec3::new(self.at.x + PLAYER_HALF_WIDTH, bed + 4.0 * CONTACT_SKIN, self.at.z + PLAYER_HALF_WIDTH);
+        !collider::overlaps_any(chunks, &BodyBoxes, min.into(), max.into())
     }
 
     /// How much the water you are wading through slows you, 0..1.
@@ -1660,7 +2265,7 @@ impl Player {
     /// moving across it can still turn. Ground movement sets the cap to
     /// full walking speed and air movement to almost nothing, and that
     /// single number is the difference between the two.
-    fn accelerate(&mut self, wish_dir: Vec3, wish_speed: f32, accel: f32, dt: f32) {
+    fn accelerate(&mut self, wish_dir: Vec3, wish_speed: f32, available: f32) {
         if wish_dir.length_squared() < 1e-6 || wish_speed <= 0.0 {
             return;
         }
@@ -1670,7 +2275,7 @@ impl Player {
         if missing <= 0.0 {
             return;
         }
-        let step = (accel * wish_speed * dt).min(missing);
+        let step = available.min(missing);
         self.velocity.x += wish_dir.x * step;
         self.velocity.z += wish_dir.z * step;
 
@@ -1759,9 +2364,12 @@ impl Player {
         // move the collider makes for the same reason.
         let first = feet.y.floor() as i32;
         let last = (feet.y + PLAYER_HEIGHT).floor() as i32;
+        let (x, z) = (feet.x.floor() as i32, feet.z.floor() as i32);
         let mut surface = f32::NEG_INFINITY;
         for gy in first..=last {
-            let block = column.block(gy);
+            // **Through the water a cell holds** (`Solids::as_water`): a
+            // flooded campfire's ring under the feet is water to wade in.
+            let block = chunks.as_water(x, gy, z, column.block(gy));
             if primitive_shared::types::is_liquid(block) {
                 // **With the cell above in hand, which is the whole of
                 // what `surface_height` alone gets wrong.** A full cell
@@ -1786,7 +2394,7 @@ impl Player {
                 // so the lift on a diver pulsed between 2.4 and 4.0
                 // blocks a second squared, once a block, for as long as
                 // they swam. It read as the water being lumpy.
-                let above = column.block(gy + 1);
+                let above = chunks.as_water(x, gy + 1, z, column.block(gy + 1));
                 surface = surface
                     .max(gy as f32 + primitive_shared::fluid::surface_height_with_above(block, above));
             }
@@ -1821,12 +2429,29 @@ impl Player {
         other_players: &[Vec3],
         delta: f32,
         axis: usize,
+        backing: bool,
         was_grounded: bool,
     ) {
+        // **Backwards, the heels first** (`Heels::travel`): a move against
+        // the way the body faces stops where the figure behind the eye meets
+        // a wall, as a wall in front stops the collider -- and the speed into
+        // it goes with it, as it does against a wall in front. Only on a step
+        // back against the look (`backing`, `heels::backing`): a strafe is
+        // never one.
+        let mut delta = delta;
+        if axis != Y && backing {
+            if let Some(heels) = self.heels_now() {
+                let allowed = heels.travel(chunks, self.at.into(), delta, axis);
+                if allowed != delta {
+                    delta = allowed;
+                    self.velocity[axis] = 0.0;
+                }
+            }
+        }
         if delta == 0.0 {
             return;
         }
-        let hit = sweep_axis(chunks, other_players, self.at, delta, axis);
+        let hit = sweep_axis(chunks, other_players, self.at, self.span(), delta, axis);
         if !hit.blocked {
             self.at[axis] += hit.allowed;
             return;
@@ -1885,12 +2510,28 @@ impl Player {
             // `in_water` means -- and `was_grounded` keeps it from
             // becoming a free ride up a cliff for somebody merely
             // *standing* in a ford.
-            if self.afloat(was_grounded) {
+            //
+            // **Not for a diver.** A swimmer stroking down into the water at
+            // a wall -- the face over the mouth of a flooded tunnel -- was
+            // carried up it at the climb's pace, against the stroke, to the
+            // surface: the climb took the wall for a bank, and the tunnel a
+            // body lying along the water fits through could never be
+            // reached. A stroke aimed down (`DIVING_SLOPE`) is going down
+            // the wall, and slides down it.
+            if self.afloat(was_grounded) && !self.diving {
                 self.velocity.y = self.velocity.y.max(LEDGE_CLIMB_SPEED);
             }
             self.velocity[axis] = 0.0;
         }
     }
+
+    /// [`Player::heels`] this step, or nothing where the figure is not stood
+    /// behind the eye whatever the caller said: swimming, lying along the
+    /// water, flying.
+    fn heels_now(&self) -> Option<primitive_shared::heels::Heels> {
+        self.heels.filter(|_| !self.swimming && !self.lying_along && !self.flying)
+    }
+
 
     /// Tries to finish a blocked horizontal move by rising over what
     /// blocked it. Returns whether it worked.
@@ -1915,10 +2556,10 @@ impl Player {
             return false;
         }
         let raised = self.at + Vec3::new(0.0, lift + CONTACT_SKIN, 0.0);
-        if overlaps_anything(chunks, other_players, raised) {
+        if overlaps_anything(chunks, other_players, raised, self.span()) {
             return false;
         }
-        let hit = sweep_axis(chunks, other_players, raised, delta, axis);
+        let hit = sweep_axis(chunks, other_players, raised, self.span(), delta, axis);
         if hit.blocked {
             return false;
         }
@@ -1926,7 +2567,7 @@ impl Player {
         self.at[axis] += hit.allowed;
         self.grounded = true;
         self.velocity.y = self.velocity.y.max(0.0);
-        self.step_lag = (self.step_lag + lift).min(STEP_LAG_MAX);
+        self.step_lag.feet_moved(lift);
         true
     }
 
@@ -1964,16 +2605,19 @@ impl Player {
     /// gets neither, and has to dig -- but they are not being dragged
     /// anywhere either.
     fn escape_solids(&mut self, chunks: &impl Solids, other_players: &[Vec3]) {
-        let (min, max) = player_box(self.at);
+        let (min, max) = player_box(self.at, self.span());
         // How far to move along each direction to clear everything the
         // collider currently overlaps.
         let mut trapped = false;
         let mut up = 0.0f32;
         let mut push = [0.0f32; 4]; // +x, -x, +z, -z
+        let mut near = [0.0f32; 4];
+        const GRAZE: f32 = 1.0 / 16.0;
         for_each_overlap(
             chunks,
             other_players,
             self.at,
+            self.span(),
             |bmin, bmax, bark| {
                 trapped = true;
                 // **Never up out of bark.** A player a hair inside a palm's
@@ -1986,6 +2630,9 @@ impl Player {
                 push[1] = push[1].max(max[0] - bmin[0]);
                 push[2] = push[2].max(bmax[2] - min[2]);
                 push[3] = push[3].max(max[2] - bmin[2]);
+                for (slot, depth) in near.iter_mut().zip([bmax[0] - min[0], max[0] - bmin[0], bmax[2] - min[2], max[2] - bmin[2]]) {
+                    if depth > 0.0 && depth < GRAZE { *slot = slot.max(depth); }
+                }
             },
         );
         if !trapped {
@@ -1993,9 +2640,32 @@ impl Player {
         }
 
         let clear = |player: &Self, offset: Vec3| {
-            !overlaps_anything(chunks, other_players, player.at + offset)
+            !overlaps_anything(chunks, other_players, player.at + offset, player.span())
         };
         let step = CONTACT_SKIN * 2.0;
+        // In an inside corner each wall has a close face, but neither
+        // single-axis move clears both. Trying only those moves can put the
+        // player on the wall's roof for two millimetres of penetration.
+        // Accept a short diagonal only if it really clears every collider.
+        let mut corner: Option<Vec3> = None;
+        for (ix, sx) in [(0, 1.0), (1, -1.0)] {
+            for (iz, sz) in [(2, 1.0), (3, -1.0)] {
+                if near[ix] == 0.0 || near[iz] == 0.0 { continue; }
+                let d = Vec3::new(sx * (near[ix] + step), 0.0, sz * (near[iz] + step));
+                if push.iter().copied().fold(up, f32::min) > d.length()
+                    && corner.is_none_or(|best| d.length_squared() < best.length_squared())
+                    && clear(self, d) {
+                    corner = Some(d);
+                }
+            }
+        }
+        if let Some(d) = corner {
+            self.at += d;
+            for axis in [X, Z] {
+                if self.velocity[axis] * d[axis] < 0.0 { self.velocity[axis] = 0.0; }
+            }
+            return;
+        }
         // Sideways, shallowest first, so the player leaves by the face
         // they are nearest to rather than crossing the block.
         let mut sides = [
@@ -2027,12 +2697,41 @@ impl Player {
             .map(|&(distance, _)| distance)
             .filter(|distance| *distance > 0.0)
             .fold(f32::INFINITY, f32::min);
-        if up > 0.0 && up <= MAX_ESCAPE && up <= nearest_side + PLAYER_STEP_HEIGHT {
+        // Grazing a wall isn't standing on a newly arrived block: resolve
+        // a thin overlap at the nearest face, never by climbing its lip.
+        let climb_allowance = if nearest_side < GRAZE { 0.0 } else { PLAYER_STEP_HEIGHT };
+        if up > 0.0 && up <= MAX_ESCAPE && up <= nearest_side + climb_allowance {
             let offset = Vec3::new(0.0, up + step, 0.0);
             if clear(self, offset) {
                 self.at += offset;
-                self.velocity.y = self.velocity.y.max(0.0);
+                // **Paid for out of the jump, in the air** -- the block laid
+                // under a rising player arrives from the server a frame or
+                // two after the feet passed half way up it, and this is
+                // the door it comes in by. See `settle_onto_step`: a lift
+                // that left the rise as it was threw the jump the height of
+                // the lift over its own top (1.76 against 1.45 in the
+                // scenario that climbs a column). On the ground it is the
+                // rescue it always was.
+                let rise = self.velocity.y.max(0.0);
+                self.velocity.y = if self.grounded {
+                    rise
+                } else {
+                    (rise * rise + 2.0 * GRAVITY * offset.y).max(0.0).sqrt()
+                };
                 self.grounded = true;
+                // **...and the view follows it the way it follows a step.**
+                // A layer laid under a player standing still arrives in the
+                // cell the feet are in, and this is the door it comes in by
+                // -- before `settle_onto_step`, which eases its own lift and
+                // so never saw it. The feet went up a quarter in one frame
+                // and the eye with them: "ставлю под себя слои земли, игрока
+                // резко ставит на новый слой", where a walked step glides.
+                // Only a step's worth: past that this is a rescue from inside
+                // a block, and a view trailing a whole block behind the feet
+                // would be drawn from inside what buried them.
+                if offset.y <= PLAYER_STEP_HEIGHT + step {
+                    self.step_lag.feet_moved(offset.y);
+                }
                 return;
             }
         }
@@ -2061,8 +2760,8 @@ impl Player {
     /// deliberately allows that (see `block_overlaps_player`) on the
     /// promise that physics resolves it, and this is where the promise
     /// is kept.
-    fn settle_onto_step(&mut self, chunks: &impl Solids, other_players: &[Vec3]) {
-        let (min, max) = player_box(self.at);
+    fn settle_onto_step(&mut self, chunks: &impl Solids, other_players: &[Vec3], airborne: bool) {
+        let (min, max) = player_box(self.at, self.span());
         let mut top = self.at.y;
         // Never onto bark: the ratchet `try_step` had on a palm (see
         // `Contact::top`) is the same ratchet here, a quarter slice at a time,
@@ -2098,13 +2797,31 @@ impl Player {
             return;
         }
         let raised = self.at + Vec3::new(0.0, lift + CONTACT_SKIN, 0.0);
-        if overlaps_anything(chunks, other_players, raised) {
+        if overlaps_anything(chunks, other_players, raised, self.span()) {
             return; // no room above: leave them where they are
         }
         self.at = raised;
         self.grounded = true;
-        self.velocity.y = self.velocity.y.max(0.0);
-        self.step_lag = (self.step_lag + lift).min(STEP_LAG_MAX);
+        // **The lift is paid for out of the jump.** A block laid under a
+        // rising player -- the column climbed a jump at a time -- goes in as
+        // soon as the feet are half a block up it (`block_overlaps_player`),
+        // and this stands them on its top in one frame. It used to hand the
+        // jump on untouched, so the body went on rising from half a block
+        // higher than it was: every layer threw the player half a block
+        // over their own jump ("ставлю блоки под себя -- резко дёргает
+        // вверх"). Taking the lift off the rise as gravity would have
+        // (v² - 2gh) tops the jump out exactly where it would have topped
+        // out anyway; a body that was not rising is untouched, so a step
+        // walked onto is what it was. Only in the air (`airborne`, off the
+        // ground when the frame began): a body on its feet that is lifted
+        // is climbing, and its rise is the climb's, not a jump's.
+        let rise = self.velocity.y.max(0.0);
+        self.velocity.y = if airborne {
+            (rise * rise + 2.0 * GRAVITY * (lift + CONTACT_SKIN)).max(0.0).sqrt()
+        } else {
+            rise
+        };
+        self.step_lag.feet_moved(lift);
     }
 }
 
@@ -2188,6 +2905,59 @@ pub fn raycast_block(
     raycast_block_for(chunks, origin, dir, max_distance, false)
 }
 
+/// **What stands between a blow and a body**: [`raycast_block`], passing
+/// through what a fist or a haft goes through -- a plant of the cross shape
+/// and a thing lying flat on the ground (`types::is_cross`, `is_flat`).
+///
+/// "проблема с коллизией травы". A tuft is something to *aim* at -- it is cut,
+/// mown and picked by looking at it, so its box stays in the ray the hands
+/// use -- but the line of sight a blow was checked against was that same
+/// ray, and high grass is two cells of box a chest high. A sheep grazing in
+/// it, or a friend standing in it, was behind a wall: every swing at them
+/// landed on nothing, and nothing was cut either, because the swing was
+/// spent on the body the crosshair was on. Measured: six blows of a stick at
+/// a sheep in high grass, none landed (`grass_tests`).
+///
+/// Rejected: *giving the high grass a smaller aim box*, which is the box a
+/// player cuts it by and outlines it with; the outline would stop at the
+/// knee of a plant drawn to the chest. And *skipping every non-collidable
+/// block*, which would let a blow through a crown of leaves -- a thicket is
+/// pushed through, but a swing into one is a swing into branches. A shot is
+/// already decided by what it collides with (the server's `arrows`), so a
+/// blow and an arrow now agree about the grass.
+pub fn raycast_blow(chunks: &ChunkManager, origin: DVec3, dir: Vec3, max_distance: f32) -> Option<BlockHit> {
+    let passes = |block: primitive_shared::types::BlockId| {
+        primitive_shared::types::is_cross(block) || primitive_shared::types::is_flat(block)
+    };
+    let mut start = 0.0f32;
+    // A meadow is a cell of grass a block, and a blow reaches a few: the
+    // bound is for a ray along a field, never for one that is met.
+    for _ in 0..32 {
+        let from = origin + dir.as_dvec3() * f64::from(start);
+        let hit = raycast_block(chunks, from, dir, max_distance - start)?;
+        let (cell, _) = hit;
+        if !chunks.block_at(cell.0, cell.1, cell.2).is_some_and(passes) {
+            return Some(hit);
+        }
+        // On from where the ray leaves that cell.
+        let mut exit = f64::INFINITY;
+        for (axis, d) in dir.to_array().into_iter().enumerate() {
+            let (low, at) = (f64::from([cell.0, cell.1, cell.2][axis]), from.to_array()[axis]);
+            let d = f64::from(d);
+            if d > 0.0 {
+                exit = exit.min((low + 1.0 - at) / d);
+            } else if d < 0.0 {
+                exit = exit.min((low - at) / d);
+            }
+        }
+        start += exit.max(0.0) as f32 + 1e-4;
+        if start >= max_distance {
+            return None;
+        }
+    }
+    None
+}
+
 /// The same ray, told whether water counts as something to stop at.
 ///
 /// **Breaking and placing say no; the right click says yes.** Water is
@@ -2216,6 +2986,91 @@ pub fn raycast_block_for(
 }
 
 fn raycast_in(
+    chunks: &impl Solids,
+    origin: Vec3,
+    dir: Vec3,
+    max_distance: f32,
+    include_liquid: bool,
+) -> Option<BlockHit> {
+    // **A prickly pear's crown first** (`opuntia::crown_extent`): its pads
+    // stand in cells of air up to three away from the clump that draws them,
+    // which the walk below never asks about, so the crowns round the ray are
+    // looked for and the nearest pad they put in its way is the distance the
+    // walk has to beat. The walk itself passes crowned clumps by
+    // (`ray_enters_block`), or it would stop on the clump's cell wherever the
+    // pads in it were.
+    let crown = crown_in_the_way(chunks, origin, dir, max_distance);
+    let reach = crown.map_or(max_distance, |(distance, _)| distance);
+    if let Some(hit) = walk_cells(chunks, origin, dir, reach, include_liquid) {
+        return Some(hit);
+    }
+    let (distance, clump) = crown?;
+    // Where a block put against the pad would go: the cell the ray was in
+    // just before it met it, which is air -- the crown is laid where nothing
+    // else is.
+    let before = origin + dir * (distance - 1e-3);
+    let place = (before.x.floor() as i32, before.y.floor() as i32, before.z.floor() as i32);
+    Some((clump, place))
+}
+
+/// The nearest pad or limb of a prickly pear's crown on this ray, as (how
+/// far, the clump that draws it). Looks for clumps on
+/// their tree's wood in the box the ray crosses, widened by how far a crown
+/// reaches (`opuntia::CROWN_REACH_CELLS`): a column lookup a column, and a
+/// crown built only for a clump that is there, which in most of the world is
+/// none.
+/// How far from the eye the clump of a crown may be and still be cut by
+/// aiming at its pads: half a block under the server's limit
+/// (`combat::BLOCK_REACH` plus its slack), for the eye the server
+/// measures from being a little off the one the ray left.
+const CROWN_CUT_REACH: f32 =
+    primitive_shared::combat::BLOCK_REACH + primitive_shared::combat::BLOCK_REACH_SLACK - 0.5;
+
+fn crown_in_the_way(chunks: &impl Solids, origin: Vec3, dir: Vec3, max_distance: f32) -> Option<(f32, (i32, i32, i32))> {
+    use primitive_shared::types::{block_kind, BLOCK_CACTUS};
+    let (side, up) = primitive_shared::opuntia::CROWN_REACH_CELLS;
+    let end = origin + dir * max_distance;
+    let (lo, hi) = (origin.min(end).floor(), origin.max(end).floor());
+    let mut best: Option<(f32, (i32, i32, i32))> = None;
+    for x in lo.x as i32 - side..=hi.x as i32 + side {
+        for z in lo.z as i32 - side..=hi.z as i32 + side {
+            let Some(column) = chunks.column(x, z) else { continue };
+            for y in lo.y as i32 - up..=hi.y as i32 {
+                let block = column.block(y);
+                if block_kind(block) != BLOCK_CACTUS {
+                    continue;
+                }
+                let Some(size) = primitive_shared::opuntia::crown_size(column.block(y - 1)) else { continue };
+                // A crown whose clump is past what the server lets a hand
+                // reach (`AntiCheatSettings::max_reach`, five to the middle of
+                // the cell) is not offered: the cut would be refused and the
+                // crown drawn back a round trip later.
+                let middle = Vec3::new(x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5);
+                if middle.distance(origin) > CROWN_CUT_REACH {
+                    continue;
+                }
+                let (fx, fz) = chunks.frame();
+                let hit = primitive_shared::geometry::crown_entry(
+                    block,
+                    (x + fx, y, z + fz),
+                    (x, y, z),
+                    size,
+                    origin.to_array(),
+                    dir.to_array(),
+                    max_distance,
+                );
+                if let Some((distance, _)) = hit {
+                    if best.is_none_or(|(nearest, _)| distance < nearest) {
+                        best = Some((distance, (x, y, z)));
+                    }
+                }
+            }
+        }
+    }
+    best
+}
+
+fn walk_cells(
     chunks: &impl Solids,
     origin: Vec3,
     dir: Vec3,
@@ -2267,8 +3122,13 @@ fn raycast_in(
         if lowered || shelf {
             let above = [cell[0], cell[1] + 1, cell[2]];
             let lying = chunks.block_at(above[0], above[1], above[2]);
+            // ...and a thing that stands on a lip or a slab
+            // (`geometry::standing_rest`), whose legs are in the lip's cell,
+            // and a body lying on one (`types::rests_on_its_ground`).
             if lying.is_some_and(|b| {
-                (lowered && primitive_shared::types::is_flat(b)) || primitive_shared::types::is_set_down(b)
+                (lowered && primitive_shared::types::is_flat(b))
+                    || primitive_shared::types::is_set_down(b)
+                    || primitive_shared::types::rests_on_its_ground(b)
             }) {
                 if let Some((distance, face)) =
                     ray_enters_block(chunks, origin, dir, above, travelled, max_distance, include_liquid)
@@ -2354,6 +3214,16 @@ fn ray_enters_block(
         return None;
     }
     let block = chunks.block_at(cell[0], cell[1], cell[2])?;
+    // A crowned prickly pear is met by its pads, which `raycast_in` asked
+    // of every crown near the ray before this walk began.
+    if primitive_shared::types::block_kind(block) == primitive_shared::types::BLOCK_CACTUS
+        && primitive_shared::opuntia::crown_size(
+            chunks.block_at(cell[0], cell[1] - 1, cell[2]).unwrap_or(primitive_shared::types::BLOCK_AIR),
+        )
+        .is_some()
+    {
+        return None;
+    }
     // **With the world round it**, because a leaning palm is aimed at where
     // it leans (`geometry::block_box_for_aim_near`): its piece, seen alone,
     // is an upright post the bark has moved away from. Everything else is
@@ -2394,23 +3264,154 @@ fn ray_enters_block(
     }
 }
 
-/// The player's collider as a world-space box.
-fn player_box(feet: Vec3) -> (Vec3, Vec3) {
+/// **Whether one box of the body drawn under the eye is in something
+/// solid** (`own_body::OwnBody::leave_out_the_buried`): `corners` are the
+/// box's eight, from `feet`, in the order `player_model::first_person_boxes`
+/// gives them -- bit 0 across it, bit 1 up it, bit 2 along it.
+///
+/// **The ground under the feet is not something to be in**: a box whose top
+/// is no higher than `floor` -- the collider's feet, a world height -- is
+/// what the soles stand on, and a sole a hair into the turf mid-stride is
+/// the stride's. The physics' feet and not the drawn ones: the body is drawn
+/// a step's trail below them after a step up (`Player::view_step_lag`), and
+/// the step it has just gone up is ground, not a wall.
+///
+/// **Touching is not inside** (`BURIED_SKIN`): a shoulder level with the
+/// face of a wall beside it is beside it.
+///
+/// Exact for a box against a box, by the separating axes -- the three of the
+/// world's, the three of the body's box and the nine crosses of them -- and
+/// not by the corners: the corner of a wall pushed into the middle of a
+/// shirt's back has no corner of the shirt inside it.
+pub fn box_in_solid(chunks: &ChunkManager, feet: DVec3, floor: f64, corners: &[Vec3; 8]) -> bool {
+    let frame = Local::around(chunks, feet);
+    let at = frame.local(feet);
+    let points = corners.map(|c| at + c);
+    let (mut low, mut high) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+    for &p in &points {
+        low = low.min(p);
+        high = high.max(p);
+    }
+    let edges = [points[1] - points[0], points[2] - points[0], points[4] - points[0]].map(|e| e.normalize_or_zero());
+    let mut axes: Vec<Vec3> = vec![Vec3::X, Vec3::Y, Vec3::Z];
+    axes.extend(edges.iter().filter(|e| **e != Vec3::ZERO));
+    for e in edges {
+        for w in [Vec3::X, Vec3::Y, Vec3::Z] {
+            let cross = e.cross(w);
+            if cross.length_squared() > 1e-8 {
+                axes.push(cross.normalize());
+            }
+        }
+    }
+    let floor = floor as f32;
+    let mut inside = false;
+    for_each_solid(&frame, low, high, |bmin, bmax| {
+        let (bmin, bmax) = (Vec3::from(bmin), Vec3::from(bmax));
+        if inside || bmax.y <= floor + FLOOR_UNDER_THE_SOLES {
+            return;
+        }
+        let (middle, half) = ((bmin + bmax) * 0.5, (bmax - bmin) * 0.5);
+        inside = axes.iter().all(|&a| {
+            let (lo, hi) = points.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p.dot(a)), hi.max(p.dot(a))));
+            let reach = a.abs().dot(half);
+            let centre = middle.dot(a);
+            hi > centre - reach + BURIED_SKIN && lo < centre + reach - BURIED_SKIN
+        });
+    });
+    inside
+}
+
+/// Free horizontal space around the eye axis, relative to the player's
+/// feet. Use the movement shapes (including slabs), in local coordinates.
+pub(crate) fn body_room(chunks: &ChunkManager, feet: DVec3, floor: f64, height: f32) -> Option<(Vec3, Vec3)> {
+    let frame = Local::around(chunks, feet);
+    let at = frame.local(feet);
+    let mut low = Vec3::splat(f32::NEG_INFINITY);
+    let mut high = Vec3::splat(f32::INFINITY);
+    let mut bounded = false;
+    let reach = Vec3::new(1.25, 0.0, 1.25);
+    for_each_solid(&frame, at - reach, at + reach + Vec3::Y * height, |min, max| {
+        if max[1] <= floor as f32 + FLOOR_UNDER_THE_SOLES || min[1] >= at.y + height {
+            return;
+        }
+        let (a, b) = (Vec3::from(min) - at, Vec3::from(max) - at);
+        // For a diagonal obstacle only one separating plane is needed.
+        let gap = a.max(-b);
+        let axis = if gap.x >= gap.z { 0 } else { 2 };
+        if gap[axis] <= 0.01 {
+            return;
+        }
+        bounded = true;
+        if a[axis] > 0.0 {
+            high[axis] = high[axis].min(a[axis] - 0.005);
+        } else {
+            low[axis] = low[axis].max(b[axis] + 0.005);
+        }
+    });
+    bounded.then_some((low, high))
+}
+
+/// Is there a load-bearing top at the visual foot anchor, at the height
+/// the collider is standing on? Neighbour boxes can be returned by the
+/// broad phase (slabs, lips), so test their actual horizontal footprint.
+pub fn supports_visual_feet(chunks: &ChunkManager, anchor: DVec3, floor: f64) -> bool {
+    let frame = Local::around(chunks, anchor);
+    let p = frame.local(DVec3::new(anchor.x, floor, anchor.z));
+    let e = Vec3::new(0.02, 0.05, 0.02);
+    let mut supported = false;
+    for_each_solid(&frame, p-e, p+e, |lo, hi| {
+        supported |= (p.y-hi[1]).abs() <= e.y && p.x >= lo[0] && p.x <= hi[0] && p.z >= lo[2] && p.z <= hi[2];
+    });
+    supported
+}
+
+/// How deep into something a box of the body has to go to be in it
+/// (`box_in_solid`): a hair, so a box flush with a face is beside it.
+const BURIED_SKIN: f32 = 0.003;
+
+/// How high over the collider's feet the top of something may stand and
+/// still be the ground they stand on (`box_in_solid`): a fiftieth, the
+/// sole's own give.
+const FLOOR_UNDER_THE_SOLES: f32 = 0.02;
+
+/// Every box the collider would walk into in `min`..`max`, as it gathers
+/// them: a test's measure of what is solid, which is the collider's own.
+#[cfg(test)]
+pub fn solids_in(chunks: &impl Solids, min: Vec3, max: Vec3) -> Vec<(Vec3, Vec3)> {
+    let mut boxes = Vec::new();
+    for_each_solid(chunks, min, max, |bmin, bmax| boxes.push((Vec3::from(bmin), Vec3::from(bmax))));
+    boxes
+}
+
+/// The player's collider as a world-space box, `span` over the feet:
+/// [`UPRIGHT`] for a body on its feet, [`LYING`] for a swimmer,
+/// [`CROUCHED`] for a crouch.
+fn player_box(feet: Vec3, span: Span) -> (Vec3, Vec3) {
     (
-        feet - Vec3::new(PLAYER_HALF_WIDTH, 0.0, PLAYER_HALF_WIDTH),
-        feet + Vec3::new(PLAYER_HALF_WIDTH, PLAYER_HEIGHT, PLAYER_HALF_WIDTH),
+        feet + Vec3::new(-PLAYER_HALF_WIDTH, span.low, -PLAYER_HALF_WIDTH),
+        feet + Vec3::new(PLAYER_HALF_WIDTH, span.high, PLAYER_HALF_WIDTH),
     )
+}
+
+/// **The top of the highest thing something could rest on** in the region
+/// `min`..`max`, or nothing, from the same boxes the collider stands on: a
+/// test's measure of where the ground is.
+///
+/// A box whose top is above the region is a wall beside the point, not a
+/// floor under it, and is passed over.
+#[cfg(test)]
+pub fn ground_under(chunks: &impl Solids, min: Vec3, max: Vec3) -> Option<f32> {
+    let mut top: Option<f32> = None;
+    for_each_solid(chunks, min, max, |_, bmax| {
+        if bmax[1] >= min.y && bmax[1] <= max.y {
+            top = Some(top.map_or(bmax[1], |t| t.max(bmax[1])));
+        }
+    });
+    top
 }
 
 /// Hands every solid block box overlapping the world-space region to
 /// `visit`.
-///
-/// Column by column rather than cell by cell. The block store is a hash
-/// map keyed by chunk, so asking it for a cell costs a hash; a player's
-/// collider spans four columns and three cells of height, which is
-/// twelve hashes for four chunks' worth of answer. Physics runs this
-/// three times a frame (once per axis) plus once more to settle, so the
-/// difference is not academic.
 ///
 /// **Every collision the player has comes through here**, which is why
 /// the box itself is not computed here. `sweep_axis`, `escape_solids`,
@@ -2420,15 +3421,11 @@ fn player_box(feet: Vec3) -> (Vec3, Vec3) {
 /// believes the same thing because `geometry::block_box` is what
 /// `block_overlaps_player` reads when it refuses a placement.
 ///
-/// **And the ring of columns round the region, for a palm.** A leaning palm
-/// is walked into at its bark (`geometry::for_each_block_box`), and its bark
-/// stands out of the piece it grew in by up to `geometry::BOX_OVERHANG` --
-/// so a player whose collider was wholly in the cell beside a trunk walked
-/// through the lean, because that cell was all this looked at. The ring is
-/// asked for palms and nothing else, and a palm's slice is handed over only
-/// where it reaches into the region: `settle_onto_step` lifts onto any box
-/// top within a step and asks no more, and a slice a quarter of a cell tall
-/// standing beside the player is not something to be lifted onto.
+/// The walk over the cells -- column by column, the ring round the region
+/// for a leaning palm, an unarrived chunk as nothing -- is the engine's
+/// since Bad Engine step 7 (`bad_engine_voxel::collide::for_each_box`); what
+/// a block's boxes are is this game's, in the shared crate
+/// (`collider::BodyBoxes`), where the server reads the same answer.
 fn for_each_solid(
     chunks: &impl Solids,
     min: Vec3,
@@ -2440,166 +3437,36 @@ fn for_each_solid(
 
 /// `for_each_solid`, saying of each box whether it is **bark** -- a slice of
 /// a palm's trunk -- which is walked into like anything else and is never
-/// stepped or lifted onto.
-///
-/// "когда пытался залезть на пальму от 1 шага влез почти на верхушку с
-/// огромной скоростью". A palm's trunk is collided as quarter-cell slices
-/// that move sideways with its lean (`palm::trunk_slices`), so its side is a
-/// staircase of treads a sixteenth wide and a quarter high -- and a quarter is
-/// under `PLAYER_STEP_HEIGHT`. Walking into it zeroed the speed along the
-/// lean; the next frame's travel, re-accelerating from nothing, was shorter
-/// than the offset to the next slice, so `try_step`'s "the move has to finish
-/// up there" held and the player went up a quarter. Every frame or two: four
-/// and three-quarter blocks in twenty-two frames, measured, with the client
-/// honestly reporting ground under its feet the whole way -- which is why
-/// the server's ascent check never said a word.
-///
-/// Three ways out were weighed:
-///
-/// * *One box per cell for stepping, the slices for walking into.* A player
-///   would then step onto the air beside a lean, the invisible ledge the
-///   slices were brought in to remove.
-/// * *A minimum tread for any step* -- nothing narrower than some fraction
-///   of the collider can be stepped onto. It is a new number every solid in
-///   the game would be measured against, for one trunk, and the half-block
-///   slab a player lays against a wall is exactly as narrow at its edge.
-/// * **Bark is not a step (chosen).** Nothing in the game climbs a palm --
-///   coconuts are shaken down (`GUIDE.md`) -- so the trunk is what a wall is
-///   to the step, the settle and the escape upward: something to walk into
-///   and round. The tag rides out of the one function that already knows a
-///   box is a palm's.
-///
-/// **The wood of every other tree is not bark**, though it is walked into at
-/// its shape the same way ("добавь коллизию веткам", `branch`). The ratchet
-/// needs treads that climb: a palm's quarter slices stand a quarter apart all
-/// the way up. A branch's horizontal wood is centred on the middle of its cell,
-/// so its tops lie between nine and sixteen sixteenths of that cell -- two
-/// pieces at one height are at most seven sixteenths apart, and the next
-/// height is a whole cell further, which no step reaches. What tagging it would
-/// cost is real: a limb tapers a sixteenth a piece toward its tip, and a player
-/// walking along one toward the trunk would be stopped by every taper.
-/// `walking_into_a_tree_from_any_side_never_lifts_a_player_more_than_a_step`
-/// holds the argument to the generator's own trees.
+/// stepped or lifted onto. Why a palm and nothing else, and the three ways
+/// out that were weighed, are written at `collider::BodyBoxes`.
+#[inline]
 fn for_each_solid_tagged(
     chunks: &impl Solids,
     min: Vec3,
     max: Vec3,
-    mut visit: impl FnMut([f32; 3], [f32; 3], bool),
+    visit: impl FnMut([f32; 3], [f32; 3], bool),
 ) {
-    use primitive_shared::geometry::BOX_OVERHANG;
-    use primitive_shared::types::{block_kind, BLOCK_AIR, BLOCK_PALM_TRUNK};
-    let (x0, x1) = (min.x.floor() as i32, (max.x - CONTACT_SKIN).floor() as i32);
-    let (y0, y1) = (min.y.floor() as i32, (max.y - CONTACT_SKIN).floor() as i32);
-    let (z0, z1) = (min.z.floor() as i32, (max.z - CONTACT_SKIN).floor() as i32);
-    let (ring_x0, ring_x1) = ((min.x - BOX_OVERHANG).floor() as i32, (max.x - CONTACT_SKIN + BOX_OVERHANG).floor() as i32);
-    let (ring_z0, ring_z1) = ((min.z - BOX_OVERHANG).floor() as i32, (max.z - CONTACT_SKIN + BOX_OVERHANG).floor() as i32);
-    let reaches_in = |bmin: [f32; 3], bmax: [f32; 3]| {
-        bmin[0] < max.x - CONTACT_SKIN && bmax[0] > min.x && bmin[2] < max.z - CONTACT_SKIN && bmax[2] > min.z
-    };
+    collider::for_each_box(chunks, &BodyBoxes, min.into(), max.into(), visit);
+}
 
-    for bz in ring_z0..=ring_z1 {
-        for bx in ring_x0..=ring_x1 {
-            let ring = !(x0..=x1).contains(&bx) || !(z0..=z1).contains(&bz);
-            let Some(column) = chunks.column(bx, bz) else {
-                // A chunk that has not arrived is nothing to collide
-                // with, and it has to stay that way.
-                //
-                // **This was briefly a wall**, on the argument that
-                // falling out of the world at the edge of the loaded
-                // area is worse than being stopped by something
-                // invisible. It made things very much worse. A player
-                // walking normally straddles a chunk seam several times
-                // a minute, and the column on the far side of it is
-                // *routinely* a frame or two behind -- so the collider
-                // was inside a wall constantly, and `escape_solids`,
-                // whose whole job is to push a player out of a wall,
-                // teleported them a metre sideways every time it
-                // happened. A rule that fires on the exception has to
-                // be right about the exception; this one turned the
-                // ordinary case into the exception.
-                //
-                // Falling through an unarrived chunk is what the
-                // loading gate is for: physics does not run until the
-                // 3x3 around the player is in.
-                continue;
-            };
-            for by in y0..=y1 {
-                let block = column.block(by);
-                if block_kind(block) == BLOCK_PALM_TRUNK {
-                    let near = |dx: i32, dy: i32, dz: i32| chunks.block_at(bx + dx, by + dy, bz + dz).unwrap_or(BLOCK_AIR);
-                    primitive_shared::geometry::for_each_block_box(block, bx, by, bz, near, |bmin, bmax| {
-                        if reaches_in(bmin, bmax) {
-                            visit(bmin, bmax, true);
-                        }
-                    });
-                    continue;
-                }
-                if ring {
-                    continue;
-                }
-                // **A piece of branch is its wood**, a post and an arm to each
-                // piece beside it, read off the cells round it
-                // (`geometry::for_each_block_box`). Inside its own cell, so not
-                // in the ring -- and not bark: see the note on this function.
-                // ...and a step is its tread and its riser, for the same
-                // reason: its `block_box` is the whole cell, a metre wall the
-                // step-up would never ride (`geometry::step_boxes`).
-                if primitive_shared::types::is_branch(block) || primitive_shared::types::is_step(block) {
-                    let near = |dx: i32, dy: i32, dz: i32| chunks.block_at(bx + dx, by + dy, bz + dz).unwrap_or(BLOCK_AIR);
-                    primitive_shared::geometry::for_each_block_box(block, bx, by, bz, near, |bmin, bmax| {
-                        visit(bmin, bmax, false);
-                    });
-                    continue;
-                }
-                // **The block's box, not its cell.** This was built
-                // here out of `collision_height` and two literal ones,
-                // which said that everything solid is as wide as its
-                // cell -- and one block is not. A drying rack is a
-                // frame of poles two and a half sixteenths deep
-                // standing in the middle of its cell, and a tanner
-                // could not walk past their own rack: they could see
-                // straight through it and it stopped them like stone.
-                // Reported as "the rack has the collision of a full
-                // block when it is smaller".
-                //
-                // Asking `geometry::block_box` instead is also what
-                // keeps the height right -- a campfire is a quarter of
-                // a cell and a backpack half, and reading either as a
-                // boolean would stand a player in mid-air over their
-                // own pack. One function answers both, and it is the
-                // one the server answers placements with.
-                let Some((min, max)) =
-                    primitive_shared::geometry::block_box(block, bx, by, bz)
-                else {
-                    continue;
-                };
-                visit(min, max, false);
-            }
-        }
-    }
+/// Other players' colliders, as the engine's sweep takes boxes.
+///
+/// Upright whatever they are doing: a swimmer stands a column under the
+/// water to everybody but themselves, because this client is told where
+/// another player's feet are and not how they lie. Two swimmers meet
+/// rarely enough that it has not been worth a field on the wire.
+fn others_boxes(other_players: &[Vec3]) -> impl Iterator<Item = ([f32; 3], [f32; 3])> + '_ {
+    other_players.iter().map(|&other_feet| {
+        let (omin, omax) = player_box(other_feet, UPRIGHT);
+        (omin.into(), omax.into())
+    })
 }
 
 /// Hands every box the collider at `feet` is actually *inside* to
-/// `visit` -- blocks and other players alike.
-///
-/// `for_each_solid` answers a coarser question, and deliberately: it
-/// walks the cells the collider spans and hands over every solid box in
-/// them, touched or not, because a sweep does its own overlap test per
-/// axis and wants the candidates rather than the answers.
-///
-/// It is the wrong question for "get me out of here": measuring the way
-/// out against a box the collider is not touching asks the player to
-/// travel a distance that means nothing, and past `MAX_ESCAPE` that
-/// side is refused outright -- so the escape leaves by some other face
-/// and the player is flung across the room.
-///
-/// **Now that every solid fills its cell, blocks cannot produce that.**
-/// The cell range is derived from the collider's own box, so every box
-/// in it overlaps by construction; the filter costs a comparison and
-/// finds nothing. Other players are the case that survives. Their boxes
-/// are nearly two blocks tall and are placed by the network rather than
-/// by this grid, so one can sit squarely inside the cells the collider
-/// spans while touching none of it.
+/// `visit` -- blocks and other players alike
+/// (`bad_engine_voxel::collide::for_each_overlap`, whose note says why a
+/// box the collider is only near is the wrong answer to "get me out of
+/// here").
 ///
 /// Each box comes with whether it is bark, as `for_each_solid_tagged` says;
 /// another player never is.
@@ -2607,191 +3474,55 @@ fn for_each_overlap(
     chunks: &impl Solids,
     other_players: &[Vec3],
     feet: Vec3,
-    mut visit: impl FnMut([f32; 3], [f32; 3], bool),
+    span: Span,
+    visit: impl FnMut([f32; 3], [f32; 3], bool),
 ) {
-    let (min, max) = player_box(feet);
-    // The same "touching is not overlapping" margin the rest of the
-    // collider uses: a sweep leaves the two flush on purpose, and
-    // calling that an overlap would have every landing push the player
-    // somewhere.
-    let overlaps = |bmin: [f32; 3], bmax: [f32; 3]| {
-        min.x < bmax[0] - CONTACT_SKIN
-            && max.x > bmin[0] + CONTACT_SKIN
-            && min.y < bmax[1] - CONTACT_SKIN
-            && max.y > bmin[1] + CONTACT_SKIN
-            && min.z < bmax[2] - CONTACT_SKIN
-            && max.z > bmin[2] + CONTACT_SKIN
-    };
-    for_each_solid_tagged(chunks, min, max, |bmin, bmax, bark| {
-        if overlaps(bmin, bmax) {
-            visit(bmin, bmax, bark);
-        }
-    });
-    for &other_feet in other_players {
-        let (omin, omax) = player_box(other_feet);
-        let (bmin, bmax): ([f32; 3], [f32; 3]) = (omin.into(), omax.into());
-        if overlaps(bmin, bmax) {
-            visit(bmin, bmax, false);
-        }
-    }
-}
-
-/// What a sweep along one axis found.
-struct Contact {
-    /// How far the move may go, in the same sign as it was asked for.
-    allowed: f32,
-    /// Whether anything stopped it short.
-    blocked: bool,
-    /// The highest surface among the things that stopped it -- what a
-    /// step up would have to climb. Infinite when bark stopped it, which no
-    /// step climbs: see `for_each_solid_tagged`.
-    top: f32,
+    let (min, max) = player_box(feet, span);
+    collider::for_each_overlap(chunks, &BodyBoxes, min.into(), max.into(), others_boxes(other_players), visit);
 }
 
 /// How far the player may travel along one axis before something stops
-/// them.
-///
-/// Only boxes that overlap on the *other* two axes can be hit, and that
-/// overlap is strict: a player standing exactly on a floor is not
-/// blocked from walking along it, and one flush against a wall is not
-/// blocked from sliding down it.
+/// them: the engine's sweep (`bad_engine_voxel::collide::sweep_axis`) over
+/// this game's boxes and the other players'.
 fn sweep_axis(
     chunks: &impl Solids,
     other_players: &[Vec3],
     feet: Vec3,
+    span: Span,
     delta: f32,
     axis: usize,
 ) -> Contact {
-    let (min, max) = player_box(feet);
-    let mut lo = min;
-    let mut hi = max;
-    if delta > 0.0 {
-        hi[axis] += delta;
-    } else {
-        lo[axis] += delta;
-    }
-
-    let mut contact = Contact {
-        allowed: delta,
-        blocked: false,
-        top: f32::NEG_INFINITY,
-    };
-    let mut consider = |bmin: [f32; 3], bmax: [f32; 3], bark: bool| {
-        let surface = if bark { f32::INFINITY } else { bmax[1] };
-        for other in 0..3 {
-            if other == axis {
-                continue;
-            }
-            if min[other] >= bmax[other] - CONTACT_SKIN || max[other] <= bmin[other] + CONTACT_SKIN {
-                return;
-            }
-        }
-        // **And the same question on the axis being swept: a box the
-        // collider has already gone past cannot stop it going further.**
-        //
-        // The clamp below turns a negative gap -- "this is behind me" --
-        // into zero, and a zero gap is exactly what "touching, stop
-        // here" looks like. While every solid filled its cell that could
-        // never fire, because the box holding a player up is in the cell
-        // *below* their feet and `for_each_solid` starts at the cell the
-        // feet are in. A campfire is a quarter of a cell and a backpack
-        // half of one, so the thing you stand on top of is in the very
-        // cell your feet occupy -- and every upward sweep was handed it
-        // as an obstacle overhead.
-        //
-        // **That is why jumping off a campfire did nothing.** The jump
-        // fired, the velocity was set, the sweep reported blocked with
-        // zero travel, and `move_axis` zeroed the velocity again. Not a
-        // short hop: no movement at all, every time, on the three blocks
-        // in the game that are shorter than their cell.
-        //
-        // Only the side being moved away from is rejected. A box the
-        // collider is *inside* still blocks, which is what keeps
-        // somebody buried in a wall from walking out through it and
-        // leaves that case to `escape_solids`, where it belongs.
-        let behind = if delta > 0.0 {
-            bmax[axis] <= max[axis] + CONTACT_SKIN
-        } else {
-            bmin[axis] >= min[axis] - CONTACT_SKIN
-        };
-        if behind {
-            return;
-        }
-        let gap = if delta > 0.0 {
-            (bmin[axis] - max[axis] - CONTACT_SKIN).max(0.0)
-        } else {
-            (bmax[axis] - min[axis] + CONTACT_SKIN).min(0.0)
-        };
-        // **No slack for a short step.** This used to require the gap
-        // to be a contact skin *nearer* than the move before it counted
-        // as blocking, which quietly means a move shorter than the skin
-        // can never be blocked by anything. A player pressed against a
-        // wall and sliding along it asks for exactly such a move on the
-        // blocked axis every frame -- and each one takes them a
-        // ten-thousandth of a block further in. It is invisible until
-        // the total passes the skin, at which point they are *inside*
-        // the wall as far as `escape_solids` is concerned, and it
-        // launches them onto its roof.
-        if gap.abs() < contact.allowed.abs() {
-            // Nearer than anything found so far: it alone decides both
-            // where the move stops and how high a step would have to be.
-            contact.allowed = gap;
-            contact.blocked = true;
-            contact.top = surface;
-        } else if contact.blocked && gap.abs() <= contact.allowed.abs() + CONTACT_SKIN {
-            // Level with the nearest: a wall of two blocks is stepped
-            // over only if the *taller* of them can be.
-            contact.top = contact.top.max(surface);
-        }
-    };
-
-    for_each_solid_tagged(chunks, lo, hi, &mut consider);
-    for &other_feet in other_players {
-        let (omin, omax) = player_box(other_feet);
-        if omin.x < hi.x && omax.x > lo.x && omin.y < hi.y && omax.y > lo.y && omin.z < hi.z
-            && omax.z > lo.z
-        {
-            consider(omin.into(), omax.into(), false);
-        }
-    }
-    contact
+    let (min, max) = player_box(feet, span);
+    collider::sweep_axis(chunks, &BodyBoxes, min.into(), max.into(), delta, axis, others_boxes(other_players))
 }
 
-/// Would the player standing here be inside anything at all?
+/// Would the player here, lying, crouched or standing as `span` says, be inside
+/// anything at all?
 fn overlaps_anything(
     chunks: &impl Solids,
     other_players: &[Vec3],
     feet: Vec3,
+    span: Span,
 ) -> bool {
-    aabb_intersects_solid(chunks, feet)
+    aabb_intersects_solid(chunks, feet, span)
         || other_players
             .iter()
-            .any(|&other_feet| aabb_overlaps_player(feet, other_feet))
+            .any(|&other_feet| aabb_overlaps_player(feet, span, other_feet))
 }
 
 /// True if the player's collider at `feet_pos` overlaps any solid block.
-fn aabb_intersects_solid(chunks: &impl Solids, feet_pos: Vec3) -> bool {
-    let (min, max) = player_box(feet_pos);
-    let mut hit = false;
-    for_each_solid(chunks, min, max, |bmin, bmax| {
-        hit = hit
-            || (min.x < bmax[0] - CONTACT_SKIN
-                && max.x > bmin[0] + CONTACT_SKIN
-                && min.y < bmax[1] - CONTACT_SKIN
-                && max.y > bmin[1] + CONTACT_SKIN
-                && min.z < bmax[2] - CONTACT_SKIN
-                && max.z > bmin[2] + CONTACT_SKIN);
-    });
-    hit
+fn aabb_intersects_solid(chunks: &impl Solids, feet_pos: Vec3, span: Span) -> bool {
+    let (min, max) = player_box(feet_pos, span);
+    collider::overlaps_any(chunks, &BodyBoxes, min.into(), max.into())
 }
 
 /// "Хитбоксы игрокам": AABB-vs-AABB overlap between the local player at
 /// `feet_pos` and another player standing at `other_feet` -- both using
 /// the same PLAYER_HALF_WIDTH/PLAYER_HEIGHT box, so two players simply
 /// can't occupy the same space.
-fn aabb_overlaps_player(feet_pos: Vec3, other_feet: Vec3) -> bool {
-    let (min_a, max_a) = player_box(feet_pos);
-    let (min_b, max_b) = player_box(other_feet);
+fn aabb_overlaps_player(feet_pos: Vec3, span: Span, other_feet: Vec3) -> bool {
+    let (min_a, max_a) = player_box(feet_pos, span);
+    let (min_b, max_b) = player_box(other_feet, UPRIGHT);
 
     min_a.x < max_b.x
         && max_a.x > min_b.x
@@ -2802,1282 +3533,8 @@ fn aabb_overlaps_player(feet_pos: Vec3, other_feet: Vec3) -> bool {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
-    use super::*;
-    use primitive_shared::types::{
-        Chunk, ChunkPos, BLOCK_AIR, BLOCK_STONE, BLOCK_WATER, CHUNK_VOLUME,
-    };
-
-    /// A floor with water filling y = 10..=19 over it.
-    pub fn lake_world() -> ChunkManager {
-        world_of(|y| {
-            if y < 10 {
-                BLOCK_STONE
-            } else if y < 20 {
-                BLOCK_WATER
-            } else {
-                BLOCK_AIR
-            }
-        })
-    }
-
-    // ------------------------------------------------------- flight
-
-    /// A flying player in mid-air, with nothing pressed.
-    fn flyer(at: Vec3) -> Player {
-        let mut player = Player::new(at.as_dvec3(), 5.5);
-        player.set_flying(true, 12.0);
-        player
-    }
-
-    /// One second of pressing whatever the caller says.
-    fn fly_for(chunks: &ChunkManager, player: &mut Player, climb: f32, dir: Vec3, seconds: f32) {
-        let step = 1.0 / 60.0;
-        let mut left = seconds;
-        while left > 0.0 {
-            player.climb = climb;
-            player.update(chunks, &[], dir, Vec3::X, false, false, false, step);
-            left -= step;
-        }
-    }
-
-    /// The whole point: gravity does not apply.
-    #[test]
-    fn a_flying_player_does_not_fall() {
-        let chunks = floor_world();
-        let mut player = flyer(Vec3::new(8.0, 40.0, 8.0));
-        fly_for(&chunks, &mut player, 0.0, Vec3::ZERO, 3.0);
-        assert!(
-            (player.position.y - 40.0).abs() < 0.05,
-            "drifted to {} instead of holding 40",
-            player.position.y
-        );
-    }
-
-    #[test]
-    fn a_flying_player_rises_and_descends_on_command() {
-        let chunks = floor_world();
-
-        let mut up = flyer(Vec3::new(8.0, 40.0, 8.0));
-        fly_for(&chunks, &mut up, 1.0, Vec3::ZERO, 1.0);
-        assert!(up.position.y > 45.0, "only reached {}", up.position.y);
-
-        let mut down = flyer(Vec3::new(8.0, 40.0, 8.0));
-        fly_for(&chunks, &mut down, -1.0, Vec3::ZERO, 1.0);
-        assert!(down.position.y < 35.0, "only reached {}", down.position.y);
-    }
-
-    /// A flyer reaches **the speed they were granted**, not whatever
-    /// falls out of an acceleration fighting a drag. That was the first
-    /// attempt and `/fly 12` flew at eight -- see `FLY_RESPONSE_SECONDS`.
-    #[test]
-    fn a_flyer_reaches_the_speed_it_was_given() {
-        let chunks = floor_world();
-        let mut player = flyer(Vec3::new(8.0, 40.0, 8.0));
-        fly_for(&chunks, &mut player, 0.0, Vec3::X, 1.0);
-        let speed = player.velocity.length();
-        assert!(
-            (speed - 12.0).abs() < 0.2,
-            "asked for 12 blocks a second and got {speed}"
-        );
-    }
-
-    /// ...and letting go stops you where you are. Without this a player
-    /// who reached top speed would keep it forever and every arrival
-    /// would be a collision.
-    #[test]
-    fn letting_go_of_everything_stops_a_flyer() {
-        let chunks = floor_world();
-        let mut player = flyer(Vec3::new(8.0, 40.0, 8.0));
-        fly_for(&chunks, &mut player, 0.0, Vec3::X, 1.0);
-        assert!(player.velocity.length() > 5.0, "never got going");
-        fly_for(&chunks, &mut player, 0.0, Vec3::ZERO, 0.5);
-        assert!(
-            player.velocity.length() < 0.5,
-            "still moving at {}",
-            player.velocity.length()
-        );
-    }
-
-    /// Flight is not standing on something, even at ground level. If it
-    /// were, a hovering player would get footsteps and a jump.
-    #[test]
-    fn a_flyer_at_ground_level_is_never_grounded() {
-        let chunks = floor_world();
-        let mut player = flyer(Vec3::new(8.0, 10.0, 8.0));
-        fly_for(&chunks, &mut player, -1.0, Vec3::X, 1.0);
-        assert!(!player.grounded, "a flyer was called grounded");
-    }
-
-    /// Flight is not noclip. The two are separate powers on purpose --
-    /// see the note in `update`.
-    #[test]
-    fn a_flyer_cannot_fly_through_rock() {
-        let chunks = floor_world();
-        let mut player = flyer(Vec3::new(8.0, 12.0, 8.0));
-        fly_for(&chunks, &mut player, -1.0, Vec3::ZERO, 2.0);
-        assert!(
-            player.position.y >= 9.9,
-            "sank to {} -- through the floor",
-            player.position.y
-        );
-    }
-
-    /// Switching it off drops you. Not to the ground -- from wherever
-    /// you were, at whatever speed gravity gives you, which is the
-    /// honest behaviour and the one that cannot be used to cross a gap
-    /// for free.
-    #[test]
-    fn leaving_flight_starts_a_fall() {
-        let chunks = floor_world();
-        let mut player = flyer(Vec3::new(8.0, 40.0, 8.0));
-        fly_for(&chunks, &mut player, 0.0, Vec3::ZERO, 0.5);
-        player.set_flying(false, 0.0);
-        fly_for(&chunks, &mut player, 0.0, Vec3::ZERO, 1.0);
-        assert!(
-            player.position.y < 35.0,
-            "still at {} a second after flight ended",
-            player.position.y
-        );
-    }
-
-    /// Water does not get a say. A flying player in a lake is a flying
-    /// player; letting buoyancy have the vertical axis as well would be
-    /// two systems fighting over it.
-    #[test]
-    fn flight_beats_buoyancy() {
-        let chunks = lake_world();
-        let mut player = flyer(Vec3::new(8.0, 14.0, 8.0));
-        fly_for(&chunks, &mut player, 0.0, Vec3::ZERO, 2.0);
-        assert!(
-            (player.position.y - 14.0).abs() < 0.2,
-            "floated to {} instead of holding 14",
-            player.position.y
-        );
-    }
-
-    /// A speed that makes no sense leaves the old one alone rather than
-    /// producing a player who cannot move or one who crosses the world.
-    #[test]
-    fn a_nonsense_speed_is_ignored() {
-        let mut player = Player::new((Vec3::ZERO).as_dvec3(), 5.5);
-        player.set_flying(true, 20.0);
-        assert_eq!(player.fly_speed, 20.0);
-        player.set_flying(true, f32::NAN);
-        assert_eq!(player.fly_speed, 20.0);
-        player.set_flying(true, -3.0);
-        assert_eq!(player.fly_speed, 20.0);
-        player.set_flying(true, 10_000.0);
-        assert_eq!(player.fly_speed, 80.0, "an absurd speed should clamp");
-    }
-
-    /// A stone floor at y = 0..=9.
-    pub fn floor_world() -> ChunkManager {
-        world_of(|y| if y < 10 { BLOCK_STONE } else { BLOCK_AIR })
-    }
-
-    /// Nine chunks of the same column, so a test can walk.
-    ///
-    /// **Not one chunk.** An unloaded chunk is a wall to the collider
-    /// now (see `for_each_solid`), so a one-chunk fixture is a room
-    /// eight metres from the middle in every direction -- and a test
-    /// that runs a player in a straight line for a second is testing
-    /// that wall rather than whatever it meant to test.
-    pub fn world_of(column: impl Fn(usize) -> primitive_shared::types::BlockId) -> ChunkManager {
-        let mut cm = ChunkManager::new(4);
-        let mut blocks = vec![BLOCK_AIR; CHUNK_VOLUME];
-        for y in 0..primitive_shared::types::CHUNK_SIZE_Y {
-            let id = column(y);
-            for z in 0..16 {
-                for x in 0..16 {
-                    blocks[Chunk::index(x, y, z)] = id;
-                }
-            }
-        }
-        for cx in -1..=1 {
-            for cz in -1..=1 {
-                cm.insert(Chunk {
-                    pos: ChunkPos::new(cx, cz),
-                    blocks: blocks.clone(),
-                });
-            }
-        }
-        cm
-    }
-
-    /// The stone floor of `floor_world`, with `block` put at (x, 10, z).
-    pub fn floor_with(x: i32, z: i32, block: primitive_shared::types::BlockId) -> ChunkManager {
-        let mut chunks = floor_world();
-        let mut chunk = chunks
-            .get(primitive_shared::types::ChunkPos::new(0, 0))
-            .unwrap()
-            .clone();
-        chunk.set(x as usize, 10, z as usize, block);
-        chunks.insert(chunk);
-        chunks
-    }
-
-    /// Where each piece of a palm's trunk went, and what it is.
-    type Trunk = Vec<((i32, i32, i32), primitive_shared::types::BlockId)>;
-
-    /// The generator's palm `variant` leaning `lean`, rooted on the stone
-    /// of `floor_world` at (4, 7): its trunk and nothing else, and where
-    /// each piece went.
-    fn palm_world(variant: u32, lean: (i32, i32)) -> (ChunkManager, Trunk) {
-        use primitive_shared::types::{block_kind, BLOCK_PALM_TRUNK};
-        let mut chunks = floor_world();
-        let mut chunk = chunks.get(ChunkPos::new(0, 0)).unwrap().clone();
-        let trunk: Vec<_> = primitive_shared::worldgen::palm_cells(variant, lean)
-            .into_iter()
-            .filter(|(_, id)| block_kind(*id) == BLOCK_PALM_TRUNK)
-            .map(|((dx, dy, dz), id)| ((4 + dx, 9 + dy, 7 + dz), id))
-            .collect();
-        for &((x, y, z), id) in &trunk {
-            chunk.set(x as usize, y as usize, z as usize, id);
-        }
-        chunks.insert(chunk);
-        (chunks, trunk)
-    }
-
-    #[test]
-    fn a_player_is_stopped_by_the_bark_of_a_leaning_palm_and_not_by_the_cells_it_grew_in() {
-        // **"у пальмы поломаны коллизия она не соответствует модели".** Two
-        // halves, both asked through `for_each_solid`, which every collision
-        // the player has comes through. A collider standing wholly in the air
-        // cell a trunk leans into meets the lean -- which it cannot, if the
-        // cells round the region are not asked -- and a collider in the half
-        // of a step's lower piece the bark has left meets nothing, where the
-        // whole cell used to stop it.
-        let (chunks, trunk) = palm_world(0, (1, 0));
-        let palm_at = |x: i32, y: i32, z: i32| trunk.iter().any(|(c, _)| *c == (x, y, z));
-        // A reference, so each neighbour closure borrows the world rather
-        // than moving it out from under `for_each_solid` below.
-        let world = &chunks;
-        let near_of = |x: i32, y: i32, z: i32| {
-            move |dx: i32, dy: i32, dz: i32| world.block_at(x + dx, y + dy, z + dz).unwrap_or(BLOCK_AIR)
-        };
-        // A slice leaning out through the +x face into a cell with no palm.
-        let mut lean = None;
-        for &((x, y, z), id) in &trunk {
-            primitive_shared::geometry::for_each_block_box(id, x, y, z, near_of(x, y, z), |min, max| {
-                if max[0] > (x + 1) as f32 + 0.05 && !palm_at(x + 1, y, z) {
-                    lean = Some((min, max));
-                }
-            });
-        }
-        let (lo, hi) = lean.expect("the palm never leans out of a piece into air");
-        let cell = (hi[0].floor(), lo[1].floor(), lo[2].floor());
-        let probe = (Vec3::new(cell.0 + 0.001, lo[1] + 0.01, cell.2 + 0.2), Vec3::new(cell.0 + 0.3, hi[1] - 0.01, cell.2 + 0.8));
-        let overlaps = |bmin: [f32; 3], bmax: [f32; 3], (min, max): (Vec3, Vec3)| {
-            (0..3).all(|a| bmin[a] < max[a] - CONTACT_SKIN && bmax[a] > min[a] + CONTACT_SKIN)
-        };
-        let mut met = false;
-        for_each_solid(&chunks, probe.0, probe.1, |bmin, bmax| met |= overlaps(bmin, bmax, probe));
-        assert!(met, "a collider in the cell beside the trunk walks through the lean at {lo:?}..{hi:?}");
-
-        // The first step's lower piece, (4, 12, 7): its upper half on the
-        // side away from the lean is air.
-        assert!(palm_at(4, 12, 7) && palm_at(5, 12, 7), "the palm's first step moved");
-        let empty = (Vec3::new(4.05, 12.55, 7.2), Vec3::new(4.5, 12.95, 7.8));
-        let mut met = false;
-        for_each_solid(&chunks, empty.0, empty.1, |bmin, bmax| met |= overlaps(bmin, bmax, empty));
-        assert!(!met, "the half of a step the bark has left still stops a collider");
-    }
-
-    #[test]
-    fn walking_into_a_palm_trunk_from_any_side_never_lifts_a_player_more_than_a_step() {
-        // "когда пытался залезть на пальму от 1 шага влез почти на верхушку
-        // с огромной скоростью". Measured before the fix on variant 18 leaning
-        // +x, walked into from the -x side: `try_step` fired on the quarter
-        // slices nineteen times in twenty-two frames and stood the player 4.75
-        // blocks up the bark. Palms of every height and both step patterns,
-        // four leans, twenty-four headings each, walking and sprinting at the
-        // root for four seconds: the feet never leave the sand by more than a
-        // step -- and a step is only ever the floor here, so in practice not
-        // at all.
-        let mut worst = (0.0f32, String::new());
-        for variant in [0u32, 1, 2, 3, 17, 18, 33, 50] {
-            for lean in [(1, 0), (0, 1), (-1, 0), (0, -1)] {
-                let (chunks, _) = palm_world(variant, lean);
-                for side in 0..24 {
-                    let angle = side as f32 / 24.0 * std::f32::consts::TAU;
-                    let root = Vec3::new(4.5, 10.0, 7.5);
-                    let start = root + Vec3::new(angle.cos(), 0.0, angle.sin()) * 2.5;
-                    let mut player = Player::new(start.as_dvec3(), DEFAULT_MOVE_SPEED);
-                    for _ in 0..30 {
-                        player.update(&chunks, &[], Vec3::ZERO, Vec3::X, false, false, false, 1.0 / 60.0);
-                    }
-                    for frame in 0..240 {
-                        let toward = (root - player.position.as_vec3()).with_y(0.0).normalize_or_zero();
-                        // Sprinting on alternate frames, so both speeds meet the bark.
-                        player.update(&chunks, &[], toward, Vec3::X, false, false, frame % 2 == 0, 1.0 / 60.0);
-                        let rose = player.position.y - 10.0;
-                        if rose > f64::from(worst.0) {
-                            worst = (rose as f32, format!("variant {variant} lean {lean:?} side {side} frame {frame} at {:?}", player.position));
-                        }
-                    }
-                }
-            }
-        }
-        assert!(worst.0 <= PLAYER_STEP_HEIGHT + CONTACT_SKIN * 4.0, "rose {} : {}", worst.0, worst.1);
-    }
-
-    /// A stone floor with a column of one piece of branch standing on it at
-    /// (x, 10.., z), `height` pieces tall.
-    fn floor_with_a_column(x: usize, z: usize, height: usize, piece: primitive_shared::types::BlockId) -> ChunkManager {
-        let mut chunks = floor_world();
-        let mut chunk = chunks.get(ChunkPos::new(0, 0)).unwrap().clone();
-        for y in 10..10 + height {
-            chunk.set(x, y, z, piece);
-        }
-        chunks.insert(chunk);
-        chunks
-    }
-
-    /// Where a player walking along +x at `z` from x = 5.5 has got to after
-    /// two seconds.
-    fn walked_along_x(chunks: &ChunkManager, z: f32) -> f32 {
-        let mut player = Player::new((Vec3::new(5.5, 10.0, z)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        for _ in 0..120 {
-            player.update(chunks, &[], Vec3::X, Vec3::X, false, false, false, 1.0 / 60.0);
-        }
-        player.position.x as f32
-    }
-
-    #[test]
-    fn a_player_walks_into_the_wood_of_a_tree_and_past_the_air_beside_it() {
-        // **"добавь коллизию веткам".** A trunk eight sixteenths wide was a
-        // whole cell of wall, and a sapling's stem was nothing at all. Each
-        // walked at down its middle, and past the edge of its bark.
-        use primitive_shared::types::branch;
-        let bough = floor_with_a_column(8, 8, 3, branch(8));
-        let stopped = walked_along_x(&bough, 8.5);
-        let bark = 8.0 + 4.0 / 16.0 - PLAYER_HALF_WIDTH;
-        assert!((stopped - bark).abs() < 0.01, "a trunk eight sixteenths wide stopped a player at x = {stopped}, and its bark is at {bark}");
-        let beside = 8.0 + 12.0 / 16.0 + PLAYER_HALF_WIDTH + 0.02;
-        assert!(walked_along_x(&bough, beside) > 10.0, "a player walking past a trunk was stopped by the air in its cell");
-
-        let sapling = floor_with_a_column(8, 8, 2, branch(2));
-        let stopped = walked_along_x(&sapling, 8.5);
-        let bark = 8.0 + 7.0 / 16.0 - PLAYER_HALF_WIDTH;
-        assert!((stopped - bark).abs() < 0.01, "a sapling's stem stopped a player at x = {stopped}, and its bark is at {bark}");
-        let beside = 8.0 + 9.0 / 16.0 + PLAYER_HALF_WIDTH + 0.02;
-        assert!(walked_along_x(&sapling, beside) > 10.0, "a player walking past a sapling was stopped by the air round its stem");
-    }
-
-    #[test]
-    fn a_player_walks_up_a_flight_of_steps_without_jumping() {
-        // **"сделай ступеньки".** Three steps rising along +x, each put down
-        // by someone walking up them (looking along +x is `Facing::West`,
-        // the low side toward -x), with stone under the upper two. Every
-        // rise is half a cell, which the step-up rides; asked through the
-        // whole cell `block_box` gives, the first riser was a metre wall.
-        use primitive_shared::types::{faced, Facing, BLOCK_TILE_ROOF};
-        let mut chunks = floor_world();
-        let mut chunk = chunks.get(ChunkPos::new(0, 0)).unwrap().clone();
-        let step = faced(BLOCK_TILE_ROOF, Facing::West);
-        for (x, top) in [(8usize, 10usize), (9, 11), (10, 12)] {
-            for y in 10..top {
-                chunk.set(x, y, 8, BLOCK_STONE);
-            }
-            chunk.set(x, top, 8, step);
-        }
-        chunks.insert(chunk);
-        let mut player = Player::new((Vec3::new(5.5, 10.0, 8.5)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        // The highest they got, since past the last step is a drop.
-        let mut highest = player.position.y;
-        for _ in 0..240 {
-            player.update(&chunks, &[], Vec3::X, Vec3::X, false, false, false, 1.0 / 60.0);
-            highest = highest.max(player.position.y);
-        }
-        assert!(highest > 12.9, "a player walking at a flight of steps got no higher than {highest}, and is at {:?}", player.position);
-    }
-
-    /// A stone floor with one step of `kind` facing `facing` on it at
-    /// (8, 10, 8), and nothing under it or behind it.
-    fn floor_with_a_step(kind: primitive_shared::types::BlockId, facing: primitive_shared::types::Facing) -> ChunkManager {
-        let mut chunks = floor_world();
-        let mut chunk = chunks.get(ChunkPos::new(0, 0)).unwrap().clone();
-        chunk.set(8, 10, 8, primitive_shared::types::faced(kind, facing));
-        chunks.insert(chunk);
-        chunks
-    }
-
-    /// Walks a player from `start` along `heading` for `seconds`, and
-    /// returns every height their feet stood at after each frame.
-    fn heights_walking(chunks: &ChunkManager, start: Vec3, heading: Vec3, seconds: f32) -> Vec<f32> {
-        let mut player = Player::new(start.as_dvec3(), DEFAULT_MOVE_SPEED);
-        (0..(seconds * 60.0) as usize)
-            .map(|_| {
-                player.update(chunks, &[], heading, heading, false, false, false, 1.0 / 60.0);
-                player.position.y as f32
-            })
-            .collect()
-    }
-
-    const EVERY_STEP: [primitive_shared::types::BlockId; 5] = [
-        primitive_shared::types::BLOCK_PLANK_STAIRS,
-        primitive_shared::types::BLOCK_COBBLESTONE_STAIRS,
-        primitive_shared::types::BLOCK_TILE_ROOF,
-        primitive_shared::types::BLOCK_THATCH_ROOF,
-        primitive_shared::types::BLOCK_BRANCH_ROOF,
-    ];
-
-    #[test]
-    fn a_step_is_aimed_at_the_tread_and_the_riser_it_is_drawn_with_not_the_air_over_the_tread() {
-        // **"у ступенек странная коллизия".** The ray used to stop at the
-        // box round the step, the whole cell, so looking down at a tread
-        // from in front of the step it came in through the cell's front face
-        // over the tread -- and a block put on the tread went into the cell
-        // in front of the step, on the ground. Asked of every kind and
-        // facing from a standing eye two cells in front: the tread's top
-        // puts a block on the step, the riser's face puts one in front of it.
-        use primitive_shared::types::{faced, Facing};
-        use primitive_shared::geometry::STEP_TREAD;
-        for kind in EVERY_STEP {
-            for facing in [Facing::North, Facing::East, Facing::South, Facing::West] {
-                let chunks = floor_with_a_step(kind, facing);
-                assert_eq!(chunks.block_at(8, 10, 8), Some(faced(kind, facing)));
-                let (fx, fz) = facing.step();
-                let front = Vec3::new(fx as f32, 0.0, fz as f32);
-                let middle = Vec3::new(8.5, 10.0, 8.5);
-                let eye = middle + front * 2.0 + Vec3::Y * 1.62;
-                // The middle of what shows of the tread, and of the riser's face.
-                let tread = middle + front * (0.5 - STEP_TREAD * 0.5) + Vec3::Y * 0.5;
-                let riser = middle + front * (0.5 - STEP_TREAD) + Vec3::Y * 0.75;
-                for (target, wanted, what) in [
-                    (tread, (8, 11, 8), "the tread"),
-                    (riser, (8 + fx, 10, 8 + fz), "the riser"),
-                ] {
-                    let hit = raycast_block(&chunks, eye.as_dvec3(), (target - eye).normalize(), 5.0);
-                    assert_eq!(
-                        hit,
-                        Some(((8, 10, 8), wanted)),
-                        "{kind} {facing:?}: a click at {what} lands a block at {hit:?}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn walking_at_a_step_from_its_low_side_stands_on_the_tread_before_the_riser() {
-        // **"ступеньки сломаны у них нету ступени и меня сразу поднимает как
-        // подхожу к ним".** Measured before the fix: the frame that stepped a
-        // player onto the tread (feet at 10.5) also stood them on the riser
-        // (11.0) -- a whole block in one frame, the tread never stood on.
-        // `settle_onto_step` took every box in the cells the collider spans
-        // as something it was standing in, and the riser shares the tread's
-        // cell; it lifted onto a box five sixteenths behind the body.
-        use primitive_shared::types::Facing;
-        for kind in EVERY_STEP {
-            for facing in [Facing::North, Facing::East, Facing::South, Facing::West] {
-                let chunks = floor_with_a_step(kind, facing);
-                // From three cells out on the low side, which is the side
-                // `Facing::step` points at, straight at the middle.
-                let (sx, sz) = facing.step();
-                let middle = Vec3::new(8.5, 10.0, 8.5);
-                let start = middle + Vec3::new(sx as f32, 0.0, sz as f32) * 3.0;
-                let heading = (middle - start).normalize();
-                let heights = heights_walking(&chunks, start, heading, 2.0);
-                let mut last = 10.0f32;
-                for (frame, &y) in heights.iter().enumerate() {
-                    assert!(
-                        y - last <= PLAYER_STEP_HEIGHT + CONTACT_SKIN * 4.0,
-                        "{kind} {facing:?}: frame {frame} rose {} in one frame, from {last} to {y}",
-                        y - last
-                    );
-                    last = y;
-                }
-                let on_tread = heights.iter().filter(|&&y| (y - 10.5).abs() < 0.01).count();
-                assert!(on_tread >= 3, "{kind} {facing:?}: stood on the tread for {on_tread} frames: {heights:?}");
-                assert!(
-                    heights.iter().any(|&y| (y - 11.0).abs() < 0.01),
-                    "{kind} {facing:?}: never got onto the riser: {heights:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_player_who_stops_on_the_tread_of_a_step_stays_on_the_tread() {
-        // The other half of the same report: the lower half of a step is a
-        // place to stand (`geometry::STEP_TREAD`), and with the riser lifting
-        // anybody in its cell it was not -- stopping there stood the player
-        // on the upper half the next frame.
-        use primitive_shared::types::{Facing, BLOCK_PLANK_STAIRS};
-        let chunks = floor_with_a_step(BLOCK_PLANK_STAIRS, Facing::North);
-        // The low side of a north-facing step is -z: stand the player on the
-        // tread with their toes a hair short of the riser -- the heel over
-        // the front edge, as a body stands on any stair.
-        use primitive_shared::geometry::STEP_TREAD;
-        let toes = 8.0 + STEP_TREAD - 0.01;
-        let mut player = Player::new(Vec3::new(8.5, 10.5, toes - PLAYER_HALF_WIDTH).as_dvec3(), DEFAULT_MOVE_SPEED);
-        for _ in 0..60 {
-            player.update(&chunks, &[], Vec3::ZERO, Vec3::Z, false, false, false, 1.0 / 60.0);
-        }
-        assert!((player.position.y - 10.5).abs() < 0.01, "a player standing on the tread ended at {:?}", player.position);
-    }
-
-    #[test]
-    fn nothing_two_blocks_tall_is_climbed_by_jumping_at_it_from_the_ground() {
-        // **"могу взбираться на любые не полные блоки, в том числе на
-        // сушилку, за 1 прыжок".** Before the fix `settle_onto_step` stood a
-        // jumper on any box in the cells their body spanned, touched or not,
-        // once its top was within a step of their feet -- and a jump's apex is
-        // within a step of two blocks. A drying rack (two by two), two upright
-        // stakes one on the other, and a chest on a chest; run at from sixteen
-        // headings, jumping on every other frame for three seconds. The feet
-        // never get higher than a jump carries them.
-        use primitive_shared::types::{faced, rack_cells, Facing, BLOCK_CHEST, BLOCK_STAKE, STAKE_UPRIGHT};
-        let stake = BLOCK_STAKE | STAKE_UPRIGHT;
-        type Cells = Vec<((i32, i32, i32), primitive_shared::types::BlockId)>;
-        let tall: [(&str, Cells); 3] = [
-            ("a drying rack", rack_cells((8, 10, 8), Facing::North).to_vec()),
-            ("two stakes", vec![((8, 10, 8), stake), ((8, 11, 8), stake)]),
-            ("two chests", vec![((8, 10, 8), faced(BLOCK_CHEST, Facing::North)), ((8, 11, 8), faced(BLOCK_CHEST, Facing::North))]),
-        ];
-        for (name, cells) in tall {
-            let mut chunks = floor_world();
-            let mut chunk = chunks.get(ChunkPos::new(0, 0)).unwrap().clone();
-            for &((x, y, z), id) in &cells {
-                chunk.set(x as usize, y as usize, z as usize, id);
-            }
-            chunks.insert(chunk);
-            let middle = Vec3::new(8.5, 10.0, 8.5);
-            for side in 0..16 {
-                let angle = side as f32 / 16.0 * std::f32::consts::TAU;
-                let start = middle + Vec3::new(angle.cos(), 0.0, angle.sin()) * 2.5;
-                let heading = (middle - start).normalize();
-                let mut player = Player::new(start.as_dvec3(), DEFAULT_MOVE_SPEED);
-                let mut highest = 10.0f64;
-                for frame in 0..180 {
-                    let jump = frame % 2 == 0;
-                    player.update(&chunks, &[], heading, heading, jump, jump, false, 1.0 / 60.0);
-                    highest = highest.max(player.position.y);
-                }
-                assert!(highest < 11.6, "{name}, heading {side}: a jump from the ground got the feet to {highest}, and they ended at {:?}", player.position);
-            }
-        }
-    }
-
-    #[test]
-    fn walking_at_a_step_from_any_side_never_climbs_more_than_a_half_block_at_once() {
-        // From the flanks the tread is a half-block kerb and the riser a
-        // metre wall; from the back the whole cell is a wall. Every heading
-        // round the step, at the tread's middle and at the riser's: no frame
-        // lifts the player more than a step, and nothing but the tread and
-        // the riser is ever stood on.
-        use primitive_shared::types::Facing;
-        for kind in EVERY_STEP {
-            for facing in [Facing::North, Facing::East, Facing::South, Facing::West] {
-                let chunks = floor_with_a_step(kind, facing);
-                for side in 0..16 {
-                    let angle = side as f32 / 16.0 * std::f32::consts::TAU;
-                    let middle = Vec3::new(8.5, 10.0, 8.5);
-                    let start = middle + Vec3::new(angle.cos(), 0.0, angle.sin()) * 2.5;
-                    let heading = (middle - start).normalize();
-                    let heights = heights_walking(&chunks, start, heading, 1.5);
-                    let mut last = 10.0f32;
-                    for &y in &heights {
-                        assert!(
-                            y - last <= PLAYER_STEP_HEIGHT + CONTACT_SKIN * 4.0,
-                            "{kind} {facing:?} from heading {side}: rose from {last} to {y} in one frame"
-                        );
-                        let resting = [10.0, 10.5, 11.0].iter().any(|h| (y - h).abs() < 0.02);
-                        assert!(resting || y < last, "{kind} {facing:?} from heading {side}: stood at {y}");
-                        last = y;
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn walking_into_a_tree_from_any_side_never_lifts_a_player_more_than_a_step() {
-        // The palm's ratchet (`for_each_solid_tagged`), asked of the wood of
-        // every other tree, which is not tagged as bark: its tops at one
-        // height lie within seven sixteenths of each other and the next height
-        // is a cell on, so no run of steps climbs it. The generator's
-        // saplings, young trees and grown trees, walked at from sixteen
-        // headings, walking and sprinting, for three seconds each.
-        use primitive_shared::types::{is_branch, BLOCK_LEAVES};
-        let mut worst = (0.0f32, String::new());
-        for stage in 0..primitive_shared::worldgen::TREE_STAGES {
-            for variant in [0u32, 3, 7, 40] {
-                let mut chunks = floor_world();
-                let mut chunk = chunks.get(ChunkPos::new(0, 0)).unwrap().clone();
-                let cells = primitive_shared::worldgen::tree_stage_cells(stage, variant, BLOCK_LEAVES, |_, _| 0).expect("a stage");
-                for ((dx, dy, dz), id) in cells {
-                    let (x, y, z) = (8 + dx, 9 + dy, 8 + dz);
-                    if is_branch(id) && (0..16).contains(&x) && (0..16).contains(&z) {
-                        chunk.set(x as usize, y as usize, z as usize, id);
-                    }
-                }
-                chunks.insert(chunk);
-                for side in 0..16 {
-                    let angle = side as f32 / 16.0 * std::f32::consts::TAU;
-                    let root = Vec3::new(8.5, 10.0, 8.5);
-                    let mut player = Player::new((root + Vec3::new(angle.cos(), 0.0, angle.sin()) * 2.5).as_dvec3(), DEFAULT_MOVE_SPEED);
-                    for frame in 0..180 {
-                        let toward = (root - player.position.as_vec3()).with_y(0.0).normalize_or_zero();
-                        player.update(&chunks, &[], toward, Vec3::X, false, false, frame % 2 == 0, 1.0 / 60.0);
-                        let rose = player.position.y - 10.0;
-                        if rose > f64::from(worst.0) {
-                            worst = (rose as f32, format!("stage {stage} tree {variant:#x} side {side} frame {frame} at {:?}", player.position));
-                        }
-                    }
-                }
-            }
-        }
-        assert!(worst.0 <= PLAYER_STEP_HEIGHT + CONTACT_SKIN * 4.0, "rose {} : {}", worst.0, worst.1);
-    }
-
-    /// **What looking a ring of columns further costs**, against the scan it
-    /// replaced, in the same binary on the same fixture.
-    ///
-    /// ```text
-    /// cargo test --release -p primitive_client --lib \
-    ///     what_the_palm_ring_costs_the_collider -- --ignored --nocapture
-    /// ```
-    #[test]
-    #[ignore = "a measurement: run in release"]
-    fn what_the_palm_ring_costs_the_collider() {
-        let chunks = floor_world();
-        let (min, max) = player_box(Vec3::new(8.5, 10.0, 8.5));
-        // The scan as it was: the cells the region spans and their boxes.
-        let narrow = |visit: &mut dyn FnMut([f32; 3], [f32; 3])| {
-            let (x0, x1) = (min.x.floor() as i32, (max.x - CONTACT_SKIN).floor() as i32);
-            let (y0, y1) = (min.y.floor() as i32, (max.y - CONTACT_SKIN).floor() as i32);
-            let (z0, z1) = (min.z.floor() as i32, (max.z - CONTACT_SKIN).floor() as i32);
-            for bz in z0..=z1 {
-                for bx in x0..=x1 {
-                    let Some(column) = chunks.column(bx, bz) else { continue };
-                    for by in y0..=y1 {
-                        if let Some((bmin, bmax)) = primitive_shared::geometry::block_box(column.block(by), bx, by, bz) {
-                            visit(bmin, bmax);
-                        }
-                    }
-                }
-            }
-        };
-        const CALLS: u32 = 2_000_000;
-        let mut sink = 0usize;
-        let started = std::time::Instant::now();
-        for _ in 0..CALLS {
-            narrow(&mut |_, _| sink += 1);
-        }
-        let before = started.elapsed().as_secs_f64() * 1e9 / CALLS as f64;
-        let started = std::time::Instant::now();
-        for _ in 0..CALLS {
-            for_each_solid(&chunks, min, max, |_, _| sink += 1);
-        }
-        let after = started.elapsed().as_secs_f64() * 1e9 / CALLS as f64;
-        println!("for_each_solid on open floor: {before:.1} ns a call before the ring, {after:.1} ns with it ({sink} boxes)");
-    }
-
-    /// A floor of ice at y = 0..=9, so the whole fixture is a rink.
-    fn ice_world() -> ChunkManager {
-        world_of(|y| {
-            if y < 10 {
-                primitive_shared::types::BLOCK_ICE
-            } else {
-                BLOCK_AIR
-            }
-        })
-    }
-
-    /// Runs a player forward for `seconds`, then lets go of the keys for
-    /// `coast` seconds, and answers how far they travelled after letting
-    /// go.
-    fn coast_distance(chunks: &ChunkManager, seconds: f32, coast: f32) -> f32 {
-        coast_distance_at(chunks, seconds, coast, 1.0 / 60.0)
-    }
-
-    /// The same, at a chosen frame time -- which is the point of
-    /// `letting_go_stops_you_in_the_same_distance_at_every_frame_rate`.
-    fn coast_distance_at(chunks: &ChunkManager, seconds: f32, coast: f32, dt: f32) -> f32 {
-        let mut player = Player::new((Vec3::new(8.0, 10.0, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        for _ in 0..(seconds / dt) as usize {
-            player.update(chunks, &[], Vec3::X, Vec3::X, false, false, false, dt);
-        }
-        let from = player.position.x;
-        for _ in 0..(coast / dt) as usize {
-            player.update(chunks, &[], Vec3::ZERO, Vec3::X, false, false, false, dt);
-        }
-        (player.position.x - from) as f32
-    }
-
-    #[test]
-    fn letting_go_bleeds_the_same_speed_away_at_every_frame_rate() {
-        // **A frame rate is not a difficulty setting.** Friction was
-        // integrated to first order -- `v * (1 - friction * dt)` -- so
-        // how much of a walk survived a tenth of a second of letting go
-        // depended on how the frames fell inside it: 0.88 blocks a
-        // second at twenty frames, 1.44 at sixty, 1.65 on a machine fast
-        // enough not to need `PHYSICS_STEP` at all, against a true
-        // answer of 1.656. Nearly twice the speed retained, decided by
-        // the machine -- and the wrong way round, so a stuttering
-        // computer also handled twitchier.
-        //
-        // Twenty is in the list on purpose even though `PHYSICS_STEP`
-        // keeps the shipped game at a sixtieth: this is the collider's
-        // own property, and the substepping in `lib.rs` is a second
-        // guard rather than the reason there is one.
-        let chunks = floor_world();
-        let remaining = |dt: f32| {
-            let mut player = Player::new((Vec3::new(8.0, 10.0, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-            for _ in 0..(2.0 / dt) as usize {
-                player.update(&chunks, &[], Vec3::X, Vec3::X, false, false, false, dt);
-            }
-            for _ in 0..(0.1 / dt).round() as usize {
-                player.update(&chunks, &[], Vec3::ZERO, Vec3::X, false, false, false, dt);
-            }
-            player.horizontal_speed()
-        };
-        // Frame rates that divide the tenth of a second exactly: a step
-        // that has to be rounded to fit would be comparing a slightly
-        // different length of coast, which is a measurement error
-        // dressed up as a failure.
-        let reference = remaining(1.0 / 60.0);
-        for hz in [20.0f32, 30.0, 100.0, 200.0, 300.0, 2000.0] {
-            let speed = remaining(1.0 / hz);
-            assert!(
-                (speed - reference).abs() < 0.01,
-                "a tenth of a second of letting go left {speed} b/s at {hz} frames a second, \
-                 against {reference} at sixty"
-            );
-        }
-    }
-
-    #[test]
-    fn letting_go_stops_you_in_much_the_same_distance_at_every_frame_rate() {
-        // The half of the same number a player actually sees, and the
-        // reason the tolerance here is a whole five centimetres rather
-        // than the millimetre above.
-        //
-        // Friction is exact now; the *position* is still advanced by the
-        // velocity at the end of a step rather than by the integral
-        // across it, so a slide still comes out a little short and how
-        // short depends on `dt`. Across the frame times the game can
-        // actually produce -- `PHYSICS_STEP` caps a step at a sixtieth
-        // of a second -- that residual is 0.41 blocks against a true
-        // 0.46, and it used to be 0.37 against 0.46. It was left there
-        // deliberately: making the horizontal integration exact as well
-        // means the acceleration, the friction and the drag of water all
-        // have to agree about what a step means, and half a centimetre
-        // of slide is not worth reopening water for. This test is what
-        // stops it getting worse again.
-        let chunks = floor_world();
-        let reference = coast_distance_at(&chunks, 2.0, 2.0, 1.0 / 60.0);
-        for hz in [60.0f32, 144.0, 300.0, 2000.0] {
-            let coast = coast_distance_at(&chunks, 2.0, 2.0, 1.0 / hz);
-            assert!(
-                (coast - reference).abs() < 0.05,
-                "at {hz} frames a second a player slid {coast} blocks after letting go, \
-                 against {reference} at sixty"
-            );
-        }
-    }
-
-    #[test]
-    fn one_long_frame_does_not_stop_a_sprinter_dead() {
-        // The far end of the same bug. `1 - friction * dt` goes negative
-        // once a step is longer than `1 / friction`, and it was clamped
-        // to zero -- so on stone (friction 12) any frame longer than a
-        // twelfth of a second took *all* of a player's speed, at once.
-        // The collider's own solidity tests run frames of a tenth of a
-        // second on purpose, which is over that cliff.
-        let mut player = Player::new((Vec3::new(8.0, 10.0, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        player.velocity = Vec3::new(DEFAULT_MOVE_SPEED, 0.0, 0.0);
-        player.apply_friction(GROUND_FRICTION, 0.25);
-        // Three seconds' worth of friction in one step still leaves
-        // something; what it must not leave is nothing.
-        assert!(
-            player.horizontal_speed() > 0.0,
-            "one long frame took every last bit of a sprint"
-        );
-
-        // ...and the bite is the same however the frames fall, which is
-        // the property the exponential is there for.
-        let mut long = Player::new((Vec3::new(8.0, 10.0, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        long.velocity = Vec3::new(DEFAULT_MOVE_SPEED, 0.0, 0.0);
-        long.apply_friction(GROUND_FRICTION, 0.1);
-        let mut short = Player::new((Vec3::new(8.0, 10.0, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        short.velocity = Vec3::new(DEFAULT_MOVE_SPEED, 0.0, 0.0);
-        for _ in 0..20 {
-            short.apply_friction(GROUND_FRICTION, 0.005);
-        }
-        assert!(
-            (long.horizontal_speed() - short.horizontal_speed()).abs() < 1e-3,
-            "one tenth-of-a-second frame left {} and twenty short ones left {}",
-            long.horizontal_speed(),
-            short.horizontal_speed()
-        );
-    }
-
-    /// The highest the feet get, and how long they are off the ground,
-    /// for a standing jump taken at `dt` per step.
-    fn standing_jump(chunks: &ChunkManager, dt: f32) -> (f32, f32) {
-        let mut player = Player::new((Vec3::new(8.0, 10.0, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        // One settling step, so the jump is taken from the ground
-        // rather than from wherever `new` put the feet.
-        player.update(chunks, &[], Vec3::ZERO, Vec3::X, false, false, false, dt);
-        let floor = player.position.y;
-        player.update(chunks, &[], Vec3::ZERO, Vec3::X, true, true, false, dt);
-        let mut apex = player.position.y;
-        let mut airtime = dt;
-        for _ in 0..10_000 {
-            player.update(chunks, &[], Vec3::ZERO, Vec3::X, false, false, false, dt);
-            apex = apex.max(player.position.y);
-            if player.grounded {
-                break;
-            }
-            airtime += dt;
-        }
-        ((apex - floor) as f32, airtime)
-    }
-
-    #[test]
-    fn a_jump_reaches_the_same_height_at_every_frame_rate() {
-        // **The same key must do the same thing on every machine.** The
-        // position used to be advanced by the velocity gravity had
-        // *already* been applied to, which charges a whole step of
-        // falling to a body that only fell for part of it. What came out
-        // was a jump that measured 1.32 blocks at thirty frames a
-        // second, 1.39 at sixty and 1.45 at a thousand -- a tenth of a
-        // block of jump handed out for owning a better computer, with
-        // the airtime, and therefore the length of a running jump,
-        // stretching with it.
-        //
-        // The tolerance is a centimetre because that is all that is
-        // left: the trajectory is exact now, so the only spread is where
-        // a sample lands relative to the true apex.
-        let chunks = floor_world();
-        let (height, airtime) = standing_jump(&chunks, 1.0 / 60.0);
-        for hz in [20.0f32, 30.0, 120.0, 144.0, 300.0, 1000.0] {
-            let (h, t) = standing_jump(&chunks, 1.0 / hz);
-            assert!(
-                (h - height).abs() < 0.01,
-                "a jump at {hz} frames a second reached {h} against {height} at sixty"
-            );
-            assert!(
-                (t - airtime).abs() < 0.05,
-                "a jump at {hz} frames a second lasted {t}s against {airtime}s at sixty"
-            );
-        }
-    }
-
-    #[test]
-    fn a_running_jump_covers_the_same_ground_at_every_frame_rate() {
-        // The half of the same bug a player would actually notice: a gap
-        // you can clear is a gap you can clear. Airtime followed the
-        // frame rate, so the distance did too -- 6.31 blocks at sixty
-        // against 6.40 at a thousand.
-        let chunks = floor_world();
-        let jump_length = |dt: f32| {
-            let mut player = Player::new((Vec3::new(2.5, 10.0, 8.5)).as_dvec3(), DEFAULT_MOVE_SPEED);
-            for _ in 0..(1.0 / dt) as usize {
-                player.update(&chunks, &[], Vec3::X, Vec3::X, false, false, true, dt);
-            }
-            let from = player.position.x;
-            player.update(&chunks, &[], Vec3::X, Vec3::X, true, true, true, dt);
-            for _ in 0..10_000 {
-                player.update(&chunks, &[], Vec3::X, Vec3::X, false, false, true, dt);
-                if player.grounded {
-                    break;
-                }
-            }
-            player.position.x - from
-        };
-        let reference = jump_length(1.0 / 60.0);
-        for hz in [30.0f32, 144.0, 300.0, 1000.0] {
-            let distance = jump_length(1.0 / hz);
-            assert!(
-                (distance - reference).abs() < 0.1,
-                "a running jump at {hz} frames a second carried {distance} blocks \
-                 against {reference} at sixty"
-            );
-        }
-    }
-
-    #[test]
-    fn a_player_carries_further_on_ice_than_on_stone() {
-        // The whole of what grip is for. Same walk, same release, and
-        // the only difference is what is under the feet.
-        let on_stone = coast_distance(&floor_world(), 2.0, 1.5);
-        let on_ice = coast_distance(&ice_world(), 2.0, 1.5);
-        assert!(
-            on_stone < 0.6,
-            "stone let a player coast {on_stone} blocks after letting go"
-        );
-        assert!(
-            on_ice > on_stone * 4.0,
-            "ice ({on_ice}) is barely different from stone ({on_stone})"
-        );
-    }
-
-    #[test]
-    fn ice_does_not_make_a_player_faster() {
-        // Grip stretches the time either side of top speed; it must not
-        // change the top speed itself, or a frozen lake becomes a
-        // shortcut and the server's anti-cheat starts arguing with a
-        // client that is doing nothing wrong.
-        let chunks = ice_world();
-        let mut player = Player::new((Vec3::new(8.0, 10.0, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        let dt = 1.0 / 60.0;
-        for _ in 0..600 {
-            player.update(&chunks, &[], Vec3::X, Vec3::X, false, false, false, dt);
-        }
-        assert!(
-            player.horizontal_speed() <= DEFAULT_MOVE_SPEED + 0.01,
-            "ice ran a player up to {}",
-            player.horizontal_speed()
-        );
-    }
-
-    #[test]
-    fn ice_is_slower_to_get_going_than_stone() {
-        // The other half of the same number, and the half that stops
-        // "slippery" being a free head start: the first stride on ice
-        // has to be worse than the first stride on stone.
-        let sprint = |chunks: &ChunkManager| {
-            let mut player = Player::new((Vec3::new(8.0, 10.0, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-            for _ in 0..12 {
-                player.update(chunks, &[], Vec3::X, Vec3::X, false, false, false, 1.0 / 60.0);
-            }
-            player.horizontal_speed()
-        };
-        assert!(
-            sprint(&ice_world()) < sprint(&floor_world()) * 0.5,
-            "the first fifth of a second on ice was not slower than on stone"
-        );
-    }
-
-    #[test]
-    fn a_player_falls_and_lands_on_the_floor() {
-        let chunks = floor_world();
-        let mut player = Player::new((Vec3::new(8.0, 25.0, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        for _ in 0..400 {
-            player.update(&chunks, &[], Vec3::ZERO, Vec3::X, false, false, false, 1.0 / 60.0);
-        }
-        assert!(player.grounded, "player never landed");
-        assert!(
-            (player.position.y - 10.0).abs() < 0.1,
-            "landed at {} instead of on top of the floor",
-            player.position.y
-        );
-    }
-
-    /// Every block a player can stand on that does not fill its cell,
-    /// with the height its top sits at.
-    ///
-    /// **Read off the block table rather than written out here.** The
-    /// bug this list exists for was a property of the *shape*, not of
-    /// the campfire, and a list typed by hand would have to be
-    /// remembered on the day a fourth short block is added -- which is
-    /// exactly the day it would not be. Three today: a campfire, lit or
-    /// not, at a quarter of a cell, and a dropped pack at half of one.
-    ///
-    /// Shared with `anticheat_agreement_tests`, which asks the other
-    /// half of the same question: the collider here decides where these
-    /// blocks put a player, and the server has to be able to explain
-    /// the answer.
-    pub(crate) fn part_height_blocks() -> Vec<(primitive_shared::types::BlockId, &'static str, f32)>
-    {
-        let found: Vec<_> = primitive_shared::blocks::BLOCKS
-            .iter()
-            .map(|def| {
-                (def.id, def.name, primitive_shared::types::collision_height(def.id))
-            })
-            .filter(|&(_, _, height)| height > 0.0 && height < 1.0)
-            .collect();
-        assert!(
-            !found.is_empty(),
-            "nothing in the block table is shorter than its cell any more, \
-             so these tests are checking nothing"
-        );
-        found
-    }
-
-    #[test]
-    fn a_block_that_does_not_fill_its_cell_is_still_jumped_off() {
-        // **"Прыжок на костре или рюкзаке не работает."** Standing on
-        // anything shorter than its cell, the jump key did nothing at
-        // all -- not a short hop, nothing. See the note in `sweep_axis`
-        // about a box the collider has already gone past.
-        for (block, name, height) in part_height_blocks() {
-            let chunks = floor_with(8, 8, block);
-            let mut player = Player::new((Vec3::new(8.5, 11.5, 8.5)).as_dvec3(), DEFAULT_MOVE_SPEED);
-            for _ in 0..60 {
-                player.update(&chunks, &[], Vec3::ZERO, Vec3::X, false, false, false, 1.0 / 60.0);
-            }
-            let rest = player.position.y;
-            assert!(
-                (rest - f64::from(10.0 + height)).abs() < 0.05,
-                "a player dropped onto a {name} settled at {rest} rather than {}",
-                10.0 + height
-            );
-            assert!(player.grounded, "standing on a {name} did not read as ground");
-
-            player.update(&chunks, &[], Vec3::ZERO, Vec3::X, true, true, false, 1.0 / 60.0);
-            assert!(player.jumped, "the jump key on a {name} did nothing");
-            let mut apex = player.position.y;
-            for _ in 0..120 {
-                player.update(&chunks, &[], Vec3::ZERO, Vec3::X, false, false, false, 1.0 / 60.0);
-                apex = apex.max(player.position.y);
-            }
-            assert!(
-                apex - rest > 1.0,
-                "a jump off a {name} rose {:.2} blocks, which is not a jump",
-                apex - rest
-            );
-        }
-    }
-
-    #[test]
-    fn a_fall_that_outruns_a_frame_still_stops_at_the_floor() {
-        // **The classic collision failure, pinned at the collider rather
-        // than at its caller.** The frame loop steps physics in fixed
-        // slices (`PHYSICS_STEP` in `lib.rs`), so a stutter cannot hand
-        // this a huge `dt` today -- and this game does stutter while
-        // terrain streams. That substepping is one guard; the sweep is
-        // the other, and it is the one a refactor could quietly lose.
-        //
-        // At terminal velocity a half-second step is twenty-five blocks
-        // of travel against a floor one block thick. A collider that
-        // tested where the player *ends up* rather than where they went
-        // would find air on both sides of the floor and drop them out of
-        // the world.
-        let chunks = world_of(|y| if y == 9 { BLOCK_STONE } else { BLOCK_AIR });
-        let mut player = Player::new((Vec3::new(8.0, 40.0, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        for _ in 0..20 {
-            player.update(&chunks, &[], Vec3::ZERO, Vec3::X, false, false, false, 0.5);
-        }
-        assert!(
-            (player.position.y - 10.0).abs() < 0.1,
-            "fell through a one-block floor: ended at {}",
-            player.position.y
-        );
-        assert!(player.grounded, "landed but did not notice");
-    }
-
-    #[test]
-    fn move_speed_from_settings_is_actually_used() {
-        let chunks = floor_world();
-        let mut slow = Player::new((Vec3::new(8.0, 10.0, 8.0)).as_dvec3(), 1.0);
-        let mut fast = Player::new((Vec3::new(8.0, 10.0, 8.0)).as_dvec3(), 8.0);
-        for _ in 0..30 {
-            slow.update(&chunks, &[], Vec3::X, Vec3::X, false, false, false, 1.0 / 60.0);
-            fast.update(&chunks, &[], Vec3::X, Vec3::X, false, false, false, 1.0 / 60.0);
-        }
-        assert!(
-            fast.position.x > slow.position.x + 0.5,
-            "the configured speed had no effect"
-        );
-    }
-
-    #[test]
-    fn players_cannot_stand_inside_each_other() {
-        let chunks = floor_world();
-        let mut player = Player::new((Vec3::new(8.0, 10.0, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        let other = Vec3::new(8.6, 10.0, 8.0);
-        for _ in 0..60 {
-            player.update(&chunks, &[other.as_dvec3()], Vec3::X, Vec3::X, false, false, false, 1.0 / 60.0);
-        }
-        assert!(
-            !aabb_overlaps_player(player.position.as_vec3(), other),
-            "walked straight through another player"
-        );
-    }
-
-    /// Jumps, then holds a direction for `frames` while airborne.
-    ///
-    /// The launch frame is deliberately steered with nothing at all. It
-    /// is still a *grounded* frame, so any input on it accelerates at
-    /// ground rates and would be counted as air control by whatever the
-    /// test measures afterwards.
-    fn jump_then_steer(chunks: &ChunkManager, player: &mut Player, dir: Vec3, frames: usize) {
-        player.update(chunks, &[], Vec3::ZERO, Vec3::X, true, false, false, 1.0 / 60.0);
-        for _ in 0..frames {
-            player.update(chunks, &[], dir, Vec3::X, false, false, true, 1.0 / 60.0);
-        }
-    }
-
-    /// Brings the player up to steady speed on flat ground.
-    fn run_up(chunks: &ChunkManager, player: &mut Player, dir: Vec3, sprinting: bool) {
-        for _ in 0..60 {
-            player.update(chunks, &[], dir, Vec3::X, false, false, sprinting, 1.0 / 60.0);
-        }
-    }
-
-    #[test]
-    fn you_cannot_speed_up_in_mid_air() {
-        // The whole point of the air cap. Jump while sprinting and hold
-        // forward: you keep what you had and gain nothing.
-        let chunks = floor_world();
-        let mut player = Player::new((Vec3::new(8.0, 10.0, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        run_up(&chunks, &mut player, Vec3::X, true);
-        let ground_speed = player.horizontal_speed();
-        assert!(ground_speed > DEFAULT_MOVE_SPEED, "never reached a sprint");
-
-        jump_then_steer(&chunks, &mut player, Vec3::X, 20);
-        assert!(!player.grounded, "should still be airborne");
-        assert!(
-            player.horizontal_speed() <= ground_speed + 0.01,
-            "gained speed in the air: {} then {}",
-            ground_speed,
-            player.horizontal_speed()
-        );
-    }
-
-    #[test]
-    fn you_can_still_steer_a_little_in_mid_air() {
-        // Capped is not frozen: a jump with no control at all feels
-        // broken in the other direction.
-        let chunks = floor_world();
-        let mut player = Player::new((Vec3::new(8.0, 10.0, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        run_up(&chunks, &mut player, Vec3::X, false);
-        jump_then_steer(&chunks, &mut player, Vec3::Z, 20);
-        assert!(
-            player.velocity.z > 0.2,
-            "no air steering at all: z velocity {}",
-            player.velocity.z
-        );
-        assert!(
-            player.velocity.z <= AIR_CONTROL_SPEED + 0.01,
-            "air steering ran past its cap: {}",
-            player.velocity.z
-        );
-    }
-
-    #[test]
-    fn a_standing_jump_does_not_become_a_sprint() {
-        // Jumping from a standstill and holding forward must not build
-        // up to walking speed in the air.
-        let chunks = floor_world();
-        let mut player = Player::new((Vec3::new(8.0, 10.0, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        player.update(&chunks, &[], Vec3::ZERO, Vec3::X, false, false, false, 1.0 / 60.0);
-        jump_then_steer(&chunks, &mut player, Vec3::X, 25);
-        assert!(
-            player.horizontal_speed() <= AIR_CONTROL_SPEED + 0.01,
-            "a standing jump reached {} blocks per second",
-            player.horizontal_speed()
-        );
-    }
-
-    #[test]
-    fn a_jump_keeps_the_run_that_launched_it() {
-        // The other half: momentum survives leaving the ground, so a
-        // running jump goes further than a standing one.
-        let chunks = floor_world();
-        let launch = |sprinting: bool| {
-            let mut player = Player::new((Vec3::new(2.0, 10.0, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-            run_up(&chunks, &mut player, Vec3::X, sprinting);
-            let start = player.position.x;
-            jump_then_steer(&chunks, &mut player, Vec3::X, 30);
-            player.position.x - start
-        };
-        assert!(
-            launch(true) > launch(false),
-            "a sprinting jump covered no more ground than a walking one"
-        );
-    }
-
-    #[test]
-    fn letting_go_slows_you_down_instead_of_stopping_you_dead() {
-        let chunks = floor_world();
-        let mut player = Player::new((Vec3::new(8.0, 10.0, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        for _ in 0..60 {
-            player.update(&chunks, &[], Vec3::X, Vec3::X, false, false, false, 1.0 / 60.0);
-        }
-        let moving = player.horizontal_speed();
-        player.update(&chunks, &[], Vec3::ZERO, Vec3::X, false, false, false, 1.0 / 60.0);
-        let after_one_frame = player.horizontal_speed();
-        assert!(after_one_frame < moving, "friction did nothing");
-        assert!(after_one_frame > 0.0, "stopped dead in a single frame");
-
-        for _ in 0..60 {
-            player.update(&chunks, &[], Vec3::ZERO, Vec3::X, false, false, false, 1.0 / 60.0);
-        }
-        assert!(
-            player.horizontal_speed() < 0.05,
-            "never came to rest: {}",
-            player.horizontal_speed()
-        );
-    }
-
-    #[test]
-    fn walking_still_reaches_full_speed_quickly() {
-        // Acceleration must not read as sluggishness: a fifth of a
-        // second to full speed is about the limit before it feels like
-        // wading.
-        let chunks = floor_world();
-        let mut player = Player::new((Vec3::new(8.0, 10.0, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        for _ in 0..12 {
-            player.update(&chunks, &[], Vec3::X, Vec3::X, false, false, false, 1.0 / 60.0);
-        }
-        assert!(
-            player.horizontal_speed() > DEFAULT_MOVE_SPEED * 0.9,
-            "only reached {} of {DEFAULT_MOVE_SPEED} after a fifth of a second",
-            player.horizontal_speed()
-        );
-    }
-
-    #[test]
-    fn teleport_clears_momentum() {
-        let mut player = Player::new((Vec3::new(0.0, 50.0, 0.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        player.velocity = Vec3::new(3.0, -20.0, 1.0);
-        player.teleport((Vec3::new(1.0, 2.0, 3.0)).as_dvec3());
-        assert_eq!(player.position, (Vec3::new(1.0, 2.0, 3.0)).as_dvec3());
-        assert_eq!(player.velocity, Vec3::ZERO);
-    }
-
-    #[test]
-    fn somebody_walking_into_you_shoves_you_out_instead_of_welding_you() {
-        // A remote player's box is carried by the network, not by this
-        // collider, so it walks straight through anyone standing still.
-        // Whoever it landed on was then blocked on every axis at once
-        // by the very box they were inside: unable to walk, unable to
-        // fall, stuck in mid-air until the other player wandered off.
-        let chunks = floor_world();
-        let mut player = Player::new((Vec3::new(8.5, 10.0, 8.5)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        let other = Vec3::new(8.5, 10.0, 8.5); // standing exactly on them
-        player.update(&chunks, &[other.as_dvec3()], Vec3::ZERO, Vec3::X, false, false, false, 1.0 / 60.0);
-        assert!(
-            !aabb_overlaps_player(player.position.as_vec3(), other),
-            "left standing inside another player at {:?}",
-            player.position
-        );
-        // Pushed aside, not dropped through the floor or launched.
-        assert!(
-            (player.position.y - 10.0).abs() < 0.05,
-            "left the floor while getting out of the way, y={}",
-            player.position.y
-        );
-
-        // ...and once out, they can walk again.
-        let before = player.position.x;
-        for _ in 0..30 {
-            player.update(&chunks, &[other.as_dvec3()], Vec3::X, Vec3::X, false, false, false, 1.0 / 60.0);
-        }
-        assert!(
-            player.position.x > before + 0.5,
-            "still welded in place: {before} then {}",
-            player.position.x
-        );
-    }
-
-    #[test]
-    fn raycast_finds_the_block_and_the_cell_in_front_of_it() {
-        let chunks = floor_world();
-        // Looking straight down from above the floor.
-        let hit = raycast_block(&chunks, (Vec3::new(8.5, 12.0, 8.5)).as_dvec3(), -Vec3::Y, 6.0);
-        let (block, before) = hit.expect("ray should have hit the floor");
-        assert_eq!(block, (8, 9, 8));
-        assert_eq!(before, (8, 10, 8), "placement cell must be above the hit");
-    }
-}
+#[path = "physics_tests.rs"]
+pub(crate) mod tests;
 
 /// The one thing a collider must never do.
 ///
@@ -4087,842 +3544,8 @@ pub(crate) mod tests {
 /// corners, ledges and ceilings from every angle, at every speed, and
 /// checks the one invariant after every single frame.
 #[cfg(test)]
-mod solidity_tests {
-    use super::tests::{floor_with, floor_world};
-    use super::*;
-    use primitive_shared::types::{BLOCK_SAND, BLOCK_SNOW, BLOCK_STONE, ChunkPos};
-
-    /// A stone floor at y = 0..=9 with a scattering of walls, pillars,
-    /// ledges and low ceilings on top of it.
-    ///
-    /// Nine chunks, not one. A player let loose for ten seconds walks
-    /// out of a single chunk, and an unloaded chunk is *nothing* to
-    /// collide with -- so a one-chunk fixture tests falling out of the
-    /// world rather than walking into walls.
-    fn obstacle_course() -> ChunkManager {
-        let mut chunks = ChunkManager::new(4);
-        for cx in -1..=1 {
-            for cz in -1..=1 {
-                chunks.insert(course_chunk(ChunkPos::new(cx, cz)));
-            }
-        }
-        chunks
-    }
-
-    fn course_chunk(pos: ChunkPos) -> primitive_shared::types::Chunk {
-        use primitive_shared::types::{Chunk, BLOCK_AIR, CHUNK_VOLUME};
-        let mut chunk = Chunk {
-            pos,
-            blocks: vec![BLOCK_AIR; CHUNK_VOLUME],
-        };
-        for y in 0..10 {
-            for z in 0..16 {
-                for x in 0..16 {
-                    chunk.set(x, y, z, BLOCK_STONE);
-                }
-            }
-        }
-        {
-            let chunk = &mut chunk;
-            for x in 0..16usize {
-                for z in 0..16usize {
-                // A cheap deterministic scatter -- the shapes matter,
-                // not their distribution.
-                let h = (x * 7 + z * 13) % 11;
-                match h {
-                    0 | 1 => {
-                        // A full-height pillar.
-                        for y in 10..13 {
-                            chunk.set(x, y, z, BLOCK_STONE);
-                        }
-                    }
-                    2 => {
-                        // A single block to climb, where a shallow
-                        // ledge used to be. Nothing is steppable now.
-                        chunk.set(x, 10, z, BLOCK_SAND);
-                    }
-                    3 => {
-                        // A block with a gap over it, then a ceiling.
-                        chunk.set(x, 10, z, BLOCK_STONE);
-                        chunk.set(x, 12, z, BLOCK_STONE);
-                    }
-                    4 => {
-                        // A one-block hole in the floor.
-                        chunk.set(x, 9, z, primitive_shared::types::BLOCK_AIR);
-                    }
-                    _ => {}
-                    }
-                }
-            }
-        }
-        chunk
-    }
-
-    /// How far into a solid the collider reaches, in blocks. Zero is the
-    /// only acceptable answer.
-    fn penetration(chunks: &ChunkManager, feet: Vec3) -> f32 {
-        let (min, max) = player_box(feet);
-        let mut worst = 0.0f32;
-        for_each_solid(chunks, min, max, |bmin, bmax| {
-            // How deep the two boxes overlap on each axis; the shallowest
-            // of the three is how far in the player actually is.
-            let mut deepest = f32::MAX;
-            for axis in 0..3 {
-                let lo = min[axis].max(bmin[axis]);
-                let hi = max[axis].min(bmax[axis]);
-                deepest = deepest.min(hi - lo);
-            }
-            if deepest > 0.0 {
-                worst = worst.max(deepest);
-            }
-        });
-        worst
-    }
-
-    /// A tiny deterministic generator: the same walk every run, because
-    /// a failure nobody can reproduce is a failure nobody can fix.
-    pub(super) struct Wander(pub(super) u32);
-
-    impl Wander {
-        pub(super) fn next(&mut self) -> f32 {
-            self.0 = self.0.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            (self.0 >> 8) as f32 / (1 << 24) as f32
-        }
-    }
-
-    #[test]
-    fn a_player_never_ends_a_frame_inside_a_wall() {
-        let chunks = obstacle_course();
-        let mut rng = Wander(0x5EED);
-
-        // Several starting points, because where you enter a shape
-        // decides which of its faces you meet first.
-        for start in 0..12 {
-            let mut player = Player::new(
-                (Vec3::new(2.5 + start as f32, 13.5, 3.5 + (start % 5) as f32)).as_dvec3(),
-                DEFAULT_MOVE_SPEED,
-            );
-            let mut dir = Vec3::X;
-            for frame in 0..600 {
-                if frame % 7 == 0 {
-                    // A new direction now and then, including into the
-                    // wall the player is already against.
-                    let angle = rng.next() * std::f32::consts::TAU;
-                    dir = Vec3::new(angle.cos(), 0.0, angle.sin());
-                }
-                // Turned back at the edge of the loaded area: past it
-                // there is nothing to collide with, and a player
-                // falling through *unloaded* space is a streaming
-                // question rather than a collision one.
-                let centre = Vec3::new(8.0, player.position.y as f32, 8.0);
-                if (player.position.x - 8.0).abs() > 12.0
-                    || (player.position.z - 8.0).abs() > 12.0
-                {
-                    let back = centre - player.position.as_vec3();
-                    dir = Vec3::new(back.x, 0.0, back.z).normalize_or_zero();
-                }
-                // Frame times from a fast machine to a bad hitch: a
-                // sweep that only works at 60 fps is a sweep that fails
-                // on somebody's laptop.
-                let dt = 1.0 / 240.0 + rng.next() * 0.1;
-                let jump = rng.next() > 0.85;
-                player.update(&chunks, &[], dir, Vec3::X, jump, jump, rng.next() > 0.5, dt);
-
-                let inside = penetration(&chunks, player.position.as_vec3());
-                assert!(
-                    inside <= CONTACT_SKIN * 2.0,
-                    "start {start}, frame {frame}: {inside} blocks inside a wall at {:?} \
-                     (velocity {:?}, grounded {})",
-                    player.position,
-                    player.velocity,
-                    player.grounded
-                );
-                assert!(
-                    player.position.y > -1.0,
-                    "start {start}, frame {frame}: fell out of the world"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_player_pressed_into_a_corner_stays_out_of_both_walls() {
-        // The case a one-axis-at-a-time resolver gets wrong: two walls
-        // meeting, approached diagonally, so each axis is blocked by a
-        // different block and the order they are resolved in decides
-        // the answer.
-        let mut chunks = floor_world();
-        let mut chunk = chunks.get(ChunkPos::new(0, 0)).unwrap().clone();
-        for y in 10..13 {
-            for i in 0..8usize {
-                chunk.set(8, y, i, BLOCK_STONE);
-                chunk.set(i, y, 8, BLOCK_STONE);
-            }
-        }
-        chunks.insert(chunk);
-
-        for &speed in &[1.0f32, 6.0, 20.0] {
-            let mut player = Player::new((Vec3::new(4.5, 10.0, 4.5)).as_dvec3(), speed);
-            for _ in 0..240 {
-                player.update(
-                    &chunks,
-                    &[],
-                    Vec3::new(1.0, 0.0, 1.0).normalize(),
-                    Vec3::X,
-                    false,
-                    false,
-                    true,
-                    1.0 / 60.0,
-                );
-            }
-            let inside = penetration(&chunks, player.position.as_vec3());
-            assert!(
-                inside <= CONTACT_SKIN * 2.0,
-                "at speed {speed} the player ended {inside} blocks inside the corner at {:?}",
-                player.position
-            );
-        }
-    }
-
-    /// The furthest a frame may legitimately carry a player sideways.
-    ///
-    /// Measured against the game's own speed limit rather than against
-    /// the velocity the frame started with: ground acceleration is
-    /// deliberately near-instant, so a player who changes direction
-    /// reaches full speed *within* the frame. What cannot happen is
-    /// exceeding the limit itself -- a sprint along one axis plus a
-    /// sprint along another, because the acceleration cap applies to
-    /// each direction separately.
-    fn allowed_sideways(dt: f32) -> f32 {
-        DEFAULT_MOVE_SPEED * SPRINT_MULTIPLIER * std::f32::consts::SQRT_2 * dt
-            + CONTACT_SKIN * 8.0
-    }
-
-    #[test]
-    fn walking_into_a_wall_never_moves_a_player_further_than_they_can_walk() {
-        // The complaint this exists for: running at a wall and being
-        // thrown somewhere. Walls at every angle, at every speed, with
-        // ledges and layers on them, and the invariant checked on every
-        // single frame -- because a teleport is not a state you can see
-        // afterwards, it is a *step* you have to catch happening.
-        let chunks = obstacle_course();
-        let mut rng = Wander(0xC0FFEE);
-
-        for start in 0..16 {
-            let mut player = Player::new(
-                (Vec3::new(3.5 + (start % 9) as f32, 13.0, 2.5 + (start % 7) as f32)).as_dvec3(),
-                DEFAULT_MOVE_SPEED,
-            );
-            let mut dir = Vec3::X;
-            for frame in 0..900 {
-                if frame % 5 == 0 {
-                    let angle = rng.next() * std::f32::consts::TAU;
-                    dir = Vec3::new(angle.cos(), 0.0, angle.sin());
-                }
-                if (player.position.x - 8.0).abs() > 12.0
-                    || (player.position.z - 8.0).abs() > 12.0
-                {
-                    let back = Vec3::new((8.0 - player.position.x) as f32, 0.0, (8.0 - player.position.z) as f32);
-                    dir = back.normalize_or_zero();
-                }
-                // A fixed step, and a short one: the distance a frame
-                // may legitimately cover is proportional to it, so a
-                // long frame hides exactly the jump this is looking for.
-                let dt = if frame % 2 == 0 { 1.0 / 60.0 } else { 1.0 / 144.0 };
-                let before = player.position;
-                let jump = rng.next() > 0.85;
-                player.update(&chunks, &[], dir, Vec3::X, jump, jump, true, dt);
-
-                let sideways = Vec3::new(
-                    (player.position.x - before.x) as f32,
-                    0.0,
-                    (player.position.z - before.z) as f32,
-                )
-                .length();
-                assert!(
-                    sideways <= allowed_sideways(dt),
-                    "start {start}, frame {frame}: thrown {sideways} sideways in one frame                      (a sprint covers {}) from {before:?} to {:?}",
-                    allowed_sideways(dt),
-                    player.position
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn running_at_a_flat_wall_from_every_angle_is_just_a_stop() {
-        // The complaint in its plainest form: a wall, a player running
-        // into it, and nothing else. A room rather than the obstacle
-        // course, because a *face* behaves differently from a pillar --
-        // the player slides along it, and sliding is where a resolver
-        // gets to disagree with itself between one axis and the next.
-        let mut chunks = floor_world();
-        let mut chunk = chunks.get(ChunkPos::new(0, 0)).unwrap().clone();
-        for y in 10..14 {
-            for i in 0..16usize {
-                chunk.set(i, y, 3, BLOCK_STONE);
-                chunk.set(i, y, 12, BLOCK_STONE);
-                chunk.set(3, y, i, BLOCK_STONE);
-                chunk.set(12, y, i, BLOCK_STONE);
-            }
-        }
-        chunks.insert(chunk);
-
-        for angle_step in 0..16 {
-            let angle = angle_step as f32 / 16.0 * std::f32::consts::TAU;
-            let dir = Vec3::new(angle.cos(), 0.0, angle.sin());
-            for &speed in &[1.0f32, 5.5, 12.0] {
-                let mut player = Player::new((Vec3::new(7.5, 10.0, 7.5)).as_dvec3(), speed);
-                for frame in 0..400 {
-                    let dt = if frame % 3 == 0 { 1.0 / 60.0 } else { 1.0 / 300.0 };
-                    let before = player.position;
-                    player.update(&chunks, &[], dir, Vec3::X, frame % 37 == 0, false, true, dt);
-
-                    let sideways =
-                        Vec3::new((player.position.x - before.x) as f32, 0.0, (player.position.z - before.z) as f32)
-                            .length();
-                    // Air control has a cap of its own, and it does not
-                    // scale with the walking speed -- a very slow player
-                    // can still steer at `AIR_CONTROL_SPEED` in each of
-                    // two directions while airborne.
-                    let fastest = (speed * SPRINT_MULTIPLIER).max(AIR_CONTROL_SPEED);
-                    let budget = fastest * std::f32::consts::SQRT_2 * dt + CONTACT_SKIN * 8.0;
-                    assert!(
-                        sideways <= budget,
-                        "angle {angle_step}, speed {speed}, frame {frame}: thrown {sideways} \
-                         sideways (budget {budget}) from {before:?} to {:?}",
-                        player.position
-                    );
-                    assert!(
-                        penetration(&chunks, player.position.as_vec3()) <= CONTACT_SKIN * 2.0,
-                        "angle {angle_step}, speed {speed}, frame {frame}: inside the wall at {:?}",
-                        player.position
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_shut_door_stops_a_runner_from_either_side_at_every_angle_and_an_open_one_lets_them_through() {
-        // A wall with a doorway and a door hung in it, every way round: the
-        // wall runs across the way the door faces, as it does when a player
-        // hangs one looking through the doorway -- across z = 8 for a door
-        // facing north or south, across x = 8 for east or west. Shut, three
-        // sixteenths of boards are a wall: run at from inside or out,
-        // straight or glancing, at a walk or a sprint, the player never ends
-        // up past it and never inside it. Open, the same run straight at the
-        // doorway goes through.
-        use primitive_shared::types::{door_partner, door_swung, faced, Facing, BLOCK_DOOR};
-        for facing in [Facing::North, Facing::East, Facing::South, Facing::West] {
-            // Along x (the wall's own axis) and across it, as world x and z.
-            let swap = matches!(facing, Facing::East | Facing::West);
-            let world = |along: f32, across: f32| if swap { (across, along) } else { (along, across) };
-            for open in [false, true] {
-                let mut chunks = floor_world();
-                let mut lower = faced(BLOCK_DOOR, facing);
-                if open {
-                    lower = door_swung(lower);
-                }
-                let (_, top) = door_partner((0, 0, 0), lower).unwrap();
-                // The wall through the chunks either side as well, or a
-                // glancing run slides along it and round its end.
-                for c in [-1, 0, 1] {
-                    let pos = if swap { ChunkPos::new(0, c) } else { ChunkPos::new(c, 0) };
-                    let mut chunk = chunks.get(pos).unwrap().clone();
-                    for y in 10..13 {
-                        for i in 0..16usize {
-                            let (x, z) = if swap { (8, i) } else { (i, 8) };
-                            chunk.set(x, y, z, BLOCK_STONE);
-                        }
-                    }
-                    if c == 0 {
-                        let (x, z) = if swap { (8, 7) } else { (7, 8) };
-                        chunk.set(x, 10, z, lower);
-                        chunk.set(x, 11, z, top);
-                    }
-                    chunks.insert(chunk);
-                }
-
-                for (start, sign) in [(5.5f32, 1.0f32), (11.5, -1.0)] {
-                    let angles: &[f32] = if open { &[0.0] } else { &[0.0, 0.3, -0.3, 0.7, -0.7] };
-                    for &angle in angles {
-                        let (dx, dz) = world(angle.sin(), sign * angle.cos());
-                        let dir = Vec3::new(dx, 0.0, dz);
-                        for &speed in &[4.3f32, 12.0] {
-                            let (px, pz) = world(7.5, start);
-                            let mut player = Player::new((Vec3::new(px, 10.0, pz)).as_dvec3(), speed);
-                            for frame in 0..240 {
-                                let dt = if frame % 3 == 0 { 1.0 / 60.0 } else { 1.0 / 300.0 };
-                                player.update(&chunks, &[], dir, Vec3::X, false, false, true, dt);
-                                if !open {
-                                    assert!(
-                                        penetration(&chunks, player.position.as_vec3()) <= CONTACT_SKIN * 2.0,
-                                        "{facing:?}, from {start}, angle {angle}, speed {speed}: inside the door at {:?}",
-                                        player.position
-                                    );
-                                }
-                            }
-                            let across = if swap { player.position.x } else { player.position.z };
-                            let past = if sign > 0.0 { across > 9.0 } else { across < 8.0 };
-                            assert_eq!(
-                                past, open,
-                                "{facing:?} {}: from {start}, angle {angle}, speed {speed}, the runner ended at {:?}",
-                                if open { "open" } else { "shut" },
-                                player.position
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn sliding_along_a_wall_never_makes_you_faster_than_running() {
-        // The bug in its purest form, and the one that produced the
-        // teleports: press almost *parallel* into a wall. The blocked
-        // axis is zeroed every frame, so the "speed along the direction
-        // asked for" reads near zero however fast the player is
-        // actually going, and the acceleration cap keeps paying out.
-        let mut chunks = floor_world();
-        let mut chunk = chunks.get(ChunkPos::new(0, 0)).unwrap().clone();
-        for y in 10..14 {
-            for z in 0..16usize {
-                chunk.set(12, y, z, BLOCK_STONE);
-            }
-        }
-        chunks.insert(chunk);
-
-        // A hair off parallel: almost all of the push goes into the
-        // wall, and a sliver of it along the wall.
-        let dir = Vec3::new(0.995, 0.0, 0.0998).normalize();
-        let mut player = Player::new((Vec3::new(8.5, 10.0, 4.5)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        let top_speed = DEFAULT_MOVE_SPEED * SPRINT_MULTIPLIER;
-        for frame in 0..600 {
-            // Jumping, because the ground has friction and the air does
-            // not: on the ground friction bleeds the runaway away as
-            // fast as it builds, and it is in the air -- hopping along a
-            // wall, which is a thing players do constantly -- that it
-            // has nothing to stop it.
-            let jump = player.grounded;
-            player.update(&chunks, &[], dir, Vec3::X, jump, jump, true, 1.0 / 60.0);
-            assert!(
-                player.horizontal_speed() <= top_speed + 0.01,
-                "frame {frame}: sliding along the wall reached {} b/s against a sprint of                  {top_speed}",
-                player.horizontal_speed()
-            );
-        }
-    }
-
-    #[test]
-    fn a_jump_into_a_ledge_never_claims_to_be_standing_on_it() {
-        // What the server sees is what gets a player teleported: a
-        // client that says "on the ground" while it is climbing, over
-        // air, is a client running a flight cheat as far as the
-        // anti-cheat is concerned -- and the correction it sends back is
-        // the teleport. The step-up used to do exactly that when a jump
-        // met a ledge.
-        let chunks = floor_with(9, 8, BLOCK_SAND);
-        let mut player = Player::new((Vec3::new(8.5, 10.0, 8.5)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        // Run at the ledge and jump into it.
-        for frame in 0..90 {
-            let jump = frame == 10;
-            player.update(&chunks, &[], Vec3::X, Vec3::X, jump, jump, true, 1.0 / 60.0);
-            if player.velocity.y > 0.01 {
-                assert!(
-                    !player.grounded,
-                    "frame {frame}: claimed ground contact while rising at {:?}",
-                    player.position
-                );
-            }
-        }
-        // ...and a walker is stopped by it rather than lifted over it,
-        // which is what a block being a block means. You jump, or you
-        // go round.
-        let mut walker = Player::new((Vec3::new(8.5, 10.0, 8.5)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        for _ in 0..90 {
-            walker.update(&chunks, &[], Vec3::X, Vec3::X, false, false, false, 1.0 / 60.0);
-        }
-        assert!(walker.position.x < 9.0, "walked up a whole block");
-        assert!((walker.position.y - 10.0).abs() < 0.01, "rose without jumping");
-    }
-
-    #[test]
-    fn a_player_let_loose_on_real_terrain_stays_out_of_it() {
-        // The obstacle course is made of the shapes I thought to build.
-        // Terrain is made of the shapes the generator actually produces
-        // -- overhangs, cave mouths, one-block ledges, drifts of snow on
-        // slopes, gravel banks at the waterline -- and it is what
-        // players walk on. Several seeds, because a seed is a world.
-        use primitive_shared::worldgen::WorldGen;
-        for seed in [1337u32, 7, 2024] {
-            let generator = WorldGen::new(seed);
-            let mut chunks = ChunkManager::new(4);
-            for cx in -1..=1 {
-                for cz in -1..=1 {
-                    chunks.insert(generator.generate_chunk(ChunkPos::new(cx, cz)));
-                }
-            }
-
-            let ground = generator.height_at(8, 8) as f32 + 2.0;
-            let mut rng = Wander(seed ^ 0xA11CE);
-            let mut player = Player::new((Vec3::new(8.5, ground, 8.5)).as_dvec3(), DEFAULT_MOVE_SPEED);
-            let mut dir = Vec3::X;
-            for frame in 0..1200 {
-                if frame % 11 == 0 {
-                    let angle = rng.next() * std::f32::consts::TAU;
-                    dir = Vec3::new(angle.cos(), 0.0, angle.sin());
-                }
-                if (player.position.x - 8.0).abs() > 10.0
-                    || (player.position.z - 8.0).abs() > 10.0
-                {
-                    let back = Vec3::new((8.0 - player.position.x) as f32, 0.0, (8.0 - player.position.z) as f32);
-                    dir = back.normalize_or_zero();
-                }
-                let dt = 1.0 / 240.0 + rng.next() * 0.06;
-                let jump = rng.next() > 0.8;
-                player.update(&chunks, &[], dir, Vec3::X, jump, jump, rng.next() > 0.5, dt);
-
-                let inside = penetration(&chunks, player.position.as_vec3());
-                assert!(
-                    inside <= CONTACT_SKIN * 2.0,
-                    "seed {seed}, frame {frame}: {inside} blocks inside the world at {:?}",
-                    player.position
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn standing_still_comes_to_rest_instead_of_bobbing() {
-        // "Проваливается в блоки и выскакивает на них": a player who is
-        // not moving must not move. Anything that lowers the ground
-        // under somebody and anything that lifts them back onto it are
-        // two halves of a loop, and a loop that closes is a player
-        // sinking and popping out, over and over, standing still.
-        use primitive_shared::worldgen::WorldGen;
-        for seed in [1337u32, 7, 2024] {
-            let generator = WorldGen::new(seed);
-            let mut chunks = ChunkManager::new(4);
-            for cx in -1..=1 {
-                for cz in -1..=1 {
-                    chunks.insert(generator.generate_chunk(ChunkPos::new(cx, cz)));
-                }
-            }
-            for spot in 0..24 {
-                let (x, z) = (4.5 + (spot % 8) as f32, 4.5 + (spot / 8) as f32);
-                let ground = generator.height_at(x.floor() as i32, z.floor() as i32) as f32 + 3.0;
-                let mut player = Player::new((Vec3::new(x, ground, z)).as_dvec3(), DEFAULT_MOVE_SPEED);
-                // Land, and let everything that settles finish settling
-                // -- snow is meant to give way underfoot, and that is
-                // not what this is looking for.
-                for _ in 0..600 {
-                    player.update(&chunks, &[], Vec3::ZERO, Vec3::X, false, false, false, 1.0 / 60.0);
-                }
-                let (mut lo, mut hi) = (f32::MAX, f32::MIN);
-                for _ in 0..300 {
-                    player.update(&chunks, &[], Vec3::ZERO, Vec3::X, false, false, false, 1.0 / 60.0);
-                    lo = lo.min(player.position.y as f32);
-                    hi = hi.max(player.position.y as f32);
-                }
-                assert!(
-                    hi - lo < 0.01,
-                    "seed {seed}, standing at ({x}, {z}): bobbing {} blocks, \
-                     between y={lo} and y={hi}",
-                    hi - lo
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_step_too_short_to_be_blocked_is_still_blocked() {
-        // The creep that fed the catapult. The sweep used to want the
-        // obstacle to be a contact skin *nearer* than the move before
-        // it counted as blocking -- which says that a move shorter than
-        // the skin can never be blocked by anything at all. A player
-        // pressed into a wall asks for exactly that on the blocked axis
-        // every frame, because the axis was zeroed the frame before.
-        let chunks = floor_with(9, 8, BLOCK_STONE);
-        // A fifth of a millimetre into the block's -X face: past the
-        // tolerance `for_each_solid` spends on "touching", so the
-        // column is genuinely in range.
-        let feet = Vec3::new(9.0002 - PLAYER_HALF_WIDTH, 10.0, 8.5);
-        let hit = sweep_axis(&chunks, &[], feet, CONTACT_SKIN / 4.0, X);
-        assert!(hit.blocked, "a very short step into a wall was not blocked");
-        assert_eq!(hit.allowed, 0.0, "allowed {} further in", hit.allowed);
-    }
-
-    #[test]
-    fn a_hairs_breadth_inside_a_wall_is_a_nudge_aside_not_a_climb_onto_it() {
-        // The other half. Being buried in a block that arrived around
-        // you is worth standing on top of; being a fifth of a
-        // millimetre into the side of one you walked up against is
-        // worth a nudge of a fifth of a millimetre. Answering the
-        // second with the first is a free metre of climb for touching a
-        // wall -- and it is what "выскакивает на них" was.
-        let chunks = floor_with(9, 8, BLOCK_STONE);
-        let mut player = Player::new((Vec3::new(9.0002 - PLAYER_HALF_WIDTH, 10.0, 8.5)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        player.update(&chunks, &[], Vec3::ZERO, Vec3::X, false, false, false, 1.0 / 60.0);
-        assert!(
-            player.position.y < 10.5,
-            "climbed onto the block it was barely touching: y={}",
-            player.position.y
-        );
-        assert!(
-            penetration(&chunks, player.position.as_vec3()) <= CONTACT_SKIN * 2.0,
-            "left inside the wall at {:?}",
-            player.position
-        );
-    }
-
-    /// Where along the cell a north-facing rack's poles stand, read off
-    /// `assets/models/misc/drying_rack.bbmodel` -- and asserted against
-    /// `types::collision_depth`, so that a model moved without moving
-    /// the collider fails here rather than in a player's camp.
-    const RACK_FRAME: (f32, f32) = (7.0 / 16.0, 9.5 / 16.0);
-
-    /// **"У сушилки для кожи коллизия как у блока полного, хотя она
-    /// меньше."**
-    ///
-    /// A rack is a square of poles standing on end, two and a half
-    /// sixteenths deep in the middle of its cell -- and the collider
-    /// built its own box out of `collision_height` and two literal
-    /// ones, so it was a metre of stone in every direction. A tanner
-    /// was stopped an arm's length short of a frame they could see
-    /// straight through, and could not walk *along* a row of their own
-    /// racks at all.
-    ///
-    /// The height is not what was wrong. The argument for the full cell
-    /// is in `blocks.rs` and still stands: a frame is walked round, not
-    /// stepped over. What this holds down is the footprint.
-    #[test]
-    fn a_tanner_walks_up_to_a_drying_rack_instead_of_stopping_a_cell_short() {
-        use primitive_shared::types::{
-            collision_depth, faced, Facing, BLOCK_DRYING_RACK,
-        };
-
-        let rack = faced(BLOCK_DRYING_RACK, Facing::North);
-        assert_eq!(
-            collision_depth(rack),
-            Some(RACK_FRAME),
-            "the frame moved and this test's arithmetic did not"
-        );
-        let chunks = floor_with(8, 8, rack);
-
-        // Walking at the frame, from the cell in front of it.
-        let mut player = Player::new((Vec3::new(8.5, 10.0, 6.5)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        for _ in 0..120 {
-            player.update(&chunks, &[], Vec3::Z, Vec3::Z, false, false, false, 1.0 / 60.0);
-        }
-        let stopped = player.position.z;
-        let poles = 8.0 + RACK_FRAME.0 - PLAYER_HALF_WIDTH;
-        assert!(
-            (stopped - f64::from(poles)).abs() < 0.05,
-            "stopped at z={stopped}; the poles are at {poles} and the cell wall at \
-             {}, which is where a full block would have stopped them",
-            8.0 - PLAYER_HALF_WIDTH,
-        );
-    }
-
-    /// ...and the other half, which is the half a lazy fix would fail.
-    ///
-    /// Shrinking the box on *both* horizontal axes would pass the test
-    /// above and still be wrong: what a player actually wants is to walk
-    /// along the front of a row of racks, and that is a move *across*
-    /// the frame's thin axis rather than into it. A frame that keeps a
-    /// full-cell footprint on the wide axis is still a wall to that
-    /// walk.
-    #[test]
-    fn a_row_of_drying_racks_can_be_walked_along_rather_than_only_faced() {
-        use primitive_shared::types::{faced, Facing, BLOCK_DRYING_RACK};
-
-        let chunks = floor_with(8, 8, faced(BLOCK_DRYING_RACK, Facing::North));
-        // Hugging the frame: the collider spans 7.75..8.35 on z, which
-        // is inside the rack's own cell and clear of the poles at
-        // 8.4375. Under a full-cell box this was a wall at x = 7.7.
-        let mut player = Player::new((Vec3::new(5.5, 10.0, 8.05)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        for _ in 0..120 {
-            player.update(&chunks, &[], Vec3::X, Vec3::X, false, false, false, 1.0 / 60.0);
-        }
-        assert!(
-            player.position.x > 9.5,
-            "walking along the rack got as far as x={} and no further",
-            player.position.x,
-        );
-        assert!(
-            (player.position.z - 8.05).abs() < 0.05,
-            "walking along the rack pushed the player sideways to z={}",
-            player.position.z,
-        );
-    }
-
-    /// A rack turned a quarter turn turns the side you are stopped on.
-    ///
-    /// A box that ignored the facing would pass both tests above and
-    /// still put the wall at right angles to the poles a player is
-    /// looking at, which is worse than the full cell was: at least a
-    /// full cell was wrong in a way that matched every rotation.
-    #[test]
-    fn turning_a_drying_rack_turns_the_side_a_player_is_stopped_on() {
-        use primitive_shared::types::{faced, Facing, BLOCK_DRYING_RACK};
-
-        for (facing, thin) in [
-            (Facing::North, Z),
-            (Facing::East, X),
-            (Facing::South, Z),
-            (Facing::West, X),
-        ] {
-            let block = faced(BLOCK_DRYING_RACK, facing);
-            let chunks = floor_with(8, 8, block);
-            let wide = if thin == X { Z } else { X };
-            // The near face read back rather than worked out here. The
-            // frame stands at 7..9.5 of sixteen, which is not centred in
-            // its cell, so a half turn shifts it half a sixteenth --
-            // arithmetic worth having in one place and not two.
-            let (bmin, _) =
-                primitive_shared::geometry::block_box(block, 8, 10, 8).expect("a rack is solid");
-            // Standing a hair off the frame's near face, walking on.
-            let mut feet = Vec3::new(8.5, 10.0, 8.5);
-            feet[thin] = bmin[thin] - PLAYER_HALF_WIDTH - 1e-3;
-            assert!(
-                sweep_axis(&chunks, &[], feet, 0.2, thin).blocked,
-                "{facing:?}: walking into the poles was not stopped",
-            );
-            // ...and the same hair off the frame, walking along it.
-            assert!(
-                !sweep_axis(&chunks, &[], feet, 0.2, wide).blocked,
-                "{facing:?}: walking along the poles was stopped",
-            );
-        }
-    }
-
-    #[test]
-    fn ground_that_is_not_moving_never_lifts_anyone_more_than_a_step() {
-        // "Проваливается в блоки и выскакивает на них."
-        //
-        // Snow gives way underfoot and springs back, which means the
-        // ground under a player genuinely moves -- and a surface rising
-        // under somebody is indistinguishable from a step up, so
-        // `settle_onto_step` lifts them onto it. That lift is a
-        // ratchet: each one raises the feet, and raised feet bring the
-        // next thing along within the step budget. Walk the edge of a
-        // drift and it climbs you out of the snow and onto the rock
-        // beside it, half a metre at a time, over and over.
-        //
-        // The invariant that catches it: on ground that nobody is
-        // editing, with no jump pressed, nothing may raise a player
-        // further in one frame than they could step. A rise past that
-        // is the escape hatch firing on ordinary terrain, which is
-        // what being flung out of a drift actually was.
-        let mut chunks = floor_world();
-        let mut chunk = chunks.get(ChunkPos::new(0, 0)).unwrap().clone();
-        // Drifts of every depth, half-block ledges, whole blocks and
-        // holes, jumbled together: the drift edges are the case, and a
-        // field of nothing but snow has no edges.
-        for z in 0..16usize {
-            for x in 0..16usize {
-                match (x * 7 + z * 13) % 9 {
-                    0..=3 => chunk.set(x, 10, z, BLOCK_SNOW),
-                    4..=5 => chunk.set(x, 10, z, BLOCK_SAND),
-                    6 => chunk.set(x, 10, z, BLOCK_STONE),
-                    _ => {} // a hole down to the floor
-                }
-            }
-        }
-        chunks.insert(chunk);
-
-        let mut rng = Wander(0xD1B5);
-        for start in 0..8 {
-            let mut player = Player::new(
-                (Vec3::new(5.5 + start as f32, 14.0, 6.5)).as_dvec3(),
-                DEFAULT_MOVE_SPEED,
-            );
-            for _ in 0..240 {
-                player.update(&chunks, &[], Vec3::ZERO, Vec3::X, false, false, false, 1.0 / 60.0);
-            }
-            let mut dir = Vec3::X;
-            for frame in 0..900 {
-                if frame % 9 == 0 {
-                    let angle = rng.next() * std::f32::consts::TAU;
-                    dir = Vec3::new(angle.cos(), 0.0, angle.sin());
-                }
-                if (player.position.x - 8.0).abs() > 6.0 || (player.position.z - 8.0).abs() > 6.0 {
-                    let back = Vec3::new((8.0 - player.position.x) as f32, 0.0, (8.0 - player.position.z) as f32);
-                    dir = back.normalize_or_zero();
-                }
-                let before = player.position.y;
-                // Never jumping: every metre gained here was given to
-                // the player by the collider rather than taken by them.
-                player.update(&chunks, &[], dir, Vec3::X, false, false, false, 1.0 / 60.0);
-                let rose = player.position.y - before;
-                assert!(
-                    rose <= f64::from(PLAYER_STEP_HEIGHT + CONTACT_SKIN * 4.0),
-                    "start {start}, frame {frame}: lifted {rose} blocks in one frame                      (a step is {PLAYER_STEP_HEIGHT}) to {:?}",
-                    player.position
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_seam_with_an_unloaded_chunk_beyond_it_moves_nobody() {
-        // The regression that made this rule a rule: while a chunk is
-        // still on its way, the collider spans loaded and unloaded
-        // columns at once -- which happens every time anybody walks
-        // across a seam. Nothing about that may move the player, and in
-        // particular `escape_solids` must not treat the missing side as
-        // something to be pushed out of.
-        let mut chunks = ChunkManager::new(4);
-        chunks.insert(course_chunk(ChunkPos::new(0, 0)));
-
-        // Standing at the very edge of the loaded chunk, with the next
-        // one not yet arrived.
-        let mut player = Player::new((Vec3::new(15.9, 13.0, 8.5)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        for _ in 0..120 {
-            player.update(&chunks, &[], Vec3::ZERO, Vec3::X, false, false, false, 1.0 / 60.0);
-        }
-        let settled = player.position;
-        for _ in 0..120 {
-            player.update(&chunks, &[], Vec3::ZERO, Vec3::X, false, false, false, 1.0 / 60.0);
-            assert!(
-                (player.position.x - settled.x).abs() < 1e-3
-                    && (player.position.z - settled.z).abs() < 1e-3,
-                "standing still at a seam moved the player from {settled:?} to {:?}",
-                player.position
-            );
-        }
-    }
-
-    #[test]
-    fn a_wall_that_appears_around_a_player_pushes_them_out_rather_than_swallowing_them() {
-        // Terrain arrives late, another player builds, sand falls: a
-        // solid block can appear where the player already is, and the
-        // frame after it must not leave them able to walk *through* it.
-        let mut chunks = floor_world();
-        let mut player = Player::new((Vec3::new(8.5, 10.0, 8.5)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        player.update(&chunks, &[], Vec3::ZERO, Vec3::X, false, false, false, 1.0 / 60.0);
-
-        let mut chunk = chunks.get(ChunkPos::new(0, 0)).unwrap().clone();
-        for y in 10..12 {
-            chunk.set(8, y, 8, BLOCK_STONE);
-        }
-        chunks.insert(chunk);
-
-        // Walk hard into where the block now is for a second.
-        for _ in 0..60 {
-            player.update(&chunks, &[], Vec3::X, Vec3::X, false, false, true, 1.0 / 60.0);
-        }
-        // Being pushed out is fine; being inside it is not.
-        let inside = penetration(&chunks, player.position.as_vec3());
-        assert!(
-            inside <= 0.6,
-            "buried in a block that appeared around them: {inside} at {:?}",
-            player.position
-        );
-    }
-}
+#[path = "physics_solidity_tests.rs"]
+mod solidity_tests;
 
 /// What the *server* makes of how this client moves.
 ///
@@ -4933,694 +3556,8 @@ mod solidity_tests {
 /// the real `AntiCheat`, the real limits and the real world, because a
 /// second copy of either would agree with itself and prove nothing.
 #[cfg(test)]
-mod anticheat_agreement_tests {
-    use super::*;
-    use primitive_server::logic::anticheat::{AntiCheat, Verdict};
-    use primitive_server::logic::world::World;
-    use primitive_server::settings::AntiCheatSettings;
-    use primitive_shared::types::ChunkPos;
-
-    /// The world, from the same generator, in both crates' terms.
-    fn matching_worlds(seed: u32) -> (ChunkManager, World) {
-        let generator = primitive_shared::worldgen::WorldGen::new(seed);
-        let mut chunks = ChunkManager::new(4);
-        for cx in -1..=1 {
-            for cz in -1..=1 {
-                chunks.insert(generator.generate_chunk(ChunkPos::new(cx, cz)));
-            }
-        }
-        // The anti-cheat reads the *cached* world, so the chunks it
-        // will ask about have to be in it -- inserted from the same
-        // generator, so both sides are looking at the same ground.
-        let server_world = World::new(seed, 64);
-        for cx in -1..=1 {
-            for cz in -1..=1 {
-                server_world.insert(generator.generate_chunk(ChunkPos::new(cx, cz)));
-            }
-        }
-        (chunks, server_world)
-    }
-
-    /// **The client's clock, read off the wall the way the server's is.**
-    ///
-    /// These tests used to step a fixed three physics frames per message
-    /// and sleep 50 ms between messages, which on a quiet machine is the
-    /// same thing. Under `cargo test` with every core busy it is not: the
-    /// sleep overshoots, by hundreds of milliseconds at a time, and the
-    /// anti-cheat -- which times everything with `Instant::now()` -- saw a
-    /// body stay in the air several times longer than the simulation had
-    /// kept it there. A swimmer treading water at the surface for one
-    /// simulated second was *hovering* for three real ones; the test went
-    /// red with `W_HOVER`, blaming the physics for the scheduler, and green
-    /// on the rerun.
-    ///
-    /// A real client has no such gap: its frame time is measured with the
-    /// same clock the server reads. So the frames here are counted off it
-    /// too. **A stall past a second is forgiven rather than repaid**: the
-    /// anti-cheat's own `dt` is clamped to a second, and stepping the rest
-    /// on the next message would move the player further in one update
-    /// than its speed budget allows, which is a violation this helper
-    /// invented rather than one the physics made.
-    struct WallClock {
-        last: std::time::Instant,
-        /// Frames the wall clock has handed out and physics has not
-        /// stepped yet, fractions included.
-        owed: f32,
-        stepped: usize,
-    }
-
-    impl WallClock {
-        /// Started beside the anti-cheat, which is when its clock starts.
-        fn start() -> Self {
-            Self {
-                last: std::time::Instant::now(),
-                owed: 0.0,
-                stepped: 0,
-            }
-        }
-
-        /// Waits one send interval and hands back the physics frames that
-        /// really passed, numbered on from where the last call stopped.
-        /// Never empty, so a loop driven by it always moves.
-        fn next_send(&mut self, frames_per_update: usize) -> std::ops::Range<usize> {
-            std::thread::sleep(std::time::Duration::from_secs_f32(
-                frames_per_update as f32 / 60.0,
-            ));
-            let now = std::time::Instant::now();
-            self.owed += now.duration_since(self.last).as_secs_f32() * 60.0;
-            self.last = now;
-            let frames = (self.owed as usize).clamp(1, 60);
-            self.owed = (self.owed - frames as f32).clamp(0.0, 1.0);
-            let from = self.stepped;
-            self.stepped += frames;
-            from..self.stepped
-        }
-
-        fn stepped(&self) -> usize {
-            self.stepped
-        }
-    }
-
-    /// Walks a player around and hands every position to the anti-cheat
-    /// the way the client would.
-    fn walk_and_judge(seed: u32, wall_hugging: bool, seconds: f32) -> Vec<String> {
-        let (chunks, world) = matching_worlds(seed);
-        let start = {
-            let generator = primitive_shared::worldgen::WorldGen::new(seed);
-            Vec3::new(8.5, generator.height_at(8, 8) as f32 + 2.0, 8.5)
-        };
-        let mut player = Player::new(start.as_dvec3(), DEFAULT_MOVE_SPEED);
-        // Every limit at its shipped value. The speed budget and the
-        // rate limits are token buckets that refill against the wall
-        // clock, so this test runs in **real time** -- a simulation
-        // that ran a minute of walking in a millisecond would empty
-        // every bucket and report violations that say nothing about how
-        // the player moved.
-        let mut anticheat = AntiCheat::new(
-            AntiCheatSettings::default(),
-            8,
-            (f64::from(start.x), f64::from(start.y), f64::from(start.z)),
-        );
-
-        let mut complaints = Vec::new();
-        let mut rng = super::solidity_tests::Wander(seed ^ 0xBEEF);
-        let mut dir = Vec3::X;
-        let mut sequence = 0u32;
-        // The client sends its position at `player_update_hz`, not every
-        // frame, so the anti-cheat sees one message per several frames --
-        // and that is what its speed budget is calibrated against.
-        let frames_per_update = 3;
-        let frames = (seconds * 60.0) as usize;
-
-        // The client sends at `player_update_hz` and the frame loop runs
-        // at the frame rate; both are real time, and so is the budget
-        // being tested -- see `WallClock`.
-        let mut clock = WallClock::start();
-        while clock.stepped() < frames {
-            for frame in clock.next_send(frames_per_update) {
-                if frame % 7 == 0 {
-                    let angle = rng.next() * std::f32::consts::TAU;
-                    dir = Vec3::new(angle.cos(), 0.0, angle.sin());
-                }
-                if wall_hugging {
-                    // Straight at whatever is nearest, over and over: the
-                    // case the complaint is about.
-                    dir = Vec3::new(
-                        (frame as f32 * 0.11).cos(),
-                        0.0,
-                        (frame as f32 * 0.11).sin(),
-                    );
-                }
-                let jump = rng.next() > 0.9;
-                player.update(&chunks, &[], dir, Vec3::X, jump, jump, true, 1.0 / 60.0);
-            }
-            sequence += 1;
-            let verdict = anticheat.check_transform(
-                player.position.x,
-                player.position.y,
-                player.position.z,
-                player.grounded,
-                sequence,
-                &world,
-            );
-            match verdict {
-                Verdict::Allow => {}
-                Verdict::Reject { reason, .. } => complaints.push(reason),
-                Verdict::Kick(reason) => complaints.push(format!("kick: {reason}")),
-            }
-        }
-        complaints
-    }
-
-    /// **The three numbers the client and the server both have an
-    /// opinion about, checked against each other.**
-    ///
-    /// Everything else in this module walks a player around and asks the
-    /// real anti-cheat what it thought. That catches a disagreement in
-    /// the shape of the movement; it cannot catch a disagreement in the
-    /// *limits*, because a walk that never approaches one proves nothing
-    /// about where it is. And the limits are exactly the thing written
-    /// down twice: `move_speed` and `SPRINT_MULTIPLIER` live here,
-    /// `max_horizontal_speed` lives in the server's settings file, and
-    /// the only thing holding them together is a comment on
-    /// [`SPRINT_MULTIPLIER`] saying what the other one is.
-    ///
-    /// Raise the sprint without raising the budget and every sprinting
-    /// player on a server is rubber-banded -- and what they report is
-    /// "it teleports me when I run", which names neither number. So the
-    /// client's fastest honest move is *measured*, by running the real
-    /// collider, and held against the server's own default.
-    #[test]
-    fn the_fastest_an_honest_client_can_move_fits_inside_the_servers_limits() {
-        let limits = AntiCheatSettings::default();
-        let chunks = super::tests::floor_world();
-
-        // Flat out, on the flattest, grippiest thing there is.
-        let mut runner = Player::new((Vec3::new(8.0, 10.0, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        for _ in 0..600 {
-            runner.update(&chunks, &[], Vec3::X, Vec3::X, false, false, true, 1.0 / 60.0);
-        }
-        let sprint = runner.horizontal_speed();
-        assert!(
-            sprint < limits.max_horizontal_speed,
-            "a sprint of {sprint} b/s is at or past the server's budget of {}",
-            limits.max_horizontal_speed
-        );
-
-        // A jump is a climb with no ground under it, which is the shape
-        // of the flight cheat: it has to fit inside the run the server
-        // allows before it calls the client a liar.
-        let mut jumper = Player::new((Vec3::new(8.0, 10.0, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        jumper.update(&chunks, &[], Vec3::ZERO, Vec3::X, false, false, false, 1.0 / 60.0);
-        let floor = jumper.position.y;
-        jumper.update(&chunks, &[], Vec3::ZERO, Vec3::X, true, true, false, 1.0 / 60.0);
-        let mut apex = jumper.position.y;
-        for _ in 0..600 {
-            jumper.update(&chunks, &[], Vec3::ZERO, Vec3::X, false, false, false, 1.0 / 60.0);
-            apex = apex.max(jumper.position.y);
-            if jumper.grounded {
-                break;
-            }
-        }
-        let climb = apex - floor;
-        assert!(
-            climb < f64::from(limits.max_airborne_ascent),
-            "a jump climbs {climb} blocks against an allowance of {}",
-            limits.max_airborne_ascent
-        );
-
-        // ...and the fastest a body ever falls, which is a constant here
-        // and a limit there.
-        assert!(
-            TERMINAL_VELOCITY.abs() < limits.max_vertical_speed,
-            "terminal velocity {} is past the server's vertical limit of {}",
-            TERMINAL_VELOCITY.abs(),
-            limits.max_vertical_speed
-        );
-    }
-
-    #[test]
-    fn ordinary_movement_is_never_mistaken_for_cheating() {
-        for seed in [1337u32, 2024] {
-            let complaints = walk_and_judge(seed, false, 1.5);
-            assert!(
-                complaints.is_empty(),
-                "seed {seed}: the server would have corrected an ordinary player: {complaints:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn running_into_walls_is_never_mistaken_for_cheating() {
-        // The reported symptom, in the form the server sees it: a player
-        // pressed into terrain, over and over, from every angle.
-        for seed in [1337u32, 2024] {
-            let complaints = walk_and_judge(seed, true, 1.5);
-            assert!(
-                complaints.is_empty(),
-                "seed {seed}: running into walls got the player corrected: {complaints:?}"
-            );
-        }
-    }
-
-    /// A stone floor to y = 10 with `block` standing on the far half of
-    /// it, in both crates' terms.
-    ///
-    /// Half rather than all of it because the case worth testing is the
-    /// *transition*: a player who starts on top of the thing never asks
-    /// the collider to lift them onto it, and lifting is the half of
-    /// this the anti-cheat has an opinion about.
-    fn matching_ledge(block: primitive_shared::types::BlockId) -> (ChunkManager, World) {
-        use primitive_shared::types::{Chunk, CHUNK_VOLUME};
-        let mut blocks = vec![primitive_shared::types::BLOCK_AIR; CHUNK_VOLUME];
-        for y in 0..=10 {
-            for z in 0..16 {
-                for x in 0..16 {
-                    blocks[Chunk::index(x, y, z)] = primitive_shared::types::BLOCK_STONE;
-                }
-            }
-        }
-        for z in 0..16 {
-            for x in 8..16 {
-                blocks[Chunk::index(x, 11, z)] = block;
-            }
-        }
-        let mut chunks = ChunkManager::new(4);
-        let world = World::new(1, 64);
-        for cx in -1..=1 {
-            for cz in -1..=1 {
-                let chunk = Chunk {
-                    pos: ChunkPos::new(cx, cz),
-                    blocks: blocks.clone(),
-                };
-                chunks.insert(chunk.clone());
-                world.insert(chunk);
-            }
-        }
-        (chunks, world)
-    }
-
-    /// Walks east off the bare floor and onto the ledge, reporting
-    /// whatever the server made of it.
-    fn walk_onto_ledge(block: primitive_shared::types::BlockId) -> Vec<String> {
-        let (chunks, world) = matching_ledge(block);
-        let start = Vec3::new(2.5, 11.0, 8.5);
-        let mut player = Player::new(start.as_dvec3(), DEFAULT_MOVE_SPEED);
-        let mut anticheat = AntiCheat::new(
-            AntiCheatSettings::default(),
-            8,
-            (f64::from(start.x), f64::from(start.y), f64::from(start.z)),
-        );
-
-        let mut complaints = Vec::new();
-        let mut sequence = 0u32;
-        let frames_per_update = 3;
-        // Two seconds at a walk: five and a half blocks to the ledge
-        // against the eight and a half a walk covers, which leaves room
-        // for the acceleration at the start without leaving so much
-        // that a stuck player looks like a slow one.
-        // Real time, for the same reason `walk_and_judge` runs in it: the
-        // speed budget is a token bucket refilling against the wall clock.
-        let mut clock = WallClock::start();
-        while clock.stepped() < 120 {
-            for _ in clock.next_send(frames_per_update) {
-                // Straight at the ledge and over it, never jumping: a jump
-                // would clear the lip on its own and prove nothing about
-                // the step.
-                player.update(&chunks, &[], Vec3::X, Vec3::X, false, false, true, 1.0 / 60.0);
-            }
-            sequence += 1;
-            match anticheat.check_transform(
-                player.position.x,
-                player.position.y,
-                player.position.z,
-                player.grounded,
-                sequence,
-                &world,
-            ) {
-                Verdict::Allow => {}
-                Verdict::Reject { reason, .. } => complaints.push(reason),
-                Verdict::Kick(reason) => complaints.push(format!("kick: {reason}")),
-            }
-        }
-        assert!(
-            player.position.x > 8.0,
-            "the player never reached the ledge (x = {}), so nothing was tested",
-            player.position.x
-        );
-        complaints
-    }
-
-    #[test]
-    fn stepping_onto_a_part_height_block_is_never_mistaken_for_flying() {
-        // **The two blocks in the world that are not a whole cell**, and
-        // the exact case the anti-cheat's four-corner ground probe was
-        // written for. Stepping up, the client raises the player before
-        // gravity has anything to say about it: for a frame they are
-        // above the floor they left, moving upward, and claiming to be
-        // grounded -- which is what a flight cheat looks like from the
-        // server's side.
-        //
-        // Nothing tested it. The probe was fixed on the strength of an
-        // argument, and an argument is what this replaces.
-        // **Only what a step can actually climb.** The list is derived
-        // from the block table, and the table has furniture in it now:
-        // a table is six eighths tall, which is above
-        // `PLAYER_STEP_HEIGHT` and therefore something a player walks
-        // *into* rather than onto -- correctly, and the same as a wall.
-        // Walking at one and asserting nothing went wrong tested the
-        // wall, not the step, and the guard inside `walk_onto_ledge`
-        // said so out loud.
-        for (block, name, height) in super::tests::part_height_blocks() {
-            if height > primitive_shared::geometry::PLAYER_STEP_HEIGHT {
-                continue;
-            }
-            let complaints = walk_onto_ledge(block);
-            assert!(
-                complaints.is_empty(),
-                "walking onto a {name} got the player corrected: {complaints:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn jumping_out_of_the_water_is_never_mistaken_for_flying() {
-        // The clamber onto a bank and the jump off a ford's bottom are both
-        // a rise that goes on after the water ends, with no ground claimed
-        // -- the flight check's own signature -- and the server's copy of
-        // "is there water here" has to carry them to where a jump would.
-        // A ford a cell deep with a bank a block over its floor, and water
-        // two and ten deep with one a block over the water, waded and swum at
-        // with jump held.
-        use primitive_shared::types::{Chunk, BLOCK_STONE, BLOCK_WATER, CHUNK_VOLUME};
-        for (depth, bank, start) in [(1usize, 11usize, Vec3::new(8.5, 10.0, 8.5)), (2, 13, Vec3::new(8.5, 10.0, 8.5)), (10, 21, Vec3::new(8.0, 15.0, 8.5))] {
-            let mut blocks = vec![primitive_shared::types::BLOCK_AIR; CHUNK_VOLUME];
-            for y in 0..bank {
-                for z in 0..16 {
-                    for x in 0..16 {
-                        let shore = x >= 10 && y < bank;
-                        let id = if y < 10 || shore {
-                            BLOCK_STONE
-                        } else if y < 10 + depth {
-                            BLOCK_WATER
-                        } else {
-                            continue;
-                        };
-                        blocks[Chunk::index(x, y, z)] = id;
-                    }
-                }
-            }
-            let mut chunks = ChunkManager::new(4);
-            let world = World::new(1, 64);
-            for cx in -1..=1 {
-                for cz in -1..=1 {
-                    let chunk = Chunk { pos: ChunkPos::new(cx, cz), blocks: blocks.clone() };
-                    chunks.insert(chunk.clone());
-                    world.insert(chunk);
-                }
-            }
-            let mut player = Player::new(start.as_dvec3(), DEFAULT_MOVE_SPEED);
-            let mut anticheat =
-                AntiCheat::new(AntiCheatSettings::default(), 8, (f64::from(start.x), f64::from(start.y), f64::from(start.z)));
-            let mut complaints = Vec::new();
-            let mut sequence = 0u32;
-            let mut frame = 0usize;
-            let mut stood = false;
-            let mut clock = WallClock::start();
-            while clock.stepped() < 360 {
-                for _ in clock.next_send(3) {
-                    player.update(&chunks, &[], Vec3::X, Vec3::X, frame.is_multiple_of(30) || depth > 1, true, false, 1.0 / 60.0);
-                    frame += 1;
-                    stood |= player.grounded && (player.position.y - bank as f64).abs() < 0.01;
-                }
-                sequence += 1;
-                match anticheat.check_transform(player.position.x, player.position.y, player.position.z, player.grounded, sequence, &world) {
-                    Verdict::Allow => {}
-                    Verdict::Reject { reason, .. } => complaints.push(format!("at {:?}: {reason}", player.position)),
-                    Verdict::Kick(reason) => complaints.push(format!("kick at {:?}: {reason}", player.position)),
-                }
-            }
-            assert!(stood, "{depth} deep: never got out onto the bank, ended at {:?}", player.position);
-            assert!(complaints.is_empty(), "{depth} deep: getting out of the water was corrected: {complaints:?}");
-        }
-    }
-
-    /// A stone floor to y = 9 with water over it to y = 19, in both
-    /// crates' terms.
-    fn matching_lake() -> (ChunkManager, World) {
-        use primitive_shared::types::{Chunk, BLOCK_STONE, BLOCK_WATER, CHUNK_VOLUME};
-        let mut blocks = vec![primitive_shared::types::BLOCK_AIR; CHUNK_VOLUME];
-        for y in 0..primitive_shared::types::CHUNK_SIZE_Y {
-            let id = if y < 10 {
-                BLOCK_STONE
-            } else if y < 20 {
-                BLOCK_WATER
-            } else {
-                primitive_shared::types::BLOCK_AIR
-            };
-            for z in 0..16 {
-                for x in 0..16 {
-                    blocks[Chunk::index(x, y, z)] = id;
-                }
-            }
-        }
-        let mut chunks = ChunkManager::new(4);
-        let world = World::new(1, 64);
-        for cx in -1..=1 {
-            for cz in -1..=1 {
-                let chunk = Chunk {
-                    pos: ChunkPos::new(cx, cz),
-                    blocks: blocks.clone(),
-                };
-                chunks.insert(chunk.clone());
-                world.insert(chunk);
-            }
-        }
-        (chunks, world)
-    }
-
-    #[test]
-    fn swimming_up_a_lake_is_never_mistaken_for_flying() {
-        // **Rising is what a cheat does and what a swimmer does**, and
-        // the only thing telling them apart is that both sides agree
-        // there is water here. The client decides that from the deepest
-        // water anywhere inside the collider; the server decides it from
-        // three sample heights up the same column. Two rules for one
-        // question, and nothing held them together -- every test in this
-        // module walked.
-        //
-        // A disagreement here does not look like a bug. It looks like
-        // lag: the swimmer is snapped back down, once, somewhere near
-        // the surface, and only sometimes.
-        let (chunks, world) = matching_lake();
-        // Feet on the bed, head well under: the whole climb, surfacing
-        // included, is what has to survive.
-        let start = Vec3::new(8.5, 10.0, 8.5);
-        let mut player = Player::new(start.as_dvec3(), DEFAULT_MOVE_SPEED);
-        let mut anticheat = AntiCheat::new(
-            AntiCheatSettings::default(),
-            8,
-            (f64::from(start.x), f64::from(start.y), f64::from(start.z)),
-        );
-
-        let mut complaints = Vec::new();
-        let mut sequence = 0u32;
-        let frames_per_update = 3;
-        let mut highest = start.y;
-        let mut clock = WallClock::start();
-        while clock.stepped() < 300 {
-            for _ in clock.next_send(frames_per_update) {
-                // Holding jump, which is how you swim upward, and pressing
-                // forward so the hover check's horizontal requirement is
-                // met -- a swimmer treading water in one spot is a case the
-                // server deliberately leaves alone.
-                player.update(&chunks, &[], Vec3::X, Vec3::X, true, true, true, 1.0 / 60.0);
-                highest = highest.max(player.position.y as f32);
-            }
-            sequence += 1;
-            match anticheat.check_transform(
-                player.position.x,
-                player.position.y,
-                player.position.z,
-                player.grounded,
-                sequence,
-                &world,
-            ) {
-                Verdict::Allow => {}
-                Verdict::Reject { reason, .. } => {
-                    complaints.push(format!("at y={:.2}: {reason}", player.position.y))
-                }
-                Verdict::Kick(reason) => {
-                    complaints.push(format!("kick at y={:.2}: {reason}", player.position.y))
-                }
-            }
-        }
-        assert!(
-            highest > 17.0,
-            "the swimmer never climbed (highest y = {highest}), so nothing was tested"
-        );
-        assert!(
-            complaints.is_empty(),
-            "swimming up got the player corrected: {complaints:?}"
-        );
-    }
-
-    #[test]
-    fn climbing_out_of_a_lake_onto_a_shore_is_never_mistaken_for_flying() {
-        // **A new way to rise is a new thing for the anti-cheat to
-        // dislike.** The ledge climb used to stop where `swimming` did,
-        // which is under the surface; it now carries the player up to
-        // the waterline and a little past it on the coast (see
-        // `Player::afloat`). Those last few frames are the dangerous
-        // ones: the client is rising, is not on the ground, and the
-        // server's own water samples are about to stop finding water.
-        //
-        // A correction here would look like the lake spitting the player
-        // back in, once, at the last moment, and only sometimes -- which
-        // is the shape of complaint that takes a week to place.
-        let (chunks, world) = matching_lake();
-        let (chunks, world) = {
-            use primitive_shared::types::{ChunkPos, BLOCK_STONE};
-            // The same shore both tests use: solid to the waterline at
-            // x >= 10, in both crates' terms.
-            let mut chunks = chunks;
-            let mut chunk = chunks.get(ChunkPos::new(0, 0)).unwrap().clone();
-            for x in 10..16 {
-                for z in 0..16 {
-                    for y in 0..20 {
-                        chunk.set(x, y, z, BLOCK_STONE);
-                    }
-                }
-            }
-            chunks.insert(chunk.clone());
-            world.insert(chunk.unpack());
-            (chunks, world)
-        };
-
-        let start = Vec3::new(8.5, 15.0, 8.5);
-        let mut player = Player::new(start.as_dvec3(), DEFAULT_MOVE_SPEED);
-        let mut anticheat = AntiCheat::new(
-            AntiCheatSettings::default(),
-            8,
-            (f64::from(start.x), f64::from(start.y), f64::from(start.z)),
-        );
-
-        let mut complaints = Vec::new();
-        let mut sequence = 0u32;
-        let frames_per_update = 3;
-        let mut escaped = false;
-        let mut clock = WallClock::start();
-        while clock.stepped() < 300 {
-            for _ in clock.next_send(frames_per_update) {
-                player.update(&chunks, &[], Vec3::X, Vec3::X, true, true, false, 1.0 / 60.0);
-                escaped |= player.grounded && !player.in_water;
-            }
-            sequence += 1;
-            match anticheat.check_transform(
-                player.position.x,
-                player.position.y,
-                player.position.z,
-                player.grounded,
-                sequence,
-                &world,
-            ) {
-                Verdict::Allow => {}
-                Verdict::Reject { reason, .. } => {
-                    complaints.push(format!("at y={:.2}: {reason}", player.position.y))
-                }
-                Verdict::Kick(reason) => {
-                    complaints.push(format!("kick at y={:.2}: {reason}", player.position.y))
-                }
-            }
-        }
-        assert!(
-            escaped,
-            "the player never got out of the water, so nothing was tested"
-        );
-        assert!(
-            complaints.is_empty(),
-            "climbing out of the lake got the player corrected: {complaints:?}"
-        );
-    }
-
-    #[test]
-    fn floating_at_the_surface_is_never_mistaken_for_hovering() {
-        // The other half, and the one the hover check can reach: a
-        // swimmer who has arrived at the surface stops climbing, keeps
-        // moving horizontally, and has nothing but water underneath --
-        // airborne, level, and over air, which is three of the four
-        // things `W_HOVER` is looking for. The fourth is that the server
-        // still sees water at one of its sample heights, and a swimmer
-        // floats with most of the body *out* of it.
-        let (chunks, world) = matching_lake();
-        let start = Vec3::new(8.5, 18.0, 8.5);
-        let mut player = Player::new(start.as_dvec3(), DEFAULT_MOVE_SPEED);
-        let mut anticheat = AntiCheat::new(
-            AntiCheatSettings::default(),
-            8,
-            (f64::from(start.x), f64::from(start.y), f64::from(start.z)),
-        );
-
-        // Long enough to pass `max_hover_seconds` several times over,
-        // because a hover flag needs the clock as well as the geometry.
-        let seconds = AntiCheatSettings::default().max_hover_seconds * 3.0 + 1.0;
-        let updates = (seconds * 20.0) as usize;
-        let mut complaints = Vec::new();
-        let mut sequence = 0u32;
-        let mut clock = WallClock::start();
-        while clock.stepped() < updates * 3 {
-            for _ in clock.next_send(3) {
-                player.update(&chunks, &[], Vec3::X, Vec3::X, false, false, true, 1.0 / 60.0);
-            }
-            sequence += 1;
-            match anticheat.check_transform(
-                player.position.x,
-                player.position.y,
-                player.position.z,
-                player.grounded,
-                sequence,
-                &world,
-            ) {
-                Verdict::Allow => {}
-                Verdict::Reject { reason, .. } => {
-                    complaints.push(format!("at y={:.2}: {reason}", player.position.y))
-                }
-                Verdict::Kick(reason) => {
-                    complaints.push(format!("kick at y={:.2}: {reason}", player.position.y))
-                }
-            }
-        }
-        assert!(
-            complaints.is_empty(),
-            "floating at the surface got the player corrected: {complaints:?}"
-        );
-    }
-
-
-    #[test]
-    fn a_part_height_block_is_stood_on_at_its_own_height() {
-        // What the step is *for*, and the number both sides have to
-        // agree about: the collider rests on the top of the box, not on
-        // the top of the cell. If these ever came apart the player would
-        // stand a quarter of a block inside a campfire or a half block
-        // above it, and the server would see a position its own ground
-        // probe could not explain.
-        for (block, name, height) in super::tests::part_height_blocks() {
-            let (chunks, _) = matching_ledge(block);
-            let mut player = Player::new((Vec3::new(12.5, 13.0, 8.5)).as_dvec3(), DEFAULT_MOVE_SPEED);
-            for _ in 0..90 {
-                player.update(&chunks, &[], Vec3::ZERO, Vec3::X, false, false, true, 1.0 / 60.0);
-            }
-            assert!(
-                (player.position.y - f64::from(11.0 + height)).abs() < 0.05,
-                "a player dropped onto a {name} settled at {} rather than {}",
-                player.position.y,
-                11.0 + height
-            );
-            assert!(player.grounded, "...and did not think they had landed");
-        }
-    }
-}
+#[path = "physics_anticheat_agreement_tests.rs"]
+mod anticheat_agreement_tests;
 
 /// Snow still slows you down -- that part was never a layer.
 #[cfg(test)]
@@ -5786,915 +3723,15 @@ without the local frame  {per_step:.2} us/update");
 }
 
 #[cfg(test)]
-mod water_tests {
-    use super::tests::*;
-    use super::*;
-
-    #[test]
-    fn you_do_not_walk_on_water() {
-        // Regression: water used to be collidable, so the surface of a
-        // lake behaved like a solid floor.
-        let chunks = lake_world();
-        let mut player = Player::new((Vec3::new(8.0, 25.0, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        for _ in 0..120 {
-            player.update(&chunks, &[], Vec3::ZERO, Vec3::X, false, false, false, 1.0 / 60.0);
-        }
-        assert!(
-            player.position.y < 20.0,
-            "player stayed on the surface at y={}",
-            player.position.y
-        );
-        assert!(player.in_water, "should be in the water by now");
-    }
-
-    #[test]
-    fn you_sink_slowly_rather_than_falling() {
-        let chunks = lake_world();
-        let mut swimmer = Player::new((Vec3::new(8.0, 18.0, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        let mut faller = Player::new((Vec3::new(8.0, 18.0, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        let air = floor_world();
-
-        for _ in 0..30 {
-            swimmer.update(&chunks, &[], Vec3::ZERO, Vec3::X, false, false, false, 1.0 / 60.0);
-            faller.update(&air, &[], Vec3::ZERO, Vec3::X, false, false, false, 1.0 / 60.0);
-        }
-        assert!(
-            swimmer.position.y > faller.position.y,
-            "sinking ({}) should be slower than falling ({})",
-            swimmer.position.y,
-            faller.position.y
-        );
-        // **The property, rather than the constant that used to
-        // enforce it.** There is no cap on sinking any more -- see the
-        // note where `WATER_SINK_SPEED` was -- so what is checked is
-        // what the cap was there for: water is not air, and a body in
-        // it is going nowhere near as fast.
-        assert!(
-            swimmer.velocity.y.abs() < faller.velocity.y.abs() * 0.5,
-            "sinking at {} against falling at {}",
-            swimmer.velocity.y,
-            faller.velocity.y
-        );
-    }
-
-    /// Runs a player for `seconds` with the given input.
-    fn run(
-        chunks: &ChunkManager,
-        player: &mut Player,
-        wish: Vec3,
-        look: Vec3,
-        jump: bool,
-        seconds: f32,
-    ) {
-        for _ in 0..(seconds * 60.0) as usize {
-            player.update(chunks, &[], wish, look, false, jump, false, 1.0 / 60.0);
-        }
-    }
-
-    #[test]
-    fn a_swimmer_left_alone_floats_with_their_head_out() {
-        // **The one that matters.** Doing nothing used to sink you until
-        // you drowned, so staying alive in a lake meant holding jump for
-        // as long as you were in it.
-        let chunks = lake_world(); // water to the top of y = 19
-        let surface = 19.0 + primitive_shared::fluid::surface_height(
-            primitive_shared::types::BLOCK_WATER,
-        );
-
-        // From well under, and from a fall in: both end up at the same
-        // place, because it is an equilibrium and not a starting state.
-        for start in [12.0f32, 25.0] {
-            let mut player = Player::new((Vec3::new(8.0, start, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-            run(&chunks, &mut player, Vec3::ZERO, Vec3::X, false, 15.0);
-
-            let submersion = surface - player.position.y as f32;
-            assert!(
-                (submersion - FLOAT_SUBMERSION).abs() < 0.15,
-                "from {start} it settled {submersion} deep, not {FLOAT_SUBMERSION}"
-            );
-            assert!(!player.submerged, "a floating player must be able to breathe");
-            assert!(player.swimming, "...while still being in the water");
-        }
-    }
-
-    #[test]
-    fn a_shallow_puddle_is_walked_through_rather_than_swum_in() {
-        // Regression, and the reason `submersion` is a number rather
-        // than three yes-or-nos: a cell of water can hold an eighth now,
-        // and an eighth-deep film used to put the player into swimming
-        // mode -- a third of their speed, no friction underfoot, and the
-        // jump key swimming them upward out of the puddle.
-        use primitive_shared::types::{with_layers, BLOCK_WATER};
-        let ankle_deep = floor_with(8, 8, with_layers(BLOCK_WATER, 1));
-        let mut player = Player::new((Vec3::new(8.5, 10.0, 8.5)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        player.refresh_fluid_state_here(&ankle_deep);
-
-        assert!(player.in_water, "the feet are in it");
-        assert!(!player.swimming, "an eighth of a block is not something to swim in");
-
-        // ...and it is still walking: on the ground, and a jump is a
-        // jump rather than a stroke.
-        run(&ankle_deep, &mut player, Vec3::ZERO, Vec3::X, false, 0.5);
-        assert!(player.grounded, "a wading player stands on the bottom");
-        player.update(&ankle_deep, &[], Vec3::ZERO, Vec3::X, true, true, false, 1.0 / 60.0);
-        assert!(player.jumped, "the jump key must still jump in a puddle");
-    }
-
-    #[test]
-    fn one_cell_of_water_is_a_ford_and_two_is_a_lake() {
-        // **The boundary the whole wading regime turns on, and it is
-        // two centimetres wide.** A player standing on the floor of a
-        // cell of water is `1.0 - fluid::SURFACE_DROP` = 0.88 deep in
-        // it, whatever the simulation thinks that cell's depth is --
-        // every cell of water is drawn and collided at one height, on
-        // purpose (see `fluid::surface_height`). `SWIM_DEPTH` is 0.90.
-        //
-        // So six hundredths of a block of clearance is all that keeps a
-        // stream from being something you have to swim across. The
-        // arithmetic of that is asserted where the constant is, at
-        // compile time (see the `const _` under `SWIM_DEPTH`); what is
-        // here is the same statement made through the collider, against
-        // a floor of real water rather than against three numbers.
-        use primitive_shared::types::BLOCK_WATER;
-        let one_deep = flooded_floor(1);
-        let mut wader = Player::new((Vec3::new(8.5, 10.0, 8.5)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        run(&one_deep, &mut wader, Vec3::ZERO, Vec3::X, false, 0.5);
-        assert!(wader.in_water && !wader.swimming, "one block of water is a ford");
-        assert!(wader.grounded, "a wading player stands on the bottom");
-
-        let two_deep = flooded_floor(2);
-        let mut swimmer = Player::new((Vec3::new(8.5, 10.0, 8.5)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        swimmer.refresh_fluid_state_here(&two_deep);
-        assert!(swimmer.swimming, "two blocks of water is a lake");
-
-        // The depth in the cell is not what decides it, and must not
-        // start being: the thin end of a spill is a ford exactly like
-        // the full cell beside it, because that is how both are drawn.
-        for layers in 1..=primitive_shared::fluid::SOURCE_DEPTH {
-            let chunks = floor_with(8, 8, primitive_shared::types::with_layers(BLOCK_WATER, layers));
-            let mut player = Player::new((Vec3::new(8.5, 10.0, 8.5)).as_dvec3(), DEFAULT_MOVE_SPEED);
-            player.refresh_fluid_state_here(&chunks);
-            assert!(
-                !player.swimming,
-                "a cell {layers} eighths deep read as somewhere to swim"
-            );
-        }
-    }
-
-    /// The stone floor of `floor_world` with `cells` of water standing
-    /// on it, everywhere a walker can reach.
-    fn flooded_floor(cells: usize) -> ChunkManager {
-        use primitive_shared::types::{ChunkPos, BLOCK_WATER};
-        let mut chunks = floor_world();
-        for cx in -1..=1 {
-            for cz in -1..=1 {
-                let mut chunk = chunks.get(ChunkPos::new(cx, cz)).unwrap().clone();
-                for x in 0..16 {
-                    for z in 0..16 {
-                        for y in 10..10 + cells {
-                            chunk.set(x, y, z, BLOCK_WATER);
-                        }
-                    }
-                }
-                chunks.insert(chunk);
-            }
-        }
-        chunks
-    }
-
-    #[test]
-    fn a_diver_is_lifted_the_same_however_far_into_a_cell_their_feet_are() {
-        // **The client's copy of the twelve per cent at the top of a
-        // submerged cell**, which the server's drowning check and the
-        // anti-cheat had already closed and this had not. A full cell of
-        // water stops `SURFACE_DROP` short of its ceiling, but that drop
-        // belongs to the cell where the *air* starts -- so a cell with
-        // more water above it is wet to the top of itself, which is what
-        // `fluid::surface_height_with_above` says.
-        //
-        // Asking `surface_height` instead put the surface an eighth of a
-        // block low, and because the answer is capped at the player's own
-        // height the error showed up only sometimes: submersion swung
-        // between 1.68 and 1.80 with nothing but where in a cell the
-        // feet happened to be. Buoyancy is a spring in that number (see
-        // `BUOYANCY`), so a diver's lift pulsed between 2.4 and 4.0
-        // blocks a second squared once every block they rose, and the
-        // drag pulsed with it. What is left of the margin matters too:
-        // 1.68 is only six hundredths clear of `EYE_HEIGHT`, so the
-        // underwater fog and the muffled sound were that far from
-        // flickering on and off a metre under the surface.
-        let chunks = lake_world(); // water fills y = 10..=19
-        for step in 0..40 {
-            let feet = 13.0 + step as f32 / 40.0;
-            let mut player = Player::new((Vec3::new(8.5, feet, 8.5)).as_dvec3(), DEFAULT_MOVE_SPEED);
-            player.refresh_fluid_state_here(&chunks);
-            assert_eq!(
-                player.submersion, PLAYER_HEIGHT,
-                "a player at {feet}, three blocks under the surface, read as \
-                 {} submerged out of {PLAYER_HEIGHT}",
-                player.submersion,
-            );
-            assert!(player.submerged, "...and could see out of the water at {feet}");
-        }
-    }
-
-    #[test]
-    fn wading_is_slower_than_walking_and_faster_than_swimming() {
-        // The three regimes in one line, and the order is the whole
-        // point: crossing a ford must not be either as quick as the path
-        // beside it or as slow as the lake beyond it.
-        use primitive_shared::types::{with_layers, BLOCK_WATER};
-        let distance = |chunks: &ChunkManager, start: f32| {
-            let mut player = Player::new((Vec3::new(2.0, start, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-            run(chunks, &mut player, Vec3::X, Vec3::X, false, 1.5);
-            player.position.x - 2.0
-        };
-
-        let dry = distance(&floor_world(), 10.0);
-        // Knee deep, everywhere the player might walk.
-        let mut ford = floor_world();
-        let mut chunk = ford.get(primitive_shared::types::ChunkPos::new(0, 0)).unwrap().clone();
-        for x in 0..16 {
-            for z in 0..16 {
-                chunk.set(x, 10, z, with_layers(BLOCK_WATER, 5));
-            }
-        }
-        ford.insert(chunk);
-        let waded = distance(&ford, 10.0);
-        let swum = distance(&lake_world(), 15.0);
-
-        assert!(waded < dry, "wading ({waded}) was as quick as walking ({dry})");
-        assert!(waded > swum, "wading ({waded}) was as slow as swimming ({swum})");
-    }
-
-    #[test]
-    fn a_stroke_carries_you_on_after_you_stop_pressing() {
-        // Water has inertia. Velocity used to be *assigned* from the
-        // input, so a swimmer reached full speed and stopped dead inside
-        // one frame -- the exact thing ground movement was rewritten to
-        // stop doing, in the one place where it is least believable.
-        let chunks = lake_world();
-        let mut player = Player::new((Vec3::new(2.0, 15.0, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        run(&chunks, &mut player, Vec3::X, Vec3::X, false, 2.0);
-        let cruising = player.velocity.x;
-        assert!(cruising > 0.5, "never got going: {cruising}");
-
-        player.update(&chunks, &[], Vec3::ZERO, Vec3::X, false, false, false, 1.0 / 60.0);
-        assert!(player.velocity.x < cruising, "the water did not slow them");
-        assert!(player.velocity.x > 0.0, "stopped dead in a single frame");
-
-        // **The glide, which is the property this model was rewritten
-        // for.** A second after letting go a swimmer is still moving at
-        // a quarter of a block a second or better. Under the old
-        // exponential law -- ninety-eight per cent gone every second --
-        // they were down to four hundredths by now, which is a dead
-        // stop dressed up as drag.
-        run(&chunks, &mut player, Vec3::ZERO, Vec3::X, false, 1.0);
-        assert!(
-            player.velocity.x > 0.25,
-            "the coast lasted no time at all: {}",
-            player.velocity.x
-        );
-
-        // ...and it does end. A quadratic law on its own decays as
-        // `1/t` and never actually stops, which is why there is a
-        // linear term beside it -- see `WATER_LINEAR_SIDEWAYS`.
-        run(&chunks, &mut player, Vec3::ZERO, Vec3::X, false, 4.0);
-        assert!(
-            player.velocity.x.abs() < 0.05,
-            "never came to rest: {}",
-            player.velocity.x
-        );
-    }
-
-    /// **How deep you go is how fast you arrived.** Under the old model
-    /// entry was one multiply -- `velocity.y *= 0.25` on the frame the
-    /// water was touched -- so stepping off a kerb and falling fifty
-    /// blocks put you at the same depth. That is a number, not a splash.
-    ///
-    /// A v-squared law gives this for nothing: the speed decays as
-    /// `e^(-k x)`, so the distance travelled scales with the log of the
-    /// entry speed. It is not much deeper for a much longer fall, which
-    /// is also what water does.
-    #[test]
-    fn falling_further_puts_you_deeper() {
-        let chunks = lake_world();
-        // The surface is at 20; drop from well above it so the fall has
-        // somewhere to build up.
-        let depth_after = |from: f32| {
-            let mut player = Player::new((Vec3::new(8.0, from, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-            let mut deepest = from;
-            for _ in 0..240 {
-                player.update(&chunks, &[], Vec3::ZERO, Vec3::X, false, false, false, 1.0 / 120.0);
-                deepest = deepest.min(player.position.y as f32);
-            }
-            20.0 - deepest
-        };
-
-        let stepped = depth_after(21.0);
-        let dropped = depth_after(40.0);
-        assert!(
-            dropped > stepped + 0.4,
-            "a fifty-block fall ({dropped:.2}) went no deeper than a step ({stepped:.2})"
-        );
-        // ...and it is still a lake rather than a hole: the bed is at
-        // 10, and nothing may reach it by falling.
-        assert!(dropped < 9.0, "a fall carried through {dropped:.2} blocks of water");
-    }
-
-    /// Drag is in proportion to how much of the body is in the water, so
-    /// walking out of a lake is continuous rather than a cliff at the
-    /// waist.
-    #[test]
-    fn half_a_body_in_the_water_gets_half_the_water() {
-        let resistance = |submersion: f32| {
-            let mut player = Player::new((Vec3::new(8.0, 15.0, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-            player.submersion = submersion;
-            player.velocity = Vec3::new(3.0, 0.0, 0.0);
-            player.apply_water_drag(1.0 / 60.0);
-            3.0 - player.velocity.x
-        };
-        let deep = resistance(PLAYER_HEIGHT);
-        let half = resistance(PLAYER_HEIGHT * 0.5);
-        assert!(deep > 0.0, "fully under the water and nothing slowed it");
-        assert!(
-            (half / deep - 0.5).abs() < 0.02,
-            "half a body took {:.0}% of the drag rather than half",
-            half / deep * 100.0
-        );
-    }
-
-    #[test]
-    fn looking_down_and_swimming_forward_is_how_you_dive() {
-        // There is no crouch key, so this is the only way down there is
-        // -- and without it buoyancy would make the bottom of a lake
-        // unreachable.
-        let chunks = lake_world();
-        let steep = Vec3::new(0.17, -0.985, 0.0).normalize();
-        let mut diver = Player::new((Vec3::new(8.0, 18.0, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        let mut floater = Player::new((Vec3::new(8.0, 18.0, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-
-        run(&chunks, &mut diver, Vec3::X, steep, false, 3.0);
-        run(&chunks, &mut floater, Vec3::ZERO, Vec3::X, false, 3.0);
-
-        assert!(
-            diver.position.y < floater.position.y - 3.0,
-            "diving ({}) went nowhere against floating ({})",
-            diver.position.y,
-            floater.position.y
-        );
-        assert!(diver.position.y > 10.0, "dived through the lake bed");
-
-        // ...and strafing is level however steeply you look, or every
-        // sideways stroke would be a dive.
-        let mut strafer = Player::new((Vec3::new(8.0, 15.0, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        let before = strafer.position.y;
-        run(&chunks, &mut strafer, Vec3::Z, steep, false, 1.0);
-        assert!(
-            strafer.position.y > before - 0.5,
-            "a strafe dived: {} to {}",
-            before,
-            strafer.position.y
-        );
-    }
-
-    #[test]
-    fn swimming_into_a_bank_climbs_out_of_the_water() {
-        // A swimmer is never grounded, so the step-up that walks a
-        // player over a kerb never fires for them: the bank of a river
-        // was a wall, and the only way out was to hold jump until you
-        // cleared the top and then swim forward.
-        //
-        // A lake with a solid shelf standing in it at x >= 10, whose top
-        // is above the water.
-        use primitive_shared::types::{Chunk, ChunkPos, BLOCK_STONE};
-        let mut chunks = lake_world();
-        let mut chunk = chunks.get(ChunkPos::new(0, 0)).unwrap().clone();
-        for x in 10..16 {
-            for z in 0..16 {
-                for y in 0..=20 {
-                    chunk.set(x, y, z, BLOCK_STONE);
-                }
-            }
-        }
-        let _ = Chunk::index(0, 0, 0);
-        chunks.insert(chunk);
-
-        let mut player = Player::new((Vec3::new(8.0, 15.0, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        let start = player.position.y;
-        run(&chunks, &mut player, Vec3::X, Vec3::X, false, 6.0);
-
-        assert!(
-            player.position.y > start + 1.0,
-            "swimming into the bank did not climb it: {} to {}",
-            start,
-            player.position.y
-        );
-        // ...and the climb stops at the surface rather than walking up
-        // the cliff into the sky.
-        assert!(
-            player.position.y < 22.0,
-            "climbed straight out of the world: {}",
-            player.position.y
-        );
-    }
-
-    /// A lake with a shore standing in it at x >= 10, whose top is
-    /// `top`, and the nine chunks a walker needs.
-    fn lake_with_a_shore(top: usize) -> ChunkManager {
-        use primitive_shared::types::{ChunkPos, BLOCK_STONE};
-        let mut chunks = lake_world();
-        let mut chunk = chunks.get(ChunkPos::new(0, 0)).unwrap().clone();
-        for x in 10..16 {
-            for z in 0..16 {
-                for y in 0..top {
-                    chunk.set(x, y, z, BLOCK_STONE);
-                }
-            }
-        }
-        chunks.insert(chunk);
-        chunks
-    }
-
-    #[test]
-    fn a_swimmer_can_get_out_of_the_water_onto_a_shore() {
-        // **"В воде невозможно прыгать."** Everything that lifts a
-        // player out of water -- the jump stroke and the ledge climb --
-        // used to be gated on `swimming`, which is false the moment the
-        // water is no longer waist deep. So the climb carried the
-        // swimmer to their waist and stopped, `grounded` was false
-        // because the bank is beside them rather than under them, and
-        // the step-up that walks a player over a kerb needs ground to
-        // have been standing on. Measured against a shore at the
-        // waterline: ten seconds of swimming into it left the player at
-        // y=19.14 with the water surface at 19.88, bobbing there for as
-        // long as anybody cared to watch, and the jump key did nothing
-        // about it.
-        //
-        // The shore's top is the waterline, which is what a shore is.
-        // A cliff standing a metre out of the lake is not climbable from
-        // the water and is not meant to be -- see `LEDGE_CLIMB_SPEED`.
-        let chunks = lake_with_a_shore(20);
-        let mut player = Player::new((Vec3::new(8.0, 15.0, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        let mut escaped = false;
-        for _ in 0..600 {
-            player.update(&chunks, &[], Vec3::X, Vec3::X, true, true, false, 1.0 / 60.0);
-            escaped |= player.grounded && !player.in_water;
-        }
-        assert!(
-            escaped,
-            "never got out of the water: ended at {:?}, grounded {}, in water {}",
-            player.position, player.grounded, player.in_water
-        );
-    }
-
-    #[test]
-    fn the_jump_key_still_lifts_you_when_the_water_is_below_your_waist() {
-        // The other half of the same gate, without a bank in it. A
-        // player surfacing is off the ground, in the water, and *not*
-        // swimming -- the band between `SWIM_DEPTH` and the surface --
-        // and in that band the jump key used to fall through to the
-        // airborne branch, which reads neither jump flag. Half out of a
-        // lake with nothing to push off, holding jump did nothing at
-        // all.
-        let chunks = lake_world();
-        // Feet a little under the surface (19.88): shallower than
-        // `SWIM_DEPTH`, so this is the band and not swimming.
-        let start = Vec3::new(8.0, 19.4, 8.0);
-        //
-        // Ten frames and no more. The player is sinking the whole time,
-        // and left alone they are back below `SWIM_DEPTH` inside a third
-        // of a second -- at which point the old gate opens again and the
-        // test stops being about the band at all. The assertion at the
-        // end is what says it never left it.
-        let lift = |jump: bool| {
-            let mut player = Player::new(start.as_dvec3(), DEFAULT_MOVE_SPEED);
-            player.refresh_fluid_state_here(&chunks);
-            assert!(player.in_water, "the fixture is dry");
-            assert!(!player.swimming, "the fixture is deep enough to swim in");
-            for _ in 0..10 {
-                player.update(&chunks, &[], Vec3::ZERO, Vec3::X, jump, jump, false, 1.0 / 60.0);
-            }
-            assert!(!player.swimming, "sank out of the band being tested");
-            player.position.y
-        };
-        let held = lift(true);
-        let idle = lift(false);
-        assert!(
-            held > idle + 0.05,
-            "holding jump at the waterline changed nothing: {held} against {idle}"
-        );
-    }
-
-    #[test]
-    fn a_swimmer_never_looks_like_a_runner_to_the_view_bob() {
-        // `lib.rs` bills a sprint -- and bobs the view to it -- on
-        // "sprinting and grounded and not swimming and actually
-        // moving". The two flags in the middle come from here, so a
-        // change to what counts as ground or as swimming can switch the
-        // run bob on in a lake without anything in `lib.rs` changing.
-        // Nothing would fail; the camera would just start lurching
-        // underwater.
-        let chunks = lake_world();
-        let mut player = Player::new((Vec3::new(2.0, 15.0, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        for _ in 0..600 {
-            player.update(&chunks, &[], Vec3::X, Vec3::X, true, true, true, 1.0 / 60.0);
-            assert!(
-                !(player.grounded && !player.swimming && player.horizontal_speed() > 0.5),
-                "a swimmer read as a runner at {:?}: grounded {}, swimming {}, speed {}",
-                player.position,
-                player.grounded,
-                player.swimming,
-                player.horizontal_speed()
-            );
-        }
-    }
-
-    #[test]
-    fn holding_jump_swims_upward() {
-        let chunks = lake_world();
-        let mut player = Player::new((Vec3::new(8.0, 12.0, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        let start = player.position.y;
-        for _ in 0..60 {
-            player.update(&chunks, &[], Vec3::ZERO, Vec3::X, true, true, false, 1.0 / 60.0);
-        }
-        assert!(
-            player.position.y > start + 1.0,
-            "should have risen, went from {start} to {}",
-            player.position.y
-        );
-    }
-
-    #[test]
-    fn swimming_up_does_not_launch_you_out_of_the_lake() {
-        // Set-don't-add: holding jump rises steadily instead of
-        // accelerating into orbit.
-        let chunks = lake_world();
-        let mut player = Player::new((Vec3::new(8.0, 12.0, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        for _ in 0..60 {
-            player.update(&chunks, &[], Vec3::ZERO, Vec3::X, true, true, false, 1.0 / 60.0);
-            assert!(
-                player.velocity.y <= SWIM_UP_SPEED + 0.01,
-                "swim speed ran away: {}",
-                player.velocity.y
-            );
-        }
-    }
-
-    /// Stone to y = 9, `depth` cells of water over it, and -- when `bank` is
-    /// given -- stone at x >= 10 up to that height (exclusive).
-    fn water_with_a_bank(depth: usize, bank: Option<usize>) -> ChunkManager {
-        use primitive_shared::types::{ChunkPos, BLOCK_AIR, BLOCK_STONE, BLOCK_WATER};
-        let mut chunks = world_of(|y| {
-            if y < 10 {
-                BLOCK_STONE
-            } else if y < 10 + depth {
-                BLOCK_WATER
-            } else {
-                BLOCK_AIR
-            }
-        });
-        if let Some(top) = bank {
-            let mut chunk = chunks.get(ChunkPos::new(0, 0)).unwrap().clone();
-            for x in 10..16 {
-                for z in 0..16 {
-                    for y in 0..top {
-                        chunk.set(x, y, z, BLOCK_STONE);
-                    }
-                }
-            }
-            chunks.insert(chunk);
-        }
-        chunks
-    }
-
-    /// The highest the feet get after one press of jump from standing
-    /// still at `start`, the key held for a third of a second as a person
-    /// holds it.
-    fn apex_of_a_jump(chunks: &ChunkManager, player: &mut Player) -> f64 {
-        for _ in 0..60 {
-            player.update(chunks, &[], Vec3::ZERO, Vec3::X, false, false, false, 1.0 / 60.0);
-        }
-        let floor = player.position.y;
-        let mut highest = floor;
-        for frame in 0..90 {
-            let held = frame < 20;
-            player.update(chunks, &[], Vec3::ZERO, Vec3::X, frame == 0, held, false, 1.0 / 60.0);
-            highest = highest.max(player.position.y);
-        }
-        highest - floor
-    }
-
-    #[test]
-    fn a_jump_from_the_bottom_of_a_ford_is_a_jump_and_lower_than_one_on_land() {
-        // "В воде прыгать нельзя нормально." Measured before the fix: a jump
-        // from the floor of one cell of water, key held as a person holds it,
-        // rose 0.2 of a block -- the stroke's cap cut the take-off to three
-        // blocks a second on the second frame.
-        let land = apex_of_a_jump(&floor_world(), &mut Player::new(DVec3::new(8.5, 10.0, 8.5), DEFAULT_MOVE_SPEED));
-        let ford = water_with_a_bank(1, None);
-        let wet = apex_of_a_jump(&ford, &mut Player::new(DVec3::new(8.5, 10.0, 8.5), DEFAULT_MOVE_SPEED));
-        assert!(wet > 1.05, "a jump from the bottom of a ford rose {wet}, which is not out of it");
-        assert!(wet < land - 0.1, "a jump in a ford rose {wet} and one on land {land}: the water took nothing");
-    }
-
-    #[test]
-    fn a_wader_jumps_out_of_a_ford_onto_a_bank_a_block_high() {
-        let chunks = water_with_a_bank(1, Some(11));
-        // The bank is six cells wide and the ford goes on past it, so what
-        // is asked is whether the wader ever stood on it.
-        let mut player = Player::new(DVec3::new(8.5, 10.0, 8.5), DEFAULT_MOVE_SPEED);
-        let mut stood = false;
-        for frame in 0..240 {
-            player.update(&chunks, &[], Vec3::X, Vec3::X, frame % 30 == 0, true, false, 1.0 / 60.0);
-            stood |= player.grounded && (player.position.y - 11.0).abs() < 0.01;
-        }
-        assert!(stood, "a wader jumping at a bank a block high never stood on it, and ended at {:?}", player.position);
-    }
-
-    #[test]
-    fn a_swimmer_jumps_out_onto_a_bank_a_block_over_the_water() {
-        // A lake ten deep, its surface at 19.88, and a bank whose top is at 21
-        // -- a block over the water's own cell. The ledge climb stops at the
-        // surface on purpose, and before the clamber this was a wall: the
-        // swimmer bobbed at its foot, holding the keys, for ever.
-        let chunks = water_with_a_bank(10, Some(21));
-        let mut player = Player::new(DVec3::new(8.0, 15.0, 8.5), DEFAULT_MOVE_SPEED);
-        let mut stood = false;
-        for _ in 0..600 {
-            player.update(&chunks, &[], Vec3::X, Vec3::X, true, true, false, 1.0 / 60.0);
-            stood |= player.grounded && !player.in_water && (player.position.y - 21.0).abs() < 0.01;
-        }
-        assert!(stood, "a swimmer never got out onto the bank, and ended at {:?}", player.position);
-    }
-
-    #[test]
-    fn a_bank_two_blocks_over_the_water_is_not_jumped_onto_from_the_lake_or_the_ford() {
-        // What the clamber hands out is a jump from the surface, and a jump
-        // does not reach two blocks -- from a lake, or from a ford, where
-        // falling back through the water must not be a second jump.
-        for (depth, top) in [(10, 22), (1, 12)] {
-            let chunks = water_with_a_bank(depth, Some(top));
-            let mut player = Player::new(DVec3::new(8.5, 10.5, 8.5), DEFAULT_MOVE_SPEED);
-            let mut highest = 0.0f64;
-            for frame in 0..600usize {
-                player.update(&chunks, &[], Vec3::X, Vec3::X, frame.is_multiple_of(30) || depth > 1, true, false, 1.0 / 60.0);
-                highest = highest.max(player.position.y);
-            }
-            assert!(highest < top as f64 - 0.3, "{depth} deep: a bank topping at {top} was climbed to {highest}");
-        }
-    }
-
-    #[test]
-    fn a_loaded_swimmer_on_the_bottom_pushes_off_it_in_a_damped_jump() {
-        // Two cells of water and a body too heavy to float: it stands on the
-        // bed, and the jump key was the stroke alone, a slow crawl up.
-        let chunks = water_with_a_bank(2, None);
-        let mut player = Player::new(DVec3::new(8.5, 10.0, 8.5), DEFAULT_MOVE_SPEED);
-        player.buoyancy = 0.0;
-        let rise = apex_of_a_jump(&chunks, &mut player);
-        assert!(rise > 0.4, "a push off the bottom of deep water rose {rise}");
-        assert!(rise < 1.2, "a push off the bottom of deep water rose {rise}, as far as a jump on land");
-    }
-
-    #[test]
-    fn water_breaks_a_long_fall() {
-        let chunks = lake_world();
-        let mut player = Player::new((Vec3::new(8.0, 55.0, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        // Fall until we're in the water.
-        for _ in 0..600 {
-            player.update(&chunks, &[], Vec3::ZERO, Vec3::X, false, false, false, 1.0 / 60.0);
-            if player.in_water {
-                break;
-            }
-        }
-        assert!(player.in_water, "never reached the water");
-        // A few frames later the speed must be back to swimming pace.
-        for _ in 0..10 {
-            player.update(&chunks, &[], Vec3::ZERO, Vec3::X, false, false, false, 1.0 / 60.0);
-        }
-        // Arrived at something like thirty blocks a second; a sixth of
-        // a second later the water has taken nearly all of it. Stated
-        // as a speed rather than against a clamp, because there is no
-        // clamp -- the drag is what does this now.
-        assert!(
-            player.velocity.y > -8.0,
-            "fall speed survived the splash: {}",
-            player.velocity.y
-        );
-    }
-
-    /// **"Быстрые реки": a rapid carries a swimmer off.** In water running
-    /// faster than anybody swims, a swimmer stroking straight upstream for ten
-    /// seconds ends up downstream of where they started.
-    #[test]
-    fn a_swimmer_in_a_rapid_is_carried_downstream_faster_than_they_can_swim_up() {
-        let chunks = lake_world();
-        let rapid = 3.2;
-        assert!(rapid > primitive_shared::worldgen::RAPID_SPEED);
-        let mut swimmer = Player::new((Vec3::new(-8.0, 15.0, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        swimmer.current = (rapid, 0.0);
-        let start = swimmer.position.x;
-        for _ in 0..600 {
-            swimmer.update(&chunks, &[], -Vec3::X, -Vec3::X, false, false, false, 1.0 / 60.0);
-        }
-        assert!(swimmer.swimming, "the test lake is not deep enough to swim in");
-        let carried = swimmer.position.x - start;
-        assert!(carried > 5.0, "ten seconds swimming against a rapid moved the swimmer {carried} blocks downstream");
-    }
-
-    /// **...and a lazy reach is crossed.** A swimmer striking straight
-    /// across twenty blocks of river running at half a block a second reaches
-    /// the far side, carried downstream by less than the river is wide: the
-    /// calm reach is where a river is swum.
-    #[test]
-    fn a_swimmer_crosses_a_calm_reach_and_drifts_less_than_the_river_is_wide() {
-        let chunks = lake_world();
-        let mut swimmer = Player::new((Vec3::new(-8.0, 15.0, -12.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        swimmer.current = (0.5, 0.0);
-        let (x0, z0) = (swimmer.position.x, swimmer.position.z);
-        let mut seconds = 0.0;
-        while swimmer.position.z < z0 + 20.0 && seconds < 30.0 {
-            swimmer.update(&chunks, &[], Vec3::Z, Vec3::Z, false, false, false, 1.0 / 60.0);
-            seconds += 1.0 / 60.0;
-        }
-        assert!(swimmer.position.z >= z0 + 20.0, "thirty seconds did not get a swimmer across twenty blocks of a lazy river");
-        let drift = swimmer.position.x - x0;
-        assert!((0.5..20.0).contains(&drift), "crossing a lazy river drifted the swimmer {drift} blocks");
-    }
-
-    /// **Water nobody swims in still carries them**: a body left alone in a
-    /// river goes at the river's speed, not at some fraction of it the drag
-    /// and the frame rate agreed on.
-    #[test]
-    fn a_body_left_alone_in_a_river_goes_at_the_river_s_speed() {
-        let chunks = lake_world();
-        for dt in [1.0 / 30.0, 1.0 / 144.0] {
-            let mut floater = Player::new((Vec3::new(-10.0, 15.0, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-            floater.current = (0.0, 0.9);
-            floater.position.z = -12.0;
-            let steps = (8.0 / dt) as usize;
-            for _ in 0..steps {
-                floater.update(&chunks, &[], Vec3::ZERO, Vec3::X, false, false, false, dt);
-            }
-            assert!(
-                (floater.velocity.z - 0.9).abs() < 0.1 && floater.velocity.x.abs() < 0.05,
-                "a floater at {dt} s a frame runs at {:?} in a river running at 0.9",
-                floater.velocity
-            );
-        }
-    }
-
-    #[test]
-    fn swimming_is_slower_than_walking() {
-        let chunks = lake_world();
-        let air = floor_world();
-        let mut swimmer = Player::new((Vec3::new(2.0, 15.0, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        let mut walker = Player::new((Vec3::new(2.0, 10.0, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        for _ in 0..30 {
-            swimmer.update(&chunks, &[], Vec3::X, Vec3::X, false, false, false, 1.0 / 60.0);
-            walker.update(&air, &[], Vec3::X, Vec3::X, false, false, false, 1.0 / 60.0);
-        }
-        assert!(
-            swimmer.position.x < walker.position.x,
-            "swimming ({}) should be slower than walking ({})",
-            swimmer.position.x,
-            walker.position.x
-        );
-    }
-
-    #[test]
-    fn submerged_only_counts_when_the_head_is_under() {
-        let chunks = lake_world();
-        // Standing on the lake bed with the head well above the surface.
-        let mut shallow = Player::new((Vec3::new(8.0, 19.0, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        shallow.refresh_fluid_state_here(&chunks);
-        assert!(shallow.in_water, "feet are in the water");
-        assert!(!shallow.submerged, "head is in open air");
-
-        let mut deep = Player::new((Vec3::new(8.0, 12.0, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
-        deep.refresh_fluid_state_here(&chunks);
-        assert!(deep.submerged, "head should be under water");
-    }
-}
+#[path = "physics_water_tests.rs"]
+mod water_tests;
 
 /// Physics against the *real* world generator, not a hand-built test
 /// fixture. A synthetic lake can accidentally be shaped to pass; actual
 /// terrain is what players walk on.
 #[cfg(test)]
-mod real_terrain_tests {
-    use super::*;
-    use primitive_shared::types::{ChunkPos, BLOCK_WATER};
-    use primitive_shared::worldgen::{WorldGen, SEA_LEVEL};
-
-    /// Finds a column of open water somewhere in the world, and returns
-    /// it with its own chunk and all eight neighbours loaded.
-    ///
-    /// The search sweeps a wide area of chunks rather than just the ones
-    /// around the origin. Oceans come from the generator's lowest-frequency
-    /// field, so they are hundreds of blocks across and hundreds of blocks
-    /// apart -- whether one happens to sit on the origin is down to the
-    /// seed, and a test that assumed it did was testing the seed.
-    fn ocean_column(seed: u32) -> Option<(ChunkManager, i32, i32)> {
-        let generator = WorldGen::new(seed);
-
-        // Deep enough that the player cannot simply stand on the bottom.
-        let is_open_water = |gx: i32, gz: i32| {
-            let column_top = generator.height_at(gx, gz);
-            column_top <= SEA_LEVEL - 4
-        };
-
-        for cx in -24..=24 {
-            for cz in -24..=24 {
-                let centre_x = cx * 16 + 8;
-                let centre_z = cz * 16 + 8;
-                if !is_open_water(centre_x, centre_z) {
-                    continue;
-                }
-
-                let mut cm = ChunkManager::new(4);
-                for dx in -1..=1 {
-                    for dz in -1..=1 {
-                        cm.insert(generator.generate_chunk(ChunkPos::new(cx + dx, cz + dz)));
-                    }
-                }
-
-                // Confirm against the generated blocks, not just the
-                // height field: the surface must be water with air over
-                // it, and there must be real depth underneath.
-                let surface = cm.block_at(centre_x, SEA_LEVEL, centre_z);
-                let above = cm.block_at(centre_x, SEA_LEVEL + 1, centre_z);
-                let deep = (1..=3)
-                    .all(|d| cm.block_at(centre_x, SEA_LEVEL - d, centre_z) == Some(BLOCK_WATER));
-                if surface == Some(BLOCK_WATER)
-                    && above == Some(primitive_shared::types::BLOCK_AIR)
-                    && deep
-                {
-                    return Some((cm, centre_x, centre_z));
-                }
-            }
-        }
-        None
-    }
-
-    #[test]
-    fn you_cannot_stand_on_the_surface_of_a_real_ocean() {
-        let mut found_any = false;
-        for seed in [1337u32, 42, 7, 2024] {
-            let Some((chunks, gx, gz)) = ocean_column(seed) else {
-                continue;
-            };
-            found_any = true;
-
-            // Drop in from just above the surface, walking forward the
-            // whole time -- the way a player runs off a beach.
-            let mut player = Player::new(
-                (Vec3::new(gx as f32 + 0.5, SEA_LEVEL as f32 + 2.0, gz as f32 + 0.5)).as_dvec3(),
-                DEFAULT_MOVE_SPEED,
-            );
-            for _ in 0..180 {
-                player.update(&chunks, &[], Vec3::ZERO, Vec3::X, false, false, false, 1.0 / 60.0);
-            }
-
-            assert!(
-                player.in_water,
-                "seed {seed}: player at ({gx},{gz}) never entered the water (y={})",
-                player.position.y
-            );
-            assert!(
-                player.position.y < f64::from(SEA_LEVEL as f32),
-                "seed {seed}: player is standing on the water surface at y={}",
-                player.position.y
-            );
-        }
-        assert!(found_any, "no ocean column found in any test seed");
-    }
-
-    #[test]
-    fn the_seabed_still_stops_you() {
-        // The other half of the bug: going down must not continue
-        // through the floor of the ocean.
-        //
-        // The player has to *swim* down now -- buoyancy floats anyone
-        // who presses nothing -- which is what makes this a test of the
-        // dive against real terrain rather than of gravity. Steeply
-        // down, but not exactly vertical: the camera cannot point
-        // exactly vertically either.
-        let Some((chunks, gx, gz)) = ocean_column(1337) else {
-            return;
-        };
-        let down = Vec3::new(0.17, -0.985, 0.0).normalize();
-        let mut player = Player::new(
-            (Vec3::new(gx as f32 + 0.5, SEA_LEVEL as f32 + 2.0, gz as f32 + 0.5)).as_dvec3(),
-            DEFAULT_MOVE_SPEED,
-        );
-        for _ in 0..600 {
-            player.update(&chunks, &[], Vec3::X, down, false, false, false, 1.0 / 60.0);
-        }
-        assert!(player.position.y > 0.0, "player fell through the seabed");
-        assert!(player.grounded, "player never reached the bottom");
-    }
-}
+#[path = "physics_real_terrain_tests.rs"]
+mod real_terrain_tests;
 
 /// Where a thrown stack ends up, and whether the player who threw it
 /// can see it there.
@@ -6709,272 +3746,18 @@ mod real_terrain_tests {
 /// quietly. The anti-cheat agreement tests above are here for the same
 /// reason.
 #[cfg(test)]
-mod thrown_item_tests {
-    use super::*;
-    use primitive_server::logic::items::{Items, ITEM_SIZE};
-    use primitive_server::logic::world::World;
-    use primitive_shared::types::{
-        Chunk, ChunkPos, BLOCK_AIR, BLOCK_STONE, CHUNK_SIZE_Y, CHUNK_VOLUME,
-    };
-
-    /// How much of the frame a player gives up to look at something
-    /// without taking their eyes off where they are going.
-    ///
-    /// A quarter of the field of view, and a *fraction* rather than an
-    /// angle on purpose: what counts as a glance is decided by how much
-    /// the player can see, so the same test means the same thing at
-    /// every setting between the 30 and the 120 the slider allows. An
-    /// angle written here would silently become a different demand the
-    /// day the default changed.
-    const GLANCE: f32 = 0.25;
-
-    /// Stone to y = 9, so the floor a thrower stands on is y = 10, in
-    /// the nine chunks around the origin.
-    fn floor_world() -> World {
-        let world = World::new(1, 256);
-        let mut blocks = vec![BLOCK_AIR; CHUNK_VOLUME];
-        for y in 0..CHUNK_SIZE_Y.min(10) {
-            for z in 0..16 {
-                for x in 0..16 {
-                    blocks[Chunk::index(x, y, z)] = BLOCK_STONE;
-                }
-            }
-        }
-        for cx in -1..=1 {
-            for cz in -1..=1 {
-                world.insert(Chunk {
-                    pos: ChunkPos::new(cx, cz),
-                    blocks: blocks.clone(),
-                });
-            }
-        }
-        world
-    }
-
-    /// Throws a stack the way the server does when a player flicks one
-    /// out of the bar, and runs it until it stops moving.
-    ///
-    /// The spawn point and the direction are copied from `handle_drop`
-    /// rather than approximated: eye height, four tenths of a block
-    /// along the look, and the look itself as the throw direction.
-    fn throw_from(feet: Vec3, pitch: f32) -> Vec3 {
-        let world = floor_world();
-        // Yaw zero, which is +X in the basis both the server's throw and
-        // the client's camera use.
-        let look = (pitch.cos(), pitch.sin(), 0.0);
-        let mut items = Items::new();
-        assert!(
-            items.spawn(
-                BLOCK_STONE,
-                1,
-                (
-                    f64::from(feet.x + look.0 * 0.4),
-                    f64::from(feet.y + EYE_HEIGHT + look.1 * 0.4),
-                    f64::from(feet.z + look.2 * 0.4),
-                ),
-                look,
-                None,
-                std::time::Instant::now(),
-            ),
-            "the world refused the drop"
-        );
-        // Twenty ticks a second, which is what the server runs at, and
-        // long enough for a lob to land and stop bouncing.
-        for _ in 0..200 {
-            items.step(&world, 1.0 / 20.0, std::time::Instant::now());
-        }
-        let item = items.iter().next().expect("the drop vanished");
-        Vec3::new(item.position.0 as f32, item.position.1 as f32, item.position.2 as f32)
-    }
-
-    /// Whether a world-space point is inside the frame, using the same
-    /// matrix the renderer builds.
-    fn on_screen(eye: Vec3, pitch: f32, point: Vec3) -> bool {
-        let settings = crate::settings::ClientSettings::default();
-        let mut camera = crate::engine::camera::Camera::new(eye.as_dvec3(), 16.0 / 9.0);
-        camera.fov_y_radians = settings.fov_degrees.to_radians();
-        camera.yaw = 0.0;
-        camera.pitch = pitch;
-        let clip = camera.view_proj_about(Vec3::ZERO)
-            * glam::Vec4::new(point.x, point.y, point.z, 1.0);
-        clip.w > 0.0
-            && (clip.y / clip.w).abs() <= 1.0
-            && (clip.x / clip.w).abs() <= 1.0
-    }
-
-    #[test]
-    fn a_stack_thrown_at_the_horizon_lands_where_a_glance_finds_it() {
-        // **"Выкидываю предметы -- их не видно."** A drop was losing its
-        // horizontal speed to a friction that ran every tick, flight
-        // included, so it arrived with eighteen per cent of the speed it
-        // left with and came down at the thrower's feet -- 57 degrees
-        // below the horizon, past the bottom edge of the frame, in the
-        // strip of screen the hand is drawn over.
-        //
-        // Stated as what the player sees rather than as how far it
-        // travelled: a distance would have to be re-derived every time
-        // the throw, the tick rate or the field of view moved, and the
-        // thing that was actually wrong is that the item was off screen.
-        let feet = Vec3::new(8.5, 10.0, 8.5);
-        let eye = feet + Vec3::new(0.0, EYE_HEIGHT, 0.0);
-        let settings = crate::settings::ClientSettings::default();
-        let glance = -settings.fov_degrees.to_radians() * GLANCE;
-
-        let at = throw_from(feet, 0.0);
-        assert!(
-            at.x > feet.x,
-            "the throw went nowhere: landed at {at:?} from {feet:?}"
-        );
-
-        // The whole cube, not a sliver of its top edge at the very
-        // bottom of the screen. Half of it showing is what the old
-        // behaviour already managed at the widest setting, and it is
-        // not what anybody means by seeing where their things went.
-        let half = ITEM_SIZE / 2.0;
-        for (corner, side) in [
-            (at + Vec3::new(0.0, half, 0.0), "top"),
-            (at - Vec3::new(0.0, half, 0.0), "bottom"),
-        ] {
-            assert!(
-                on_screen(eye, glance, corner),
-                "the {side} of a thrown stack was off screen at a glance: \
-                 it landed at {at:?}, {:.2} blocks ahead and {:.1} degrees \
-                 below the horizon, with a {} degree field of view",
-                at.x - feet.x,
-                (eye.y - at.y).atan2(at.x - feet.x).to_degrees(),
-                settings.fov_degrees,
-            );
-        }
-    }
-}
+#[path = "physics_thrown_item_tests.rs"]
+mod thrown_item_tests;
 
 /// "на больших координатах начинаются проблемы с движением". The same room,
 /// the same keys and the same frames, at home and a long way out: see
 /// [`Local`] for what an `f32` position did out there.
 #[cfg(test)]
-mod far_from_zero_tests {
-    use super::*;
-    use primitive_shared::types::{Chunk, ChunkPos, BLOCK_AIR, BLOCK_STONE, CHUNK_VOLUME};
+#[path = "physics_far_from_zero_tests.rs"]
+mod far_from_zero_tests;
 
-    /// Where each test is run, in chunks: home, a million blocks out either
-    /// way, and ten million -- past where an `f32` has any fraction at all.
-    const OUT: [(i32, i32); 5] = [(0, 0), (62_500, 62_500), (-62_500, 62_500), (625_000, -625_000), (-625_000, -625_000)];
-
-    /// A stone floor at y 0..=9 and a stone wall round the middle chunk at
-    /// its cells 3 and 12, in the nine chunks round `(cx, cz)`.
-    fn room(cx: i32, cz: i32) -> ChunkManager {
-        let mut chunks = ChunkManager::new(4);
-        let mut floor = vec![BLOCK_AIR; CHUNK_VOLUME];
-        for y in 0..10 {
-            for z in 0..16 {
-                for x in 0..16 {
-                    floor[Chunk::index(x, y, z)] = BLOCK_STONE;
-                }
-            }
-        }
-        for dz in -1..=1 {
-            for dx in -1..=1 {
-                let mut blocks = floor.clone();
-                if dx == 0 && dz == 0 {
-                    for y in 10..14 {
-                        for i in 0..16 {
-                            for (x, z) in [(i, 3), (i, 12), (3, i), (12, i)] {
-                                blocks[Chunk::index(x, y, z)] = BLOCK_STONE;
-                            }
-                        }
-                    }
-                }
-                chunks.insert(Chunk { pos: ChunkPos::new(cx + dx, cz + dz), blocks });
-            }
-        }
-        chunks
-    }
-
-    fn corner(cx: i32, cz: i32) -> DVec3 {
-        DVec3::new(f64::from(cx) * 16.0, 0.0, f64::from(cz) * 16.0)
-    }
-
-    /// A walk about the room at an uneven frame rate -- sneaking, sprinting,
-    /// jumping, into the walls and along them -- as the feet measured from
-    /// the room's corner after every frame.
-    fn walk(cx: i32, cz: i32) -> Vec<DVec3> {
-        let chunks = room(cx, cz);
-        let start = corner(cx, cz) + DVec3::new(7.5, 10.0, 7.5);
-        let mut player = Player::new(start, 5.5);
-        let mut trace = Vec::new();
-        for frame in 0..900 {
-            let angle = (frame / 60) as f32 * 1.1;
-            let dir = Vec3::new(angle.cos(), 0.0, angle.sin());
-            player.speed_scale = if (frame / 90) % 3 == 0 { 0.3 } else { 1.0 };
-            let dt = [1.0 / 60.0, 1.0 / 144.0, 1.0 / 37.0][frame % 3];
-            player.update(&chunks, &[], dir, Vec3::X, frame % 71 == 0, false, frame % 5 == 0, dt);
-            trace.push(player.position - corner(cx, cz));
-        }
-        trace
-    }
-
-    /// **The mechanism, stated as arithmetic.** A sneaking step a million
-    /// blocks out is lost in `f32` and kept in `f64`.
-    #[test]
-    fn a_sneaking_step_a_million_blocks_out_is_lost_in_f32_and_kept_in_f64() {
-        let (at, step) = (1_000_000.5f32, 0.03f32);
-        assert_eq!(at + step, at, "the premise: an f32 out there has no room for a step");
-        assert!(((1_000_000.5f64 + f64::from(step)) - 1_000_000.53).abs() < 1e-6);
-    }
-
-    /// **The same walk, to the last bit, wherever the room is.** Every frame
-    /// is worked out from the corner of the block the feet are in, so the
-    /// numbers the collider sees are the same numbers at home and ten
-    /// million blocks out -- and a difference here is a player who walks,
-    /// jumps or stops at a wall differently for being far away.
-    #[test]
-    fn a_walk_far_from_zero_is_the_walk_it_is_at_home() {
-        let home = walk(0, 0);
-        let moved = home.windows(2).filter(|pair| pair[0] != pair[1]).count();
-        assert!(moved > 800, "the walk at home hardly moved ({moved} frames of 900)");
-        for (cx, cz) in OUT.into_iter().skip(1) {
-            let far = walk(cx, cz);
-            for (frame, (a, b)) in home.iter().zip(&far).enumerate() {
-                assert!(
-                    (*a - *b).abs().max_element() < 1e-6,
-                    "chunk ({cx}, {cz}), frame {frame}: at home the feet were at {a:?} from the corner, out there at {b:?}"
-                );
-            }
-        }
-    }
-
-    /// A wall is met at its face, a long way out as at home: run at it for a
-    /// second from every side and the collider ends flush with the stone and
-    /// not a sixteenth into it or short of it.
-    #[test]
-    fn a_wall_far_from_zero_stops_a_player_at_its_face() {
-        for (cx, cz) in OUT {
-            let chunks = room(cx, cz);
-            for (dir, face) in [(Vec3::X, 12.0 - f64::from(PLAYER_HALF_WIDTH)), (-Vec3::X, 4.0 + f64::from(PLAYER_HALF_WIDTH))] {
-                let mut player = Player::new(corner(cx, cz) + DVec3::new(7.5, 10.0, 7.5), 5.5);
-                for _ in 0..120 {
-                    player.update(&chunks, &[], dir, Vec3::X, false, false, true, 1.0 / 60.0);
-                }
-                let x = player.position.x - corner(cx, cz).x;
-                assert!(
-                    (x - face).abs() < 2e-3,
-                    "chunk ({cx}, {cz}), running {dir:?}: stopped at {x} from the corner, the face is at {face}"
-                );
-                assert!(player.grounded, "chunk ({cx}, {cz}): not standing on the floor");
-            }
-        }
-    }
-
-    /// The crosshair picks the same block a long way out: a ray down at the
-    /// floor from a hair inside a cell's edge.
-    #[test]
-    fn a_ray_far_from_zero_picks_the_block_it_picks_at_home() {
-        for (cx, cz) in OUT {
-            let chunks = room(cx, cz);
-            let (bx, bz) = (cx * 16 + 6, cz * 16 + 9);
-            let eye = corner(cx, cz) + DVec3::new(6.97, 11.62, 9.02);
-            let hit = raycast_block(&chunks, eye, Vec3::new(0.0, -1.0, 0.0), 5.0);
-            assert_eq!(hit, Some(((bx, 9, bz), (bx, 10, bz))), "chunk ({cx}, {cz})");
-        }
-    }
-}
+/// The collider held bit for bit to what it gave before Bad Engine step 7
+/// moved it into `bad_engine_voxel::collide`, and the walk that times it.
+#[cfg(test)]
+#[path = "physics_sweep_identity_tests.rs"]
+mod sweep_identity_tests;

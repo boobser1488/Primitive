@@ -1,0 +1,45 @@
+[package]
+name = "bad_engine_audio"
+# The engine's own number, not the game's -- see the same line in
+# `bad_engine_platform/Cargo.toml`.
+version = "0.1.0"
+edition.workspace = true
+license = "MIT"
+description = "Bad Engine's sound: a mixer for the device's callback, a composer that writes music as it plays, Vorbis and WAV clips, and a device that falls back to silence -- written by AI, review before serious use"
+readme = "README.md"
+publish = false
+
+[lib]
+name = "bad_engine_audio"
+path = "src/lib.rs"
+
+[dependencies]
+# Where the ears are and which way is right (`Shared::set_listener`), and
+# where a sound is (`placement`). `f64` for the position: see the note on
+# `Shared::listener_at`.
+glam = "0.27"
+# WAV in and out: a game's replacement files read, and anything it wants
+# to listen to written (`wav`).
+hound = "3.5"
+# The recorded sound effects are Ogg Vorbis, and this is what reads them:
+# pure Rust (nothing for the NDK to compile) and one small crate plus
+# `ogg`. `symphonia` was the other candidate and is a dozen crates for
+# the one format; WAV through `hound` would have needed no new crate and
+# made the recordings five times the size. See `vorbis`.
+lewton = "0.10"
+
+# The device, per platform, because the backends are not the same thing.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+cpal = "0.15"
+
+# Android is not a smaller desktop: cpal reaches AAudio through `oboe`,
+# which needs the JNI handle the activity was given.
+[target.'cfg(target_os = "android")'.dependencies]
+# cpal reaches AAudio through `oboe`, which is C++ -- hence the shared
+# stdc++ runtime, which is also what the NDK's own libraries link
+# against. Statically linking a second copy is how you get two C++
+# runtimes in one process and a crash nobody can read.
+cpal = { version = "0.15", features = ["oboe-shared-stdcxx"] }
+
+[build-dependencies]
+bad_engine_build = { path = "../bad_engine_build" }

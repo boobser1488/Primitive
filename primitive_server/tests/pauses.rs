@@ -22,8 +22,10 @@ use std::time::Duration;
 use primitive_server::settings::ServerSettings;
 use primitive_server::RunOptions;
 use primitive_shared::net::{read_message, write_message};
-use primitive_shared::protocol::{ClientMessage, DisconnectReason, ServerMessage, PROTOCOL_VERSION};
-use tokio::net::TcpStream;
+use primitive_shared::protocol::{ClientMessage, DisconnectReason, ServerMessage};
+
+/// A sealed connection: what every client speaks since protocol sixty.
+type Sealed = primitive_shared::secure::SecureStream<tokio::net::TcpStream>;
 
 fn impatient_settings() -> ServerSettings {
     ServerSettings {
@@ -38,14 +40,10 @@ fn impatient_settings() -> ServerSettings {
     }
 }
 
-async fn join(address: &str, username: &str) -> TcpStream {
-    let mut socket = TcpStream::connect(address).await.expect("connect");
-    write_message(
-        &mut socket,
-        &ClientMessage::Hello { protocol_version: PROTOCOL_VERSION, username: username.to_string() },
-    )
-    .await
-    .expect("hello");
+async fn join(address: &str, username: &str) -> Sealed {
+    let (mut socket, _) = primitive_shared::secure::connect(address, &primitive_shared::secure::Login::named(username))
+        .await
+        .expect("connect");
     let reply = tokio::time::timeout(Duration::from_secs(5), read_message::<_, ServerMessage>(&mut socket))
         .await
         .expect("no welcome")
@@ -56,7 +54,7 @@ async fn join(address: &str, username: &str) -> TcpStream {
 
 /// A live client for `how_long`: reads everything and answers every ping.
 /// Returns why the server ended the session, if it did.
-async fn stay_awake(socket: &mut TcpStream, how_long: Duration) -> Option<String> {
+async fn stay_awake(socket: &mut Sealed, how_long: Duration) -> Option<String> {
     let deadline = tokio::time::Instant::now() + how_long;
     loop {
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -161,5 +159,30 @@ async fn a_client_that_pauses_for_less_than_the_timeout_is_kept() {
     tokio::time::sleep(Duration::from_millis(1200)).await;
     let ended = stay_awake(&mut socket, Duration::from_secs(3)).await;
     assert_eq!(ended, None, "a pause shorter than the timeout ended the session");
+    server.stop().await;
+}
+
+/// **A busy machine is not a paused one.** A dedicated server whose thread
+/// was handed back a few milliseconds late on every tick lost those
+/// milliseconds for good and ran at 12.5-17 ticks a second against the 20 it
+/// promised its clients (the night check, with every core compiling). Late is
+/// caught up; only a stop longer than `PAUSE_GAP` is forgiven -- which the
+/// sleeper above still is.
+#[tokio::test]
+async fn a_server_whose_every_tick_wakes_late_still_ticks_twenty_times_a_second() {
+    let server = primitive_server::start(impatient_settings(), RunOptions::embedded()).await.expect("start");
+    server.wake_every_tick_late_by(Duration::from_millis(12));
+    // Settled on the late timer before counting.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let (from, at) = (server.ticks(), std::time::Instant::now());
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let (ran, took) = (server.ticks() - from, at.elapsed());
+    let owed = took.as_secs_f64() * 20.0;
+    // 12 ms lost a tick, the way it was, is 16 a second: 48 here.
+    assert!(
+        ran as f64 >= owed * 0.93 && ran as f64 <= owed + 2.0,
+        "{ran} ticks in {:.2} s of 12 ms late wakes, where 20 a second is {owed:.0}",
+        took.as_secs_f64()
+    );
     server.stop().await;
 }

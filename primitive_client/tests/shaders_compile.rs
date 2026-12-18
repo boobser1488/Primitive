@@ -43,12 +43,12 @@ fn chunk_shader_compiles_at_every_lighting_step() {
 
 #[test]
 fn sky_shader_compiles() {
-    validate("sky.wgsl", include_str!("../src/engine/sky.wgsl"));
+    validate("sky.wgsl", primitive::engine::sky::wgsl());
 }
 
 #[test]
 fn sky_blit_shader_compiles() {
-    validate("sky_blit.wgsl", include_str!("../src/engine/sky_blit.wgsl"));
+    validate("sky_blit.wgsl", bad_engine_render::targets::SKY_BLIT_WGSL);
 }
 
 /// The sky pass has no vertex buffer: its triangle is three points
@@ -56,7 +56,7 @@ fn sky_blit_shader_compiles() {
 /// would mean it had grown one without anyone saying so.
 #[test]
 fn the_sky_needs_no_vertex_buffer() {
-    let source = include_str!("../src/engine/sky.wgsl");
+    let source = primitive::engine::sky::wgsl();
     let module = naga::front::wgsl::parse_str(source).expect("sky shader should parse");
     let vertex = module
         .entry_points
@@ -106,7 +106,7 @@ fn the_hand_reads_its_own_projection_where_the_renderer_writes_it() {
 
 #[test]
 fn overlay_shader_compiles() {
-    validate("overlay.wgsl", include_str!("../src/engine/overlay.wgsl"));
+    validate("overlay.wgsl", bad_engine_render::vertex::OVERLAY_WGSL);
 }
 
 /// The body of a `struct` in WGSL source, from its opening brace to its
@@ -221,12 +221,14 @@ fn every_model_is_shaded_by_the_function_that_shades_the_ground() {
             return true;
         }
         depth > 0
-            && ["shade", "shade_lit", "actor_colour", "held_surface"]
+            && ["shade", "shade_lit", "actor_colour", "held_surface", "cutout_shaded"]
                 .iter()
                 .filter(|helper| **helper != from && body.contains(&format!("{helper}(")))
                 .any(|helper| reaches(source, helper, wanted, depth - 1))
     }
-    for entry in ["fs_cutout", "fs_held", "fs_actor", "fs_cutout_shadowed", "fs_held_shadowed", "fs_actor_shadowed"] {
+    // `fs_water` too: the water is drawn through its own entry point, which
+    // shares `fs_cutout`'s body (`cutout_shaded`) and is lit the same way.
+    for entry in ["fs_cutout", "fs_water", "fs_held", "fs_actor", "fs_cutout_shadowed", "fs_held_shadowed", "fs_actor_shadowed"] {
         assert!(reaches(source, entry, "shade_lit_sky", 4), "{entry} does not reach shade_lit_sky");
     }
     for entry in ["fs_cutout_shadowed", "fs_held_shadowed", "fs_actor_shadowed"] {
@@ -378,7 +380,7 @@ fn every_shader_reads_the_same_globals() {
     // now and read its block.
     let sources: Vec<(&str, &str)> = vec![
         ("shader.wgsl", include_str!("../src/engine/shader.wgsl")),
-        ("sky.wgsl", include_str!("../src/engine/sky.wgsl")),
+        ("sky.wgsl", primitive::engine::sky::wgsl()),
     ];
 
     // The longest declaration is the reference: it is the only one that

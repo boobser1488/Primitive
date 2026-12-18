@@ -35,7 +35,7 @@
 //! Two bytes a column and nothing else: what the top of it is made of,
 //! reduced to one of nine grounds (`Ground`), and how high that top is.
 //! The height is what makes a hill read as a hill -- see
-//! `map_screen::shade` -- and the ground is what makes a lake read as a
+//! the slope hatching in `map_sketch` -- and the ground is what makes a lake read as a
 //! lake. A whole chunk is 512 bytes, so ten thousand of them, which is a
 //! long way walked in every direction, is five megabytes on disk.
 //!
@@ -102,6 +102,7 @@ use primitive_shared::types::{
 };
 
 use primitive_shared::trail::{Mark, Trail};
+use primitive_shared::wrap::Row;
 
 use crate::logic::chunk_manager::ChunkManager;
 
@@ -177,7 +178,7 @@ impl Ground {
             return None;
         }
         Some(match kind {
-            BLOCK_SNOW | BLOCK_ICE => Ground::Snow,
+            BLOCK_SNOW | BLOCK_ICE | primitive_shared::types::BLOCK_ICE_SHEET => Ground::Snow,
             BLOCK_SAND | BLOCK_SANDSTONE | BLOCK_SANDY_SOIL => Ground::Sand,
             BLOCK_GRASS => Ground::Grass,
             BLOCK_DIRT | BLOCK_FARMLAND | BLOCK_PEAT | BLOCK_CLAY | BLOCK_ASH => Ground::Soil,
@@ -204,25 +205,46 @@ impl Ground {
         })
     }
 
-    /// The colour it is drawn in.
-    ///
-    /// Muted, and far enough apart in lightness as well as hue that a map
-    /// read by somebody who cannot tell green from brown still separates
-    /// forest from field: forest is the darkest thing on it after water.
-    pub fn colour(self) -> [f32; 3] {
-        match self {
-            Ground::Unseen => [0.0, 0.0, 0.0],
-            Ground::Water => [0.19, 0.34, 0.58],
-            Ground::Sand => [0.83, 0.77, 0.55],
-            Ground::Grass => [0.42, 0.62, 0.30],
-            Ground::Forest => [0.16, 0.34, 0.17],
-            Ground::Snow => [0.93, 0.95, 0.97],
-            Ground::Rock => [0.53, 0.53, 0.55],
-            Ground::Soil => [0.52, 0.40, 0.27],
-            Ground::Built => [0.74, 0.50, 0.30],
-        }
+    // What a ground is washed with on the paper is `map_sketch::wash`'s
+    // to say, beside the strokes it is drawn with.
+}
+
+/// **A column's height as the map keeps it: one byte for a world 384 tall.**
+/// Every block up to [`BYTE_EXACT_BELOW`], and a step for every three above
+/// it, so the top of the world is 255.
+///
+/// It was the height itself while the world was 256 tall, and the comment
+/// beside it said a taller world would wrap its mountains into valleys --
+/// clamped, it would have flattened every summit over 255 into a table. A
+/// second byte a column was the other way, and it is a megabyte and a half
+/// more in a map file a long walk makes five megabytes of, for the
+/// difference between a slope read to a block and to three where nobody
+/// lives. The shading reads the heights back through [`byte_height`], so a
+/// slope up there is as bright as it is steep.
+pub fn height_byte(y: i32) -> u8 {
+    let y = y.clamp(0, CHUNK_SIZE_Y as i32 - 1);
+    if y < BYTE_EXACT_BELOW {
+        y as u8
+    } else {
+        (BYTE_EXACT_BELOW + (y - BYTE_EXACT_BELOW) / 3).min(255) as u8
     }
 }
+
+/// The height a map byte stands for: the inverse of [`height_byte`], to
+/// the middle of the three blocks a byte above the line covers.
+pub fn byte_height(byte: u8) -> f32 {
+    let byte = i32::from(byte);
+    if byte < BYTE_EXACT_BELOW {
+        byte as f32
+    } else {
+        (BYTE_EXACT_BELOW + (byte - BYTE_EXACT_BELOW) * 3) as f32 + 1.0
+    }
+}
+
+/// Where the map stops keeping a height to the block. See [`height_byte`].
+const BYTE_EXACT_BELOW: i32 = 192;
+
+const _: () = assert!(BYTE_EXACT_BELOW + (CHUNK_SIZE_Y as i32 - 1 - BYTE_EXACT_BELOW) / 3 <= 255);
 
 /// One chunk, seen from above.
 #[derive(Clone, PartialEq, Eq)]
@@ -279,10 +301,7 @@ pub fn survey(chunk: &PackedChunk) -> Tile {
                 if let Some(ground) = Ground::of(block) {
                     let index = lz * SIDE + lx;
                     tile.ground[index] = ground as u8;
-                    // The world is 256 tall, so a height is a byte by
-                    // construction; clamped anyway, because a taller world
-                    // would otherwise wrap its mountains into valleys.
-                    tile.height[index] = y.clamp(0, 255) as u8;
+                    tile.height[index] = height_byte(y);
                     break;
                 }
             }
@@ -318,7 +337,83 @@ pub struct ExploredMap {
     /// waiting to be told to the server. Drained by
     /// [`ExploredMap::take_lost_marks`].
     lost: Vec<(i32, i32, i32)>,
+    /// How the world closes east to west (`primitive_shared::wrap`).
+    ///
+    /// **The map is kept in the server's range, not the player's**: a tile
+    /// is filed under the chunk the server names, and a column is looked
+    /// up by the column the server names, so the country a player walked
+    /// round the planet to is the country they started from -- one sheet
+    /// that closes, and not a second copy of the world drawn a lap east of
+    /// the first. The trail and the marks come from the server in that
+    /// range already; what the client sees arrives a lap on, and is taken
+    /// back into it here. A plane until `set_wrap` says otherwise.
+    wrap: primitive_shared::wrap::Wrap,
+    /// What has changed since the drawing last asked, as rectangles of
+    /// blocks in the server's range: a tile filed, the cells of a trail
+    /// that arrived. Drained by [`ExploredMap::take_changes`]; see
+    /// `ui::map_sketch` for what a tile does with one.
+    changes: Vec<(i32, i32, i32, i32)>,
+    /// The way this player went with a map on them, a point every few
+    /// blocks, as their own client watched them go -- the dotted line on
+    /// the paper. [`WALK_BREAK`] where the pen lifts.
+    ///
+    /// **The client's, not the server's**, and kept beside the map rather
+    /// than in it. The server's trail is the cells within sight of the
+    /// walk, which is what may be *drawn*; it is not the line walked, and
+    /// asking the server to keep a position every few blocks for every
+    /// player for ever would be asking it to keep something only one
+    /// picture uses. A client that lies about it lies to its own paper.
+    walk: Vec<(i32, i32)>,
+    walk_unsaved: bool,
 }
+
+/// Where the walk is broken: a death, a bed far away, a teleport.
+pub const WALK_BREAK: (i32, i32) = (i32::MIN, i32::MIN);
+/// A change that touches everything: a whole trail arrived.
+pub const EVERYWHERE: (i32, i32, i32, i32) = (i32::MIN, i32::MIN, i32::MAX, i32::MAX);
+/// How far apart the walk's points are, in blocks.
+const WALK_STEP: i32 = 4;
+/// A step longer than this is not a step: the pen lifts.
+const WALK_JUMP: i32 = 48;
+
+/// How far east the kept block `to` is of the kept block `from`, the short
+/// way: each is in its own row's range, and the answer is how far apart the
+/// two are underfoot.
+///
+/// **On a globe, both copies of both**, because two rows are two rings: near
+/// the range's edge, half a ring from home, a block kept at the east end of
+/// one row and its neighbour kept at the east end of the next are both a
+/// ring ahead of where the player stands -- but two different rings ahead,
+/// so `Wrap::near_block` of the one beside the other was off by the
+/// rings' difference, seventy blocks at forty-five degrees, and the walk's
+/// pen lifted at every row a player crossed out there (the gap that showed
+/// on the first globe map). Taking each a ring either way and keeping the
+/// nearest pair is the frame the player walked in. On a cylinder every
+/// row is one ring and `near_block` is that already, as it always was.
+fn kept_east_of(wrap: primitive_shared::wrap::Wrap, from: (i32, i32), to: (i32, i32)) -> i32 {
+    if !wrap.is_globe() {
+        return wrap.near_block(to.0, Row::of_block(to.1), from.0) - from.0;
+    }
+    let ring = |z: i32| i64::from(wrap.ring(Row::of_block(z)).unwrap_or(0));
+    let (ring_from, ring_to) = (ring(from.1), ring(to.1));
+    let mut best = i64::from(to.0) - i64::from(from.0);
+    for a in [-1, 0, 1] {
+        for b in [-1, 0, 1] {
+            let d = (i64::from(to.0) + a * ring_to) - (i64::from(from.0) + b * ring_from);
+            if d.abs() < best.abs() {
+                best = d;
+            }
+        }
+    }
+    best as i32
+}
+/// How many points the walk keeps before it forgets its oldest: a
+/// hundred and sixty kilometres of walking, and a megabyte on disk.
+const WALK_POINTS: usize = 200_000;
+/// How many changes are kept before they are given up as "everything":
+/// a map that stays shut while the player walks for an hour would
+/// otherwise keep every chunk of it in a list.
+const CHANGES_KEPT: usize = 4096;
 
 /// The first four bytes of a map file.
 const MAGIC: &[u8; 4] = b"PMAP";
@@ -331,7 +426,11 @@ const MAGIC: &[u8; 4] = b"PMAP";
 /// and 2 are still read -- 2's marks are skipped -- because a player's
 /// survey is the one thing on the client that took hours to make, and a
 /// new build that blanked it would be a new build that cost them the walk.
-const FORMAT: u32 = 3;
+///
+/// **4 is the same layout with the heights as [`height_byte`] writes them**,
+/// for the world grown to 384. A 1..3 file's heights are the heights
+/// themselves, all under 256, and are put through it as they are read.
+const FORMAT: u32 = 4;
 /// One tile on disk: its position, then the two arrays.
 const RECORD: usize = 8 + COLUMNS * 2;
 
@@ -356,10 +455,13 @@ impl ExploredMap {
             }),
             Err(_) => HashMap::new(),
         };
+        let walk = std::fs::read(walk_path(&path)).ok().and_then(|bytes| walk_from_bytes(&bytes)).unwrap_or_default();
         Self {
             revision: tiles.len() as u64,
             tiles,
+            walk,
             path: Some(path),
+            changes: vec![EVERYWHERE],
             ..Self::default()
         }
     }
@@ -381,6 +483,12 @@ impl ExploredMap {
         if whole {
             self.trail = Trail::default();
             self.lost.clear();
+            self.changed(EVERYWHERE);
+        } else {
+            let cell = primitive_shared::trail::CELL;
+            for &(cx, cz) in &cells {
+                self.changed((cx * cell, cz * cell, (cx + 1) * cell, (cz + 1) * cell));
+            }
         }
         self.trail.absorb(cells);
         self.trail.absorb_marks(marks);
@@ -397,14 +505,16 @@ impl ExploredMap {
         &self.trail
     }
 
-    /// **For tests and for the pictures `ui::snapshot` draws**: says the
-    /// server told this player they walked every column of every chunk
-    /// surveyed so far, and wrote `marks` down.
+    /// **For tests, for the pictures `ui::snapshot` draws, and for
+    /// `PRIMITIVE_MAP_WALKED`**: says the server told this player they
+    /// walked every column of every chunk surveyed so far, and wrote
+    /// `marks` down. The hook is how a bench measures a map with land on
+    /// it in a world nobody carried a map across -- the page costs what its
+    /// tiles cost, and blank paper costs nothing.
     ///
     /// Its own call rather than a `Trail` built by hand at every call
     /// site, because "which cells does a chunk cover" is arithmetic that
     /// would then live in eight places and be wrong in one of them.
-    #[cfg(test)]
     pub fn pretend_walked(&mut self, marks: Vec<Mark>) {
         let per_chunk = CHUNK_SIZE_X as i32 / primitive_shared::trail::CELL;
         let cells: Vec<(i32, i32)> = self
@@ -463,7 +573,18 @@ impl ExploredMap {
         self.revision
     }
 
-    /// A chunk arrived and is worth looking at.
+    /// How this world closes east to west. See the field.
+    pub fn set_wrap(&mut self, wrap: primitive_shared::wrap::Wrap) {
+        self.wrap = wrap;
+    }
+
+    pub fn wrap(&self) -> primitive_shared::wrap::Wrap {
+        self.wrap
+    }
+
+    /// A chunk arrived and is worth looking at. In the player's own frame:
+    /// it is looked up in the chunk manager by the key it arrived under, and
+    /// taken into the server's range only when its tile is filed.
     pub fn note_chunk(&mut self, pos: ChunkPos) {
         if self.queued.insert(pos) {
             self.queue.push_back(pos);
@@ -492,12 +613,13 @@ impl ExploredMap {
                 // column -- roofed over, buried in snow -- is still a
                 // cairn, and its name is still the player's. One that is
                 // not there at all is reported and rubbed off.
-                self.forget_fallen(pos, |(x, y, z)| {
+                let filed = ChunkPos::new(self.wrap.wrap_chunk(pos.x, Row::chunk(pos.z)), pos.z);
+                self.forget_fallen(filed, |(x, y, z)| {
                     let (_, lx, lz) = ChunkPos::from_global(x, z);
                     (0..CHUNK_SIZE_Y as i32).contains(&y)
                         && matches!(block_kind(chunk.get(lx, y as usize, lz)), BLOCK_CAIRN | BLOCK_BLAZE)
                 });
-                self.insert(pos, survey(chunk));
+                self.insert(filed, survey(chunk));
                 surveyed += 1;
             }
             if started.elapsed() >= budget {
@@ -511,12 +633,161 @@ impl ExploredMap {
     /// nothing, so a chunk streamed again on the way back past it does not
     /// rebuild an open map or dirty the file.
     pub fn insert(&mut self, pos: ChunkPos, tile: Tile) {
+        let pos = ChunkPos::new(self.wrap.wrap_chunk(pos.x, Row::chunk(pos.z)), pos.z);
         if self.tiles.get(&pos).is_some_and(|old| **old == tile) {
             return;
         }
         self.tiles.insert(pos, Box::new(tile));
         self.revision = self.revision.wrapping_add(1);
         self.unsaved = true;
+        let (x, z) = (pos.x * SIDE as i32, pos.z * SIDE as i32);
+        self.changed((x, z, x + SIDE as i32, z + SIDE as i32));
+    }
+
+    fn changed(&mut self, rect: (i32, i32, i32, i32)) {
+        if self.changes.first() == Some(&EVERYWHERE) {
+            return;
+        }
+        if rect == EVERYWHERE || self.changes.len() >= CHANGES_KEPT {
+            self.changes = vec![EVERYWHERE];
+        } else {
+            self.changes.push(rect);
+        }
+    }
+
+    /// Everything that changed since the last call: rectangles of blocks
+    /// in the server's range, `[x0, x1)` by `[z0, z1)`, or [`EVERYWHERE`].
+    pub fn take_changes(&mut self) -> Vec<(i32, i32, i32, i32)> {
+        std::mem::take(&mut self.changes)
+    }
+
+    /// The ground on a grid: `w` by `h` columns, `stride` blocks apart,
+    /// the first at `(x0, z0)` in the player's frame. Row by row, north
+    /// first. Exactly what [`ExploredMap::at`] answers for each, asked
+    /// the way a grid can be asked: the chunk and the trail's cell looked
+    /// up once for the run of columns they cover rather than once a column.
+    pub fn sample(&self, x0: i32, z0: i32, stride: i32, w: usize, h: usize) -> Vec<Option<(Ground, u8)>> {
+        let mut out = Vec::with_capacity(w * h);
+        let mut known_cells: HashMap<(i32, i32), bool> = HashMap::new();
+        for j in 0..h {
+            let gz = z0 + j as i32 * stride;
+            let mut chunk: Option<(ChunkPos, Option<&Tile>)> = None;
+            let mut cell: Option<((i32, i32), bool)> = None;
+            for i in 0..w {
+                let gx = self.wrap.wrap_block(x0 + i as i32 * stride, Row::of_block(gz));
+                let here = primitive_shared::trail::cell_of(gx, gz);
+                let known = match cell {
+                    Some((c, k)) if c == here => k,
+                    _ => {
+                        let k = *known_cells.entry(here).or_insert_with(|| self.trail.knows(gx, gz));
+                        cell = Some((here, k));
+                        k
+                    }
+                };
+                if !known {
+                    out.push(None);
+                    continue;
+                }
+                let (pos, lx, lz) = ChunkPos::from_global(gx, gz);
+                let tile = match chunk {
+                    Some((p, t)) if p == pos => t,
+                    _ => {
+                        let t = self.tiles.get(&pos).map(|b| &**b);
+                        chunk = Some((pos, t));
+                        t
+                    }
+                };
+                out.push(tile.and_then(|t| {
+                    let (ground, height) = t.at(lx, lz);
+                    (ground != Ground::Unseen).then_some((ground, height))
+                }));
+            }
+        }
+        out
+    }
+
+    /// Has the player walked anywhere in the blocks `[x0, x1)` by
+    /// `[z0, z1)`, in the player's frame? A column of the trail's cells a
+    /// lookup, which is what lets the map pass over a square nobody walked
+    /// without drawing it.
+    pub fn walked_any(&self, x0: i32, z0: i32, x1: i32, z1: i32) -> bool {
+        // **Every chunk row of the band in its own ring.** On a cylinder
+        // every row is one ring, and the band is asked as one: a column of
+        // trail cells a lookup, as it always was. On a globe each row closes
+        // round its own parallel, so the same x of the player's frame is
+        // another column of the server's range in each row; the band is
+        // asked a chunk row at a time. A trail cell (eight blocks) never
+        // straddles two rows (sixteen), so a row's cells are all of it.
+        //
+        // It used to wrap the whole band by the ring of its north edge,
+        // which on a globe put every row under the first one's column: near
+        // the range's edge, half a ring from home, a tile a player had
+        // walked could be asked at a column a ring away and left blank --
+        // or one nobody walked drawn as walked, which `draw_tile` then
+        // samples to nothing.
+        if !self.wrap.is_globe() {
+            return self.walked_any_in_one_ring(x0, z0, x1, z1, Row::of_block(z0));
+        }
+        let rows = CHUNK_SIZE_Z as i32;
+        let mut z = z0;
+        while z < z1 {
+            let row = Row::of_block(z);
+            let end = ((row.0 + 1) * rows).min(z1);
+            if self.walked_any_in_one_ring(x0, z, x1, end, row) {
+                return true;
+            }
+            z = end;
+        }
+        false
+    }
+
+    /// `walked_any` for a band whose every block z lies in rows of one ring
+    /// (`row`'s): one wrap a column of trail cells.
+    fn walked_any_in_one_ring(&self, x0: i32, z0: i32, x1: i32, z1: i32, row: Row) -> bool {
+        let cell = primitive_shared::trail::CELL;
+        let (cz0, cz1) = (z0.div_euclid(cell), (z1 - 1).div_euclid(cell));
+        let mut x = x0.div_euclid(cell) * cell;
+        while x < x1 {
+            let cx = self.wrap.wrap_block(x, row).div_euclid(cell);
+            if self.trail.knows_any_in_column(cx, cz0, cz1) {
+                return true;
+            }
+            x += cell;
+        }
+        false
+    }
+
+    /// The player is at `(x, z)`, in their own frame, with a map on them.
+    /// A point is added once they are [`WALK_STEP`] blocks from the last
+    /// one, and only where the server has said they have been -- the line
+    /// is drawn inside the trail like everything else on the paper. A
+    /// step longer than [`WALK_JUMP`] lifts the pen first.
+    pub fn walked_to(&mut self, x: i32, z: i32) {
+        let x = self.wrap.wrap_block(x, Row::of_block(z));
+        if !self.trail.knows(x, z) {
+            return;
+        }
+        if let Some(&last) = self.walk.last().filter(|&&p| p != WALK_BREAK) {
+            let dx = kept_east_of(self.wrap, last, (x, z));
+            let d = dx.abs().max((z - last.1).abs());
+            if d < WALK_STEP {
+                return;
+            }
+            if d > WALK_JUMP {
+                self.walk.push(WALK_BREAK);
+            }
+        }
+        self.walk.push((x, z));
+        if self.walk.len() > WALK_POINTS {
+            self.walk.drain(..self.walk.len() - WALK_POINTS);
+        }
+        self.walk_unsaved = true;
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    /// The walk, oldest first, in the server's range. See the field.
+    pub fn walk(&self) -> &[(i32, i32)] {
+        &self.walk
     }
 
     /// What the top of a column is and how high, if this player has been
@@ -525,7 +796,13 @@ impl ExploredMap {
     /// The trail comes first and it is the one that decides: a column
     /// nobody walked to is off the paper however many times its chunk was
     /// streamed. See the two halves at the top of this file.
+    ///
+    /// The drawing asks [`ExploredMap::sample`], which answers this for a
+    /// whole grid at once; this is the one column, for the tests that hold
+    /// the two to each other.
+    #[cfg(test)]
     pub fn at(&self, gx: i32, gz: i32) -> Option<(Ground, u8)> {
+        let gx = self.wrap.wrap_block(gx, Row::of_block(gz));
         if !self.trail.knows(gx, gz) {
             return None;
         }
@@ -542,16 +819,25 @@ impl ExploredMap {
         let Some(path) = self.path.clone() else {
             return Ok(false);
         };
-        if !self.unsaved {
+        if !self.unsaved && !self.walk_unsaved {
             return Ok(false);
         }
         if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir)?;
         }
-        let tmp = path.with_extension("map.tmp");
-        std::fs::write(&tmp, self.to_bytes())?;
-        std::fs::rename(&tmp, &path)?;
-        self.unsaved = false;
+        if self.unsaved {
+            let tmp = path.with_extension("map.tmp");
+            std::fs::write(&tmp, self.to_bytes())?;
+            std::fs::rename(&tmp, &path)?;
+            self.unsaved = false;
+        }
+        if self.walk_unsaved {
+            let walk = walk_path(&path);
+            let tmp = walk.with_extension("walk.tmp");
+            std::fs::write(&tmp, walk_to_bytes(&self.walk))?;
+            std::fs::rename(&tmp, &walk)?;
+            self.walk_unsaved = false;
+        }
         Ok(true)
     }
 
@@ -611,10 +897,55 @@ impl ExploredMap {
             let mut tile = Tile::blank();
             tile.ground.copy_from_slice(&record[8..8 + COLUMNS]);
             tile.height.copy_from_slice(&record[8 + COLUMNS..]);
+            if format < 4 {
+                for height in tile.height.iter_mut() {
+                    *height = height_byte(i32::from(*height));
+                }
+            }
             tiles.insert(ChunkPos::new(x, z), Box::new(tile));
         }
         Some(tiles)
     }
+}
+
+/// Where the walk is kept: beside the map, in a file of its own.
+///
+/// **Not a fifth format of the map file.** A build from before the walk
+/// reads a map with something after its tiles as no map at all, and
+/// would start a blank one over a player's whole survey the first time
+/// they went back to it; a file it has never heard of, it leaves alone.
+fn walk_path(map: &Path) -> PathBuf {
+    map.with_extension("walk")
+}
+
+const WALK_MAGIC: &[u8; 4] = b"PWLK";
+
+/// The walk's bytes: the magic, a count, and the points, little-endian.
+fn walk_to_bytes(walk: &[(i32, i32)]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(8 + walk.len() * 8);
+    bytes.extend_from_slice(WALK_MAGIC);
+    bytes.extend_from_slice(&(walk.len() as u32).to_le_bytes());
+    for &(x, z) in walk {
+        bytes.extend_from_slice(&x.to_le_bytes());
+        bytes.extend_from_slice(&z.to_le_bytes());
+    }
+    bytes
+}
+
+/// A walk file read back, or `None` if it is not one -- refused whole if
+/// its length and its count disagree, as the map file is.
+fn walk_from_bytes(bytes: &[u8]) -> Option<Vec<(i32, i32)>> {
+    if bytes.len() < 8 || &bytes[..4] != WALK_MAGIC {
+        return None;
+    }
+    let count = u32::from_le_bytes(bytes[4..8].try_into().ok()?) as usize;
+    if bytes.len() != 8 + count.checked_mul(8)? {
+        return None;
+    }
+    bytes[8..]
+        .chunks_exact(8)
+        .map(|p| Some((i32::from_le_bytes(p[0..4].try_into().ok()?), i32::from_le_bytes(p[4..8].try_into().ok()?))))
+        .collect()
 }
 
 /// Where a singleplayer world keeps its map: beside the world, so
@@ -640,252 +971,5 @@ pub fn cache_for_server(address: &str, seed: u32, username: &str) -> PathBuf {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use primitive_shared::trail::MarkKind;
-    use primitive_shared::types::{
-        Chunk, BLOCK_AIR, BLOCK_LEAVES, BLOCK_LOG, BLOCK_PLANKS, BLOCK_TALL_GRASS, BLOCK_WATER,
-        CHUNK_SIZE_Y, CHUNK_VOLUME,
-    };
-
-    fn empty_chunk() -> Chunk {
-        Chunk {
-            pos: ChunkPos::new(0, 0),
-            blocks: vec![BLOCK_AIR; CHUNK_VOLUME],
-        }
-    }
-
-    /// A chunk of stone up to `ground`, with whatever the test puts on it.
-    fn chunk_with(ground: usize, top: impl Fn(usize, usize) -> Vec<BlockId>) -> PackedChunk {
-        let mut chunk = empty_chunk();
-        for lz in 0..SIDE {
-            for lx in 0..SIDE {
-                for y in 0..ground {
-                    chunk.set(lx, y, lz, BLOCK_STONE);
-                }
-                for (above, block) in top(lx, lz).into_iter().enumerate() {
-                    chunk.set(lx, ground + above, lz, block);
-                }
-            }
-        }
-        PackedChunk::pack(&chunk)
-    }
-
-    #[test]
-    fn the_map_colours_a_column_by_what_is_on_top_of_it() {
-        let chunk = chunk_with(60, |lx, _| match lx {
-            0 => vec![BLOCK_GRASS],
-            1 => vec![BLOCK_SAND, BLOCK_WATER, BLOCK_WATER],
-            2 => vec![BLOCK_DIRT, BLOCK_LOG, BLOCK_LOG, BLOCK_LEAVES],
-            3 => vec![BLOCK_PLANKS],
-            _ => vec![],
-        });
-        let tile = survey(&chunk);
-        assert_eq!(tile.at(0, 5), (Ground::Grass, 60));
-        assert_eq!(tile.at(1, 5), (Ground::Water, 62), "a lake was drawn as its bed");
-        assert_eq!(tile.at(2, 5), (Ground::Forest, 63), "a tree was drawn as the soil under it");
-        assert_eq!(tile.at(3, 5), (Ground::Built, 60));
-        assert_eq!(tile.at(4, 5), (Ground::Rock, 59));
-    }
-
-    #[test]
-    fn a_tuft_of_grass_is_seen_through_to_the_meadow_under_it() {
-        let chunk = chunk_with(40, |_, _| vec![BLOCK_GRASS, BLOCK_TALL_GRASS]);
-        assert_eq!(survey(&chunk).at(7, 7), (Ground::Grass, 40));
-    }
-
-    #[test]
-    fn land_nobody_has_been_near_is_blank() {
-        let mut map = ExploredMap::new();
-        assert_eq!(map.at(0, 0), None);
-        map.insert(ChunkPos::new(0, 0), Tile::uniform(Ground::Grass, 64));
-        map.pretend_walked(Vec::new());
-        assert_eq!(map.at(15, 15), Some((Ground::Grass, 64)));
-        assert_eq!(map.at(16, 0), None, "the next chunk over was drawn without being seen");
-        assert_eq!(map.at(-1, 0), None, "the chunk to the west was drawn without being seen");
-    }
-
-    #[test]
-    fn a_column_with_nothing_to_land_on_stays_unseen() {
-        let chunk = PackedChunk::pack(&empty_chunk());
-        let mut map = ExploredMap::new();
-        map.insert(ChunkPos::new(0, 0), survey(&chunk));
-        assert_eq!(map.at(3, 3), None);
-    }
-
-    #[test]
-    fn every_block_in_the_game_is_either_seen_through_or_given_a_ground() {
-        // `Unseen` is what the map draws for "never streamed", and a block
-        // that classified as it would punch a hole in the land.
-        for &(id, name) in primitive_shared::types::ALL_BLOCK_IDS {
-            assert_ne!(Ground::of(id), Some(Ground::Unseen), "{name} is drawn as a hole");
-        }
-    }
-
-    #[test]
-    fn the_cache_comes_back_from_disk_exactly_as_it_went() {
-        let dir = std::env::temp_dir().join(format!("primitive-map-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let path = dir.join("explored.map");
-
-        let mut map = ExploredMap::open(path.clone());
-        let mut tile = Tile::uniform(Ground::Forest, 70);
-        tile.set(3, 9, Ground::Water, 61);
-        map.insert(ChunkPos::new(-4, 12), tile);
-        map.insert(ChunkPos::new(7, -1), Tile::uniform(Ground::Snow, 140));
-        assert!(map.save().expect("save"), "a changed map was not written");
-        assert!(!map.save().expect("save"), "an unchanged map was written again");
-
-        let mut back = ExploredMap::open(path);
-        // The walk is the server's and is not in this file; the tiles are.
-        back.pretend_walked(Vec::new());
-        assert_eq!(back.surveyed(), 2);
-        assert_eq!(back.at(-4 * 16 + 3, 12 * 16 + 9), Some((Ground::Water, 61)));
-        assert_eq!(back.at(-4 * 16, 12 * 16), Some((Ground::Forest, 70)));
-        assert_eq!(back.at(7 * 16 + 1, -1), Some((Ground::Snow, 140)));
-        assert_eq!(back.to_bytes(), map.to_bytes());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_cairn_stands_on_the_ground_it_is_drawn_over() {
-        // A cairn is a mark on the paper, not a patch of building: the
-        // survey walks past it to the meadow underneath, so a line of them
-        // does not read as a row of huts.
-        let chunk = chunk_with(60, |lx, lz| match (lx, lz) {
-            (5, 9) => vec![BLOCK_GRASS, BLOCK_CAIRN],
-            (6, 9) => vec![BLOCK_GRASS, BLOCK_BLAZE],
-            _ => vec![BLOCK_GRASS],
-        });
-        let tile = survey(&chunk);
-        assert_eq!(tile.at(5, 9), (Ground::Grass, 60), "the cairn hid the meadow it stands on");
-        assert_eq!(tile.at(6, 9), (Ground::Grass, 60), "the blaze hid the meadow it stands on");
-    }
-
-    #[test]
-    fn a_map_file_from_before_the_marks_moved_to_the_server_still_opens() {
-        // Its tiles are what the file is for, and they are the thing that
-        // took hours to make. See `FORMAT`.
-        let mut map = ExploredMap::new();
-        map.insert(ChunkPos::new(1, 2), Tile::uniform(Ground::Grass, 64));
-        let tiles_only = map.to_bytes();
-        for (format, trailer) in [(1u32, Vec::new()), (2, 0u32.to_le_bytes().to_vec())] {
-            let mut bytes = tiles_only.clone();
-            bytes[4..8].copy_from_slice(&format.to_le_bytes());
-            bytes.extend_from_slice(&trailer);
-            let tiles = ExploredMap::from_bytes(&bytes).unwrap_or_else(|| panic!("a format {format} map was refused"));
-            assert_eq!(tiles.len(), 1);
-        }
-    }
-
-    #[test]
-    fn a_mark_whose_cairn_is_gone_is_reported_once_and_a_standing_one_is_not() {
-        let mut map = ExploredMap::new();
-        map.insert(ChunkPos::new(0, 0), Tile::uniform(Ground::Grass, 64));
-        map.pretend_walked(vec![
-            Mark { at: (1, 65, 1), kind: MarkKind::Cairn, name: String::new() },
-            Mark { at: (8, 65, 8), kind: MarkKind::Cairn, name: "home".into() },
-            Mark { at: (40, 70, 40), kind: MarkKind::Blaze, name: "far".into() },
-        ]);
-        map.forget_fallen(ChunkPos::new(0, 0), |at| at == (8, 65, 8));
-        assert_eq!(map.take_lost_marks(), vec![(1, 65, 1)], "the standing cairn was reported gone");
-        assert_eq!(map.mark_name((1, 65, 1)), None, "the map went on drawing a heap that is not there");
-        assert_eq!(map.mark_name((8, 65, 8)), Some("home"), "the standing cairn lost its name");
-        // Drained, and rubbed out: a cairn taken apart is told to the
-        // server once, not once a frame for the rest of the session.
-        map.forget_fallen(ChunkPos::new(0, 0), |at| at == (8, 65, 8));
-        assert!(map.take_lost_marks().is_empty());
-        // A mark in another chunk is not this chunk's to look at.
-        map.forget_fallen(ChunkPos::new(0, 0), |_| false);
-        assert_eq!(map.take_lost_marks(), vec![(8, 65, 8)]);
-        assert_eq!(map.mark_name((40, 70, 40)), Some("far"), "a far mark was rubbed out from here");
-    }
-
-    #[test]
-    fn the_map_draws_only_what_the_player_walked_to() {
-        // The whole of what the trail is for: a chunk this client was sent
-        // is not a chunk this player has been to.
-        let mut map = ExploredMap::new();
-        map.insert(ChunkPos::new(0, 0), Tile::uniform(Ground::Grass, 64));
-        map.insert(ChunkPos::new(4, 0), Tile::uniform(Ground::Sand, 64));
-        assert_eq!(map.at(8, 8), None, "a streamed chunk was drawn before anybody walked there");
-        map.trail_arrived(vec![primitive_shared::trail::cell_of(8, 8)], Vec::new(), true);
-        assert_eq!(map.at(8, 8), Some((Ground::Grass, 64)));
-        assert_eq!(map.at(4 * 16, 0), None, "the far chunk came with the near one");
-    }
-
-    #[test]
-    fn a_damaged_file_is_a_blank_map_rather_than_a_world_that_will_not_open() {
-        let mut bytes = {
-            let mut map = ExploredMap::new();
-            map.insert(ChunkPos::new(1, 1), Tile::uniform(Ground::Sand, 64));
-            map.to_bytes()
-        };
-        bytes.truncate(bytes.len() - 7);
-        assert!(ExploredMap::from_bytes(&bytes).is_none(), "a truncated map was read");
-        assert!(ExploredMap::from_bytes(b"not a map at all").is_none());
-    }
-
-    #[test]
-    fn seeing_a_chunk_again_unchanged_rebuilds_nothing() {
-        let mut map = ExploredMap::new();
-        map.insert(ChunkPos::new(0, 0), Tile::uniform(Ground::Grass, 64));
-        let revision = map.revision();
-        map.insert(ChunkPos::new(0, 0), Tile::uniform(Ground::Grass, 64));
-        assert_eq!(map.revision(), revision);
-    }
-
-    #[test]
-    fn a_chunk_queued_twice_is_surveyed_once() {
-        let mut map = ExploredMap::new();
-        map.note_chunk(ChunkPos::new(2, 2));
-        map.note_edit(2 * 16 + 5, 2 * 16 + 5);
-        assert_eq!(map.pending(), 1);
-    }
-
-    #[test]
-    fn a_server_map_is_filed_somewhere_a_file_name_can_be() {
-        let path = cache_for_server("Play.Example.org:25565", 42, "Кто/то");
-        let name = path.file_name().and_then(|n| n.to_str()).expect("a name");
-        assert!(name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)), "{name}");
-        assert_ne!(
-            cache_for_server("host:1", 1, "a"),
-            cache_for_server("host:1", 2, "a"),
-            "a reset server shared its old map"
-        );
-    }
-
-    #[test]
-    fn a_survey_is_cheap_enough_to_run_during_streaming() {
-        // **The measurement the budget rests on.** Real terrain: the
-        // generator's own chunks, a patch of them, surveyed and timed.
-        // Printed rather than asserted tightly, because a debug build is
-        // ten times a release one; the bound is generous enough to hold in
-        // debug and to fail if a survey ever becomes a full scan of the
-        // chunk's volume.
-        let generator = primitive_shared::worldgen::WorldGen::with_preset(
-            4242,
-            primitive_shared::worldgen::Preset::Normal,
-        );
-        let chunks: Vec<PackedChunk> = (0..4)
-            .flat_map(|x| (0..4).map(move |z| ChunkPos::new(x, z)))
-            .map(|pos| PackedChunk::pack(&generator.generate_chunk(pos)))
-            .collect();
-        let started = Instant::now();
-        let mut columns = 0;
-        for chunk in &chunks {
-            let tile = survey(chunk);
-            columns += tile.ground.iter().filter(|&&g| g != 0).count();
-        }
-        let per_chunk = started.elapsed() / chunks.len() as u32;
-        println!(
-            "[map] survey: {:?} per chunk over {} chunks ({} columns seen, world {} tall)",
-            per_chunk,
-            chunks.len(),
-            columns,
-            CHUNK_SIZE_Y
-        );
-        assert!(columns > 0, "real terrain surveyed as nothing");
-        assert!(per_chunk < Duration::from_millis(20), "a survey took {per_chunk:?}");
-    }
-}
+#[path = "map_tests.rs"]
+mod tests;

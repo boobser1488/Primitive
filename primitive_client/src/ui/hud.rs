@@ -12,25 +12,21 @@
 use crate::ui::hotbar::{slot_centre, HotbarVertex, BOTTOM, SLOT};
 use crate::logic::inventory::Inventory;
 use crate::engine::texture::FontAtlas;
-use crate::ui::widgets::{self, Painter, Rect};
+use crate::ui::widgets::{self, Painter, Piece, Rect, Theme};
 
-// ---- health bar ----
+// ---- no health bar ----
 //
-// Built around one idea, which solves a problem twenty separate
-// hearts do not. Its bar is a single notched gauge lying across the
-// top of the hotbar with the exact figure written in a well at the end
-// of it, so it answers two different questions at once: the fill
-// answers "how bad is it" without being read, and the number answers
-// "how much exactly" when that matters. Neither requires counting
-// icons.
-//
-// The notches are the part worth copying. An unbroken strip is hard to
-// judge -- half and two thirds look much the same at this size -- and
-// discrete segments turn it back into something countable at a glance
-// without spending twenty icons' worth of screen.
-
-/// Segments the gauge is divided into.
-const SEGMENTS: usize = 10;
+// **Health is not on the HUD.** "убери здоровье как полоску и оставь только
+// манекен и общее состояние здоровья во вкладке тело". It was a notched
+// gauge with its state written in a well at the end, the widest thing in
+// this panel, and it said in a strip what the body page says better: *where*
+// it hurts (the mannequin) and how the body is as a whole, in a word beside
+// a heart (`inventory_screen::health_page`). Out in the world a player still
+// sees it the moment it matters -- the screen's edges close in from two
+// thirds of health down (`renderer::vignette`), and a cut that bleeds or a
+// bone that is broken is a row of its own in this column (`states`).
+// Rejected: a heart and a word on the HUD in the bar's place, which is the
+// same strip in a smaller hand.
 
 /// How thick the line round a gauge is.
 ///
@@ -39,141 +35,353 @@ const SEGMENTS: usize = 10;
 /// a hair wider than the gauge they hang beneath.
 const BAR_EDGE_WIDTH: f32 = 0.0035;
 
-/// Width of every gauge here: **the hotbar's, exactly.**
+// ---- the gauges' own column ----
+//
+// **The meters are a block of their own, beside the belt and not on it.**
+// "Сделай HUD больше, а то предметы немного не влазят в рамку, полоски
+// характеристик перенеси вправо и сделай для них отдельный блок
+// интерфейса." They were a stack exactly as wide as the hotbar, hung over
+// it -- which made the belt and six meters one tall tower in the middle of
+// the bottom edge, and left the belt no room to grow. **One block, moved as
+// a whole** (`gauge_panel`): the rows are authored against one floor and
+// one left edge, and where the block *is* is decided once, by the style
+// sheet (`hud.gauges`) and by the glass -- beside the belt in the
+// bottom-right corner of a desktop, in the top-left corner of a phone,
+// because the bottom right of a phone is the thumbs'
+// (`the_gauge_panel_is_clear_of_every_thumb_button_on_both_phones`).
+//
+// ---- rows, after Rust ----
+//
+// **One row a meter, the way Rust lays out its vitals**: «возьми за основу
+// rust». A friend of the owner's, playing on a monitor, asked for three
+// things at once -- «сделай шкалы голода воды и энергии побольше»,
+// «добавь иконку повреждений на интерфейс», «добавь какое то обозначение
+// когда у тебя перегруз» -- and the thin strips could take none of them: a
+// strip was seven and a half pixels thick on a 1080-line screen and read
+// by leaning in, and the only room for a state of the body was two marks
+// squeezed in to the right of the strips, with no word to say what either
+// meant and nothing at all for the load.
+//
+// A row is a dark plate, the meter's mark at its left inside it, the
+// coloured fill across the middle and the reading as a number at its right
+// end. A state -- bleeding, a broken bone, a load past running -- is a row
+// of the same width on a plate of its own colour, with a word where the
+// fill would be. Three ways were weighed:
+//
+// * **The strips, drawn twice as big** (tried first, as
+//   `DESKTOP_GAUGE_GROWTH`): thicker, and still bands at fixed heights with
+//   holes where breath and warmth are not, the states still marks without a
+//   word -- a cross and a weight a player has to be told the meaning of.
+// * **A number in a well at the end of every strip**, the old health
+//   gauge's figure: a box drawn round a number on a band thinner than the
+//   number, which is how that gauge looked and part of why it left.
+// * **Rows** (chosen). The plate is what the number and the mark stand on
+//   over snow and over a cave alike, so the panel's slab round empty room
+//   is gone -- that slab was the owner's «слишком массивный» on his phone;
+//   a state is the same row with a word, so it needs no legend; and the
+//   rows are stacked by what is on screen, so a hidden meter leaves no
+//   hole and the column is only as tall as what it is saying.
+//
+// **Stacked out from the corner the column stands in** (`row_rect`), so
+// the three that are always up -- food, stamina, water -- sit at the
+// corner and never move, and what comes and goes is on the far side of
+// them: breath, rest and warmth, and past those the states. On a desktop
+// the corner is the bottom right and the states are above the meters, as
+// Rust has them; on a phone it is the top left and the column hangs down
+// from it, the states below.
+
+/// Air between the belt's backdrop and the column beside it.
+const PANEL_GAP: f32 = 0.030;
+/// The column's left edge where it is authored: right of the belt.
+const PANEL_LEFT: f32 = crate::ui::hotbar::RIGHT + PANEL_GAP;
+/// ...and its floor: the belt's own, backdrop included, so the lowest row
+/// and the belt stand on one line.
+const PANEL_BOTTOM: f32 = crate::ui::hotbar::BOTTOM - crate::ui::hotbar::PAD;
+
+/// One row's proportions, in the interface's own units before growing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct RowShape {
+    /// How tall a row's plate is.
+    pub height: f32,
+    /// Air between two plates.
+    pub gap: f32,
+    /// How wide every row is, plate edge to plate edge -- a state's row as
+    /// much as a meter's, so the column is one straight-sided block.
+    pub width: f32,
+    /// How thick the coloured fill is, centred on its plate.
+    pub fill: f32,
+    /// Air between a plate's ends and the mark and the number inside it.
+    pub inset: f32,
+    /// The scale a reading and a state's word are written at.
+    pub words: f32,
+    /// How tall -- and wide -- the mark at the row's left end is drawn: a
+    /// row's own, because the desktop's grew and the phone's did not
+    /// (`DESKTOP_ROW`). One `ICON_SIZE` for both was the reason a row could
+    /// not grow without its mark shrinking inside it.
+    pub mark: f32,
+}
+
+impl RowShape {
+    /// From one row's foot to the next one's.
+    pub const fn pitch(&self) -> f32 {
+        self.height + self.gap
+    }
+}
+
+/// A row on a desktop: twenty-seven pixels tall on a 1080-line screen, its
+/// fill seventeen, its mark twenty-four -- **half as big again as it was**,
+/// and every part of its height by the same half, so the row is the one
+/// the owner settled on, grown (its width by a third, below).
 ///
-/// It used to be `0.46`, a hair under half of this, and every strip in
-/// this file was that wide. The stack then had to be centred against
-/// the hotbar by hand -- and even centred correctly it read as a small
-/// thing floating over a wide one, with half the bar's width carrying
-/// nothing at all. The player's own words for the fix: put the strips
-/// over *all* the quick slots.
+/// **The history, which is two complaints pulling opposite ways.** First
+/// «сделай в стиле раст но не такими толстыми»: the first cut was Rust's
+/// own thickness, twenty-four pixels a row with a fill of thirteen, and six
+/// of them stood a fifth of the way up the glass, so the row became the
+/// mark and a pixel of plate round it -- eighteen pixels, a fill of eleven,
+/// the words at one font pixel a screen pixel. Then, playing on a monitor,
+/// «полоски HUD крупнее». Twenty-seven pixels is past Rust's twenty-four
+/// on purpose and only by an eighth, because the owner asked for bigger
+/// after having had both; what he kept from «не такими толстыми» is the
+/// shape -- the row is still its mark and a little plate round it, and the
+/// fill keeps the share of the plate (three fifths) it had at eighteen.
 ///
-/// The hairline is taken off both ends rather than added to them,
-/// because [`Painter::border`](widgets::Painter::border) draws outside
-/// the rectangle it is given: a track spanning `LEFT..RIGHT` would be
-/// bordered from `LEFT - 0.0035` to `RIGHT + 0.0035` and the gauges
-/// would hang a hairline off each end of the thing they are drawn
-/// over. This way what a player sees ends exactly where the bar ends.
-const BAR_WIDTH: f32 =
-    crate::ui::hotbar::RIGHT - crate::ui::hotbar::LEFT - 2.0 * BAR_EDGE_WIDTH;
-
-/// Left edge of every gauge.
+/// **The mark at twenty-four pixels, a texel and a half each** at 1080
+/// lines -- and exactly two at 1440, which is where a monitor bigger than
+/// 1080 most often is. The two alternatives, both rejected:
 ///
-/// **Centring is no longer a calculation, which is the point.** This
-/// used to be `-ASSEMBLY_WIDTH / 2.0` -- half the width of the gauge
-/// plus its figure, negated -- and before that it was a number picked
-/// by eye that put the whole cluster a sixth of the screen out past the
-/// left end of the bar. A stack that is exactly as wide as the hotbar
-/// starts where the hotbar starts and cannot be off centre unless the
-/// hotbar is.
-const BAR_LEFT: f32 = crate::ui::hotbar::LEFT + BAR_EDGE_WIDTH;
-
-const BAR_HEIGHT: f32 = 0.034;
-/// Gap between segments, as a fraction of one segment's pitch.
-const SEGMENT_GAP: f32 = 0.16;
-/// Air between the marked part of a meter and the well at its end.
-const READOUT_GAP: f32 = 0.020;
-
-/// The column at the right-hand end of the stack that the figures live
-/// in, and which no meter marks itself in.
+/// * *Thirty-two pixels, two to a texel.* The only integer scale above
+///   one, and it wants a row of thirty-four: nearly double the row the
+///   owner had just called right, and past Rust's, which he had called
+///   too thick.
+/// * *Sixteen pixels, centred in the bigger row.* Crisp, and a mark
+///   smaller than the fill beside it -- a row whose picture shrank while
+///   the row grew, which reads as a mistake.
 ///
-/// **A fixed reserve rather than the width of today's number.** The
-/// figure is written from the left edge of this column, so measuring
-/// the string and right-aligning it instead would move the number every
-/// time health crossed from 9 to 10 -- a heads-up display that twitches
-/// when you are hurt, which is the one moment it has to be still.
+/// The UI's sampler is nearest (`texture.rs`), so a texel and a half is
+/// columns of one and two pixels, never a smear: the pictures stay hard-
+/// edged, and at 1440 lines and past them (where sixteen pixels were
+/// already 21.3) they are no less even than they were.
 ///
-/// Wide enough for `20/20` at the readout's own scale with room to
-/// breathe either side, and *checked* rather than trusted: see
-/// `the_room_kept_for_the_readout_actually_holds_it`. A server with a
-/// larger maximum no longer has spare width to run into -- the stack
-/// ends at the end of the hotbar -- so its figure is lettered smaller
-/// instead, once, against the widest string that maximum can produce.
-const READOUT_RESERVE: f32 = 0.134;
-
-/// Air inside a well, left and right of the figure.
-const READOUT_PAD: f32 = 0.006;
-
-/// ...and above and below it.
+/// **The words at 0.9, a font pixel and a half.** One font pixel a screen
+/// pixel (0.6) left eleven-pixel capitals lost in a row half as tall again;
+/// two (1.2) is twenty-two-pixel capitals in a twenty-seven-pixel row, the
+/// descender rows hanging out of it. A font pixel and a half is no blur:
+/// text is read four times a pixel (`glyph_coverage` in `hotbar.wgsl`), so
+/// every font pixel comes out the same width with a grey edge, where a
+/// picture's would be columns of two widths -- and at 1440 lines it is
+/// exactly two.
 ///
-/// Small, and it has to be. The degrees are written on a strip only
-/// `STAMINA_HEIGHT` tall, so their well stands proud of it and eats
-/// into the gap to the next strip; a generous pad here is the
-/// temperature reading drawn on the breath meter. See
-/// `a_figure_stays_inside_the_gap_around_its_strip`.
-const WELL_PAD: f32 = 0.002;
+/// **Wider, but not by the whole half**: 0.68, three hundred and
+/// sixty-seven pixels at 1080 lines, the fill still more than half of it.
+/// 0.75 -- the half again everything else grew by -- put the column's left
+/// edge under the first minute's line on a 640 by 360 window, where that
+/// line is grown to a font pixel a screen pixel and runs a whole unit
+/// either side of the middle
+/// (`the_first_minutes_line_on_a_small_window_is_a_whole_pixel_a_font_pixel_on_the_grid`).
+/// The fill is a third longer for it rather than half, which a meter read
+/// as a share does not miss. On a 4:3 window the panel and the belt share
+/// what is left across the bottom (`GaugesDrawn::growth`), as they did.
+pub(crate) const DESKTOP_ROW: RowShape =
+    RowShape { height: 0.050, gap: 0.006, width: 0.68, fill: 0.0315, inset: 0.006, words: 0.9, mark: 24.0 / 540.0 };
 
-/// Left edge of that column, which is also where every meter's own
-/// marks stop.
-const READOUT_LEFT: f32 = BAR_LEFT + BAR_WIDTH - READOUT_RESERVE;
-
-/// How much of the width a meter's marks get: everything but the
-/// readout column and the air before it.
-const METER_SPAN: f32 = BAR_WIDTH - READOUT_RESERVE - READOUT_GAP;
-
-/// The ground a figure is printed on.
+/// ...and on a phone, where the column is grown so that the fill is
+/// [`PHONE_STRIP_DP`] thick: the strips' own thickness, so what the owner
+/// settled on his phone is what a fill is now.
 ///
-/// **Opaque, and that is the whole reason it exists.** The figures used
-/// to be written over the world with a one-pixel drop shadow, which is
-/// what [`widgets::Painter::label_in_two_tones`] does for thumb
-/// controls -- and that argument holds for *large* marks at 3:1, not
-/// for a five-character number at 4.5:1. Measured on the composite: the
-/// pale glyphs over snow come to 1.06:1 and the shadow is doing all of
-/// the work, which is the trick working; what the trick cannot do is
-/// the middle of the range, where neither stroke is far from the world.
-/// Over grass the better of the two is 3.96:1 and over a mid-tone stone
-/// it bottoms out at about 3.4:1 -- both short of the floor, and both
-/// in the colours a player actually stands on.
+/// **Cut to the room the strips had, not grown to the desktop's.** The
+/// desktop's row at the phone's growth would have made six meters a third
+/// taller than the six strips were, on a phone whose panel the owner had
+/// already once called «слишком массивный». Here a row is its mark and a
+/// hair of plate (a mark is still `ICON_SIZE`, sixteen dp, the floor
+/// `the_gauges_on_a_phone_are_bands_with_pictures_not_hairlines` holds),
+/// and six meters come to 113 dp tall and 225 across against the strips'
+/// 115 and 229 -- and with the three that come and go hidden, to half
+/// that. Only the states, while there are any, make the column longer
+/// than the strips' panel was, or put a second one beside it
+/// (`PHONE_ROWS_DOWN`).
 ///
-/// A solid plate measures 9.63:1 whatever is behind it. The same colour
-/// as the track, so on the health gauge it is invisible: it is the
-/// recess the segments already sit in, merely not letting the world
-/// through. See
-/// `a_figure_is_printed_on_something_it_can_be_read_on`.
-const READOUT_WELL: [f32; 4] = [0.05, 0.05, 0.06, 1.0];
+/// **Not grown with the desktop's** («полоски HUD крупнее» was said at a
+/// monitor): a phone's row is sized in dp against the owner's own two
+/// complaints about it, and the desktop's half again would undo the
+/// second.
+pub(crate) const PHONE_ROW: RowShape =
+    RowShape { height: 0.033, gap: 0.0025, width: 0.42, fill: 0.014, inset: 0.004, words: 0.6, mark: ICON_SIZE };
 
-// The gauges are hung over the hotbar, so they have to fit on it, and
-// now they fit it exactly. All three are relations between constants,
-// which makes the build the right place for them to fail rather than
-// the test suite -- the same argument `hotbar` makes about its own two.
-const _: () = assert!(BAR_LEFT - BAR_EDGE_WIDTH >= crate::ui::hotbar::LEFT - 1e-6);
-// The figures included -- the marks alone fitting says nothing about
-// whether the number at the end hangs off it.
-const _: () =
-    assert!(BAR_LEFT + BAR_WIDTH + BAR_EDGE_WIDTH <= crate::ui::hotbar::RIGHT + 1e-6);
-// ...and the readout column cannot be allowed to eat the meter.
-const _: () = assert!(METER_SPAN > BAR_WIDTH / 2.0);
-/// Where the health gauge sits, and with it everything else here.
+/// The row a pointer of this kind is drawn with.
+pub(crate) fn row_shape_for(touch: bool) -> RowShape {
+    if touch {
+        PHONE_ROW
+    } else {
+        DESKTOP_ROW
+    }
+}
+
+/// How thick a meter's fill is on a phone, in dp: about 1.3 mm.
 ///
-/// **Derived rather than chosen, and that is the fix.** It used to be
-/// `BOTTOM + SLOT + 0.052` -- a number picked by eye against the top of
-/// the *slots*, which is not where the hotbar ends: its backdrop reaches
-/// a further [`hotbar::PAD`] past them. With two strips hung under the
-/// gauge the lower one landed four thousandths above the slots and ten
-/// thousandths *inside* the backdrop, so the hunger bar was drawn on the
-/// bar it was supposed to be sitting over. The guard test did not catch
-/// it because it measured against the same wrong line.
+/// **Between two complaints from the owner, both looked at on his
+/// phone.** First «полоски слишком маленькие и нужно вглядываться»: they
+/// were 4 dp -- a hairline -- with marks of 9 dp beside them, because the
+/// panel was grown by the setting, 1.5, from the size it was cut at on a
+/// 1080-line monitor. Then, at 10 dp with 21 dp marks in a framed panel,
+/// «виджет с полосками слишком массивный и большой»: six meters that
+/// thick took a third of the glass's height. 7.5 dp makes a fill a band
+/// and its mark (`ICON_SIZE`) 16 dp, a picture rather than a speck, and
+/// the rows ([`PHONE_ROW`]) are cut round those two numbers.
+const PHONE_STRIP_DP: f32 = 7.5;
+
+/// How big a belt square is on a phone, in dp: what a finger presses to
+/// pick what is in hand, so never under `widgets::MIN_TARGET_DP`.
+const PHONE_SLOT_DP: f32 = 46.0;
+
+/// The growth that puts `dp` under a length authored at `authored`, on
+/// the published glass, with the setting multiplied on top the way
+/// `widgets::Layout::with_touch` multiplies it -- or `scale` itself,
+/// where the glass has not said what a dp is or a mouse is the pointer.
 ///
-/// So the gauge is now placed by what has to fit under it: the strips,
-/// their gaps, and a clearance that reads as a gap rather than as two
-/// things touching. Add a third strip below and this moves up on its
-/// own.
-const BAR_Y: f32 = HOTBAR_TOP
-    + CLEARANCE
-    + STAMINA_HEIGHT
-    + (BANDS_BELOW as f32) * (STAMINA_HEIGHT + STAMINA_GAP)
-    - STAMINA_HEIGHT;
+/// **Under the default it shrinks with the setting** (`widgets::phone_share`),
+/// where it used to take `max(1.0)` and stand still: the bottom third of
+/// INTERFACE SIZE moved nothing on a phone's HUD, and a player who found
+/// the belt and the gauges too big had no way to say so.
+fn phone_growth(scale: f32, touch: bool, authored: f32, dp: f32) -> f32 {
+    match widgets::display_unit_dp() {
+        Some(unit) if touch && unit > 0.0 => dp / (authored * unit) * widgets::phone_share(scale),
+        _ => scale,
+    }
+}
 
-/// Air between the lowest strip and the top of the hotbar.
-const CLEARANCE: f32 = 0.012;
+/// What the gauges' column is grown by at interface size `scale`, before
+/// it gives way to anything: on a phone, a fill [`PHONE_STRIP_DP`] thick
+/// at the default, and as thin as `widgets::PHONE_SMALLEST` of that at the
+/// bottom of the setting -- 5.9 dp, with 12.5 dp marks. Nothing in the
+/// column is pressed, so the only floor it answers to is being read, and
+/// that is the owner's «нужно вглядываться» at 4 dp: under it, not near it.
+pub fn gauge_scale(scale: f32, touch: bool) -> f32 {
+    phone_growth(scale, touch, PHONE_ROW.fill, PHONE_STRIP_DP)
+}
 
-/// The recess the segments sit in.
-const BAR_TRACK: [f32; 4] = [0.05, 0.05, 0.06, 0.88];
-const BAR_EDGE: [f32; 4] = [0.55, 0.50, 0.42, 0.95];
-/// An unfilled segment: present, but clearly spent.
-const SEGMENT_EMPTY: [f32; 4] = [0.13, 0.11, 0.11, 0.90];
-/// A highlight along the top of a filled segment.
-const SEGMENT_GLOSS: [f32; 4] = [1.0, 1.0, 1.0, 0.18];
+/// What the belt is grown by at interface size `scale`, before it gives
+/// way to anything: on a phone, a square [`PHONE_SLOT_DP`] across at the
+/// default -- and **never under `widgets::MIN_TARGET_DP`**, however low the
+/// setting goes, because a square of the belt is what a finger presses to
+/// choose what is in hand. That leaves the belt little to give (46 dp to
+/// 44): the setting shrinks the gauges and the menus' writing a fifth, and
+/// the belt by what a finger allows.
+pub fn belt_scale(scale: f32, touch: bool) -> f32 {
+    let wanted = phone_growth(scale, touch, crate::ui::hotbar::SLOT, PHONE_SLOT_DP);
+    match widgets::display_unit_dp() {
+        Some(unit) if touch && unit > 0.0 => wanted.max(widgets::MIN_TARGET_DP / (crate::ui::hotbar::SLOT * unit)),
+        _ => wanted,
+    }
+}
+
+/// The most rows the column ever holds: six meters and three states. A
+/// wound with nothing more particular to say (`GaugeRow::Wounded`) is only
+/// a row while neither of the two more particular ones is.
+const MOST_ROWS: usize = 9;
+
+/// How many rows a phone's column holds before it turns a second one:
+/// the six meters.
+///
+/// **A phone's column wraps, a desktop's does not.** Hung from the top
+/// corner nine rows deep -- six meters and three states -- the column
+/// reached down over SHIFT on a 1600x720 phone, and the column is grown to
+/// stay clear of every thumb at its tallest (`phone_gauges_growth`): every
+/// fill came out 6.3 dp, under the floor the owner's «полоски слишком
+/// маленькие» set, for states that are almost never all up. So the states
+/// a phone cannot fit under the six meters stand in a second column beside
+/// them, along the top of the glass, where nothing is pressed. A desktop
+/// has the height, and its column stays one.
+const PHONE_ROWS_DOWN: usize = 6;
+
+/// Air between a phone's two columns.
+const PHONE_COLUMN_GAP: f32 = 0.012;
+
+/// The column as authored, at its tallest: what the frame moves, what the
+/// interface editor outlines, and what the belt, the chat and the thumbs
+/// keep clear of -- the rows are drawn inside it from its corner out.
+///
+/// **At its tallest, not as tall as it is**: a column that measured what it
+/// was drawing would move the belt and the chat every time a meter came or
+/// went, and on a phone it would shrink every row the moment a state hung
+/// it down over SHIFT (`phone_gauges_growth`).
+pub(crate) const fn column_panel(touch: bool) -> Rect {
+    if touch {
+        let shape = PHONE_ROW;
+        let across = MOST_ROWS.div_ceil(PHONE_ROWS_DOWN) as f32;
+        Rect {
+            x0: PANEL_LEFT,
+            y0: PANEL_BOTTOM,
+            x1: PANEL_LEFT + across * shape.width + (across - 1.0) * PHONE_COLUMN_GAP,
+            y1: PANEL_BOTTOM + PHONE_ROWS_DOWN as f32 * shape.pitch() - shape.gap,
+        }
+    } else {
+        let shape = DESKTOP_ROW;
+        Rect {
+            x0: PANEL_LEFT,
+            y0: PANEL_BOTTOM,
+            x1: PANEL_LEFT + shape.width,
+            y1: PANEL_BOTTOM + MOST_ROWS as f32 * shape.pitch() - shape.gap,
+        }
+    }
+}
+
+/// The desktop's column, authored: the panel the tests measure against.
+pub const GAUGE_PANEL: Rect = column_panel(false);
+
+/// Where the `index`-th row out from the corner is, in the column as
+/// authored (`column_panel`).
+///
+/// Up from the floor on a desktop, down from the top on a phone -- the
+/// corner each stands in -- and on a phone past the sixth, down the second
+/// column (`PHONE_ROWS_DOWN`). **One function for every row**, the thing
+/// the old bands were for: each strip used to spell out its own offset,
+/// and the fourth one added put itself through the hotbar.
+pub(crate) fn row_rect(index: usize, touch: bool) -> Rect {
+    let shape = row_shape_for(touch);
+    let panel = column_panel(touch);
+    if touch {
+        let (across, down) = (index / PHONE_ROWS_DOWN, index % PHONE_ROWS_DOWN);
+        let x0 = panel.x0 + across as f32 * (shape.width + PHONE_COLUMN_GAP);
+        let top = panel.y1 - down as f32 * shape.pitch();
+        Rect::new(x0, top - shape.height, x0 + shape.width, top)
+    } else {
+        let bottom = panel.y0 + index as f32 * shape.pitch();
+        Rect::new(panel.x0, bottom, panel.x1, bottom + shape.height)
+    }
+}
+
+/// Where a row's mark is centred: at its left end, inside the plate --
+/// **lifted by half its shadow**, so the mark and the shadow under it are
+/// centred together. A row is only a hair taller than a mark, and centred
+/// on its own the mark's shadow (`draw_icon_inked`, half a cell down) hung
+/// a pixel out of the bottom of the plate -- under the belt's floor, in
+/// the column's lowest row.
+fn mark_centre(row: Rect, shape: RowShape) -> (f32, f32) {
+    let shadow = shape.mark / ICON_GRID as f32 * 0.5;
+    (row.x0 + shape.inset + shape.mark / 2.0, row.centre_y() + shadow / 2.0)
+}
+
+/// The widest reading a meter's row writes at its right end: a temperature
+/// below zero. Every row keeps this much room for its number, so the fills
+/// are one length and end on one line down the column -- a fill that grew
+/// into the room a short number left would read as a fuller meter.
+const WIDEST_READING: &str = "-00°C";
+
+/// The groove a meter's fill runs in: past the mark, short of the reading.
+pub(crate) fn fill_track(row: Rect, shape: RowShape) -> Rect {
+    // Two insets past the mark, as a state's word is: the mark's shadow
+    // stands half a cell to its right, and one inset put it on the
+    // groove's rim.
+    let x0 = row.x0 + shape.inset + shape.mark + 2.0 * shape.inset;
+    let x1 = row.x1 - shape.inset - widgets::measure(WIDEST_READING, shape.words) - shape.inset;
+    let cy = row.centre_y();
+    Rect::new(x0, cy - shape.fill / 2.0, x1, cy + shape.fill / 2.0)
+}
+
+/// The rim round a fill: the dark of a cut groove. It was a pale sand
+/// hairline, which drew each meter as a box outlined in chalk -- the one
+/// edge in the interface lighter than what it framed.
+const BAR_EDGE: [f32; 4] = [0.10, 0.085, 0.07, 0.95];
 /// Air left: a pale cyan, near enough white to read as a bubble and far
 /// enough from [`WATER_FILL`] that the two strips cannot be swapped.
 ///
@@ -183,136 +391,11 @@ const SEGMENT_GLOSS: [f32; 4] = [1.0, 1.0, 1.0, 0.18];
 /// anybody editing the line. The thirst bar arrived in the same blue,
 /// directly under it.
 pub const BREATH_FILL: [f32; 4] = [0.60, 0.92, 0.98, 0.95];
-/// The ghost of health just lost, drained away over a moment.
-const BAR_RECENT: [f32; 4] = [0.95, 0.83, 0.30, 0.80];
 
-const HEALTH_TEXT_SCALE: f32 = 0.80;
-const HEALTH_TEXT: [f32; 4] = [0.94, 0.92, 0.86, 1.0];
-
-/// Writes a figure into the well at the right-hand end of a meter.
-///
-/// One function for both readings, for the reason `band_above` and
-/// `band_below` are one function each: the two figures have to sit in
-/// the same column, and two pieces of code spelling out the same left
-/// margin are two chances for it to stop being the same. Both used to
-/// write out `track.x1 + READOUT_GAP` and a baseline of their own, and
-/// they agreed only because the two tracks happened to end at the same
-/// x -- which they no longer would if one meter were ever shortened.
-///
-/// `widest` is the longest string this reading can ever produce, and
-/// the size is fitted to *that* rather than to `label`. Fitting the
-/// label itself would letter `9/20` bigger than `10/20` and the number
-/// would change size as the player was hurt -- the same twitch
-/// [`READOUT_RESERVE`] exists to prevent, arriving by the other door.
-fn readout(painter: &mut Painter, track: Rect, wanted: f32, widest: &str, label: &str) {
-    let scale = widgets::fitted_scale(
-        widest,
-        wanted,
-        READOUT_RESERVE - 2.0 * READOUT_PAD,
-        // Half rather than `widgets`' two thirds: this is a number, not
-        // a word, and a small number is still readable where a small
-        // label has stopped being one. It only bites on a server whose
-        // maximum health runs to three digits.
-        0.5,
-    );
-    // Centred on the cap height, not the cell: two of the nine rows are
-    // descender space, empty in every string that reaches here, and
-    // counting them sits the figure visibly low in its well.
-    let cap = widgets::PIXEL * scale * crate::engine::font::CAP_HEIGHT as f32;
-    // As tall as the meter it belongs to, and taller only where that is
-    // not enough. On the health gauge the writing is a shade shorter
-    // than the track: a well sized to the writing alone would lay its
-    // hairline four ten-thousandths inside the track's own -- no
-    // doubled edge at any pixel density anyone has, but a rectangle
-    // that is *almost* the track, which is the near-miss that becomes a
-    // visible one the first time either number is touched. Taking the
-    // larger makes them the same rectangle by construction. The
-    // temperature strip is the other case: too thin for its own
-    // degrees, so that well stands proud of it.
-    let centre_y = track.centre_y();
-    let half = (cap / 2.0 + WELL_PAD).max(track.height().abs() / 2.0);
-    let well = Rect::new(
-        READOUT_LEFT,
-        centre_y - half,
-        READOUT_LEFT + READOUT_RESERVE,
-        centre_y + half,
-    );
-    painter.track(well, READOUT_WELL);
-    // The same hairline every track carries, so the well reads as one
-    // more piece of the same instrument rather than as a black sticker
-    // laid over it. Without this the degrees -- whose well stands proud
-    // of the strip it belongs to -- looked like a label from a
-    // different program.
-    painter.border(well, BAR_EDGE_WIDTH, BAR_EDGE);
-    painter.text(
-        label,
-        well.x0 + READOUT_PAD,
-        centre_y + cap / 2.0,
-        scale,
-        HEALTH_TEXT,
-    );
-}
-
-// ---- stamina ----
-//
-// A plain strip under the health gauge rather than a second notched
-// bar. Stamina is continuous and nobody needs to read an exact figure
-// off it -- what matters is whether there is any left, and the eye gets
-// that from a length. Making it look different from health is also the
-// point: two identical gauges side by side get confused for each other.
-
-const STAMINA_HEIGHT: f32 = 0.014;
-const STAMINA_GAP: f32 = 0.010;
-
-// ---- where the thin meters go ----
-//
-// **Every strip is now placed by one of these two functions, and that is
-// a fix rather than a tidy-up.** Each meter used to spell out its own
-// offset -- `BAR_Y - GAP - HEIGHT - GAP`, and the next one down added
-// two more terms -- so adding a fourth strip below the health gauge put
-// it *inside the hotbar*, which is exactly what happened when the water
-// bar arrived. An arithmetic expression written out four times is four
-// chances to be off by one strip, and nothing catches it but looking.
-//
-// Bands are numbered outward from the health gauge: band 0 is the first
-// strip on that side, band 1 the next, and so on. The test below asserts
-// that nothing lands on the hotbar and that no two strips overlap.
-
-/// The strip `n` places *below* the health gauge, going down.
-const fn band_below(n: usize) -> (f32, f32) {
-    let top = BAR_Y - STAMINA_GAP - (n as f32) * (STAMINA_HEIGHT + STAMINA_GAP);
-    (top - STAMINA_HEIGHT, top)
-}
-
-/// ...and `n` places *above* it, going up.
-const fn band_above(n: usize) -> (f32, f32) {
-    let bottom = BAR_Y + BAR_HEIGHT + STAMINA_GAP + (n as f32) * (STAMINA_HEIGHT + STAMINA_GAP);
-    (bottom, bottom + STAMINA_HEIGHT)
-}
-
-/// The top of the hotbar, which is the floor nothing may cross.
-///
-/// The bar's own figure, backdrop and all -- see [`hotbar::TOP`]. Taken
-/// from there rather than written down again here, because the version
-/// written down again here is the one that was wrong.
-const HOTBAR_TOP: f32 = crate::ui::hotbar::TOP;
-
-/// How many strips hang under the health gauge.
-///
-/// Two: stamina and hunger. A third would push the whole assembly up by
-/// itself now (see [`BAR_Y`]) rather than being quietly drawn on the
-/// hotbar, which is what happened to the second one.
-const BANDS_BELOW: usize = 2;
-
-/// ...and how many sit above it.
-///
-/// Four: water, breath, the temperature scale and tiredness.
-/// Named for the same reason `BANDS_BELOW` is -- the guard test
-/// used to write `0..3` in its own body, so a band added above
-/// would have been checked by a test that did not know it
-/// existed. Tiredness is that band, and this line is where the
-/// test was told.
-const BANDS_ABOVE: usize = 4;
+/// The plate every row stands on: Rust's dark glass, the world showing
+/// through it. Dark enough that the pale reading and the mark's shadow read
+/// over snow, and see-through enough that six of them are not a wall.
+const ROW_PLATE: [f32; 4] = [0.03, 0.03, 0.035, 0.62];
 
 // ---- what each strip is
 //
@@ -334,12 +417,11 @@ const BANDS_ABOVE: usize = 4;
 // where a player who is confused already goes. See `GAUGE_LEGEND`.
 //
 // **Why five by five and not something prettier.** Because of the room
-// there is, which is a fact rather than a taste: a thin strip is
-// `STAMINA_HEIGHT` tall with `STAMINA_GAP` under it, so a mark beside
-// one cannot be taller than their sum without touching the mark on the
-// strip above. That is twelve pixels at 1080p, about two and a half per
-// cell at five cells across -- coarser than the font's own glyphs at
-// this size, and the most that fits.
+// there was when they were cut, which was a fact rather than a taste: a
+// thin strip and its gap were twelve pixels at 1080p, about two and a
+// half per cell at five cells across. They are what a painter without
+// the pictures draws now (`draw_mark`), and the states' marks, where a
+// word beside them says the rest (`state_row`).
 
 /// How many cells across (and down) a mark is.
 const ICON_GRID: usize = 5;
@@ -374,6 +456,29 @@ pub const ICON_STAMINA: Icon = Icon([0b00011, 0b00110, 0b01111, 0b00100, 0b01000
 pub const ICON_FOOD: Icon = Icon([0b00000, 0b10001, 0b11111, 0b11111, 0b01110]);
 /// Thirst: a drop.
 pub const ICON_WATER: Icon = Icon([0b00100, 0b00100, 0b01110, 0b11111, 0b01110]);
+/// Hunger's and thirst's marks as the owner asked for them: a stomach
+/// and a drop of water, sixteen by sixteen (`tools/textures/draw_vital_icons.py`).
+///
+/// **Pictures where the other five are cells**, because these two are
+/// the meters a player watches every minute of a game and the ones whose
+/// five-cell marks were the weakest: hunger had to be a bowl at five
+/// cells (see `ICON_FOOD`), and a bowl is what you eat *from*, not what
+/// is empty. A stomach is the thing itself, and it needs sixteen texels
+/// to be one. The others stay cells -- a heart, a bolt, a moon read at
+/// five -- and the thermometer is drawn on its own grid.
+pub const PICTURE_FOOD: Option<Piece> = Some(Piece::Stomach);
+pub const PICTURE_WATER: Option<Piece> = Some(Piece::Drop);
+/// ...and health's, a heart drawn by the same tool, for the body page --
+/// the one place health is shown now (`inventory_screen::health_page`).
+pub const PICTURE_HEALTH: Option<Piece> = Some(Piece::Heart);
+/// ...and the other four, drawn by the same tool so the six meters are
+/// one set: "сделай текстуры для всех иконок что нету". The five-cell
+/// stamps stay as what a picture falls back to (`draw_mark`).
+pub const PICTURE_STAMINA: Option<Piece> = Some(Piece::Stamina);
+pub const PICTURE_AIR: Option<Piece> = Some(Piece::Air);
+pub const PICTURE_REST: Option<Piece> = Some(Piece::Rest);
+pub const PICTURE_WARMTH: Option<Piece> = Some(Piece::Warmth);
+
 /// Air: a bubble with a smaller one leaving it. **Hollow on purpose** --
 /// a filled circle at this size is a dot, and a dot is not a bubble.
 pub const ICON_AIR: Icon = Icon([0b01100, 0b10010, 0b10010, 0b01100, 0b00001]);
@@ -412,41 +517,49 @@ pub struct Gauge {
     /// every one of those is the same hue held back rather than a
     /// different one, so a low meter still reads as *that* meter.
     pub ink: [f32; 4],
+    /// A picture drawn in place of `icon` wherever the skin is on: the
+    /// stomach for hunger and the drop for thirst (`draw_mark`). The
+    /// five-cell `icon` stays as what a painter with no pictures draws,
+    /// which is every test, and as the drop the bleeding mark borrows.
+    pub picture: Option<Piece>,
 }
 
-/// The seven meters, **in the order they are stacked on screen**, top
-/// first.
+/// The six meters, **in the order they are stacked on screen**, top
+/// first. Health is not one of them: it left the HUD for the body page.
 ///
-/// The order is a fact about the layout -- `band_above(2)` down to
-/// `band_below(1)` -- and it is written out here because the pause
+/// The order is a fact about the layout -- `column`'s, read from the
+/// top of a desktop's column down -- and it is written out here because the pause
 /// screen prints this list and a player reading it has to be able to
 /// lay it against what they can see. A legend in a different order from
 /// the thing it explains is worse than no legend at all.
 pub const GAUGE_LEGEND: &[Gauge] = &[
-    Gauge { icon: ICON_WARMTH, name: crate::ui::lang::Msg::GaugeWarmth, ink: WARMING_FILL },
-    Gauge { icon: ICON_REST, name: crate::ui::lang::Msg::GaugeRest, ink: RESTED_FILL },
-    Gauge { icon: ICON_AIR, name: crate::ui::lang::Msg::GaugeAir, ink: BREATH_FILL },
-    Gauge { icon: ICON_WATER, name: crate::ui::lang::Msg::GaugeWater, ink: WATER_FILL },
-    Gauge { icon: ICON_HEALTH, name: crate::ui::lang::Msg::GaugeHealth, ink: HEALTH_FILL },
-    Gauge { icon: ICON_STAMINA, name: crate::ui::lang::Msg::GaugeStamina, ink: STAMINA_FILL },
-    Gauge { icon: ICON_FOOD, name: crate::ui::lang::Msg::GaugeFood, ink: FED_FILL },
+    Gauge { icon: ICON_WARMTH, name: crate::ui::lang::Msg::GaugeWarmth, ink: WARMING_FILL, picture: PICTURE_WARMTH },
+    Gauge { icon: ICON_REST, name: crate::ui::lang::Msg::GaugeRest, ink: RESTED_FILL, picture: PICTURE_REST },
+    Gauge { icon: ICON_AIR, name: crate::ui::lang::Msg::GaugeAir, ink: BREATH_FILL, picture: PICTURE_AIR },
+    Gauge { icon: ICON_WATER, name: crate::ui::lang::Msg::GaugeWater, ink: WATER_FILL, picture: PICTURE_WATER },
+    Gauge { icon: ICON_STAMINA, name: crate::ui::lang::Msg::GaugeStamina, ink: STAMINA_FILL, picture: PICTURE_STAMINA },
+    Gauge { icon: ICON_FOOD, name: crate::ui::lang::Msg::GaugeFood, ink: FED_FILL, picture: PICTURE_FOOD },
 ];
 
 /// How tall -- and wide -- a mark beside a meter is drawn.
 ///
-/// The pitch of the thin strips, less a hair. Any larger and the mark on
-/// one strip touches the mark on the next: they are stacked at
-/// `STAMINA_HEIGHT + STAMINA_GAP` and each is centred on its own strip.
-const ICON_SIZE: f32 = 0.022;
+/// **Sixteen pixels on a 1080-line screen, which is one pixel a texel** for
+/// the pictures (`PICTURE_FOOD`, `PICTURE_WATER`): "поработай над размером
+/// иконок". It was 0.022, twelve pixels for sixteen texels, so the stomach's
+/// fold and the drop's glint were averaged into their neighbours and the
+/// five-cell marks were two and a half pixels a cell -- coarser than the
+/// font beside them. A phone's row draws its marks at this size, and the
+/// desktop's at half as big again (`DESKTOP_ROW`, «полоски HUD крупнее»):
+/// each row's own `RowShape::mark`, never smaller than this.
+pub(crate) const ICON_SIZE: f32 = 16.0 / 540.0;
 
-/// Air between a mark and the meter it belongs to.
-const ICON_GAP: f32 = 0.009;
-
-// The two things that can go wrong with a column of marks, asserted
-// where the numbers are rather than in a test: they can touch each
-// other, and the lowest can reach the hotbar.
-const _: () = assert!(ICON_SIZE < STAMINA_HEIGHT + STAMINA_GAP);
-const _: () = assert!(CLEARANCE + STAMINA_HEIGHT / 2.0 - ICON_SIZE / 2.0 > 0.0);
+// A mark is inside its row's plate on both shapes, and so is the fill --
+// asserted where the numbers are rather than in a test, so a row cut
+// thinner than its mark fails the build.
+const _: () = assert!(DESKTOP_ROW.mark <= DESKTOP_ROW.height && PHONE_ROW.mark <= PHONE_ROW.height);
+// ...and never under a texel a pixel, which blurs the pictures (above).
+const _: () = assert!(DESKTOP_ROW.mark >= ICON_SIZE && PHONE_ROW.mark >= ICON_SIZE);
+const _: () = assert!(DESKTOP_ROW.fill < DESKTOP_ROW.height && PHONE_ROW.fill < PHONE_ROW.height);
 
 /// The pale half of a mark, and the dark half under it.
 ///
@@ -467,6 +580,21 @@ const ICON_SHADOW: [f32; 4] = [0.02, 0.02, 0.03, 0.85];
 /// twenty-five.
 pub fn draw_icon(painter: &mut Painter, icon: Icon, centre: (f32, f32), size: f32) {
     draw_icon_inked(painter, icon, centre, size, ICON_INK);
+}
+
+/// A meter's mark: its picture where it has one and the painter has the
+/// skin, and its five cells in `ink` otherwise.
+///
+/// The picture is drawn in its own colours, without the cells' shadow:
+/// it carries its own dark outline, which is what the shadow is for.
+pub fn draw_mark(painter: &mut Painter, icon: Icon, picture: Option<Piece>, centre: (f32, f32), size: f32, ink: [f32; 4]) {
+    if let Some(piece) = picture {
+        let rect = Rect::new(centre.0 - size / 2.0, centre.1 - size / 2.0, centre.0 + size / 2.0, centre.1 + size / 2.0);
+        if painter.mark(rect, piece) {
+            return;
+        }
+    }
+    draw_icon_inked(painter, icon, centre, size, ink);
 }
 
 /// ...in a colour of its own, over the same shadow. For the two marks that
@@ -512,95 +640,331 @@ pub fn draw_icon_inked(painter: &mut Painter, icon: Icon, centre: (f32, f32), si
     }
 }
 
-/// ...and where a meter's own mark goes: left of the stack, centred on
-/// the strip.
+/// One row of the column: a meter, or something wrong with the body or on
+/// its back.
 ///
-/// **Drawn by the function that draws the meter**, which is the rule
-/// this whole file is built on and matters most here: breath and
-/// temperature come and go, and a mark for a strip that is not on screen
-/// would be a picture of nothing, pointing at nothing.
-/// `ink` is **what the meter is drawing right now**, not a colour of its
-/// own. A mark is twelve pixels at 1080p and its five-by-five picture is
-/// two and a half pixels a cell -- coarser than the font, and coarser
-/// than the eye can resolve at a glance. What a glance *can* resolve at
-/// that size is a hue, so the mark is drawn in the strip's own: a violet
-/// crescent beside a violet strip is one thing seen twice, and the
-/// column of marks stops being a column of identical grey smudges.
-///
-/// It costs nothing -- the dark half underneath is what makes a mark
-/// legible over snow or a cave, and it is unchanged -- and it is the
-/// same move the pause screen's key makes, for the same reason.
-fn band_icon(painter: &mut Painter, track: Rect, icon: Icon, ink: [f32; 4]) {
-    draw_icon_inked(
-        painter,
-        icon,
-        (BAR_LEFT - ICON_GAP - ICON_SIZE / 2.0, track.centre_y()),
-        ICON_SIZE,
-        ink,
-    );
+/// **In the order the rows stand out from the corner** (`column`): the
+/// three meters that are always up, the three that come and go, and the
+/// states. A state comes and goes too, so they are all on the far side of
+/// every meter, and a meter does not move because a cut started bleeding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GaugeRow {
+    Food,
+    Stamina,
+    Water,
+    Air,
+    Rest,
+    Warmth,
+    /// A load past the line where running stops (`load::Burden::Heavy`),
+    /// and how far past it.
+    Overloaded(primitive_shared::load::Burden),
+    /// Something is wrong with the body that neither of the two below
+    /// says more particularly: a bruise, a burn, a cut already bound.
+    Wounded,
+    /// A bone is broken, set or not.
+    Fracture,
+    /// A cut is bleeding.
+    Bleeding,
 }
 
-/// A drop of blood, while a cut is bleeding. The water's drop, in red --
-/// see `draw_icon_inked` for why one shape can say both.
+impl GaugeRow {
+    /// Whether this is a state of the body rather than a meter.
+    pub fn is_state(self) -> bool {
+        matches!(self, GaugeRow::Overloaded(_) | GaugeRow::Wounded | GaugeRow::Fracture | GaugeRow::Bleeding)
+    }
+}
+
+/// The states the column shows, nearest the meters first.
+///
+/// **«Ранен» for any wound at all, and only while nothing more particular
+/// is up.** The note this replaces kept a bruise, a light burn and a dressed
+/// cut off the HUD altogether, on the argument that a HUD which marked
+/// every graze is one a player learns to ignore -- and the friend who asked
+/// for «иконку повреждений» had been bruised and slowed with nothing on the
+/// screen to say the body was hurt at all, or that the pack's mannequin was
+/// worth opening. So a wound is a row, in a quiet brown; and a cut that
+/// bleeds or a bone that is broken -- the two that have to be *stopped* --
+/// take its place in the colours that say so, rather than standing beside
+/// a row that says less.
+///
+/// **The load from `Heavy` on**, the line past which there is no running
+/// and no jumping: «добавь какое то обозначение когда у тебя перегруз». The
+/// pace said it, and a player who did not know why the sprint key had
+/// stopped working had no way to learn it from the screen. `Laden` -- a
+/// little slower, nothing taken away -- is not a state worth a row.
+fn states(body: &BodyGauges, carried_kg: f32) -> Vec<GaugeRow> {
+    use primitive_shared::load::{burden, Burden};
+    let mut rows = Vec::new();
+    let load = burden(carried_kg);
+    if load >= Burden::Heavy {
+        rows.push(GaugeRow::Overloaded(load));
+    }
+    let injuries = &body.injuries;
+    let bleeding = injuries.is_bleeding();
+    let broken = injuries.leg_broken() || injuries.arm_broken();
+    if !injuries.is_whole() && !bleeding && !broken {
+        rows.push(GaugeRow::Wounded);
+    }
+    if broken {
+        rows.push(GaugeRow::Fracture);
+    }
+    if bleeding {
+        rows.push(GaugeRow::Bleeding);
+    }
+    rows
+}
+
+/// Whether the breath meter has anything to say: only while the air is
+/// going (see `breath_bar`). Nonsense from the wire reads as full.
+fn breath_is_worth_showing(breath: f32) -> bool {
+    breath.is_finite() && breath < 1.0
+}
+
+/// Every row the column shows for these readings, out from its corner.
+///
+/// **What is shown and in what order, decided once**, and read by the
+/// drawing and by the alarms alike: two lists of which meters are up would
+/// be two answers to where the flashing row is.
+pub fn column(breath: f32, body: &BodyGauges, carried_kg: f32) -> Vec<GaugeRow> {
+    let mut rows = vec![GaugeRow::Food, GaugeRow::Stamina, GaugeRow::Water];
+    if breath_is_worth_showing(breath) {
+        rows.push(GaugeRow::Air);
+    }
+    if rest_is_worth_showing(body.fatigue) {
+        rows.push(GaugeRow::Rest);
+    }
+    if temperature_is_worth_showing(body.temperature_c) {
+        rows.push(GaugeRow::Warmth);
+    }
+    rows.extend(states(body, carried_kg));
+    rows
+}
+
+/// A drop of blood, while a cut is bleeding: the water's drop -- the
+/// plate's red says which.
 const ICON_BLEEDING: Icon = ICON_WATER;
-const BLEEDING_INK: [f32; 4] = [0.90, 0.14, 0.12, 0.98];
 /// A bone, while one is broken: two knuckles and a shaft, on the diagonal.
 const ICON_BROKEN: Icon = Icon([0b11000, 0b11100, 0b01110, 0b00111, 0b00011]);
+/// Something is wrong with the body: a cross.
+const ICON_HURT: Icon = Icon([0b00100, 0b00100, 0b11111, 0b00100, 0b00100]);
+/// A weight with its handle: the load on the back.
+const ICON_LOAD: Icon = Icon([0b01110, 0b01010, 0b11111, 0b11111, 0b11111]);
 
-/// What is wrong with the body that is still costing something, as marks
-/// to the right of the health bar.
+/// The states' plates, each in the colour of what it is, dark enough that
+/// the pale word and mark on it read. In linear light, as every colour
+/// here is: the first cut at 0.6 came out on the glass as a pale salmon
+/// and a light grey, and the white word on the grey was barely there.
 ///
-/// **Two marks, and only while they are true.** The mannequin in the pack
-/// is where a player reads their wounds; out in the world the question is
-/// only "is something happening to me that I have to stop" -- a cut that
-/// bleeds, a bone that slows the walk or the swing. A bruise, a light burn
-/// and a dressed cut are none of those, and a HUD that marked every one of
-/// them would be a HUD a player learns to ignore before the mark that
-/// matters arrives.
-///
-/// To the *right* of the bar because its left is the column of meter marks,
-/// and a mark for a state drawn in the column of marks for meters would be
-/// read as the label of a meter that is not there.
-pub fn wound_marks(painter: &mut Painter, injuries: &primitive_shared::injury::Injuries) {
-    let y = BAR_Y + BAR_HEIGHT / 2.0;
-    let mut x = BAR_LEFT + BAR_WIDTH + ICON_GAP + ICON_SIZE / 2.0;
-    if injuries.is_bleeding() {
-        draw_icon_inked(painter, ICON_BLEEDING, (x, y), ICON_SIZE, BLEEDING_INK);
-        x += ICON_SIZE + ICON_GAP;
-    }
-    if injuries.leg_broken() || injuries.arm_broken() {
-        draw_icon(painter, ICON_BROKEN, (x, y), ICON_SIZE);
+/// **Bleeding red, as Rust has it, and the load by its stage**: yellow
+/// where running stops, orange where every few steps cost a rest, red
+/// where the body cannot move at all -- the same red as blood, because
+/// both are "this is costing you now, stop it". A wound with nothing more
+/// to say is a quiet brown, the red held back; a broken bone the grey of a
+/// splint, a colour nothing else in the column is.
+const STATE_BLEEDING: [f32; 4] = [0.40, 0.025, 0.02, 0.90];
+const STATE_WOUNDED: [f32; 4] = [0.17, 0.065, 0.045, 0.88];
+const STATE_FRACTURE: [f32; 4] = [0.10, 0.12, 0.17, 0.90];
+pub(crate) const STATE_HEAVY: [f32; 4] = [0.36, 0.28, 0.015, 0.90];
+pub(crate) const STATE_STAGGERING: [f32; 4] = [0.46, 0.15, 0.015, 0.90];
+pub(crate) const STATE_IMMOVABLE: [f32; 4] = STATE_BLEEDING;
+
+/// What a state's row says: its mark, its plate and its word.
+fn state_look(row: GaugeRow) -> (Icon, [f32; 4], crate::ui::lang::Msg) {
+    use crate::ui::lang::Msg;
+    use primitive_shared::load::Burden;
+    match row {
+        GaugeRow::Overloaded(Burden::Immovable) => (ICON_LOAD, STATE_IMMOVABLE, Msg::HudOverloaded),
+        GaugeRow::Overloaded(Burden::Staggering) => (ICON_LOAD, STATE_STAGGERING, Msg::HudOverloaded),
+        GaugeRow::Overloaded(_) => (ICON_LOAD, STATE_HEAVY, Msg::HudOverloaded),
+        GaugeRow::Fracture => (ICON_BROKEN, STATE_FRACTURE, Msg::HudFracture),
+        GaugeRow::Bleeding => (ICON_BLEEDING, STATE_BLEEDING, Msg::HudBleeding),
+        _ => (ICON_HURT, STATE_WOUNDED, Msg::HudWounded),
     }
 }
 
-/// The cap height of the degrees, which is what decides how far their
-/// well stands proud of the strip it is written on.
-const TEMP_CAP: f32 =
-    widgets::PIXEL * TEMP_TEXT_SCALE * crate::engine::font::CAP_HEIGHT as f32;
-
-/// How far above -- and below -- its strip that well reaches, the
-/// hairline round it included.
-const TEMP_WELL_PROUD: f32 =
-    (TEMP_CAP + 2.0 * WELL_PAD - STAMINA_HEIGHT) / 2.0 + BAR_EDGE_WIDTH;
-
-// This arithmetic assumes the writing is what decides the well's
-// height, which is what `readout` takes the larger of. Make the strips
-// deep enough to swallow the degrees and it goes the other way -- the
-// well becomes the strip, `TEMP_WELL_PROUD` turns negative, and
-// `STACK_TOP` starts reporting a stack shorter than the one drawn.
-const _: () = assert!(TEMP_CAP + 2.0 * WELL_PAD > STAMINA_HEIGHT);
-// ...and that proud edge has to stay inside the gap it grows into, or
-// the degrees are printed on the breath meter. The neighbour's own
-// hairline is already counted in `TEMP_WELL_PROUD`.
-const _: () = assert!(TEMP_WELL_PROUD < STAMINA_GAP);
-
-/// The top of everything the meters draw.
+/// A reading written at the right end of a row, its capitals centred on
+/// the plate.
 ///
-/// The highest strip plus the figure standing proud of it. Anything
-/// that has to stay clear of the gauges measures from here rather than
-/// from a number somebody once looked at, which is what
-/// [`NOTICE_Y`] used to do.
-const STACK_TOP: f32 = band_above(BANDS_ABOVE - 1).1 + TEMP_WELL_PROUD;
+/// Right-aligned, so the numbers of a column end on one line however many
+/// digits they have, the way a column of figures is read.
+fn reading(painter: &mut Painter, row: Rect, shape: RowShape, text: &str) {
+    let left = row.x1 - shape.inset - widgets::ink_width(text, shape.words);
+    let top = row.centre_y() + widgets::cap_height(shape.words) / 2.0;
+    painter.text(text, left, top, shape.words, widgets::ink::text());
+}
+
+/// A meter's reading as a whole number out of a hundred.
+///
+/// **Nought only when it is empty**: a meter at half a percent reads 1,
+/// because 0 is the reading at which that meter starts taking health and
+/// its row flashes (`hurting`), and a 0 that did not flash would be a
+/// number and an alarm disagreeing.
+fn percent(fraction: f32) -> String {
+    let whole = if fraction > 0.0 { (fraction * 100.0).round().max(1.0) } else { 0.0 };
+    format!("{whole:.0}")
+}
+
+/// A state's row: its plate in its own colour, its mark, its word, and --
+/// for the load -- the kilograms at the end, where a meter's reading is.
+fn state_row(painter: &mut Painter, row: Rect, shape: RowShape, state: GaugeRow, carried_kg: f32, language: crate::ui::lang::Language) {
+    let (icon, plate, word) = state_look(state);
+    painter.quad(row, plate);
+    // The pale ink over its shadow: the plate is a colour, and a mark in
+    // that colour's own hue would vanish into it.
+    draw_icon(painter, icon, mark_centre(row, shape), shape.mark);
+    // Two insets past the mark, not one: the mark's shadow stands half a
+    // cell to its right, and a word set against it read as the mark's tail.
+    let left = row.x0 + shape.inset + shape.mark + 2.0 * shape.inset;
+    let top = row.centre_y() + widgets::cap_height(shape.words) / 2.0;
+    painter.text(language.text(word), left, top, shape.words, widgets::ink::text());
+    if let GaugeRow::Overloaded(_) = state {
+        let kg = format!("{carried_kg:.0} {}", language.text(crate::ui::lang::Msg::Kg));
+        reading(painter, row, shape, &kg);
+    }
+}
+
+/// How far in from the corner of the glass the column stands on a phone.
+const PHONE_CORNER: f32 = 0.04;
+/// ...and from the right edge on a desktop, level with the belt's floor.
+const DESKTOP_CORNER: f32 = 0.04;
+
+/// Where the gauges' column is on this screen, in the interface's own space
+/// before INTERFACE SIZE, and the point INTERFACE SIZE grows it about.
+/// `None` for the rectangle when the style sheet hides it.
+///
+/// **On a desktop, in the bottom-right corner**, on the belt's floor and
+/// grown about that corner. It was authored beside the belt, and the owner
+/// asked for it further right ("на пк перенеси правее"): beside the belt it
+/// read as a second belt, and a wide window left it hanging in the middle
+/// of the glass with half a screen of nothing to its right. In the corner
+/// it stays there at every width and every INTERFACE SIZE. **On a phone,
+/// in the top-left corner**, grown about that corner:
+/// the bottom right is the thumbs', the bottom left the stick's, the top
+/// right the wheel and the map, and the top middle the sail and the
+/// compass.
+///
+/// Then the style sheet's `hud.gauges`, through `style::place`, which is
+/// what the interface editor drags: one answer for where it is drawn and
+/// where it is outlined. **Nothing in the column is pressed or clicked**,
+/// so the outline is the only thing that has to answer where it is drawn,
+/// and it is this rectangle, the one the drawing is moved by (`build_into`).
+///
+/// **...and on a phone, wherever the player dragged it** among the thumbs
+/// (`settings::TouchLayout::gauges`), grown about its own middle so that
+/// the place it was put is the place it stays at every INTERFACE SIZE.
+pub fn gauge_panel(aspect: f32, touch: bool) -> (Option<Rect>, (f32, f32)) {
+    gauge_panel_in(aspect, touch, published_arrangement().gauges)
+}
+
+/// [`gauge_panel`] for an arrangement in hand rather than the one in
+/// force: what the arrangement screen asks while the panel is being moved.
+pub fn gauge_panel_in(aspect: f32, touch: bool, moved: Option<crate::settings::PanelAt>) -> (Option<Rect>, (f32, f32)) {
+    let authored = column_panel(touch);
+    let (w, h) = (authored.width(), authored.height());
+    let (base, anchor) = if let (true, Some(at)) = (touch, moved) {
+        // The written-down middle is the middle of the *first* column, the
+        // one the meters stand in and the one the arrangement screen drags
+        // (`first_column`); the states' column, when there is one, hangs
+        // off its right as it does in the corner.
+        let centre = panel_centre(aspect, at);
+        let x0 = centre.0 - PHONE_ROW.width / 2.0;
+        (Rect::new(x0, centre.1 - h / 2.0, x0 + w, centre.1 + h / 2.0), centre)
+    } else if touch {
+        let (x0, y1) = (-aspect + PHONE_CORNER, 1.0 - PHONE_CORNER);
+        (Rect::new(x0, y1 - h, x0 + w, y1), (-aspect, 1.0))
+    } else {
+        let x1 = aspect - DESKTOP_CORNER;
+        (Rect::new(x1 - w, authored.y0, x1, authored.y0 + h), (aspect, -1.0))
+    };
+    crate::ui::style::set_scope("hud");
+    let at = crate::ui::style::place("gauges", base);
+    crate::ui::style::set_scope("");
+    (at, anchor)
+}
+
+/// The middle of a moved panel in the interface's units: its inset counts
+/// in from its corner in fractions of the shorter side, the way a thumb
+/// control's does (`platform::touch::place_one`), which in these units is
+/// two tall or `2 * aspect` wide, whichever is shorter.
+pub fn panel_centre(aspect: f32, at: crate::settings::PanelAt) -> (f32, f32) {
+    let short = 2.0f32.min(2.0 * aspect);
+    let x = if at.corner.counts_from_left() { -aspect + at.inset.0 * short } else { aspect - at.inset.0 * short };
+    let y = if at.corner.counts_from_top() { 1.0 - at.inset.1 * short } else { -1.0 + at.inset.1 * short };
+    (x, y)
+}
+
+/// The exact inverse of [`panel_centre`]: how to write down a panel
+/// dragged to this middle. The corner is the quarter it landed in, as a
+/// thumb control's is (`platform::touch::placement_for`), so a panel put on
+/// the right stays on the right when the phone is turned.
+pub fn panel_at(aspect: f32, centre: (f32, f32)) -> crate::settings::PanelAt {
+    use crate::settings::Corner;
+    let short = 2.0f32.min(2.0 * aspect);
+    let corner = match (centre.0 <= 0.0, centre.1 >= 0.0) {
+        (true, true) => Corner::TopLeft,
+        (false, true) => Corner::TopRight,
+        (true, false) => Corner::BottomLeft,
+        (false, false) => Corner::BottomRight,
+    };
+    let x = if corner.counts_from_left() { centre.0 + aspect } else { aspect - centre.0 };
+    let y = if corner.counts_from_top() { 1.0 - centre.1 } else { centre.1 + 1.0 };
+    crate::settings::PanelAt { corner, inset: (x / short, y / short) }
+}
+
+/// The arrangement in force, as the frame last said it
+/// ([`publish_arrangement`]): where a moved gauges' panel stands, and the
+/// controls it keeps clear of there.
+///
+/// **A published value, like the style sheet and the glass's dp**, because
+/// what asks -- the gauges' own drawing, the chat keeping clear of them,
+/// the frame growing them -- is called with a window's shape and nothing
+/// else, and threading the settings into each is how one of them ends up
+/// asked with a stale copy. In a test binary it is the thread's own, for
+/// `widgets::pretend_touch`'s reason: one test's moved panel must not
+/// answer another's question.
+#[cfg(not(test))]
+static ARRANGEMENT: std::sync::Mutex<Option<crate::settings::TouchLayout>> = std::sync::Mutex::new(None);
+
+#[cfg(test)]
+thread_local! {
+    static ARRANGEMENT: std::cell::Cell<Option<crate::settings::TouchLayout>> = const { std::cell::Cell::new(None) };
+}
+
+/// Says what the thumb arrangement is: called by the frame before the
+/// interface is laid out.
+pub fn publish_arrangement(arrangement: crate::settings::TouchLayout) {
+    #[cfg(not(test))]
+    if let Ok(mut slot) = ARRANGEMENT.lock() {
+        *slot = Some(arrangement);
+    }
+    #[cfg(test)]
+    ARRANGEMENT.with(|cell| cell.set(Some(arrangement)));
+}
+
+/// The arrangement [`publish_arrangement`] last said, or the one that ships.
+pub fn published_arrangement() -> crate::settings::TouchLayout {
+    #[cfg(not(test))]
+    let published = ARRANGEMENT.lock().ok().and_then(|slot| *slot);
+    #[cfg(test)]
+    let published = ARRANGEMENT.with(std::cell::Cell::get);
+    published.unwrap_or_default()
+}
+
+/// Where the column's pixels are on a screen of `width` x `height` at
+/// interface size `scale`: [`gauge_panel`], grown the way the frame grows
+/// it. In pixels, y down, as `platform::touch::Layout` places the thumbs.
+#[cfg(test)]
+pub fn gauge_panel_pixels(width: u32, height: u32, scale: f32, touch: bool) -> Option<Rect> {
+    let aspect = width as f32 / height as f32;
+    let (at, (ax, ay)) = gauge_panel(aspect, touch);
+    let at = at?;
+    let grow = |x: f32, y: f32| (ax + (x - ax) * scale, ay + (y - ay) * scale);
+    let (x0, y0) = grow(at.x0, at.y0);
+    let (x1, y1) = grow(at.x1, at.y1);
+    let px = |x: f32| (x + aspect) / (2.0 * aspect) * width as f32;
+    let py = |y: f32| (1.0 - y) / 2.0 * height as f32;
+    Some(Rect::new(px(x0), py(y1), px(x1), py(y0)))
+}
 const STAMINA_TRACK: [f32; 4] = [0.05, 0.05, 0.06, 0.85];
 
 // ---- one hue per meter ----
@@ -689,251 +1053,109 @@ const SCORCHING_FILL: [f32; 4] = [0.96, 0.32, 0.18, 1.0];
 const COOLING_FILL: [f32; 4] = [0.34, 0.48, 0.66, 1.0];
 const WARMING_FILL: [f32; 4] = [0.68, 0.46, 0.22, 1.0];
 
-/// The five tones of the temperature track, coldest first.
-///
-/// Dark enough to stay a background -- the reading is drawn over them
-/// and has to win -- and tinted enough that which half of the scale the
-/// marker is sitting in is readable without finding the middle first.
-const ZONE_COLD_HARM: [f32; 4] = [0.10, 0.16, 0.28, 0.90];
-const ZONE_DRIFT_COLD: [f32; 4] = [0.08, 0.11, 0.17, 0.88];
-const ZONE_COMFORT: [f32; 4] = [0.11, 0.13, 0.11, 0.88];
-const ZONE_DRIFT_HOT: [f32; 4] = [0.18, 0.12, 0.08, 0.88];
-const ZONE_HOT_HARM: [f32; 4] = [0.28, 0.13, 0.07, 0.90];
+/// The mercury of a body inside the comfortable band: silver, which is
+/// what mercury is. Only the pack's body page ever shows it -- the strip
+/// over the hotbar is not drawn while a player is comfortable -- and there
+/// it sits between the blues and the oranges as the colour of "neither".
+const COMFORT_FILL: [f32; 4] = [0.80, 0.82, 0.80, 1.0];
 
-/// How wide the marker on that track is.
+/// The thermometer's glass: the rim of the bulb and the tube, and the
+/// two notches either side of the comfortable band.
 ///
-/// Wide enough to be a mark rather than a hairline at the size a phone
-/// draws this, and narrow enough that where it sits is still a reading.
-const MARK_WIDTH: f32 = 0.008;
-
-/// The degrees written at the end of the gauge.
-///
-/// Smaller than the health figure on purpose. Health is a number a
-/// player reads; this is one they glance at, and at the same weight it
-/// would compete with health from two strips away.
-const TEMP_TEXT_SCALE: f32 = 0.55;
+/// Pale and cool, so the glass reads as glass against the gauge panel's
+/// dark leather and the mercury inside it is the only warm or cold thing
+/// in the picture.
+const GLASS: [f32; 4] = [0.74, 0.78, 0.82, 1.0];
+/// The glint on the bulb, one cell up and to the left of its middle.
+const GLINT: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
+/// The tube where the mercury has not reached: the strips' own track.
+const TUBE_EMPTY: [f32; 4] = STAMINA_TRACK;
 
 const COUNT_SCALE: f32 = 0.62;
 const COUNT_TEXT: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
 const COUNT_SHADOW: [f32; 4] = [0.0, 0.0, 0.0, 0.85];
 
-/// The fill colour at a given fraction of full health.
-///
-/// Green through amber to red. The colour is the part a player reads
-/// without looking directly at the bar, so it has to carry the warning
-/// on its own -- a bar that is only ever red tells you nothing until it
-/// is nearly empty.
-/// What a full health gauge looks like: the top of [`fill_colour`]'s
-/// ramp, written down so the pause screen's key and the health page can
-/// print the same green the bar prints.
-///
-/// It is a *sample* of the ramp rather than its source, and that is the
-/// honest shape for it: health is the one meter whose colour is a
-/// reading rather than a name, so anything that shows health outside
-/// the bar has to pick a point on the ramp to stand for it, and "full"
-/// is the only point that is not arbitrary. There is a test that the
-/// two have not drifted.
+/// Health's colour wherever health is still drawn: the heart's fallback
+/// ink on the body page when there is no picture, and the green the old
+/// gauge drew a whole body in.
 pub const HEALTH_FILL: [f32; 4] = [0.30, 0.78, 0.32, 1.0];
 
-fn fill_colour(fraction: f32) -> [f32; 4] {
-    let f = fraction.clamp(0.0, 1.0);
-    if f > 0.5 {
-        // Green to amber over the top half.
-        let t = (1.0 - f) * 2.0;
-        [0.30 + 0.65 * t, 0.78 - 0.10 * t, 0.32 - 0.20 * t, 1.0]
-    } else {
-        // Amber to red over the bottom half.
-        let t = 1.0 - f * 2.0;
-        [0.95, 0.68 - 0.52 * t, 0.12 - 0.02 * t, 1.0]
-    }
+/// A meter's fill, lit: a shade brighter along its top and a shade darker
+/// along its foot, in the one quad a flat fill cost.
+///
+/// **The strips were the last flat paint on the screen**: a slab of colour
+/// in a pale hairline, over a panel of carved stone and beside a belt of
+/// cells cut into it. Lit from above like every picture in the game, a
+/// fill reads as a bead of something lying in its groove; flat, it read
+/// as a bar chart pasted on the stone. The middle is the meter's own
+/// colour, so every contrast measured against it still holds.
+fn lit_fill(painter: &mut Painter, rect: Rect, colour: [f32; 4]) {
+    let by = |k: f32| [(colour[0] * k).min(1.0), (colour[1] * k).min(1.0), (colour[2] * k).min(1.0), colour[3]];
+    painter.vgradient(rect, by(1.18), by(0.82));
 }
 
-/// Draws the health bar.
+/// One meter's row: the plate, the mark at the left, the fill in its
+/// groove, and the reading at the right end.
 ///
-/// `recent` is a value that lags `current` downward, so a hit leaves a
-/// bright strip that drains away over the next moment. It is what makes
-/// damage legible: the bar shrinking by a tenth is easy to miss, the
-/// strip draining is not.
-pub fn health_bar(painter: &mut Painter, current: f32, max: f32, recent: f32) {
-    // These three numbers come off the wire, so none of them is this
-    // module's to trust. A NaN in particular is not merely ugly: it
-    // makes `clamp` panic, so a malformed `Health` message would take
-    // the client down rather than draw a wrong bar.
-    let max = if max.is_finite() && max > 0.0 { max } else { 1.0 };
-    let current = if current.is_finite() {
-        current.clamp(0.0, max)
-    } else {
-        0.0
-    };
-    let recent = if recent.is_finite() {
-        recent.clamp(current, max)
-    } else {
-        current
-    };
-
-    let track = Rect::new(
-        BAR_LEFT,
-        BAR_Y,
-        BAR_LEFT + BAR_WIDTH,
-        BAR_Y + BAR_HEIGHT,
-    );
-    painter.track(track, BAR_TRACK);
+/// **Every meter is drawn by this one function**, so no two can disagree
+/// about where a mark goes or where a reading ends. The mark is drawn in
+/// the colour the fill is drawing right now (`draw_mark`'s `ink`, for the
+/// five-cell marks a painter without pictures draws): a violet crescent
+/// beside a violet fill is one thing seen twice.
+fn meter_row(
+    painter: &mut Painter,
+    row: Rect,
+    (icon, picture): (Icon, Option<Piece>),
+    fraction: f32,
+    fill: [f32; 4],
+    figure: &str,
+) {
+    let shape = row_shape();
+    painter.quad(row, ROW_PLATE);
+    let track = fill_track(row, shape);
+    painter.track(track, STAMINA_TRACK);
+    if fraction > 0.0 {
+        lit_fill(painter, Rect::new(track.x0, track.y0, track.x0 + track.width() * fraction, track.y1), fill);
+    }
     painter.border(track, BAR_EDGE_WIDTH, BAR_EDGE);
-    // **The one mark that keeps the pale ink**, and health is the
-    // reason the rule is worth stating: the other six are strips that
-    // look alike, so their marks are inked to tell them apart. This one
-    // is notched, carries a figure in a well and already runs green to
-    // red as it drains -- it is the most distinguishable object on the
-    // HUD before a mark is drawn at all. A heart that changed colour
-    // with the bar under it would be the same fact drawn a third time,
-    // and a heart fixed at full green would say "well" over an orange
-    // gauge. Neutral is the only thing it can honestly be.
-    band_icon(painter, track, ICON_HEALTH, ICON_INK);
-
-    // How much health each segment stands for, and how full each one is.
-    //
-    // Over `METER_SPAN` rather than the whole track: the last stretch of
-    // it is the readout column, and notches drawn under a figure are
-    // notches nobody can count.
-    let per_segment = max / SEGMENTS as f32;
-    let pitch = METER_SPAN / SEGMENTS as f32;
-    let gap = pitch * SEGMENT_GAP;
-    let inset = 0.004;
-    let colour = fill_colour(current / max);
-
-    for index in 0..SEGMENTS {
-        let x0 = track.x0 + pitch * index as f32 + gap / 2.0;
-        let x1 = x0 + pitch - gap;
-        let cell = Rect::new(x0, track.y0 + inset, x1, track.y1 - inset);
-        painter.quad(cell, SEGMENT_EMPTY);
-
-        let floor = index as f32 * per_segment;
-        // A partly-drained segment is drawn partly filled rather than
-        // rounded off, or the last point of health vanishes a whole
-        // segment early.
-        let filled = ((current - floor) / per_segment).clamp(0.0, 1.0);
-        let ghost = ((recent - floor) / per_segment).clamp(0.0, 1.0);
-
-        if ghost > filled {
-            painter.quad(
-                Rect::new(
-                    cell.x0 + (cell.x1 - cell.x0) * filled,
-                    cell.y0,
-                    cell.x0 + (cell.x1 - cell.x0) * ghost,
-                    cell.y1,
-                ),
-                BAR_RECENT,
-            );
-        }
-        if filled > 0.0 {
-            let lit = Rect::new(
-                cell.x0,
-                cell.y0,
-                cell.x0 + (cell.x1 - cell.x0) * filled,
-                cell.y1,
-            );
-            painter.quad(lit, colour);
-            painter.quad(
-                Rect::new(lit.x0, lit.y1 - (lit.y1 - lit.y0) * 0.34, lit.x1, lit.y1),
-                SEGMENT_GLOSS,
-            );
-        }
-    }
-
-    // The exact figure, in the well at the end of the track rather than
-    // over the segments: there it would have to fight whatever colour
-    // they are, and they are every colour between green and red.
-    let maximum = max.round() as i32;
-    let label = format!("{}/{}", current.ceil() as i32, maximum);
-    readout(
-        painter,
-        track,
-        HEALTH_TEXT_SCALE,
-        widest_reading(maximum),
-        &label,
-    );
+    draw_mark(painter, icon, picture, mark_centre(row, shape), shape.mark, fill);
+    reading(painter, row, shape, figure);
 }
 
-/// The longest string `{current}/{max}` can come to at this maximum.
-///
-/// Returned as nines of the right *length*, which is all the fitting
-/// reads: every glyph in this font is one cell wide, so a string's
-/// width is its character count and nothing else. The obvious
-/// `format!("{max}/{max}")` would be a heap allocation per frame in a
-/// function that runs every frame to ask a question about a length --
-/// the same reason `build_into` is handed a `Vec` to refill rather than
-/// making one.
-fn widest_reading(maximum: i32) -> &'static str {
-    const NINES: &str = "99999999999999999999999";
-    // `ilog10` is undefined at zero, and a server may well send one:
-    // `max` is only guaranteed finite and positive, and anything under
-    // a half rounds to nothing here.
-    let digits = if maximum <= 0 {
-        1
-    } else {
-        maximum.ilog10() as usize + 1
-    };
-    &NINES[..(2 * digits + 1).min(NINES.len())]
+/// The row shape of the pointer the game is drawn for.
+fn row_shape() -> RowShape {
+    row_shape_for(widgets::touch_layout())
 }
 
-/// Draws the stamina strip, directly under the health gauge.
-pub fn stamina_bar(painter: &mut Painter, fraction: f32, exhausted: bool) {
+/// Draws the stamina row: on a desktop the second up from the floor.
+pub fn stamina_bar(painter: &mut Painter, row: Rect, fraction: f32, exhausted: bool) {
     let fraction = if fraction.is_finite() {
         fraction.clamp(0.0, 1.0)
     } else {
         0.0
     };
     let fill = if exhausted { STAMINA_SPENT } else { STAMINA_FILL };
-    let (y0, y1) = band_below(0);
-    let track = Rect::new(BAR_LEFT, y0, BAR_LEFT + BAR_WIDTH, y1);
-    painter.track(track, STAMINA_TRACK);
-
-    if fraction > 0.0 {
-        painter.quad(
-            Rect::new(
-                track.x0,
-                track.y0,
-                track.x0 + BAR_WIDTH * fraction,
-                track.y1,
-            ),
-            fill,
-        );
-    }
-    painter.border(track, BAR_EDGE_WIDTH, BAR_EDGE);
-    band_icon(painter, track, ICON_STAMINA, fill);
+    meter_row(painter, row, (ICON_STAMINA, PICTURE_STAMINA), fraction, fill, &percent(fraction));
 }
 
-/// Draws the breath meter, above the health gauge.
+/// Draws the breath row.
 ///
-/// **Only while it is running out.** A meter that is always on screen
-/// and always full is a meter nobody reads, and this one is full for
-/// almost the whole game: the interesting thing about air is the moment
-/// it starts to go. It appears when the first second is gone and
-/// disappears the moment the player surfaces, which is also exactly
-/// when they stop needing it.
-pub fn breath_bar(painter: &mut Painter, fraction: f32) {
+/// **Only while it is running out** (`breath_is_worth_showing`). A meter
+/// that is always on screen and always full is a meter nobody reads, and
+/// this one is full for almost the whole game: the interesting thing about
+/// air is the moment it starts to go. It appears when the first second is
+/// gone and disappears the moment the player surfaces, which is also
+/// exactly when they stop needing it.
+pub fn breath_bar(painter: &mut Painter, row: Rect, fraction: f32) {
     let fraction = if fraction.is_finite() {
         fraction.clamp(0.0, 1.0)
     } else {
         1.0
     };
-    if fraction >= 1.0 {
-        return;
-    }
-    let (y0, y1) = band_above(1);
-    let track = Rect::new(BAR_LEFT, y0, BAR_LEFT + BAR_WIDTH, y1);
-    painter.track(track, STAMINA_TRACK);
-    if fraction > 0.0 {
-        painter.quad(
-            Rect::new(track.x0, track.y0, track.x0 + BAR_WIDTH * fraction, track.y1),
-            BREATH_FILL,
-        );
-    }
-    painter.border(track, BAR_EDGE_WIDTH, BAR_EDGE);
-    band_icon(painter, track, ICON_AIR, BREATH_FILL);
+    meter_row(painter, row, (ICON_AIR, PICTURE_AIR), fraction, BREATH_FILL, &percent(fraction));
 }
 
-/// Draws the hunger bar, directly under the stamina strip.
+/// Draws the hunger row, at the foot of the column on a desktop.
 ///
 /// **Always on screen, unlike the breath meter**, and the difference is
 /// the reason each one is where it is. Air is full for almost the whole
@@ -943,38 +1165,23 @@ pub fn breath_bar(painter: &mut Painter, fraction: f32) {
 /// worth going back for the meat -- is one they make while it is still
 /// half full. A bar you have to open a screen to see is a bar nobody
 /// plans around.
-///
-/// Below the stamina strip rather than above the health gauge, so the
-/// three read downwards in the order they matter: what is killing you,
-/// what you can spend right now, and what you will need this evening.
-pub fn nourishment_bar(painter: &mut Painter, fraction: f32) {
+pub fn nourishment_bar(painter: &mut Painter, row: Rect, fraction: f32) {
     let fraction = if fraction.is_finite() {
         fraction.clamp(0.0, 1.0)
     } else {
         1.0
     };
+    // Two colours rather than a gradient, and the line between them is
+    // exactly where wounds stop closing (see `food::REGEN_THRESHOLD`).
+    // That is the one thing about hunger a player has to be able to see
+    // coming, so the fill *changes colour* at it rather than merely
+    // getting shorter.
     let fill = if fraction < primitive_shared::food::REGEN_THRESHOLD {
         HUNGRY_FILL
     } else {
         FED_FILL
     };
-    let (y0, y1) = band_below(1);
-    let track = Rect::new(BAR_LEFT, y0, BAR_LEFT + BAR_WIDTH, y1);
-    painter.track(track, STAMINA_TRACK);
-
-    if fraction > 0.0 {
-        painter.quad(
-            Rect::new(track.x0, track.y0, track.x0 + BAR_WIDTH * fraction, track.y1),
-            // Two colours rather than a gradient, and the line between
-            // them is exactly where wounds stop closing (see
-            // `food::REGEN_THRESHOLD`). That is the one thing about
-            // hunger a player has to be able to see coming, so the bar
-            // *changes colour* at it rather than merely getting shorter.
-            fill,
-        );
-    }
-    painter.border(track, BAR_EDGE_WIDTH, BAR_EDGE);
-    band_icon(painter, track, ICON_FOOD, fill);
+    meter_row(painter, row, (ICON_FOOD, PICTURE_FOOD), fraction, fill, &percent(fraction));
 }
 
 /// Writes the stack size into each occupied hotbar slot.
@@ -994,7 +1201,7 @@ pub fn stack_counts(painter: &mut Painter, inventory: &Inventory) {
         // wants off the bar is how much grain is left. This is the
         // whole of the jug's appearance on the bar -- the corner mark
         // the inventory screen draws needs room the bar has not got.
-        let held = match primitive_shared::inventory::jug_contents(&stack) {
+        let held = match primitive_shared::seal::goods_inside(&stack) {
             Some((_, units)) => units,
             None => stack.count,
         };
@@ -1070,8 +1277,8 @@ pub struct BodyGauges {
     /// It was one flag, "a leg is broken", and the note on it said a mark
     /// beside the rest strip would carry it -- a mark nothing ever drew.
     /// The set lives here because it arrives beside the gauges and is read
-    /// by everything they are: the HUD's marks beside the health bar
-    /// (`wound_marks`), the pace the client predicts, and the mannequin in
+    /// by everything they are: the HUD's state rows (`states`), the
+    /// pace the client predicts, and the mannequin in
     /// the pack.
     pub injuries: primitive_shared::injury::Injuries,
     /// How wet, 0 (dry) .. 1 (soaked).
@@ -1109,6 +1316,9 @@ pub struct BodyGauges {
     /// eye's height, what the hands may do, and the red at the edges of the
     /// screen (`ui::downed`).
     pub downed: Option<primitive_shared::downed::Down>,
+    /// ...and the red and the vignette as they are on the screen, eased
+    /// toward what the body says and held through a death (`ui::downed::Red`).
+    pub red: crate::ui::downed::Red,
 }
 
 impl Default for BodyGauges {
@@ -1129,6 +1339,7 @@ impl Default for BodyGauges {
             },
             smoke: 0.0,
             downed: None,
+            red: crate::ui::downed::Red::default(),
         }
     }
 }
@@ -1207,62 +1418,45 @@ pub fn heat_notice_allowed(
     !(recent && hot)
 }
 
-/// Draws the water bar, **above** the health gauge.
+/// Draws the water row, the third out from the corner.
 ///
 /// Always on screen, like hunger and unlike breath, and for the same
 /// reason: thirst is a slope a player is always somewhere on, and the
 /// decision it drives -- do I fill the jug before I leave the river --
 /// is one they make while it is still half full.
-///
-/// **Above rather than below**, which is not where it belongs by
-/// meaning. Hunger and thirst are the two slow meters and reading as a
-/// pair would be better -- but there are only two strips' worth of room
-/// under the gauge before the hotbar starts, and the first cut of this
-/// put the water bar straight through the top row of slots. Given a
-/// choice between "in the right group" and "on top of the hotbar", the
-/// group loses.
-pub fn hydration_bar(painter: &mut Painter, fraction: f32) {
+pub fn hydration_bar(painter: &mut Painter, row: Rect, fraction: f32) {
     let fraction = if fraction.is_finite() {
         fraction.clamp(0.0, 1.0)
     } else {
         1.0
     };
+    // The same two-colour trick the hunger row uses, at the threshold that
+    // actually means something: below `PARCHED` the player is losing water
+    // faster than they can ignore.
     let fill = if fraction < primitive_shared::body::PARCHED {
         PARCHED_FILL
     } else {
         WATER_FILL
     };
-    let (y0, y1) = band_above(0);
-    let track = Rect::new(BAR_LEFT, y0, BAR_LEFT + BAR_WIDTH, y1);
-    painter.track(track, STAMINA_TRACK);
-    if fraction > 0.0 {
-        painter.quad(
-            Rect::new(track.x0, track.y0, track.x0 + BAR_WIDTH * fraction, track.y1),
-            // The same two-colour trick the hunger bar uses, at the
-            // threshold that actually means something: below `PARCHED`
-            // the player is losing water faster than they can ignore.
-            fill,
-        );
-    }
-    painter.border(track, BAR_EDGE_WIDTH, BAR_EDGE);
-    band_icon(painter, track, ICON_WATER, fill);
+    meter_row(painter, row, (ICON_WATER, PICTURE_WATER), fraction, fill, &percent(fraction));
 }
 
-/// The tiredness strip, above the water bar.
+/// The tiredness row.
 ///
 /// **It shows what is left rather than what is spent**, like every other
-/// strip here: health, water and food all drain toward the left, and one
-/// meter that filled the other way would be read backwards by everybody
-/// on their first night. So a rested player has a full bar.
+/// row here: water and food both drain toward the left, and one meter that
+/// filled the other way would be read backwards by everybody on their
+/// first night. So a rested player has a full fill, and its reading is
+/// how rested, out of a hundred.
 ///
 /// The colour changes at `body::TIRED_AT`, which is where tiredness
 /// starts costing pace and healing (see `survival::tiredness_factor`):
-/// up to there it is the pale blue of a night's sleep, past it the
-/// muddy violet of one you did not get. A player should be able to see
+/// up to there it is the pale violet of a night's sleep, past it the
+/// dim violet of one you did not get. A player should be able to see
 /// that the thing has started to matter without reading a number,
 /// because the cost itself -- walking slightly slower, healing slightly
 /// worse -- is exactly the kind of change nobody notices as it happens.
-pub fn rest_bar(painter: &mut Painter, fatigue: f32) {
+pub fn rest_bar(painter: &mut Painter, row: Rect, fatigue: f32) {
     let fatigue = if fatigue.is_finite() {
         fatigue.clamp(0.0, 1.0)
     } else {
@@ -1274,17 +1468,7 @@ pub fn rest_bar(painter: &mut Painter, fatigue: f32) {
     } else {
         RESTED_FILL
     };
-    let (y0, y1) = band_above(2);
-    let track = Rect::new(BAR_LEFT, y0, BAR_LEFT + BAR_WIDTH, y1);
-    painter.track(track, STAMINA_TRACK);
-    if left > 0.0 {
-        painter.quad(
-            Rect::new(track.x0, track.y0, track.x0 + BAR_WIDTH * left, track.y1),
-            fill,
-        );
-    }
-    painter.border(track, BAR_EDGE_WIDTH, BAR_EDGE);
-    band_icon(painter, track, ICON_REST, fill);
+    meter_row(painter, row, (ICON_REST, PICTURE_REST), left, fill, &percent(left));
 }
 
 /// How tired a player has to be before the strip appears at all.
@@ -1340,7 +1524,7 @@ fn temperature_is_worth_showing(celsius: f32) -> bool {
     celsius.is_finite() && !(body::COMFORT_LOW..=body::COMFORT_HIGH).contains(&celsius)
 }
 
-/// Draws the temperature gauge -- **only when it matters**.
+/// Draws the temperature row -- **only when it matters**.
 ///
 /// Hidden while the player is comfortable, on the breath meter's terms
 /// rather than the hunger bar's: hunger and thirst are slopes a player
@@ -1348,117 +1532,164 @@ fn temperature_is_worth_showing(celsius: f32) -> bool {
 /// for most of a game. A gauge that read "fine" all evening would be a
 /// gauge nobody looks at on the one night it says otherwise.
 ///
-/// ## What it draws, and why it is not a bar any more
+/// ## A thermometer, because the owner asked for one
 ///
-/// A bar filling from the middle -- which is what this was -- answers
-/// "how far from comfortable", and nothing else. That is one of the two
-/// questions a cold player has; the other is "how much further before
-/// this starts hurting", and a length with no landmarks on it cannot
-/// answer that one at all.
+/// It was a strip of five tones -- freezing, the drift, comfort, the
+/// drift, scalding -- with a marker on it and the degrees written in a
+/// well at its end. That carried both of a cold player's questions ("how
+/// bad", "how far before it hurts"), and it carried them as a diagram
+/// that had to be learned. A thermometer is the one picture of a
+/// temperature everybody already reads: the bulb sits where a row's mark
+/// sits, the tube runs along the fill's groove, and the mercury climbs it.
+/// The two notches on the glass are the edges of comfort, so mercury short
+/// of the first is cold and past the second is hot, and the colour of the
+/// mercury says which way and how badly (`mercury`).
 ///
-/// So the track is the whole scale, freezing to scalding, in five
-/// tones: the comfortable band in the middle, a dimmer shade either
-/// side of it for the drift, and a darker one at each end where the
-/// damage is. The reading is a marker somewhere on that, with the run
-/// from the edge of comfort out to it filled in -- so one picture
-/// carries both answers, position for how bad it is and length for how
-/// far it has come.
+/// **The degrees are back, at the row's end**, where every other row has
+/// its reading: in a row they are one more number in the column of
+/// numbers, where in a well of their own at the end of a strip they were
+/// the one figure on a HUD of bars. The same `°C` the pack's body page
+/// writes beside the same thermometer.
 ///
-/// ## And why the number is written at the end of it
-///
-/// Because `body` says the scale is in degrees for a reason -- "a
-/// number a player half-recognises is worth more than an abstract
-/// 0..1" -- and nothing in the game ever showed it. A player could see
-/// they were cold and had no way to find out whether the coat they just
-/// put on was helping. Two degrees of recovery is invisible on any bar
-/// this size and obvious as a number.
-///
-/// Written without a degree sign: the font has no glyph for one (see
-/// `texture::GLYPHS`), and a missing glyph draws as a hole.
-pub fn temperature_gauge(painter: &mut Painter, body: BodyGauges) {
-    use primitive_shared::body::{self, Comfort};
-
+/// The alarm is the one every meter that is doing damage gets
+/// (`hurting`): past either harm line the row flashes, over the tube.
+pub fn temperature_gauge(painter: &mut Painter, row: Rect, body: BodyGauges) {
     if !temperature_is_worth_showing(body.temperature_c) {
         return;
     }
-    let cold = body.temperature_c < body::COMFORT_LOW;
+    let shape = row_shape();
+    painter.quad(row, ROW_PLATE);
+    let track = fill_track(row, shape);
+    // As long as the other rows' fills, the sealed end and all.
+    let cell = shape.mark / BULB_CELLS as f32;
+    thermometer(
+        painter,
+        mark_centre(row, shape),
+        shape.mark,
+        (track.x0, track.x1 - 2.0 * cell),
+        body.temperature_c,
+        body.comfort,
+    );
+    reading(painter, row, shape, &format!("{:.0}°C", body.temperature_c));
+}
 
-    // Its own band, clear of the water bar under it and the breath
-    // meter between them -- so the three never overlap even when a
-    // player is drowning in a cold lake, which is precisely when all of
-    // them are on screen at once.
-    let (y0, y1) = band_above(3);
-    let track = Rect::new(BAR_LEFT, y0, BAR_LEFT + BAR_WIDTH, y1);
-
-    // The scale itself, in five tones. Drawn first: it is the ground
-    // the reading sits on.
-    //
-    // Laid over `METER_SPAN` and not the whole track, for the reason
-    // the health segments are: the degrees are written in the column at
-    // the end, and a scale running under its own reading is a scale
-    // whose hot end cannot be read.
-    let at = |celsius: f32| track.x0 + METER_SPAN * temperature_at(celsius);
-    for (from, to, tone) in [
-        (SCALE_LOW, body::CHILLED, ZONE_COLD_HARM),
-        (body::CHILLED, body::COMFORT_LOW, ZONE_DRIFT_COLD),
-        (body::COMFORT_LOW, body::COMFORT_HIGH, ZONE_COMFORT),
-        (body::COMFORT_HIGH, body::OVERHEATED, ZONE_DRIFT_HOT),
-        (body::OVERHEATED, SCALE_HIGH, ZONE_HOT_HARM),
-    ] {
-        painter.quad(Rect::new(at(from), track.y0, at(to), track.y1), tone);
-    }
-
-    // The reading: the run from the edge of comfort out to where the
-    // body actually is, and a marker at the end of it.
-    let fill = match body.comfort {
+/// The mercury's colour: which way the body is going, and how far.
+///
+/// Two ends of one axis rather than unrelated colours: cold is blue and
+/// colder is whiter-blue, hot is orange and hotter is nearer red, and the
+/// drift out of comfort before the server names it is the same two hues
+/// held back. A drift that looked as loud as freezing would teach a
+/// player to ignore both.
+pub fn mercury(celsius: f32, comfort: primitive_shared::body::Comfort) -> [f32; 4] {
+    use primitive_shared::body::{self, Comfort};
+    match comfort {
         Comfort::Freezing => FREEZING_FILL,
         Comfort::Cold => COLD_FILL,
         Comfort::Scorching => SCORCHING_FILL,
         Comfort::Warm => HOT_FILL,
-        // Outside the band, but not far enough out for the server to
-        // have named it. This is the drift, and it is the state the
-        // gauge now exists to show.
-        Comfort::Comfortable if cold => COOLING_FILL,
-        Comfort::Comfortable => WARMING_FILL,
-    };
-    let edge = at(if cold {
-        body::COMFORT_LOW
-    } else {
-        body::COMFORT_HIGH
-    });
-    let here = at(body.temperature_c);
-    let (from, to) = if cold { (here, edge) } else { (edge, here) };
-    if to > from {
-        painter.quad(
-            Rect::new(from, track.y0, to, track.y1),
-            [fill[0], fill[1], fill[2], 0.55],
-        );
+        Comfort::Comfortable if celsius < body::COMFORT_LOW => COOLING_FILL,
+        Comfort::Comfortable if celsius > body::COMFORT_HIGH => WARMING_FILL,
+        Comfort::Comfortable => COMFORT_FILL,
     }
-    // The marker, kept inside the track at both ends: half of it would
-    // otherwise hang off the edge exactly when the reading matters
-    // most. The only fully opaque thing on the strip.
-    let half = MARK_WIDTH * 0.5;
-    let centre = here.clamp(track.x0 + half, track.x0 + METER_SPAN - half);
-    painter.quad(
-        Rect::new(centre - half, track.y0, centre + half, track.y1),
-        fill,
-    );
-    painter.border(track, BAR_EDGE_WIDTH, BAR_EDGE);
-    band_icon(painter, track, ICON_WARMTH, fill);
+}
 
-    // The figure, in the same column the health gauge writes its own
-    // in, so the two line up rather than each finding its own margin.
-    //
-    // The widest it can be is four characters: the harm thresholds are
-    // inside two digits at both ends and the cold one is signed.
-    let label = format!("{:.0}C", body.temperature_c);
-    readout(
-        painter,
-        track,
-        TEMP_TEXT_SCALE,
-        "-12C",
-        &label,
-    );
+/// How many cells across -- and down -- the bulb is.
+const BULB_CELLS: usize = 9;
+
+/// The bulb, a row of cells at a time: `#` glass, `o` mercury, `*` the
+/// glint. Nine across so it has a middle row for the tube to leave from,
+/// round enough at nine to read as a bulb and not as a square with its
+/// corners off.
+const BULB: [&str; BULB_CELLS] = [
+    "...###...",
+    ".##ooo##.",
+    ".#o*ooo#.",
+    "#ooooooo#",
+    "#ooooooo#",
+    "#ooooooo#",
+    ".#ooooo#.",
+    ".##ooo##.",
+    "...###...",
+];
+
+/// The tube is five cells deep: glass, three of mercury, glass -- the
+/// middle five rows of the bulb, so the two are one piece of glass.
+const TUBE_CELLS: usize = 5;
+
+/// Draws a thermometer lying on its side: the bulb centred on `bulb_at`,
+/// `bulb` across, and a tube from it to the right end of `scale` -- which
+/// is where `FREEZING` and `SCALDING` fall -- with the mercury run up the
+/// tube to `celsius`.
+///
+/// **Public because the pack's body page draws the same one**, beside the
+/// exact degrees. One drawing in two places, for the reason
+/// `GAUGE_LEGEND` gives: two pictures of one instrument stop agreeing the
+/// first time one of them is touched.
+///
+/// Pixel art at the size it is drawn, the way the meters' marks are: a
+/// grid of cells a ninth of the bulb, every edge on that grid, so at any
+/// size it is the same picture made of bigger or smaller squares.
+pub fn thermometer(
+    painter: &mut Painter,
+    bulb_at: (f32, f32),
+    bulb: f32,
+    scale: (f32, f32),
+    celsius: f32,
+    comfort: primitive_shared::body::Comfort,
+) {
+    use primitive_shared::body;
+    let fill = mercury(celsius, comfort);
+    let cell = bulb / BULB_CELLS as f32;
+    let (cx, cy) = bulb_at;
+    let left = cx - bulb / 2.0;
+    let top = cy + bulb / 2.0;
+    let tube_top = cy + cell * TUBE_CELLS as f32 / 2.0;
+    let tube_bottom = cy - cell * TUBE_CELLS as f32 / 2.0;
+    // Where a temperature falls along the scale, kept inside the tube.
+    let at = |c: f32| scale.0 + (scale.1 - scale.0) * temperature_at(c);
+    let end = scale.1 + cell;
+
+    // The tube first, so the bulb's glass is laid over its left end and
+    // the two read as one piece: the empty bore, the mercury in it from
+    // the bulb's middle up to the reading, and the glass above and below.
+    painter.quad(Rect::new(cx, tube_bottom + cell, end, tube_top - cell), TUBE_EMPTY);
+    let level = at(celsius).max(cx);
+    painter.quad(Rect::new(cx, tube_bottom + cell, level, tube_top - cell), fill);
+    painter.quad(Rect::new(cx, tube_top - cell, end, tube_top), GLASS);
+    painter.quad(Rect::new(cx, tube_bottom, end, tube_bottom + cell), GLASS);
+    // The sealed end.
+    painter.quad(Rect::new(end, tube_bottom, end + cell, tube_top), GLASS);
+
+    // The comfortable band, as two notches through the glass and a cell
+    // past it either way: inside them is comfort, and which side of them
+    // the mercury stops on is which way the body is going.
+    for edge in [body::COMFORT_LOW, body::COMFORT_HIGH] {
+        let x = at(edge);
+        painter.quad(Rect::new(x - cell / 2.0, tube_top - cell, x + cell / 2.0, tube_top + cell), GLASS);
+        painter.quad(Rect::new(x - cell / 2.0, tube_bottom - cell, x + cell / 2.0, tube_bottom + cell), GLASS);
+    }
+
+    // The bulb, a run of cells at a time. Always full: the bulb is where
+    // the mercury lives, and an empty one would be a broken thermometer.
+    for (row, cells) in BULB.iter().enumerate() {
+        let y1 = top - cell * row as f32;
+        let bytes = cells.as_bytes();
+        let mut column = 0;
+        while column < BULB_CELLS {
+            let what = bytes[column];
+            let start = column;
+            while column < BULB_CELLS && bytes[column] == what {
+                column += 1;
+            }
+            let ink = match what {
+                b'#' => GLASS,
+                b'o' => fill,
+                b'*' => GLINT,
+                _ => continue,
+            };
+            painter.quad(Rect::new(left + cell * start as f32, y1 - cell, left + cell * column as f32, y1), ink);
+        }
+    }
 }
 
 // ## Why the controls are frames and not slabs
@@ -1678,17 +1909,34 @@ const SKY_HINT_SCALE: f32 = 0.85;
 /// line near the top of the view while the player is looking at the thing
 /// it is read off. Plain words on a plate, and gone the moment they look
 /// away: it is a reading, not an instrument (that is the compass above).
-pub fn sky_hint(painter: &mut Painter, text: &str) {
-    let ink = widgets::ink_width(text, SKY_HINT_SCALE);
-    let cap = widgets::cell_height(SKY_HINT_SCALE);
-    painter.quad(
-        Rect::new(-ink / 2.0 - 0.014, SKY_HINT_TOP - cap - 0.004, ink / 2.0 + 0.014, SKY_HINT_TOP + 0.012),
-        SAIL_DIAL_BG,
-    );
-    painter.text_centred(text, 0.0, SKY_HINT_TOP, SKY_HINT_SCALE, widgets::TEXT);
+/// `alpha` is how far it has come in (`Attention::sky_hint`).
+pub fn sky_hint(painter: &mut Painter, text: &str, alpha: f32) {
+    if alpha <= 0.0 {
+        return;
+    }
+    let dim = |c: [f32; 4]| [c[0], c[1], c[2], c[3] * alpha.min(1.0)];
+    // Never under a pixel a font pixel, for the first minute's reason (see
+    // `first_minute_line`); hanging down from where it starts, which is
+    // the dials' row it is placed against.
+    let scale = painter.legible(SKY_HINT_SCALE);
+    line_on_a_plate(painter, text, SKY_HINT_TOP, scale, dim(SAIL_DIAL_BG), dim(widgets::ink::text()));
 }
 
-const FIRST_MINUTE_SCALE: f32 = widgets::size::CAPTION;
+/// One line of words centred on a plate of its own, `top` being the line's
+/// cap line as `Painter::text` takes it: what the sky's hint and the first
+/// minute's line both are.
+fn line_on_a_plate(painter: &mut Painter, text: &str, top: f32, scale: f32, plate: [f32; 4], ink: [f32; 4]) {
+    let width = widgets::ink_width(text, scale);
+    let cell = widgets::cell_height(scale);
+    painter.quad(Rect::new(-width / 2.0 - 0.014, top - cell - 0.004, width / 2.0 + 0.014, top + 0.012), plate);
+    painter.text_centred(text, 0.0, top, scale, ink);
+}
+
+/// The caption size, fixed here rather than read from the style sheet:
+/// the HUD is placed by constants derived from its text sizes (see
+/// `NOTICE_Y`), and a sheet that could move a size under a constant
+/// would put this line across the gauges it was derived to clear.
+const FIRST_MINUTE_SCALE: f32 = 0.80;
 /// Air between the notice's plate and this one.
 const FIRST_MINUTE_CLEARANCE: f32 = 0.022;
 /// **One fact about the world, for a player who has nothing at all.**
@@ -1713,14 +1961,55 @@ const FIRST_MINUTE_CLEARANCE: f32 = 0.022;
 /// the belt's own ink on the belt's own plate, because that is where the
 /// answer to the line is -- the stone it mentions lands in the slot
 /// underneath it.
+///
+/// **Never under a screen pixel a font pixel** (`Painter::legible`). On a
+/// 640 by 360 window this line was a font pixel to 0.45 of a screen one,
+/// and it read `thsrs ars stonss lying on ths grcund`; it is the one line a
+/// new player is meant to read, and the row it stands in has the whole
+/// width of the view to grow into. Grown **upward**, its foot where it was:
+/// the clearance over the notice and the gauges below is what
+/// `FIRST_MINUTE_TOP` was derived to keep.
 pub fn first_minute_line(painter: &mut Painter, text: &str) {
-    let ink = widgets::ink_width(text, FIRST_MINUTE_SCALE);
-    let cell = widgets::cell_height(FIRST_MINUTE_SCALE);
-    painter.quad(
-        Rect::new(-ink / 2.0 - 0.014, FIRST_MINUTE_TOP - cell - 0.004, ink / 2.0 + 0.014, FIRST_MINUTE_TOP + 0.012),
-        SAIL_DIAL_BG,
-    );
-    painter.text_centred(text, 0.0, FIRST_MINUTE_TOP, FIRST_MINUTE_SCALE, widgets::TEXT);
+    let scale = painter.legible(FIRST_MINUTE_SCALE);
+    let top = FIRST_MINUTE_TOP - widgets::cell_height(FIRST_MINUTE_SCALE) + widgets::cell_height(scale);
+    line_on_a_plate(painter, text, top, scale, SAIL_DIAL_BG, widgets::ink::text());
+}
+
+/// What the first minutes' line is grown by: the belt's growth
+/// ([`belt_growth`]), or less where that would carry it under a thumb
+/// control at its height. `drawn` is the line as the frame has already
+/// grown it by the belt's growth about the bottom of the glass.
+///
+/// **The belt and the line used to be one growth**, and on a phone the
+/// belt is now a finger a square (`belt_scale`) while the line about the
+/// recipe book is a long sentence: grown alike, it ran under the stick at
+/// one end and into PACK at the other on the owner's phone.
+pub fn first_minute_growth(aspect: f32, scale: f32, touch: bool, drawn: &[crate::ui::hotbar::HotbarVertex]) -> f32 {
+    let belt = belt_growth(aspect, scale, touch);
+    if !touch || drawn.is_empty() {
+        return belt;
+    }
+    let bottom = widgets::anchor::BOTTOM(aspect);
+    let half = drawn.iter().map(|v| (v.position[0] - bottom.0).abs()).fold(0.0f32, f32::max);
+    let (lo, hi) = drawn.iter().fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v.position[1]), hi.max(v.position[1])));
+    let thumbs = thumbs_on_glass(aspect, scale);
+    let mut grown = belt;
+    for _ in 0..60 {
+        // Shrunk about the bottom of the glass, as the frame shrinks it.
+        let k = grown / belt;
+        let at = |y: f32| bottom.1 + (y - bottom.1) * k;
+        let (y0, y1) = (at(lo), at(hi));
+        let room = thumbs
+            .iter()
+            .filter(|t| t.y0 < y1 && t.y1 > y0)
+            .map(|t| if t.centre_x() < bottom.0 { bottom.0 - t.x1 } else { t.x0 - bottom.0 } - PANEL_GAP)
+            .fold(f32::MAX, f32::min);
+        if half * k <= room {
+            break;
+        }
+        grown *= 0.98;
+    }
+    grown
 }
 
 /// The top of the first two minutes' line, which is what `Painter::text`
@@ -1754,21 +2043,52 @@ const EDGE_DARK: [f32; 4] = [0.03, 0.03, 0.04, 0.92];
 /// two tiers have to be far enough apart to be told apart *through* the
 /// world behind them, which is a stronger demand than looking different
 /// side by side.
-const EDGE_IDLE: [f32; 4] = [0.52, 0.52, 0.50, 0.92];
-/// ...and under a thumb: the bright tier.
-const EDGE_PRESSED: [f32; 4] = [0.97, 0.96, 0.90, 1.0];
-
-/// The face of a thumb control, and of the ring a thumb lands in.
 ///
-/// A grey rather than the stone's warm brown, because these sit on the
-/// world rather than on a panel and a brown wash over grass reads as
-/// dirt on the glass. The alpha is the point: about a third, so the
-/// picture gives the control a face and a grain while the ground stays
-/// visible through it -- see the note in `touch_controls`.
-const CONTROL_FACE: [f32; 4] = [0.30, 0.30, 0.32, 0.36];
-/// ...and while it is held: brighter, and a good deal less see-through,
-/// because a held control is one a finger is already covering.
-const CONTROL_FACE_DOWN: [f32; 4] = [0.60, 0.59, 0.55, 0.58];
+/// **The interface's own edge now** -- the warm grey a pack tab or a
+/// menu button is framed in when a pointer is over it
+/// (`Theme::CHARCOAL.edge_hover`), where it was a neutral grey of its own.
+/// The owner's words: «кнопки управления на андройд адаптируй под цвет
+/// игры». The controls were the one part of the interface in another
+/// palette, and they are the part on the glass the whole time.
+const EDGE_IDLE: [f32; 4] = with_alpha(Theme::CHARCOAL.edge_hover, 0.92);
+/// ...and under a thumb: the bright tier, the interface's own cream
+/// (`Theme::CHARCOAL.ink`). Not its amber: amber over grass differs from
+/// the resting edge by 1.4:1, which a palette shows and an eye through
+/// the world does not (`a_pressed_control_is_told_apart_from_a_resting_one`).
+const EDGE_PRESSED: [f32; 4] = Theme::CHARCOAL.ink;
+
+/// The face of a thumb control, and of the ring a thumb lands in: the
+/// interface's button (`Theme::CHARCOAL.button`), as a menu button or a
+/// pack tab is faced.
+///
+/// **Its alpha is the point**: two thirds, so the control reads as
+/// one of the game's buttons and the ground still shows through it --
+/// see the note in `touch_controls`. It was a neutral grey at a third,
+/// chosen because "a brown wash over grass reads as dirt on the glass";
+/// the button's brown is near enough black that it reads as a shade
+/// rather than as a colour, which the pictures by day and by night bear
+/// out.
+const CONTROL_FACE: [f32; 4] = with_alpha(Theme::CHARCOAL.button, 0.68);
+/// ...and while it is held: the amber's brown a chosen tab is faced in
+/// (`Theme::CHARCOAL.row_selected`), and less see-through, because a held
+/// control is one a finger is already covering.
+const CONTROL_FACE_DOWN: [f32; 4] = with_alpha(Theme::CHARCOAL.row_selected, 0.85);
+
+/// A key's name on a control at rest: the interface's own cream. Its
+/// quieter ink was tried first, and against a noon sky through the face it
+/// read as a smudge -- the pictures by day are what chose this.
+const CONTROL_INK: [f32; 4] = Theme::CHARCOAL.ink;
+/// ...and under a thumb: the accent, as the word on a chosen tab is.
+const CONTROL_INK_DOWN: [f32; 4] = Theme::CHARCOAL.accent;
+
+const fn with_alpha(colour: [f32; 4], alpha: f32) -> [f32; 4] {
+    [colour[0], colour[1], colour[2], alpha]
+}
+
+/// The walking thumb's knob, as a fraction of the stick's half-extent:
+/// big enough to show past the pad of the thumb on it, small enough to
+/// travel visibly inside the ring.
+const STICK_KNOB: f32 = 0.42;
 
 /// The controls a thumb uses, drawn over the world.
 ///
@@ -1785,14 +2105,20 @@ const CONTROL_FACE_DOWN: [f32; 4] = [0.60, 0.59, 0.55, 0.58];
 /// interface -- and the one that is *held* brightens, which is the only
 /// feedback there is when a finger is covering the thing it pressed.
 ///
-/// ## Why the stick ring is where the layout says and not where the
-/// thumb is
+/// ## Why the stick is drawn under the thumb, and at rest in its corner
 ///
-/// The stick centres itself on wherever the thumb landed, so drawing it
-/// under the thumb would mean drawing a ring that jumps around the
-/// screen. The painted ring is a *reminder of where to put a thumb*,
-/// not a picture of the stick's state, and a reminder that stays still
-/// is the only kind worth having.
+/// **It used to be drawn in its corner always**, on the argument that a
+/// ring jumping round the screen is no reminder of anything. The stick
+/// itself never stayed there: it centres on wherever the thumb lands
+/// (`platform::touch`), so the painted ring was a picture of a control
+/// that did not exist -- a player aimed at it, took it for the whole of
+/// where walking could start, and read the control zone as "tied to the
+/// joystick", which is what they reported.
+///
+/// So the stick is drawn where it is. With no thumb on it, the ring rests
+/// where the arrangement puts it, as the sign that the corner walks; with
+/// a thumb on it, the ring is under the spot the thumb came down on and a
+/// knob follows the thumb to the rim, so a push is seen as well as felt.
 // ---------------------------------------------------------------------------
 // The line
 // ---------------------------------------------------------------------------
@@ -1822,10 +2148,77 @@ const LINE_BAR_WIND: [f32; 4] = [0.86, 0.78, 0.56, 0.95];
 const LINE_BAR_SAFE: [f32; 4] = [0.45, 0.82, 0.48, 0.95];
 const LINE_BAR_GONE: [f32; 4] = [0.92, 0.35, 0.28, 1.0];
 
-/// The wind-up, or the strain: `winding` is the rod being drawn back (0..1),
-/// `strain` is a fish on the line (0..1). Nothing is drawn when both are
-/// `None`, which is nearly always.
-pub fn line_gauge(painter: &mut Painter, winding: Option<f32>, strain: Option<f32>) {
+/// The mark on a throw's gauge where a hold stops being a drop.
+const LINE_BAR_NOTCH: [f32; 4] = [0.96, 0.94, 0.88, 0.95];
+/// Half the notch's width, and how far it stands over the bar's edges.
+const LINE_BAR_NOTCH_HALF: f32 = 0.0035;
+const LINE_BAR_NOTCH_PROUD: f32 = 0.006;
+
+/// **What the gauge at the crosshair reads on this frame** -- the one value
+/// the frame both draws from and keys the interface's rebuild on
+/// (`UiKey::line_gauge` in `lib.rs`), so that what is on the screen can never
+/// be older than what the hand is doing.
+///
+/// **It was not on the key**, and that was the whole of "полоска силы при
+/// замахе лагает и не всегда появляется". The overlay is laid out again only
+/// when its key changes, and a throw wound back changes nothing else on it:
+/// the breath is *held* while the arm is cocked (`Stamina::hold_breath`), so
+/// at full breath -- or with breath coming back, which the hold stops -- the
+/// key stood still for the whole of the hold and the gauge was never drawn
+/// at all; and when something else did move it (a breath report from the
+/// server, a step of the health's ghost) the gauge appeared at that frame's
+/// fill and stood there. A bow happened to work because a full draw *spends*
+/// breath every frame, which moved the key for it.
+///
+/// Rejected: the gauge as a vertex list of its own, rebuilt every frame and
+/// drawn over the rest. Cheaper while a hold lasts, but the overlay is one
+/// list because its order is its stacking -- the chat and the screens lie
+/// over the crosshair -- and a second list would need that order kept by
+/// hand. A hold is a second; laying the overlay out sixty times in it is
+/// what the anvil's running bar already pays.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct LineGauge {
+    /// How far something is wound back, 0..1: the rod, the bow's string, or
+    /// a throw on the drop key.
+    pub winding: Option<f32>,
+    /// A fish on the line, 0..1. Read over the wind-up when both are there.
+    pub strain: Option<f32>,
+    /// **Where on a throw's gauge the hold stops being a drop**
+    /// (`throwing::DROPS_BELOW`), marked on the bar while a throw is wound
+    /// back. The gauge used to stay off the screen until the hold was past
+    /// it -- a seventh of a second of a hold with nothing on the screen, on
+    /// the argument that a tap is a drop and there is nothing to show -- and
+    /// "не всегда появляется" was partly that: a short throw was a hold the
+    /// gauge never answered. Now the bar is up from the first frame of the
+    /// hold and the mark says which side of the line the hold is on, so a
+    /// tap that dropped the stone is seen to have stopped short of it.
+    pub drops_below: Option<f32>,
+}
+
+impl LineGauge {
+    /// The gauge from what is wound back this frame: the rod's cast, the
+    /// bow's draw, a throw on the drop key (only one of them ever is), and
+    /// the strain of a fish being fought.
+    pub fn reading(rod: Option<f32>, bow: Option<f32>, throw: Option<f32>, strain: Option<f32>) -> Self {
+        Self {
+            winding: rod.or(bow).or(throw),
+            strain,
+            drops_below: (rod.is_none() && bow.is_none() && throw.is_some())
+                .then_some(primitive_shared::throwing::DROPS_BELOW),
+        }
+    }
+
+    /// Whether there is anything to draw, which is nearly never.
+    pub fn is_drawn(&self) -> bool {
+        self.winding.is_some() || self.strain.is_some()
+    }
+}
+
+/// The wind-up, or the strain: `winding` is the rod, the string or the
+/// throw being drawn back (0..1), `strain` is a fish on the line (0..1).
+/// Nothing is drawn when both are `None`, which is nearly always.
+pub fn line_gauge(painter: &mut Painter, gauge: LineGauge) {
+    let LineGauge { winding, strain, drops_below } = gauge;
     let (fraction, colour) = match (winding, strain) {
         (_, Some(strain)) => {
             let hot = strain.clamp(0.0, 1.0);
@@ -1861,14 +2254,154 @@ pub fn line_gauge(painter: &mut Painter, winding: Option<f32>, strain: Option<f3
         },
         colour,
     );
+    if let Some(floor) = drops_below.filter(|_| strain.is_none()) {
+        let x = -LINE_BAR_HALF + LINE_BAR_HALF * 2.0 * floor.clamp(0.0, 1.0);
+        painter.quad(
+            Rect {
+                x0: x - LINE_BAR_NOTCH_HALF,
+                y0: LINE_BAR_Y - LINE_BAR_THICK - LINE_BAR_NOTCH_PROUD,
+                x1: x + LINE_BAR_NOTCH_HALF,
+                y1: LINE_BAR_Y + LINE_BAR_THICK + LINE_BAR_NOTCH_PROUD,
+            },
+            LINE_BAR_NOTCH,
+        );
+    }
+}
+
+/// Where the pick-up line hangs from: under the gauge at the crosshair and
+/// clear of its notch, because the two can be up at once -- a bow drawn
+/// with the crosshair on an arrow in a tree is both a draw and a thing a
+/// hand can take.
+const PICK_UP_HINT_TOP: f32 = LINE_BAR_Y - LINE_BAR_THICK - LINE_BAR_NOTCH_PROUD - 0.03;
+/// Smaller than the sky's line: it is read in passing, beside the thing,
+/// and a plate as big as the first minute's under the crosshair would be a
+/// box over the very stone it names.
+const PICK_UP_HINT_SCALE: f32 = 0.7;
+
+/// **«E — поднять»: what the hand would do with the thing in the
+/// crosshair**, while the crosshair is on one (`interact::pick_up_hint`
+/// says when). A drop lying in the grass took a key nobody was told about
+/// -- E, since things stopped being walked up (`items` on the server) --
+/// and a player who had never read the controls screen walked over the
+/// stones they had just knocked off a rock and found nothing happened.
+///
+/// **Under the crosshair, not in the banner over the belt.** The banner is
+/// where the server's refusals go, and it holds a line for seconds; this
+/// comes and goes with the look, every time, so it is drawn where the look
+/// is -- and on the gauge's plate, so the two read as one family of things
+/// said at the crosshair. The key's name and not a picture of a key: it is
+/// whatever the player bound, and the font prints every name the controls
+/// screen does.
+///
+/// Never on a phone: there the act button is PICK UP itself
+/// (`touch::ActOnGlass::PickUp`), and a line naming a key under it would
+/// be an instruction for hardware the player has not got.
+/// Half the side of the centre dot's light core, in interface units at the
+/// physical size: about four pixels across on a 1080-line desktop and
+/// four dp on a phone -- a point the eye finds, not a mark it reads.
+const CENTRE_DOT_HALF: f32 = 0.0036;
+/// ...and the dark rim round it, which is what keeps it seen over snow
+/// and over a bright sky alike.
+const CENTRE_DOT_RIM: f32 = 0.0016;
+
+/// **The dot in the middle of the view**, for a player who turned it on
+/// (`ClientSettings::centre_dot`).
+///
+/// ## Why a dot, and why only on request
+///
+/// There was a crosshair -- a white cross with a dark rim and a hole in the
+/// middle -- and it was taken out at the owner's word («убери прицел»):
+/// what is aimed at is already drawn where it is, the outline round the
+/// block and the crack on it, and a cross over the world said nothing the
+/// outline did not (`renderer::overlay_into` keeps that note). It comes
+/// back for the player who asked for it on a phone, where the aim is the
+/// middle of the glass as much as on a desktop -- a thumb in the look area
+/// acts on the block *in the middle*, never the one under the finger
+/// (`platform::touch::Gesture`) -- and where a deer at the edge of reach
+/// has no outline to be found by. As the least that can be seen: one
+/// square, light on a dark rim, at the size of a point. Nobody sees it who
+/// did not turn it on.
+///
+/// **Not grown with INTERFACE SIZE**: it marks a point, and a bigger point
+/// is the cross coming back by another road. `physical` is the glass's
+/// physical size (`widgets::Layout::physical`), so it is the same few dp
+/// on every phone.
+pub fn centre_dot(painter: &mut Painter, physical: f32) {
+    let grow = if physical.is_finite() && physical > 0.0 { physical } else { 1.0 };
+    let (core, rim) = (CENTRE_DOT_HALF * grow, (CENTRE_DOT_HALF + CENTRE_DOT_RIM) * grow);
+    painter.quad(Rect::new(-rim, -rim, rim, rim), [0.02, 0.02, 0.03, 0.55]);
+    painter.quad(Rect::new(-core, -core, core, core), [0.95, 0.95, 0.92, 0.85]);
+}
+
+pub fn pick_up_hint(painter: &mut Painter, text: &str) {
+    // Never under a pixel a font pixel, for the first minute's reason.
+    let scale = painter.legible(PICK_UP_HINT_SCALE);
+    line_on_a_plate(painter, text, PICK_UP_HINT_TOP, scale, LINE_BAR_BACK, widgets::ink::text());
 }
 
 pub fn touch_controls(
     painter: &mut Painter,
     layout: &crate::platform::touch::Layout,
     held: impl Fn(crate::platform::touch::Slot) -> bool,
+    thumb: Option<crate::platform::touch::StickThumb>,
     language: crate::ui::lang::Language,
 ) {
+    touch_controls_faded(painter, layout, held, thumb, language, 1.0);
+}
+
+/// [`touch_controls`], drawn at `opacity` of themselves
+/// (`ClientSettings::button_opacity`): every face, frame and word of every
+/// control multiplied by it, the stick's ring with them.
+///
+/// **Only the drawing.** Nothing here is asked where a finger lands --
+/// `platform::touch::Layout::button_at` is -- so a button turned down to a
+/// fifth is pressed exactly where it was at all of it. One number for every
+/// control rather than the caller fading a run of vertices afterwards,
+/// because the arrangement screen draws into a painter it does not own the
+/// vertices of, and two ways of fading the glass would be two answers to
+/// how faint a button is.
+/// The gauges' panel as the arrangement screen shows it: a framed block
+/// the size and in the place the panel will be drawn, with its name in it
+/// (`Menu::gauges_block` says where). Drawn like a control, pressed while
+/// it is held, because it is dragged like one -- and from the same pixels
+/// to interface units as the controls, so it is grabbed where it is drawn.
+/// What share of the gauges' block's height its word is fitted to: a
+/// quarter, about a button's word.
+const GAUGES_BLOCK_WORDS: f32 = 0.25;
+
+pub fn gauges_block(
+    painter: &mut Painter,
+    layout: &crate::platform::touch::Layout,
+    block: &crate::platform::touch::Placed,
+    held: bool,
+    label: &str,
+) {
+    let size = (layout.size.width, layout.size.height);
+    let (cx, cy) = crate::ui::widgets::cursor_to_ui((block.centre.0 as f64, block.centre.1 as f64), size, 1.0);
+    let to_len = |pixels: f32| pixels * 2.0 / size.1.max(1) as f32;
+    let rect = Rect::centred(cx, cy, to_len(block.half.0) * 2.0, to_len(block.half.1) * 2.0);
+    painter.quad(rect, if held { CONTROL_FACE_DOWN } else { CONTROL_FACE });
+    painter.hairline_frame(rect, to_len(block.radius()) * FRAME_THICKNESS, EDGE_DARK, if held { EDGE_PRESSED } else { EDGE_IDLE });
+    // The word no bigger than a button's: fitted to a panel half the glass
+    // wide it came out a hand tall, and read as the screen's title.
+    // In the left of the block, where the meters themselves stand: the
+    // right half is the second column the states take when there are any,
+    // and in the shipped corner the screen's own band covers its middle.
+    let words = Rect::centred(rect.x0 + rect.width() * 0.25, cy, rect.width() * 0.45, rect.height() * GAUGES_BLOCK_WORDS);
+    let scale = crate::ui::widgets::scale_to_fit(words, label, 0.6);
+    painter.label_in_two_tones(words, label, scale, EDGE_DARK, if held { CONTROL_INK_DOWN } else { CONTROL_INK });
+}
+
+pub fn touch_controls_faded(
+    painter: &mut Painter,
+    layout: &crate::platform::touch::Layout,
+    held: impl Fn(crate::platform::touch::Slot) -> bool,
+    thumb: Option<crate::platform::touch::StickThumb>,
+    language: crate::ui::lang::Language,
+    opacity: f32,
+) {
+    let opacity = if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { 1.0 };
+    let fade = |c: [f32; 4]| [c[0], c[1], c[2], c[3] * opacity];
 
     // Pixels to the space the interface is authored in. The same
     // conversion the cursor goes through, so a button drawn here is
@@ -1911,16 +2444,43 @@ pub fn touch_controls(
     }
 
     if layout.stick.shown {
-        let ring = box_of(&layout.stick, to_ui, to_len);
-        // The recess a thumb is meant to land in, out of the same
-        // pictures the pack's wells are cut from. See `CONTROL_FACE`.
-        let _ = painter.nine(ring, crate::ui::widgets::Piece::Well, CONTROL_FACE, None);
+        // Under the thumb while one walks, in its corner while none does.
+        let placed = match thumb {
+            Some(thumb) => crate::platform::touch::Placed {
+                centre: thumb.origin,
+                ..layout.stick
+            },
+            None => layout.stick,
+        };
+        let ring = box_of(&placed, to_ui, to_len);
+        let stroke = to_len(layout.stick.radius()) * 0.05;
+        // The recess a thumb is meant to land in: a faint flat face. See
+        // `CONTROL_FACE`.
+        painter.quad(ring, fade(if thumb.is_some() { CONTROL_FACE_DOWN } else { CONTROL_FACE }));
         painter.hairline_frame(
             ring,
-            to_len(layout.stick.radius()) * 0.05,
-            EDGE_DARK,
-            EDGE_IDLE,
+            stroke,
+            fade(EDGE_DARK),
+            fade(if thumb.is_some() { EDGE_PRESSED } else { EDGE_IDLE }),
         );
+        if let Some(thumb) = thumb {
+            // The knob, held to the rim the way the push is: a thumb
+            // dragged past it is a full push, not a longer one (see
+            // `Touch::stick`), and a knob that followed it off the ring
+            // would say otherwise.
+            let rim = layout.stick.radius();
+            let (dx, dy) = (thumb.at.0 - thumb.origin.0, thumb.at.1 - thumb.origin.1);
+            let reach = dx.hypot(dy);
+            let keep = if reach > rim { rim / reach } else { 1.0 };
+            let knob = crate::platform::touch::Placed {
+                centre: (thumb.origin.0 + dx * keep, thumb.origin.1 + dy * keep),
+                half: (rim * STICK_KNOB, rim * STICK_KNOB),
+                ..layout.stick
+            };
+            let knob = box_of(&knob, to_ui, to_len);
+            painter.quad(knob, fade(CONTROL_FACE_DOWN));
+            painter.hairline_frame(knob, stroke, fade(EDGE_DARK), fade(EDGE_PRESSED));
+        }
     }
 
     for (slot, placed) in layout.buttons.into_iter().enumerate() {
@@ -1932,41 +2492,18 @@ pub fn touch_controls(
         }
         let rect = box_of(&placed, to_ui, to_len);
         let down = held(slot);
-        // The board a thumb presses, out of the interface's own
-        // pictures -- and the *pressed* board while it is held.
-        //
-        // **This was nothing at all**, and a photograph of the game on a
-        // phone is what said so: SHIFT, JUMP, PACK and MAP were four
-        // empty rectangles with a hairline round them, beside a belt and
-        // a pack made of tanned hide and cut cells. The reply to "the
-        // skin has not been applied to the touch layer" is not a second
-        // set of pictures; it is these controls going through the same
-        // ones as everything else.
-        //
-        // **Faint, and that is the argument above kept rather than
-        // abandoned**: every pixel of a control is a pixel of the world
-        // a player cannot see past. The picture is drawn at about a
-        // third, so the button has a face and a grain and still shows
-        // the ground through it -- and the held one is both a different
-        // picture and a stronger one, because the only feedback a finger
+        // The face a thumb presses: flat and faint, because every pixel
+        // of a control is a pixel of the world a player cannot see past
+        // -- and stronger while held, because the only feedback a finger
         // gets is from the part of the button it is not covering.
-        let _ = painter.nine(
-            rect,
-            if down {
-                crate::ui::widgets::Piece::ButtonDown
-            } else {
-                crate::ui::widgets::Piece::Button
-            },
-            if down { CONTROL_FACE_DOWN } else { CONTROL_FACE },
-            None,
-        );
+        painter.quad(rect, fade(if down { CONTROL_FACE_DOWN } else { CONTROL_FACE }));
         // The hairline over it: it is what a control is found by at a
         // glance, and it is the whole of one where there is no skin.
         painter.hairline_frame(
             rect,
             to_len(placed.radius()) * FRAME_THICKNESS,
-            EDGE_DARK,
-            if down { EDGE_PRESSED } else { EDGE_IDLE },
+            fade(EDGE_DARK),
+            fade(if down { EDGE_PRESSED } else { EDGE_IDLE }),
         );
         // **The key's own name, not a picture of what it does.** A
         // button carries a key now, and a key can be any of fifty --
@@ -1980,15 +2517,17 @@ pub fn touch_controls(
         // fifths of the button, so the letters do not touch the border
         // and it still reads as a button rather than as a word.
         // In the player's language where it is a word -- see
-        // `Emits::label_in`.
-        let label = placed.emits.label_in(language);
+        // `Emits::label_in` -- and the act button by what it is now
+        // (`Emits::label_as`), so BOW and DIG UP are one place with the
+        // name of whichever it will do.
+        let label = placed.emits.label_as(layout.act(), language);
         let scale = crate::ui::widgets::scale_to_fit(rect, label, 0.8);
         painter.label_in_two_tones(
             rect,
             label,
             scale,
-            EDGE_DARK,
-            if down { EDGE_PRESSED } else { EDGE_IDLE },
+            fade(EDGE_DARK),
+            fade(if down { CONTROL_INK_DOWN } else { CONTROL_INK }),
         );
     }
 }
@@ -2052,7 +2591,22 @@ pub struct Attention {
     /// player arriving in a world should see what the game gives them
     /// before it takes it away again.
     spoke_at: Option<std::time::Instant>,
+    /// Since when the look has rested on a sky that can be read. See
+    /// [`Attention::sky_hint`].
+    sky_since: Option<std::time::Instant>,
 }
+
+/// How long the look has to rest on the sky before the sky's line comes.
+///
+/// **It came the instant the head went up** -- "плашка по звёздам/облакам
+/// выходит сразу, как поднимаешь голову -- сделай спустя время, нужно время
+/// осознать". A player glancing up at a sunset was handed a bearing they had
+/// not asked for, and the line flicked on and off as the look swept past the
+/// sky. Reading north off the sun is a thing a person does by stopping and
+/// looking; two and a half seconds is a look rather than a glance.
+pub const SKY_HINT_DWELL: std::time::Duration = std::time::Duration::from_millis(2500);
+/// ...and how long it takes to come in once it does: a fade, not a pop.
+const SKY_HINT_FADE: std::time::Duration = std::time::Duration::from_millis(600);
 
 impl Attention {
     /// How visible the stack should be, and remembers why.
@@ -2067,6 +2621,25 @@ impl Attention {
         }
         let going = (since - GAUGES_LINGER).as_secs_f32() / GAUGES_FADE.as_secs_f32();
         (1.0 - going).clamp(0.0, 1.0)
+    }
+
+    /// How visible the sky's line is: nothing until the look has rested on
+    /// a readable sky for [`SKY_HINT_DWELL`], then fading in, and gone --
+    /// the clock with it -- the frame the look leaves it. Asked every frame
+    /// (`frame::interface`), so a look away between two rebuilds still
+    /// starts the wait again.
+    ///
+    /// The clock runs while the *sky* is being read, not while one reading
+    /// holds: a head turning along the horizon at dusk changes which side
+    /// north is on and is still the same long look.
+    pub fn sky_hint(&mut self, now: std::time::Instant, readable: bool) -> f32 {
+        if !readable {
+            self.sky_since = None;
+            return 0.0;
+        }
+        let since = now.duration_since(*self.sky_since.get_or_insert(now));
+        let coming = since.saturating_sub(SKY_HINT_DWELL).as_secs_f32() / SKY_HINT_FADE.as_secs_f32();
+        coming.clamp(0.0, 1.0)
     }
 }
 
@@ -2084,41 +2657,38 @@ impl Attention {
 // between the two.
 #[allow(clippy::too_many_arguments)]
 fn gauges_are_worth_showing(
-    health: f32,
-    max_health: f32,
-    recent_health: f32,
     stamina: f32,
     exhausted: bool,
     breath: f32,
     nourishment: f32,
     body: BodyGauges,
+    carried_kg: f32,
 ) -> bool {
     // A gauge with a NaN in it draws *something*, so an unreadable
     // reading counts as worth showing rather than as full: the one
     // thing worse than a bar that will not go away is a bar that
     // vanishes when the numbers stop making sense.
     let full = |value: f32| value.is_finite() && value >= 1.0;
-    let unhurt = max_health.is_finite()
-        && max_health > 0.0
-        && health.is_finite()
-        && health >= max_health
-        // The strip left behind by a hit drains after the bar has
-        // already refilled, and it is the part a player actually sees.
-        && (!recent_health.is_finite() || recent_health <= health);
-
-    !unhurt
-        || !full(stamina)
+    // **Not health**: it has no meter here any more, and a panel that came
+    // up because a player was scratched would come up to show them six
+    // full strips and nothing about the scratch. The edges of the screen
+    // say it (`renderer::vignette`), and the wounds that are doing
+    // something are below.
+    !full(stamina)
         || exhausted
         || !full(breath)
         || !full(nourishment)
         || !full(body.hydration)
         || temperature_is_worth_showing(body.temperature_c)
-        // ...and a wound that is doing something: the marks beside the
-        // health bar would otherwise fade out with the gauges while a cut
-        // went on bleeding, which is the one moment they exist for.
-        || body.injuries.is_bleeding()
-        || body.injuries.leg_broken()
-        || body.injuries.arm_broken()
+        // ...and every state the column has a row for: a cut that
+        // bleeds, a broken bone, any wound at all and a load past
+        // running. Each is a warning, and the rows would otherwise fade
+        // out with the meters while a cut went on bleeding -- the one
+        // moment they exist for. A bruise holds the column up as long as
+        // it lasts, which is the price of the «Ранен» row being seen at
+        // all: a row that faded with full meters would only ever be on
+        // screen beside some other trouble (`states`).
+        || !states(&body, carried_kg).is_empty()
 }
 
 /// Multiplies the alpha of everything drawn since `from`.
@@ -2144,9 +2714,6 @@ fn fade_from(vertices: &mut [HotbarVertex], alpha: f32) {
 #[allow(clippy::too_many_arguments)]
 pub fn build(
     font: FontAtlas,
-    health: f32,
-    max_health: f32,
-    recent_health: f32,
     stamina: f32,
     exhausted: bool,
     breath: f32,
@@ -2162,18 +2729,18 @@ pub fn build(
     let mut attention = Attention::default();
     build_into(
         font,
-        health,
-        max_health,
-        recent_health,
         stamina,
         exhausted,
         breath,
         nourishment,
         body,
         inventory,
+        inventory.total_weight(),
+        crate::ui::lang::Language::English,
         notice,
         &mut attention,
         std::time::Instant::now(),
+        16.0 / 9.0,
         &mut out,
     );
     out
@@ -2181,23 +2748,29 @@ pub fn build(
 
 /// The same HUD, appended to a list the caller keeps between frames --
 /// so a rebuild reuses the allocation instead of making a fresh one.
+///
+/// `carried_kg` is the whole load the pace is worked out from -- the pack
+/// and what is worn (`frame::body`) -- not the pack alone: the overloaded
+/// row says why the sprint key stopped working, and a row read off a
+/// different number than the pace would come and go a few kilograms away
+/// from where the running did.
 #[allow(clippy::too_many_arguments)]
 pub fn build_into(
     font: FontAtlas,
-    health: f32,
-    max_health: f32,
-    recent_health: f32,
     stamina: f32,
     exhausted: bool,
     breath: f32,
     nourishment: f32,
     body: BodyGauges,
     inventory: &Inventory,
+    carried_kg: f32,
+    language: crate::ui::lang::Language,
     notice: Option<(&str, f32)>,
     attention: &mut Attention,
     now: std::time::Instant,
+    aspect: f32,
     out: &mut Vec<HotbarVertex>,
-) {
+) -> GaugesDrawn {
     // The counts belong to the hotbar rather than to the gauges: they
     // say what is in a slot, and a slot the player is about to spend
     // does not become less interesting because nobody is bleeding.
@@ -2208,34 +2781,14 @@ pub fn build_into(
     let alpha = attention.alpha(
         now,
         gauges_are_worth_showing(
-            health,
-            max_health,
-            recent_health,
             stamina,
             exhausted,
             breath,
             nourishment,
             body,
+            carried_kg,
         ),
     );
-    if alpha > 0.0 {
-        let from = out.len();
-        let mut painter = Painter::onto(font, std::mem::take(out));
-        health_bar(&mut painter, health, max_health, recent_health);
-        stamina_bar(&mut painter, stamina, exhausted);
-        nourishment_bar(&mut painter, nourishment);
-        hydration_bar(&mut painter, body.hydration);
-        if rest_is_worth_showing(body.fatigue) {
-            rest_bar(&mut painter, body.fatigue);
-        }
-        breath_bar(&mut painter, breath);
-        temperature_gauge(&mut painter, body);
-        wound_marks(&mut painter, &body.injuries);
-        alarms(&mut painter, nourishment, breath, body, now);
-        *out = painter.into_vertices();
-        fade_from(&mut out[from..], alpha);
-    }
-
     // A refusal is not a gauge. It is the game answering something the
     // player just did, it is on screen for three seconds, and fading it
     // on a rule about *health* would be the game deciding a player who
@@ -2245,6 +2798,299 @@ pub fn build_into(
         self::notice(&mut painter, text, fade);
         *out = painter.into_vertices();
     }
+
+    // The gauges last, so they are one run of vertices at the end that
+    // the frame can grow about their own corner (`GaugesDrawn`).
+    let touch = widgets::touch_layout();
+    let (placed, anchor) = gauge_panel(aspect, touch);
+    let from = out.len();
+    if let (true, Some(at)) = (alpha > 0.0, placed) {
+        let mut painter = Painter::onto(font, std::mem::take(out));
+        let rows = column(breath, &body, carried_kg);
+        let shape = row_shape_for(touch);
+        for (index, &row) in rows.iter().enumerate() {
+            let rect = row_rect(index, touch);
+            match row {
+                GaugeRow::Food => nourishment_bar(&mut painter, rect, nourishment),
+                GaugeRow::Stamina => stamina_bar(&mut painter, rect, stamina, exhausted),
+                GaugeRow::Water => hydration_bar(&mut painter, rect, body.hydration),
+                GaugeRow::Air => breath_bar(&mut painter, rect, breath),
+                GaugeRow::Rest => rest_bar(&mut painter, rect, body.fatigue),
+                GaugeRow::Warmth => temperature_gauge(&mut painter, rect, body),
+                state => state_row(&mut painter, rect, shape, state, carried_kg, language),
+            }
+        }
+        alarms(&mut painter, &rows, touch, nourishment, breath, body, now);
+        *out = painter.into_vertices();
+        fade_from(&mut out[from..], alpha);
+        // Authored at `column_panel`, drawn where `gauge_panel` says.
+        let authored = column_panel(touch);
+        let (dx, dy) = (at.x0 - authored.x0, at.y0 - authored.y0);
+        for v in &mut out[from..] {
+            v.position[0] += dx;
+            v.position[1] += dy;
+        }
+    }
+    // On a desktop the panel's left edge, for `GaugesDrawn::growth`.
+    let left = (!touch).then_some(placed.map(|at| at.x0)).flatten();
+    GaugesDrawn { range: from..out.len(), anchor, left, aspect }
+}
+
+/// The gauges' run of vertices at the end of what [`build_into`] wrote, and
+/// the point the frame grows them about. Everything before them is the
+/// belt's and grows about the bottom of the screen; the panel grows about
+/// its own corner (`gauge_panel`), which on a phone is not the bottom.
+pub struct GaugesDrawn {
+    pub range: std::ops::Range<usize>,
+    pub anchor: (f32, f32),
+    /// The panel's left edge before growing, on a desktop, where it stands
+    /// in the corner the belt grows toward. `None` on a phone.
+    pub left: Option<f32>,
+    /// Half the window's width in interface units: what a phone's panel is
+    /// kept on the glass and clear of the thumbs against. It used to be read
+    /// off the anchor, which was the top-left corner; a panel the player
+    /// moved is grown about its own middle, and the corner says nothing.
+    pub aspect: f32,
+}
+
+impl GaugesDrawn {
+    /// How much to grow the panel at INTERFACE SIZE `scale`: as much as
+    /// everything else, unless that would put it on the belt.
+    ///
+    /// **The belt grows about the bottom middle and the panel about the
+    /// right corner, so a big enough interface walks them into each
+    /// other** -- on a 16:9 window from about 1.4. Beside the belt, where
+    /// it was authored, the panel had the same trouble the other way: it
+    /// ran off the glass. Held to the room that is left, the panel stays a
+    /// whole panel on the glass and clear of the belt at every size, a
+    /// little smaller than the rest only where there is no room.
+    ///
+    /// **...and the belt gives way too**, which it did not: the panel was
+    /// floored at half size, so past the floor -- a 4:3 window from size
+    /// two -- the belt grew into it anyway. Now the two shrink together
+    /// to what fits across the bottom of the glass ([`belt_growth`]), and
+    /// the panel takes the room the belt leaves, which is never less than
+    /// the belt's own growth.
+    pub fn growth(&self, scale: f32) -> f32 {
+        match self.left {
+            Some(x0) => {
+                let room = self.anchor.0 - x0;
+                let belt = scale.min(desktop_bottom_fits(self.anchor.0, room));
+                let most = (self.anchor.0 - crate::ui::hotbar::RIGHT * belt - PANEL_GAP) / room;
+                scale.min(most)
+            }
+            None => phone_gauges_growth(self.aspect, scale),
+        }
+    }
+}
+
+/// How much the gauges' panel grows on a phone: as asked, unless that
+/// would hang it down over a thumb control.
+///
+/// **It hangs from the top-left corner and grows down and right**, and
+/// the thumbs' SHIFT stands under it on the left edge: at size three the
+/// panel covered half the glass and SHIFT with it. Narrowed until it is
+/// clear of every control, which on the phones this was cut for is about
+/// size two.
+///
+/// **A panel the player moved keeps clear of the player's controls**, and
+/// of the edges of the glass, which the one in its corner never had to ask:
+/// it was put where the *arrangement* has room, and the controls the
+/// default arrangement has there are not the ones standing round it. At
+/// the size it was arranged at it is already clear (the arrangement screen
+/// pushes it out, `touch::clear_of_the_others`); at a bigger size it gives
+/// way here rather than grow over a button.
+fn phone_gauges_growth(aspect: f32, scale: f32) -> f32 {
+    phone_gauges_growth_in(aspect, scale, &published_arrangement())
+}
+
+/// [`phone_gauges_growth`] for an arrangement in hand.
+fn phone_gauges_growth_in(aspect: f32, scale: f32, arrangement: &crate::settings::TouchLayout) -> f32 {
+    let (Some(at), anchor) = gauge_panel_in(aspect, true, arrangement.gauges) else {
+        return scale;
+    };
+    phone_growth_of(at, anchor, aspect, scale, arrangement)
+}
+
+/// [`phone_gauges_growth_in`] for a panel already placed: the panel is
+/// asked of the style sheet once a build (`style::place` records every ask,
+/// and the interface editor takes two asks for two elements under one id).
+fn phone_growth_of(at: Rect, anchor: (f32, f32), aspect: f32, scale: f32, arrangement: &crate::settings::TouchLayout) -> f32 {
+    let moved = arrangement.gauges.is_some();
+    // A moved panel is kept clear by its first column alone: that is what
+    // the arrangement screen shows and reserves (`first_column`). The one in
+    // its corner keeps clearing the whole of itself, as it always did.
+    let at = if moved { first_column(at) } else { at };
+    let thumbs = if moved { thumbs_on_glass_of(aspect, scale, *arrangement) } else { thumbs_on_glass(aspect, scale) };
+    // The thumbs where the setting puts them; the panel at its own phone
+    // size (`gauge_scale`), which is in dp rather than a share of the glass.
+    let mut grown = gauge_scale(scale, true);
+    for _ in 0..90 {
+        let g = |x: f32, y: f32| (anchor.0 + (x - anchor.0) * grown, anchor.1 + (y - anchor.1) * grown);
+        let ((x0, y1), (x1, y0)) = (g(at.x0, at.y1), g(at.x1, at.y0));
+        let clear = thumbs
+            .iter()
+            .all(|t| !(t.x0 < x1 + PANEL_GAP && t.x1 > x0 - PANEL_GAP && t.y0 < y1 + PANEL_GAP && t.y1 > y0 - PANEL_GAP));
+        let on_the_glass = !moved || (x0 >= -aspect && x1 <= aspect && y0 >= -1.0 && y1 <= 1.0);
+        if clear && on_the_glass {
+            break;
+        }
+        // In steps of two percent: at six, a phone's meters came out up to
+        // half a dp thinner than the room over SHIFT allowed.
+        grown *= 0.98;
+    }
+    grown
+}
+
+/// The largest growth at which the belt and the gauges' panel, grown
+/// alike, both fit across the bottom of a desktop's glass: the belt's
+/// right half, the gap, and the panel, up to the corner it stands in.
+fn desktop_bottom_fits(corner: f32, panel_width: f32) -> f32 {
+    (corner - PANEL_GAP) / (crate::ui::hotbar::RIGHT + panel_width)
+}
+
+/// How much the belt -- and everything drawn with it, the stack counts,
+/// the notice and the first minute's line -- is grown at interface size
+/// `scale` on a window this shape.
+///
+/// **As asked, unless it would not fit.** It was always `scale`, and the
+/// belt is ten slots wide: on a 4:3 window at size two it was wider than
+/// the gap the gauges leave, and at three it was wider than the glass.
+/// On a desktop it shrinks with the gauges' panel to what fits beside it
+/// ([`GaugesDrawn::growth`]); on a phone, where the panel is in the top
+/// corner, to the glass less a finger at each side for the thumbs.
+///
+/// The one function the drawing (`frame::interface`) and the finger on
+/// the belt (`frame::events`) both ask, so the belt answers where it is
+/// drawn.
+pub fn belt_growth(aspect: f32, scale: f32, touch: bool) -> f32 {
+    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    if touch {
+        // Between the thumbs: the stick on the left and the buttons on the
+        // right stand at the bottom corners, and at a large size a belt
+        // grown about the middle walked under both. The belt is narrowed
+        // until it is clear of every control whose height it shares.
+        use crate::ui::hotbar::{RIGHT, TOP};
+        let thumbs = thumbs_on_glass(aspect, scale);
+        let mut belt = belt_scale(scale, true).min((aspect - DESKTOP_CORNER) / RIGHT);
+        for _ in 0..8 {
+            let top = -1.0 + (TOP + 1.0) * belt;
+            let room = thumbs
+                .iter()
+                .filter(|t| t.y0 < top && t.x1 > -RIGHT * belt && t.x0 < RIGHT * belt)
+                .map(|t| if t.centre_x() < 0.0 { -t.x1 } else { t.x0 } - PANEL_GAP)
+                .filter(|room| *room > 0.0)
+                .fold(f32::MAX, f32::min);
+            if RIGHT * belt <= room {
+                break;
+            }
+            belt = room / RIGHT;
+        }
+        return belt;
+    }
+    match gauge_panel(aspect, false) {
+        (Some(at), anchor) => scale.min(desktop_bottom_fits(anchor.0, anchor.0 - at.x0)),
+        (None, _) => scale.min((aspect - DESKTOP_CORNER) / crate::ui::hotbar::RIGHT),
+    }
+}
+
+/// The top of everything that stands over the middle of the belt -- the
+/// notice and the first minute's line -- before growing: what the chat,
+/// which stands at the bottom-left, has to clear when it reaches across
+/// the middle of a narrow window (`chat::placement`).
+pub const CENTRE_TOP: f32 = FIRST_MINUTE_TOP + 0.012;
+
+/// The thumb controls a phone draws, on the glass, as the default
+/// arrangement places them at interface size `scale`: what the belt and
+/// the chat keep clear of.
+///
+/// **The default arrangement, not the player's.** A player who drags a
+/// button onto the belt has put it there; what this keeps from happening
+/// is the game putting the belt under a button the player never moved.
+/// And it is one answer for the drawing and the hit-test, because both
+/// ask it rather than each reading the settings.
+pub fn thumbs_on_glass(aspect: f32, scale: f32) -> Vec<Rect> {
+    thumbs_on_glass_of(aspect, scale, crate::settings::TouchLayout::default())
+}
+
+/// [`thumbs_on_glass`] for an arrangement in hand: what a moved gauges'
+/// panel keeps clear of (`phone_gauges_growth`), which is the player's
+/// controls and not the default's.
+pub fn thumbs_on_glass_of(aspect: f32, scale: f32, arrangement: crate::settings::TouchLayout) -> Vec<Rect> {
+    let height = 1000u32;
+    let width = (aspect * height as f32).round().max(1.0) as u32;
+    let size = crate::platform::Size { width, height };
+    let layout = crate::platform::touch::Layout::for_arranging(size, arrangement, scale);
+    let to_len = |pixels: f32| pixels * 2.0 / height as f32;
+    layout
+        .others_than_the_stick()
+        .into_iter()
+        .chain(std::iter::once(layout.stick))
+        .filter(|placed| placed.shown)
+        .map(|placed| {
+            let (cx, cy) = widgets::cursor_to_ui((placed.centre.0 as f64, placed.centre.1 as f64), (width, height), 1.0);
+            let (hx, hy) = (to_len(placed.half.0), to_len(placed.half.1));
+            Rect::new(cx - hx, cy - hy, cx + hx, cy + hy)
+        })
+        .collect()
+}
+
+/// Where the gauges' panel ends up on the glass at interface size
+/// `scale`, grown the way the frame grows it -- for the chat, which has
+/// to keep clear of it (`chat::placement`). `None` when the sheet hides it.
+pub fn gauges_on_glass(aspect: f32, scale: f32, touch: bool) -> Option<Rect> {
+    gauges_on_glass_in(aspect, scale, touch, &published_arrangement())
+}
+
+/// [`gauges_on_glass`] for an arrangement in hand: the block the
+/// arrangement screen draws and drags, which is exactly the panel the game
+/// will draw for that arrangement -- the one function, so the two are one
+/// rectangle.
+pub fn gauges_on_glass_in(aspect: f32, scale: f32, touch: bool, arrangement: &crate::settings::TouchLayout) -> Option<Rect> {
+    let (at, anchor) = gauge_panel_in(aspect, touch, arrangement.gauges);
+    let at = at?;
+    let g = if touch {
+        phone_growth_of(at, anchor, aspect, scale, arrangement)
+    } else {
+        GaugesDrawn { range: 0..0, anchor, left: Some(at.x0), aspect }.growth(scale)
+    };
+    let grow = |x: f32, y: f32| (anchor.0 + (x - anchor.0) * g, anchor.1 + (y - anchor.1) * g);
+    let (x0, y0) = grow(at.x0, at.y0);
+    let (x1, y1) = grow(at.x1, at.y1);
+    Some(Rect::new(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)))
+}
+
+/// The first column of a phone's panel as authored or placed: the six
+/// meters, without the states' column beside them.
+fn first_column(panel: Rect) -> Rect {
+    Rect::new(panel.x0, panel.y0, panel.x0 + PHONE_ROW.width, panel.y1)
+}
+
+/// **The gauges' panel as the arrangement screen shows it and reserves it**:
+/// its first column, grown as the game grows it for this arrangement -- the
+/// meters a player sees every minute, at the size and in the place they are
+/// drawn.
+///
+/// **One column, not the panel at its tallest.** The block was the panel's
+/// whole reservation once, two columns of six rows, and on the owner's
+/// phone that was half the glass: it lay under RESET, DONE and + BUTTON and
+/// read as a bar across the screen rather than as the four meters in the
+/// corner. The second column is only there while a state is (bleeding, a
+/// broken bone, a load), and a player arranging the glass is arranging
+/// where the meters go. What that costs: a state's row, when one comes, may
+/// stand beside a button the player put next to the meters.
+pub fn gauges_block_on_glass_in(aspect: f32, scale: f32, arrangement: &crate::settings::TouchLayout) -> Option<Rect> {
+    let (at, anchor) = gauge_panel_in(aspect, true, arrangement.gauges);
+    let at = at?;
+    let g = phone_growth_of(at, anchor, aspect, scale, arrangement);
+    let column = first_column(at);
+    let grow = |x: f32, y: f32| (anchor.0 + (x - anchor.0) * g, anchor.1 + (y - anchor.1) * g);
+    let (x0, y0) = grow(column.x0, column.y0);
+    let (x1, y1) = grow(column.x1, column.y1);
+    Some(Rect::new(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)))
+}
+
+impl GaugesDrawn {
 }
 
 // ---- alarms ----
@@ -2256,32 +3102,31 @@ const ALARM_HZ: f32 = 2.0;
 const ALARM_FILL: [f32; 4] = [0.95, 0.12, 0.08, 0.45];
 const ALARM_EDGE: [f32; 4] = [1.0, 0.25, 0.18, 1.0];
 
-/// The tracks of the meters that are taking health right now.
+/// The meters that are taking health right now.
 ///
 /// **The one on the empty end, and only that one.** A meter at zero is the
-/// reason the health bar is going down, and the complaint was that nothing
+/// reason the health is going down, and the complaint was that nothing
 /// said which: "игрок не понимает от чего умирает". Hunger and thirst hurt
 /// at empty, air at empty, and the temperature past either harm line
 /// (`Comfort::Freezing`, `Comfort::Scorching`). A meter that is merely low
 /// keeps its colour change -- that is the warning -- and does not flash,
 /// because a warning that flashes is an alarm that has cried wolf.
-fn hurting(nourishment: f32, breath: f32, body: BodyGauges) -> Vec<Rect> {
+fn hurting(nourishment: f32, breath: f32, body: BodyGauges) -> Vec<GaugeRow> {
     use primitive_shared::body::Comfort;
-    let band = |(y0, y1): (f32, f32)| Rect::new(BAR_LEFT, y0, BAR_LEFT + BAR_WIDTH, y1);
-    let mut tracks = Vec::new();
+    let mut rows = Vec::new();
     if nourishment.is_finite() && nourishment <= 0.0 {
-        tracks.push(band(band_below(1)));
+        rows.push(GaugeRow::Food);
     }
     if body.hydration.is_finite() && body.hydration <= 0.0 {
-        tracks.push(band(band_above(0)));
+        rows.push(GaugeRow::Water);
     }
     if breath.is_finite() && breath <= 0.0 {
-        tracks.push(band(band_above(1)));
+        rows.push(GaugeRow::Air);
     }
     if matches!(Comfort::of(body.temperature_c), Comfort::Freezing | Comfort::Scorching) {
-        tracks.push(band(band_above(3)));
+        rows.push(GaugeRow::Warmth);
     }
-    tracks
+    rows
 }
 
 /// Whether any meter is flashing, which is a reason to rebuild the
@@ -2290,25 +3135,34 @@ pub fn alarming(nourishment: f32, breath: f32, body: BodyGauges) -> bool {
     !hurting(nourishment, breath, body).is_empty()
 }
 
-/// Flashes every meter in [`hurting`], over the meter's own track.
+/// Flashes every meter in [`hurting`], over the groove of its own row.
 ///
-/// **Inside the track, never around it**: a border grown outward would
-/// cross into the band next to it, and the gauges are tested never to
-/// touch. The flash is a red wash over the track and the track's own edge
-/// redrawn red, both fading in and out on one clock, so two meters that are
-/// both killing the player flash together rather than chasing each other.
-fn alarms(painter: &mut Painter, nourishment: f32, breath: f32, body: BodyGauges, now: std::time::Instant) {
-    let tracks = hurting(nourishment, breath, body);
-    if tracks.is_empty() {
+/// **Found in the column by the row it is, not by a place**: the rows are
+/// stacked by what is on screen now, so the water's row is the third out
+/// from the corner and is not anywhere else -- the alarm asks `column`'s
+/// answer where it is, the same list the rows were drawn from.
+///
+/// **Inside the row, never around it**: a border grown outward from the
+/// plate would cross into the row next to it. The flash is a red wash
+/// over the groove and the groove's own edge redrawn red, both fading in
+/// and out on one clock, so two meters that are both killing the player
+/// flash together rather than chasing each other.
+fn alarms(painter: &mut Painter, rows: &[GaugeRow], touch: bool, nourishment: f32, breath: f32, body: BodyGauges, now: std::time::Instant) {
+    let hurt = hurting(nourishment, breath, body);
+    if hurt.is_empty() {
         return;
     }
     static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     let since = now.saturating_duration_since(*EPOCH.get_or_init(|| now)).as_secs_f32();
     let pulse = 0.5 - 0.5 * (since * ALARM_HZ * std::f32::consts::TAU).cos();
     let dim = |c: [f32; 4]| [c[0], c[1], c[2], c[3] * pulse];
-    for track in tracks {
-        painter.quad(track, dim(ALARM_FILL));
-        painter.border(track, BAR_EDGE_WIDTH, dim(ALARM_EDGE));
+    let shape = row_shape_for(touch);
+    for (index, row) in rows.iter().enumerate() {
+        if hurt.contains(row) {
+            let track = fill_track(row_rect(index, touch), shape);
+            painter.quad(track, dim(ALARM_FILL));
+            painter.border(track, BAR_EDGE_WIDTH, dim(ALARM_EDGE));
+        }
     }
 }
 
@@ -2341,7 +3195,11 @@ const NOTICE_CLEARANCE: f32 = 0.024;
 /// scale. The guard test did not catch it because all it knew was that
 /// the notice had to be above the hotbar and below the crosshair, and
 /// it was both.
-const NOTICE_Y: f32 = STACK_TOP + NOTICE_CLEARANCE + NOTICE_HALF_HEIGHT;
+///
+/// **Over the belt again**, now that the gauges are a panel beside it
+/// (`gauge_panel`): what stands between the belt and the crosshair is
+/// this and the first minute's line, and nothing else.
+const NOTICE_Y: f32 = crate::ui::hotbar::TOP + NOTICE_CLEARANCE + NOTICE_HALF_HEIGHT;
 const NOTICE_BG: [f32; 4] = [0.10, 0.04, 0.05, 0.88];
 const NOTICE_EDGE: [f32; 4] = [0.85, 0.35, 0.30, 0.95];
 
@@ -2361,1870 +3219,62 @@ fn notice(painter: &mut Painter, text: &str, fade: f32) {
         -width / 2.0,
         rect.centre_y() + widgets::cell_height(NOTICE_SCALE) / 2.0 - 0.004,
         NOTICE_SCALE,
-        dim(widgets::TEXT),
+        dim(widgets::ink::text()),
     );
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use primitive_shared::types::BLOCK_STONE;
-
-    #[test]
-    fn a_player_is_told_when_the_heat_turns_and_not_every_time_it_wavers() {
-        use crate::ui::lang::{Language, Msg};
-        use primitive_shared::body::Comfort::*;
-        use std::time::{Duration, Instant};
-
-        // The crossings that ask something, and the ones that do not.
-        assert_eq!(heat_notice(Comfortable, Warm), Some(Msg::HeatRising));
-        assert_eq!(heat_notice(Warm, Scorching), Some(Msg::HeatStroke));
-        assert_eq!(heat_notice(Comfortable, Scorching), Some(Msg::HeatStroke));
-        assert_eq!(heat_notice(Warm, Comfortable), Some(Msg::HeatEased));
-        assert_eq!(heat_notice(Scorching, Comfortable), Some(Msg::HeatEased));
-        assert_eq!(
-            heat_notice(Scorching, Warm),
-            None,
-            "easing from heatstroke said 'too hot' again, which reads as worse"
-        );
-        assert_eq!(heat_notice(Warm, Warm), None);
-        for (was, now) in [(Comfortable, Cold), (Cold, Freezing), (Freezing, Cold), (Cold, Comfortable)] {
-            assert_eq!(heat_notice(was, now), None, "the cold talked: {was:?} -> {now:?}");
+/// One line for the log, on the first real window of a phone: what the
+/// things a player squints at and presses come to in dp there -- a square
+/// of the pack, a row of the recipe book, a square of the belt and the
+/// thickness of a meter.
+///
+/// **A number off the device beats a picture of one.** The pictures in
+/// `ui::snapshot` are laid out exactly as the game lays them out, but on a
+/// density the harness is told; this is the density the phone reports,
+/// printed where `adb logcat` reads it, with nobody needing to tap.
+pub fn phone_sizes_line(aspect: f32, scale: f32) -> String {
+    let layout = widgets::Layout::for_screen(aspect, scale);
+    crate::ui::inventory_screen::lay_out_for(layout);
+    let dp = |units: f32| layout.dp(units).unwrap_or(f32::NAN);
+    let square = dp(crate::ui::inventory_screen::slot_rect(0).width() * crate::ui::inventory_screen::grow_by(layout));
+    let row = dp(crate::ui::recipe_book::row_height() * crate::ui::journal::growth_for(layout));
+    let belt = dp(crate::ui::hotbar::SLOT * belt_growth(aspect, scale, layout.is_touch()));
+    let strip = match gauge_panel(aspect, layout.is_touch()) {
+        (Some(at), anchor) => {
+            let drawn = GaugesDrawn { range: 0..0, anchor, left: (!layout.is_touch()).then_some(at.x0), aspect };
+            dp(row_shape_for(layout.is_touch()).fill * drawn.growth(scale))
         }
-
-        // A body sitting on the line at the edge of a tree's shade.
-        let language = Language::English;
-        let said = Instant::now();
-        let showing = (language.text(Msg::HeatRising).to_string(), said);
-        let moments_later = said + Duration::from_secs(5);
-        let a_while_later = said + Duration::from_secs_f32(HEAT_NOTICE_QUIET_SECS + 1.0);
-        assert!(
-            !heat_notice_allowed(Msg::HeatEased, Some(&showing), language, moments_later),
-            "a body wavering on the line made the strip chatter"
-        );
-        assert!(
-            heat_notice_allowed(Msg::HeatStroke, Some(&showing), language, moments_later),
-            "heatstroke was held back behind 'too hot'"
-        );
-        assert!(heat_notice_allowed(Msg::HeatEased, Some(&showing), language, a_while_later));
-        // Whatever else is on the strip does not silence the heat.
-        let refusal = ("you cannot reach that".to_string(), said);
-        assert!(heat_notice_allowed(Msg::HeatRising, Some(&refusal), language, moments_later));
-        assert!(heat_notice_allowed(Msg::HeatRising, None, language, moments_later));
-    }
-
-    fn painter() -> Painter {
-        Painter::new(FontAtlas::for_test())
-    }
-
-    /// The yard's own vertices, as offsets from the middle of the dial.
-    fn yard_of(relative_wind: f32, angle: f32, strength: f32) -> Vec<(f32, f32)> {
-        let mut painter = painter();
-        sail_gauge(&mut painter, relative_wind, angle, strength, false);
-        painter
-            .vertices
-            .iter()
-            .filter(|v| v.tint == SAIL_DIAL_YARD)
-            .map(|v| (v.position[0], v.position[1] - SAIL_DIAL_Y))
-            .collect()
-    }
-
-    #[test]
-    fn the_dial_lays_the_yard_where_the_sail_is_braced_and_never_outside_its_own_plate() {
-        // The dial is the only way a player can see what their own hand did
-        // to the sail -- the sail itself is a rectangle of hide seen edge-on
-        // half the time -- so a yard drawn at the wrong angle here is a lie
-        // about the one thing this instrument exists to say.
-        //
-        // A square yard lies *across* the raft, and the raft always points up
-        // the dial: it is wide and it is not tall.
-        let square = yard_of(0.0, 0.0, 1.0);
-        let widest = square.iter().map(|p| p.0.abs()).fold(0.0f32, f32::max);
-        let tallest = square.iter().map(|p| p.1.abs()).fold(0.0f32, f32::max);
-        assert!(widest > tallest * 5.0, "a square yard is {widest} wide and {tallest} tall");
-
-        // ...and bracing it round turns it about the middle of the dial by
-        // exactly the angle asked for. Asked as a turn of the whole yard
-        // rather than as the bearing of one end, because a yard has two ends
-        // and a corner of a bar is not on the line through it.
-        for step in -6..=6 {
-            let angle = step as f32 / 6.0 * primitive_shared::raft::SAIL_MAX_ANGLE;
-            let (sin, cos) = angle.sin_cos();
-            let braced = yard_of(0.0, angle, 0.6);
-            assert_eq!(braced.len(), square.len(), "a braced yard is a different shape");
-            for (from, to) in square.iter().zip(&braced) {
-                // Clockwise from straight up, which is how everything on this
-                // dial is measured: see `spoke`.
-                let turned = (from.0 * cos + from.1 * sin, from.1 * cos - from.0 * sin);
-                assert!(
-                    (turned.0 - to.0).abs() < 1e-4 && (turned.1 - to.1).abs() < 1e-4,
-                    "the yard braced to {angle} put a corner at {to:?} where turning it puts {turned:?}"
-                );
-            }
-        }
-
-        // ...and nothing on it hangs off the plate it is drawn on, at any
-        // trim and in any wind: a dial whose needle leaves the face is a
-        // needle over the world, and half of it is then unreadable.
-        for step in 0..32 {
-            let angle = (step as f32 / 31.0 * 2.0 - 1.0) * primitive_shared::raft::SAIL_MAX_ANGLE;
-            let toward = step as f32 / 32.0 * std::f32::consts::TAU;
-            for strength in [0.0f32, 0.5, 1.0] {
-                let mut painter = painter();
-                sail_gauge(&mut painter, toward, angle, strength, true);
-                for vertex in &painter.vertices {
-                    let (x, y) = (vertex.position[0], vertex.position[1] - SAIL_DIAL_Y);
-                    assert!(
-                        x.abs() <= SAIL_DIAL_HALF + 0.004 && y.abs() <= SAIL_DIAL_HALF + 0.004,
-                        "the dial drew ({x}, {y}) outside its own {SAIL_DIAL_HALF} plate at trim {angle}, wind {toward}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn the_dials_wind_arrow_comes_from_where_the_wind_comes_from_and_grows_with_it() {
-        // The wind blows *toward* `relative_wind`, so the arrow has to start
-        // from the opposite side of the dial: a player reads "it is coming at
-        // me from over there", which is what decides which way to brace.
-        let arrow = |toward: f32, strength: f32| {
-            let mut painter = painter();
-            sail_gauge(&mut painter, toward, 0.0, strength, false);
-            painter
-                .vertices
-                .iter()
-                .filter(|v| v.tint == SAIL_DIAL_WIND)
-                .map(|v| (v.position[0], v.position[1] - SAIL_DIAL_Y))
-                .fold((0.0f32, 0.0f32), |far, p| if p.0.hypot(p.1) > far.0.hypot(far.1) { p } else { far })
-        };
-        // A wind blowing toward the bow comes from astern, so the arrow is
-        // drawn below the middle of the dial.
-        let astern = arrow(0.0, 1.0);
-        assert!(astern.1 < -0.01, "a following wind was drawn ahead of the raft: {astern:?}");
-        let ahead = arrow(std::f32::consts::PI, 1.0);
-        assert!(ahead.1 > 0.01, "a head wind was drawn astern: {ahead:?}");
-        // ...and a squall reaches further out of the dial than a calm.
-        let calm = arrow(0.0, 0.0);
-        assert!(
-            astern.0.hypot(astern.1) > calm.0.hypot(calm.1) + 0.01,
-            "a gale's arrow is no longer than a calm's: {astern:?} against {calm:?}"
-        );
-    }
-
-    /// Every thumb control shows an edge against any world.
-    ///
-    /// **The property changed with the drawing, and the old one was the
-    /// weaker of the two.** The controls used to be filled slabs, and
-    /// what was asserted was that the fill was opaque enough to be the
-    /// label's own ground. They are frames now -- no fill at all, which
-    /// gives the player back the piece of world every button was
-    /// standing on -- so there is nothing to measure a label against
-    /// except the terrain.
-    ///
-    /// What holds instead is that every line is a *pair*: a dark stroke
-    /// and a pale one, side by side. A single line has one brightness
-    /// and the world has all of them -- a pale hairline over snow is
-    /// 1.02:1, which is no line at all -- but two strokes at opposite
-    /// ends of the range cannot both vanish into a colour that lies
-    /// between them.
-    ///
-    /// So: for every world, and for both states, at least one of the
-    /// two tones reaches the floor. Not both, and demanding both is
-    /// what would force the fill back.
-    #[test]
-    fn every_thumb_control_shows_an_edge_against_any_world() {
-        use crate::ui::widgets::{contrast, over};
-
-        /// Large marks -- a frame and letters filling a thumb-sized box
-        /// -- so the same threshold `widgets` holds its quiet tier to.
-        const FLOOR: f32 = 3.0;
-
-        for (world, colour) in [
-            ("cave", [0.02, 0.02, 0.025, 1.0]),
-            ("grass", [0.25, 0.42, 0.16, 1.0]),
-            ("sand", [0.76, 0.70, 0.50, 1.0]),
-            ("snow", [0.85, 0.87, 0.90, 1.0]),
-            ("sky", [0.45, 0.62, 0.90, 1.0]),
-            // The two ends, so the sweep is not only of colours that
-            // happen to be in the game today.
-            ("black", [0.0, 0.0, 0.0, 1.0]),
-            ("white", [1.0, 1.0, 1.0, 1.0]),
-        ] {
-            let dark = contrast(over(EDGE_DARK, colour), colour);
-            for (state, pale) in [("resting", EDGE_IDLE), ("pressed", EDGE_PRESSED)] {
-                let light = contrast(over(pale, colour), colour);
-                assert!(
-                    dark.max(light) >= FLOOR,
-                    "{world}, {state}: neither stroke shows -- dark {dark:.2}:1,                      pale {light:.2}:1",
-                );
-            }
-        }
-    }
-
-    /// A pressed control looks different from a resting one.
-    ///
-    /// With the fill gone, brightness is the only thing left to say it
-    /// with, so it has to say it loudly enough to be seen against the
-    /// world rather than only in a palette.
-    #[test]
-    fn a_pressed_control_is_told_apart_from_a_resting_one() {
-        use crate::ui::widgets::{contrast, over};
-
-        for (world, colour) in [
-            ("cave", [0.02, 0.02, 0.025, 1.0]),
-            ("grass", [0.25, 0.42, 0.16, 1.0]),
-            ("snow", [0.85, 0.87, 0.90, 1.0]),
-        ] {
-            let resting = over(EDGE_IDLE, colour);
-            let pressed = over(EDGE_PRESSED, colour);
-            let change = contrast(resting, pressed);
-            assert!(
-                change >= 1.5,
-                "{world}: pressing changes the line by {change:.2}:1, which is not a change",
-            );
-        }
-    }
-
-    /// The y extent of everything drawn, so tests can check the HUD
-    /// stays where it belongs.
-    fn horizontal_extent(vertices: &[HotbarVertex]) -> (f32, f32) {
-        vertices.iter().fold((f32::MAX, f32::MIN), |(lo, hi), v| {
-            (lo.min(v.position[0]), hi.max(v.position[0]))
-        })
-    }
-
-    fn vertical_extent(vertices: &[HotbarVertex]) -> (f32, f32) {
-        vertices.iter().fold((f32::MAX, f32::MIN), |(lo, hi), v| {
-            (lo.min(v.position[1]), hi.max(v.position[1]))
-        })
-    }
-
-    /// Total width of everything drawn in the health-fill colour.
-    ///
-    /// Summed rather than measured end to end, because the gauge is cut
-    /// into segments with gaps between them: the lit part is several
-    /// quads, and what "half health" means is that half the lit area is
-    /// there.
-    ///
-    /// Picked out by colour rather than by size, because the track and
-    /// the border both span the whole gauge whatever the health is.
-    fn lit_width(vertices: &[HotbarVertex], fraction: f32) -> f32 {
-        let want = fill_colour(fraction);
-        vertices
-            .chunks(6)
-            .filter(|quad| quad[0].tint == want)
-            .map(|quad| {
-                let (lo, hi) = quad.iter().fold((f32::MAX, f32::MIN), |(l, h), v| {
-                    (l.min(v.position[0]), h.max(v.position[0]))
-                });
-                hi - lo
-            })
-            .sum()
-    }
-
-    /// How many segments have any fill in them at all.
-    fn lit_segments(vertices: &[HotbarVertex], fraction: f32) -> usize {
-        let want = fill_colour(fraction);
-        vertices.chunks(6).filter(|q| q[0].tint == want).count()
-    }
-
-    /// The horizontal extent of everything drawn.
-    fn total_extent(vertices: &[HotbarVertex]) -> (f32, f32) {
-        vertices.iter().fold((f32::MAX, f32::MIN), |(l, h), v| {
-            (l.min(v.position[0]), h.max(v.position[0]))
-        })
-    }
-
-    #[test]
-    fn only_the_meter_that_is_taking_health_flashes() {
-        // "игрок не понимает от чего умирает": the empty one says so.
-        let calm = BodyGauges::default();
-        assert!(hurting(0.5, 1.0, calm).is_empty(), "a flash with nothing hurting");
-        assert!(hurting(0.05, 1.0, calm).is_empty(), "a low meter is a warning, not an alarm");
-        assert_eq!(hurting(0.0, 1.0, calm).len(), 1, "starving did not flash");
-        let parched = BodyGauges { hydration: 0.0, ..calm };
-        assert_eq!(hurting(0.0, 1.0, parched).len(), 2, "starving and parched are two alarms");
-        let frozen = BodyGauges { temperature_c: primitive_shared::body::FREEZING - 1.0, ..calm };
-        assert_eq!(hurting(1.0, 1.0, frozen).len(), 1, "freezing did not flash");
-        assert_eq!(hurting(1.0, 0.0, calm).len(), 1, "drowning did not flash");
-    }
-
-    #[test]
-    fn the_bar_fills_in_proportion_to_health() {
-        let mut full = painter();
-        health_bar(&mut full, 20.0, 20.0, 20.0);
-        let mut half = painter();
-        health_bar(&mut half, 10.0, 20.0, 10.0);
-        let mut empty = painter();
-        health_bar(&mut empty, 0.0, 20.0, 0.0);
-
-        let full_width = lit_width(&full.vertices, 1.0);
-        let half_width = lit_width(&half.vertices, 0.5);
-        assert!(
-            (half_width - full_width / 2.0).abs() < 0.01,
-            "half health lit {half_width} against a full {full_width}"
-        );
-        assert_eq!(
-            lit_segments(&full.vertices, 1.0),
-            SEGMENTS,
-            "full health should light every segment"
-        );
-        assert_eq!(
-            lit_segments(&half.vertices, 0.5),
-            SEGMENTS / 2,
-            "half health should light half the segments"
-        );
-        assert_eq!(
-            lit_segments(&empty.vertices, 0.0),
-            0,
-            "an empty bar still lit something"
-        );
-    }
-
-    #[test]
-    fn a_part_spent_segment_is_drawn_part_full() {
-        // Rounding to whole segments would make the last point of health
-        // disappear a segment early, which is the one place the bar has
-        // to be exactly right.
-        let mut p = painter();
-        health_bar(&mut p, 19.0, 20.0, 19.0);
-        let fraction = 19.0 / 20.0;
-        assert_eq!(
-            lit_segments(&p.vertices, fraction),
-            SEGMENTS,
-            "the part-spent segment vanished instead of shrinking"
-        );
-        let full_segment = METER_SPAN / SEGMENTS as f32 * (1.0 - SEGMENT_GAP);
-        let lit = lit_width(&p.vertices, fraction);
-        assert!(
-            lit < full_segment * SEGMENTS as f32,
-            "nineteen of twenty drew a completely full bar"
-        );
-    }
-
-    #[test]
-    fn the_bar_sits_above_the_hotbar_and_on_screen() {
-        let mut p = painter();
-        health_bar(&mut p, 20.0, 20.0, 20.0);
-        let (lo, hi) = vertical_extent(&p.vertices);
-        assert!(lo > BOTTOM + SLOT, "the bar overlaps the hotbar");
-        assert!(hi < 1.0 && lo > -1.0, "the bar runs off the screen");
-        let (left, right) = total_extent(&p.vertices);
-        // Authored as if the window were square, so a square window is
-        // the worst case for running off the sides.
-        assert!(left > -1.0 && right < 1.0, "the gauge runs from {left} to {right}");
-    }
-
-    #[test]
-    fn the_colour_warns_before_the_bar_is_nearly_gone() {
-        // The point of colouring it at all: a player reads the colour
-        // peripherally, long before they look at the length.
-        let healthy = fill_colour(1.0);
-        let hurt = fill_colour(0.5);
-        let dying = fill_colour(0.1);
-        assert!(healthy[1] > healthy[0], "full health should read green");
-        assert!(dying[0] > dying[1], "low health should read red");
-        assert!(
-            hurt[0] > healthy[0] && hurt[1] > dying[1],
-            "the middle should be amber, between the two"
-        );
-    }
-
-    /// The gauge arrives when the drift starts, not when it bites.
-    ///
-    /// **It used to arrive a third of the way along.** Whether it was
-    /// drawn was decided by `Comfort`, which turns Cold at 22 degrees,
-    /// and how full it was drawn was measured from `COMFORT_LOW` at 26
-    /// -- two different pairs of thresholds, four degrees apart. So the
-    /// bar popped onto the screen already 29% filled and the four
-    /// degrees before that, which are the ones a player can still do
-    /// something about, showed nothing at all.
-    #[test]
-    fn the_temperature_gauge_appears_where_it_starts_filling() {
-        use primitive_shared::body;
-
-        assert!(
-            !temperature_is_worth_showing(body::NEUTRAL_C),
-            "a comfortable player is being shown a gauge that says so",
-        );
-        assert!(
-            !temperature_is_worth_showing(body::COMFORT_LOW)
-                && !temperature_is_worth_showing(body::COMFORT_HIGH),
-            "the edges of the band are still inside it",
-        );
-        assert!(
-            temperature_is_worth_showing(body::COMFORT_LOW - 0.1)
-                && temperature_is_worth_showing(body::COMFORT_HIGH + 0.1),
-            "the drift out of the band drew nothing, which is the warning missed",
-        );
-
-        // ...and it arrives at its own edge rather than part-filled:
-        // the run drawn is measured from the same degree that decides
-        // whether to draw at all.
-        let on_arrival =
-            temperature_at(body::COMFORT_LOW) - temperature_at(body::COMFORT_LOW - 0.1);
-        assert!(
-            on_arrival < 0.02,
-            "the gauge appears {:.0}% along its own track",
-            on_arrival * 100.0,
-        );
-    }
-
-    /// A degree is drawn where it falls on the scale.
-    ///
-    /// The point of an absolute track: the marker's position answers
-    /// "how much further before this hurts", which is the question a
-    /// bar measured from the middle could not be asked.
-    #[test]
-    fn a_degree_is_drawn_where_it_falls_on_the_scale() {
-        use primitive_shared::body;
-
-        assert_eq!(temperature_at(body::FREEZING), 0.0);
-        assert_eq!(temperature_at(body::SCALDING), 1.0);
-        // Past either end reads as the end, not as a marker off the bar.
-        assert_eq!(temperature_at(-40.0), 0.0);
-        assert_eq!(temperature_at(200.0), 1.0);
-        // The comfortable band straddles the middle, which is what makes
-        // "which way am I drifting" readable without a legend.
-        let neutral = temperature_at(body::NEUTRAL_C);
-        assert!(
-            (0.4..0.7).contains(&neutral),
-            "the comfortable middle sits at {neutral} of the track",
-        );
-        // Monotone, or the marker would walk backwards as it got colder.
-        let mut previous = -1.0;
-        let mut c = body::FREEZING;
-        while c <= body::SCALDING {
-            let here = temperature_at(c);
-            assert!(here >= previous, "the scale doubles back at {c}");
-            previous = here;
-            c += 0.5;
-        }
-    }
-
-    /// The gauge is hidden when it has nothing to say, and drawn when it
-    /// has.
-    #[test]
-    fn a_comfortable_player_is_shown_no_temperature_gauge() {
-        use primitive_shared::body::{self, Comfort};
-
-        let mut comfortable = painter();
-        temperature_gauge(&mut comfortable, BodyGauges::default());
-        assert!(
-            comfortable.vertices.is_empty(),
-            "a comfortable player got a gauge telling them so",
-        );
-
-        let mut drifting = painter();
-        temperature_gauge(
-            &mut drifting,
-            BodyGauges {
-                temperature_c: body::COMFORT_LOW - 1.0,
-                // Still `Comfortable` at this temperature -- the server
-                // does not name it until `CHILLED`. Drawing it anyway is
-                // the whole change.
-                comfort: Comfort::Comfortable,
-                ..Default::default()
-            },
-        );
-        assert!(
-            !drifting.vertices.is_empty(),
-            "a player already leaving the band was shown nothing",
-        );
-    }
-
-    /// The degrees written at the end of the gauge fit where they are
-    /// put, and nothing the gauge draws runs under them.
-    ///
-    /// Same argument as the health figure's own reserve: a number that
-    /// runs past the end of the hotbar is a heads-up display hanging
-    /// off the side of the screen, and it only happens at the widths
-    /// nobody typed into the test. What changed is which end it would
-    /// happen at -- the reading used to sit beside the strip with the
-    /// screen's own margin to spill into, and now it sits in a column
-    /// the strip stops short of.
-    #[test]
-    fn the_temperature_reading_fits_beside_its_gauge() {
-        // The widest it gets: three characters of below-zero body
-        // temperature and the unit.
-        let widest = widgets::ink_width("-12C", TEMP_TEXT_SCALE);
-        let ends_at = READOUT_LEFT + READOUT_PAD + widest;
-        assert!(
-            ends_at <= crate::ui::hotbar::RIGHT,
-            "the reading ends at {ends_at}, past the bar's {}",
-            crate::ui::hotbar::RIGHT,
-        );
-        // ...and the scale itself keeps out of the column. Drawn, not
-        // reasoned about: the hot end of the track is exactly where the
-        // marker would be at `SCALDING`.
-        let mut p = painter();
-        temperature_gauge(
-            &mut p,
-            BodyGauges {
-                temperature_c: primitive_shared::body::SCALDING,
-                comfort: primitive_shared::body::Comfort::of(primitive_shared::body::SCALDING),
-                ..Default::default()
-            },
-        );
-        let zones: f32 = p
-            .vertices
-            .chunks(6)
-            .filter(|quad| quad[0].tint == ZONE_HOT_HARM)
-            .map(|quad| quad.iter().fold(f32::MIN, |h, v| h.max(v.position[0])))
-            .fold(f32::MIN, f32::max);
-        assert!(
-            zones <= READOUT_LEFT - READOUT_GAP + 1e-6,
-            "the scale reaches {zones}, into a readout column starting at {READOUT_LEFT}",
-        );
-    }
-
-    #[test]
-    fn recent_damage_leaves_a_draining_strip() {
-        let mut settled = painter();
-        health_bar(&mut settled, 12.0, 20.0, 12.0);
-        let mut just_hit = painter();
-        health_bar(&mut just_hit, 12.0, 20.0, 19.0);
-        assert!(
-            just_hit.vertices.len() > settled.vertices.len(),
-            "a fresh hit drew no ghost strip"
-        );
-    }
-
-    /// The room kept for the figure actually holds it.
-    ///
-    /// `READOUT_RESERVE` is a number, and a number written beside a
-    /// font is a number that stops being true when the font, the scale
-    /// or the format changes. Everything the meters draw stops at this
-    /// column, so being wrong is either a number over a gauge or a
-    /// stretch of empty bar.
-    #[test]
-    fn the_room_kept_for_the_readout_actually_holds_it() {
-        let room = READOUT_RESERVE - 2.0 * READOUT_PAD;
-        let usual = widgets::ink_width("20/20", HEALTH_TEXT_SCALE);
-        assert!(
-            usual <= room,
-            "the usual reading is {usual} wide against {room} of room",
-        );
-        // ...and the degrees beside it, which are written smaller and
-        // may carry a minus sign.
-        let coldest = widgets::ink_width("-12C", TEMP_TEXT_SCALE);
-        assert!(
-            coldest <= room,
-            "the coldest reading is {coldest} wide against {room} of room",
-        );
-        // A server with a bigger maximum used to overflow into spare
-        // width to the right of the bar; there is none now, because the
-        // stack ends where the hotbar does. It is lettered smaller
-        // instead, and the point of the test is that it still fits.
-        // Up to four digits, which is where the floor takes over: a
-        // five-digit maximum would have to be lettered at under a third
-        // of the health figure's size to fit, and an unreadable number
-        // inside the bar is worse than a small one overflowing it. That
-        // is `fitted_scale`'s own argument and this is where it bites.
-        for maximum in [0, 1, 6, 20, 100, 999, 9_999] {
-            let widest = widest_reading(maximum);
-            // The stand-in has to be the length of the real thing, or
-            // it is fitting the wrong string.
-            assert_eq!(
-                widest.len(),
-                format!("{}/{}", maximum.max(1), maximum.max(1)).len(),
-                "the stand-in for a maximum of {maximum} is the wrong length",
-            );
-            let scale = widgets::fitted_scale(widest, HEALTH_TEXT_SCALE, room, 0.5);
-            let drawn = widgets::ink_width(widest, scale);
-            assert!(
-                drawn <= room + 1e-6,
-                "a maximum of {maximum} writes {drawn} wide into {room} of well",
-            );
-        }
-    }
-
-    /// A figure is printed on something it can be read on.
-    ///
-    /// **The reason the wells exist.** The two readings used to be
-    /// written straight over the world with a one-pixel drop shadow --
-    /// the trick `label_in_two_tones` uses for thumb controls, which is
-    /// held to 3:1 because a frame and a capital letter filling a
-    /// thumb-sized box are large marks. A five-character number at a
-    /// fifth of that size is small text and owes 4.5:1, and over snow
-    /// the pale glyphs measured 1.03:1 against what was behind them.
-    ///
-    /// An opaque plate makes the answer the same whatever the world is
-    /// doing, which is what this asserts: the ratio does not depend on
-    /// the terrain at all.
-    #[test]
-    fn a_figure_is_printed_on_something_it_can_be_read_on() {
-        use crate::ui::widgets::{contrast, over};
-
-        /// Small text, so the reading threshold rather than the mark
-        /// one. See `small_text_is_readable_against_everything_it_is_drawn_on`.
-        const FLOOR: f32 = 4.5;
-
-        for (world, colour) in [
-            ("cave", [0.02, 0.02, 0.025, 1.0]),
-            ("grass", [0.25, 0.42, 0.16, 1.0]),
-            ("sand", [0.76, 0.70, 0.50, 1.0]),
-            ("snow", [0.85, 0.87, 0.90, 1.0]),
-            ("sky", [0.45, 0.62, 0.90, 1.0]),
-            ("black", [0.0, 0.0, 0.0, 1.0]),
-            ("white", [1.0, 1.0, 1.0, 1.0]),
-        ] {
-            let ground = over(READOUT_WELL, colour);
-            let ratio = contrast(HEALTH_TEXT, ground);
-            assert!(
-                ratio >= FLOOR,
-                "over {world} the figure reads at {ratio:.2}:1",
-            );
-        }
-        // ...and the same figure over the gauge it belongs to, which is
-        // where it would land if the well were ever dropped: the
-        // brightest a filled segment gets is what it has to beat.
-        let bare = contrast(HEALTH_TEXT, fill_colour(1.0));
-        assert!(
-            bare < FLOOR,
-            "the figure reads at {bare:.2}:1 on the segments, so the well is decoration",
-        );
-
-        // The rejected answer, measured rather than remembered: the
-        // pale glyph with a dark copy one pixel behind it, over the
-        // world, which is how these two figures were drawn until now.
-        // It works at the ends of the range and fails in the middle,
-        // where neither stroke is far from what it is on -- and the
-        // middle is grass, stone and dirt.
-        const OLD_SHADOW: [f32; 4] = [0.0, 0.0, 0.0, 0.85];
-        for (world, colour) in [
-            ("grass", [0.25, 0.42, 0.16, 1.0]),
-            ("stone", [0.24, 0.24, 0.24, 1.0]),
-        ] {
-            let glyph = contrast(HEALTH_TEXT, colour);
-            let shadow = contrast(over(OLD_SHADOW, colour), colour);
-            let best = glyph.max(shadow);
-            assert!(
-                best < FLOOR,
-                "over {world} the shadowed figure already read at {best:.2}:1, \
-                 so the wells bought nothing",
-            );
-        }
-    }
-
-    /// The gauges are centred on the bar they hang over.
-    ///
-    /// **They were not, and it was the first thing anyone noticed.**
-    /// The gauge sat against the hotbar's left edge with the figure
-    /// beside it, so the middle of the assembly landed at `-0.2345`
-    /// while the bar's middle was zero: a quarter of the bar's width
-    /// out, with the right half of it empty. The whole display read as
-    /// slid to one side.
-    ///
-    /// Now it is centred by being the same width, which is a stronger
-    /// property than the one this used to check: a stack the width of
-    /// the bar is centred on it *and* covers it, and the old one could
-    /// be centred while covering half.
-    #[test]
-    fn the_gauges_are_centred_on_the_hotbar() {
-        use crate::ui::hotbar;
-        let bar_middle = (hotbar::LEFT + hotbar::RIGHT) / 2.0;
-        let stack_middle = BAR_LEFT + BAR_WIDTH / 2.0;
-        assert!(
-            (stack_middle - bar_middle).abs() < 0.001,
-            "the gauges sit at {stack_middle} over a bar centred on {bar_middle}",
-        );
-        // ...and reach both ends of it, hairline included.
-        let drawn = BAR_WIDTH + 2.0 * BAR_EDGE_WIDTH;
-        let bar = hotbar::RIGHT - hotbar::LEFT;
-        assert!(
-            (drawn - bar).abs() < 0.001,
-            "the gauges are {drawn} wide over a bar {bar} wide",
-        );
-    }
-
-    /// A figure stays inside the gap around its strip.
-    ///
-    /// The degrees are written bigger than the strip they belong to is
-    /// tall -- the cap height alone is half again `STAMINA_HEIGHT` --
-    /// so their well stands proud of it on both sides. That the proud
-    /// edge fits the gap is asserted at build time, beside the
-    /// constants. What cannot be asserted there is that the thing
-    /// actually *drawn* stands exactly that proud -- and it is that
-    /// number, through `STACK_TOP`, which everything above the gauges
-    /// is placed against.
-    #[test]
-    fn a_figure_stays_inside_the_gap_around_its_strip() {
-        let mut p = painter();
-        temperature_gauge(
-            &mut p,
-            BodyGauges {
-                temperature_c: primitive_shared::body::FREEZING,
-                comfort: primitive_shared::body::Comfort::of(primitive_shared::body::FREEZING),
-                ..Default::default()
-            },
-        );
-        let (low, high) = vertical_extent(&p.vertices);
-        let (strip_low, strip_high) = band_above(BANDS_ABOVE - 1);
-        assert!(
-            (high - STACK_TOP).abs() < 1e-6
-                && (high - strip_high - TEMP_WELL_PROUD).abs() < 1e-6,
-            "the top strip is drawn {low}..{high} against a band \
-             {strip_low}..{strip_high} and a well said to stand \
-             {TEMP_WELL_PROUD} proud",
-        );
-        // ...and the health figure's well is not proud at all: its
-        // gauge is deep enough to hold it, so the well is exactly the
-        // track and the two hairlines coincide. A doubled edge a
-        // thousandth apart is what this stops.
-        let health_cap =
-            widgets::PIXEL * HEALTH_TEXT_SCALE * crate::engine::font::CAP_HEIGHT as f32;
-        assert!(
-            health_cap + 2.0 * WELL_PAD <= BAR_HEIGHT,
-            "the health figure's well is taller than the gauge holding it",
-        );
-    }
-
-    #[test]
-    fn a_ghost_below_current_health_is_ignored() {
-        // `recent` lags downward only. Healing must not draw a strip
-        // hanging off the end of the bar.
-        let mut p = painter();
-        health_bar(&mut p, 18.0, 20.0, 3.0);
-        let (_, right) = p.vertices.iter().fold((f32::MAX, f32::MIN), |(lo, hi), v| {
-            (lo.min(v.position[0]), hi.max(v.position[0]))
-        });
-        // The end of the track, not half the gauge's width. Those were
-        // the same number while the gauge was centred on the screen;
-        // they stopped being the same when the gauge and its figure
-        // were centred *together*, and the bound has to mean "nothing
-        // hangs off the end" rather than name a coordinate that used to
-        // be the end.
-        assert!(
-            right <= BAR_LEFT + BAR_WIDTH + BAR_EDGE_WIDTH + 1e-6,
-            "something ran past the track: {right} against {}",
-            BAR_LEFT + BAR_WIDTH,
-        );
-    }
-
-    /// A moment `ms` after an arbitrary start.
-    ///
-    /// The clock is handed to `build_into` rather than read inside it
-    /// so that a rule about seconds can be tested without spending
-    /// them: a fade that can only be checked by waiting is a fade that
-    /// gets checked once.
-    fn moment(ms: u64) -> std::time::Instant {
-        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-        *START.get_or_init(std::time::Instant::now) + std::time::Duration::from_millis(ms)
-    }
-
-    /// The gauges, drawn at one instant, with everything as it is.
-    #[allow(clippy::too_many_arguments)]
-    fn stack_at(
-        attention: &mut Attention,
-        now: std::time::Instant,
-        health: f32,
-        stamina: f32,
-        breath: f32,
-        nourishment: f32,
-        body: BodyGauges,
-    ) -> Vec<HotbarVertex> {
-        let mut vertices = Vec::new();
-        build_into(
-            FontAtlas::for_test(),
-            health,
-            20.0,
-            health,
-            stamina,
-            false,
-            breath,
-            nourishment,
-            body,
-            &Inventory::new(),
-            None,
-            attention,
-            now,
-            &mut vertices,
-        );
-        vertices
-    }
-
-
-    /// **Nothing the HUD writes lies across the edge of a groove or a
-    /// slot.**
-    ///
-    /// The second half of the watchdog the pack got, on the surface the
-    /// player never closes. Two things are drawn *in* something here --
-    /// the reading in its well, the stack count in its square -- and both
-    /// are only legible while they are wholly inside it. A figure half on
-    /// the gauge is the complaint that started this pass, photographed on
-    /// a phone: `20/20` with the green of the bar showing through it.
-    ///
-    /// The rule is about straddling rather than touching, for the pack's
-    /// reason: a reading is *supposed* to be inside its well, and the
-    /// well is itself inside the bar's groove, so "inside everything it
-    /// overlaps" is the property, not "overlaps nothing".
-    ///
-    /// The belt is checked at every stack width the game can produce --
-    /// one digit, two, three -- because the number that overflows is
-    /// never the short one.
-    #[test]
-    fn nothing_the_hud_writes_sits_on_the_edge_of_a_groove_or_a_slot() {
-        use crate::ui::widgets::Furniture;
-        // One digit, two and three: the number that overflows a slot is
-        // never the short one. `add` fills the belt from the first slot,
-        // and a stone stacks to more than a hundred.
-        let mut belt = Inventory::new();
-        belt.add(primitive_shared::types::BLOCK_STONE, 128);
-        belt.add(primitive_shared::types::BLOCK_FLINT, 42);
-        belt.add(primitive_shared::types::BLOCK_STICK, 9);
-        belt.add(primitive_shared::types::BLOCK_CLAY, 1);
-        // Part-full gauges and a wounded body, so every strip, mark and
-        // reading the HUD has is on the screen at once.
-        let body = BodyGauges {
-            hydration: 0.4,
-            fatigue: 0.7,
-            ..all_well()
-        };
-        let mut attention = Attention::default();
-        let ((_, lines), placed) = crate::ui::widgets::while_recording_furniture(|| {
-            crate::ui::widgets::while_recording_text(|| {
-                crate::ui::widgets::with_skin(1, || {
-                    let mut out = Vec::new();
-                    build_into(
-                        FontAtlas::for_test(),
-                        13.0,
-                        20.0,
-                        16.0,
-                        0.55,
-                        false,
-                        0.8,
-                        0.45,
-                        body,
-                        &belt,
-                        None,
-                        &mut attention,
-                        moment(0),
-                        &mut out,
-                    );
-                })
-            })
-        });
-
-        assert!(!lines.is_empty(), "the HUD wrote nothing, so this checked nothing");
-        assert!(
-            placed.iter().any(|p| p.what == Furniture::Track),
-            "the gauges drew no grooves, so the readings were not checked",
-        );
-        // **The belt's squares are not in this list**, and that is not an
-        // oversight: they are drawn by `hotbar::build_into`, which needs
-        // a texture manager and therefore a graphics card. The counts on
-        // them are drawn from here, so they are checked from here too --
-        // see `a_stack_count_on_the_belt_stands_in_the_floor_of_its_slot`.
-
-        for piece in &placed {
-            // A cell's floor is the room its picture leaves; a groove is
-            // its own rectangle, because its lip is a texel and a
-            // reading is meant to sit against it.
-            // A rule is a boundary rather than a place to put a reading
-            // in, and the HUD scores none: skipped rather than matched,
-            // so that if one ever appears here it appears in the list
-            // above instead of being silently treated as a well.
-            let inner = match piece.what {
-                Furniture::Cell => crate::ui::widgets::cell_inner(piece.rect),
-                Furniture::Track => piece.rect,
-                Furniture::Rule => continue,
-            };
-            for line in &lines {
-                let touches = line.rect.x0 < piece.rect.x1
-                    && line.rect.x1 > piece.rect.x0
-                    && line.rect.y0 < piece.rect.y1
-                    && line.rect.y1 > piece.rect.y0;
-                if !touches {
-                    continue;
-                }
-                // **Slack down the page is the descender rows, and
-                // sideways it is a rounding.** A line's box hangs the
-                // whole nine-row cell below the top it was given, and
-                // the bottom two of those rows are descender space that
-                // a figure or a count never puts ink in -- so a reading
-                // sitting squarely in the middle of its well still
-                // reports a box two rows past the bottom of it. Across
-                // is where the overflows were, and across it stays
-                // tight.
-                let down = crate::ui::widgets::PIXEL
-                    * line.scale
-                    * (crate::engine::font::GLYPH_HEIGHT - crate::engine::font::CAP_HEIGHT) as f32;
-                let across = crate::ui::widgets::PIXEL * 0.1;
-                let inside = line.rect.x0 >= inner.x0 - across
-                    && line.rect.x1 <= inner.x1 + across
-                    && line.rect.y0 >= inner.y0 - down
-                    && line.rect.y1 <= inner.y1 + across;
-                assert!(
-                    inside,
-                    "{:?} at {:?} lies across the edge of a {:?} at {:?} (its floor is {inner:?})",
-                    line.text, line.rect, piece.what, piece.rect,
-                );
-            }
-        }
-    }
-
-
-    /// **A stack count on the belt stands in the floor of its own
-    /// square, not on the lip.**
-    ///
-    /// The belt's half of the pack's watchdog. It is written out rather
-    /// than folded into
-    /// `nothing_the_hud_writes_sits_on_the_edge_of_a_groove_or_a_slot`
-    /// because the squares themselves are drawn on the other side of a
-    /// graphics card (`hotbar::build_into` takes a texture manager) --
-    /// so the rectangle is taken from `belt_slot`, which is the very
-    /// function that draws them.
-    ///
-    /// One digit, two and three, because the number that overflows is
-    /// never the short one: `128` used to hang its `8` over the edge.
-    #[test]
-    fn a_stack_count_on_the_belt_stands_in_the_floor_of_its_slot() {
-        let mut belt = Inventory::new();
-        belt.add(primitive_shared::types::BLOCK_STONE, 128);
-        belt.add(primitive_shared::types::BLOCK_FLINT, 42);
-        belt.add(primitive_shared::types::BLOCK_STICK, 9);
-        let (_, lines) = crate::ui::widgets::while_recording_text(|| {
-            let mut painter = Painter::new(FontAtlas::for_test());
-            stack_counts(&mut painter, &belt);
-        });
-        assert_eq!(lines.len(), 6, "three counts, each drawn twice for its shadow");
-
-        let floors: Vec<Rect> = (0..crate::ui::hotbar::MAX_SLOTS)
-            .map(|index| {
-                crate::ui::widgets::cell_inner(belt_slot(index, crate::ui::hotbar::MAX_SLOTS))
-            })
-            .collect();
-        for line in &lines {
-            let home = floors.iter().find(|floor| {
-                line.rect.x0 >= floor.x0 - 1e-5 && line.rect.x1 <= floor.x1 + 1e-5
-            });
-            assert!(
-                home.is_some(),
-                "{:?} at {:?} is not inside the floor of any belt square",
-                line.text,
-                line.rect,
-            );
-            let floor = home.unwrap();
-            assert!(
-                line.rect.y0 >= floor.y0 - 1e-5 && line.rect.y1 <= floor.y1 + 1e-5,
-                "{:?} at {:?} stands on the lip of its square, whose floor is {floor:?}",
-                line.text,
-                line.rect,
-            );
-        }
-    }
-
-    /// Everything as it is when nothing is wrong.
-    fn all_well() -> BodyGauges {
-        BodyGauges {
-            temperature_c: (primitive_shared::body::COMFORT_LOW
-                + primitive_shared::body::COMFORT_HIGH)
-                / 2.0,
-            comfort: primitive_shared::body::Comfort::of(
-                (primitive_shared::body::COMFORT_LOW + primitive_shared::body::COMFORT_HIGH) / 2.0,
-            ),
-            hydration: 1.0,
-            fatigue: 0.0,
-            injuries: primitive_shared::injury::Injuries::default(),
-            // The four the health page reads and the HUD does not.
-            // `..Default::default()` would have been shorter and would
-            // also have stopped these tests failing the next time a
-            // gauge is added -- which is the one thing they are for.
-            wetness: 0.0,
-            grime: 0.0,
-            recovery: 1.0,
-            diet_groups: 0,
-            shelter: Default::default(),
-            smoke: 0.0,
-            downed: None,
-        }
-    }
-
-    /// The most opaque thing in a drawing, which is what "is this on
-    /// screen" comes down to once everything is faded together.
-    fn strongest(vertices: &[HotbarVertex]) -> f32 {
-        vertices.iter().fold(0.0f32, |most, v| most.max(v.tint[3]))
-    }
-
-    /// The gauges go quiet when there is nothing wrong, and come back
-    /// the moment there is.
-    ///
-    /// **What this buys, measured on the phone this is played on**: the
-    /// four strips and their figures hold a band about 900 px wide and
-    /// 150 tall across the bottom of the world, and for most of a game
-    /// every one of them is saying "full". The rule the two meters that
-    /// already hid themselves were written to -- a meter that is always
-    /// full is a meter nobody reads -- now covers the other four.
-    /// Draws the gauge stack, blown up, for looking at.
-    ///
-    /// ```text
-    /// cargo test -p primitive_client --lib -- --ignored dump_the_gauges
-    /// ```
-    ///
-    /// **At three times the size, and that is the point of it.** The
-    /// interface snapshot draws this stack authored, into a picture 720
-    /// pixels tall -- so one unit of interface space is 360 pixels there
-    /// and 540 on the screen it is actually played on, and everything
-    /// small in it looks half as legible as it is. The marks beside the
-    /// meters are the smallest thing this file draws; judging them from
-    /// a picture that under-draws them by a third is how a mark that
-    /// works gets thrown away.
-    #[test]
-    #[ignore = "diagnostic: writes a picture of the gauge stack"]
-    fn dump_the_gauges_to_a_png() {
-        const WIDTH: u32 = 1600;
-        const HEIGHT: u32 = 900;
-        let mut vertices = Vec::new();
-        build_into(
-            FontAtlas::for_test(),
-            13.0,
-            20.0,
-            16.0,
-            0.55,
-            false,
-            0.4,
-            0.62,
-            BodyGauges {
-                temperature_c: 12.0,
-                comfort: primitive_shared::body::Comfort::of(12.0),
-                hydration: 0.48,
-                fatigue: 0.0,
-                injuries: primitive_shared::injury::Injuries::default(),
-                wetness: 0.0,
-                grime: 0.0,
-                recovery: 1.0,
-                diet_groups: 0,
-                shelter: Default::default(),
-                smoke: 0.0,
-                downed: None,
-            },
-            &Inventory::new(),
-            None,
-            &mut Attention::default(),
-            std::time::Instant::now(),
-            &mut vertices,
-        );
-        // Grown about the bottom of the glass, exactly as the frame
-        // loop grows it -- see the `scale_about` beside `hud::build_into`
-        // in `lib.rs`. Three, which is above anything the interface size
-        // offers, so that a cell of a mark is several pixels and what is
-        // wrong with one is visible.
-        widgets::scale_about(
-            &mut vertices,
-            widgets::anchor::BOTTOM(WIDTH as f32 / HEIGHT as f32),
-            3.0,
-        );
-        let path = std::env::var("PRIMITIVE_UI_DUMP")
-            .unwrap_or_else(|_| "target/gauges.png".to_string());
-        widgets::dump_to_png(&vertices, WIDTH, HEIGHT, &path);
-        println!("wrote {path}");
-    }
-
-    #[test]
-    fn the_gauges_go_quiet_when_nothing_is_wrong_and_come_back_when_something_is() {
-        let mut attention = Attention::default();
-        // A session opens with them on screen, whatever the readings:
-        // a player arriving in a world should see what the game gives
-        // them before it takes it away again.
-        let opening = stack_at(&mut attention, moment(0), 20.0, 1.0, 1.0, 1.0, all_well());
-        assert_eq!(strongest(&opening), 1.0, "the stack was not there to start with");
-
-        // A few seconds of nothing at all, and it is gone.
-        let quiet = stack_at(&mut attention, moment(9_000), 20.0, 1.0, 1.0, 1.0, all_well());
-        assert!(
-            strongest(&quiet) <= 0.0,
-            "the gauges were still on screen with nothing to say: {}",
-            strongest(&quiet),
-        );
-
-        // ...and one scratch brings the whole stack back at once, in
-        // the same frame it happened.
-        let hurt = stack_at(&mut attention, moment(9_016), 19.0, 1.0, 1.0, 1.0, all_well());
-        assert_eq!(
-            strongest(&hurt),
-            1.0,
-            "the player was hurt and the health bar was still fading out",
-        );
-    }
-
-    /// A warning is never faded out.
-    ///
-    /// The brief this was built to says it in as many words: do not
-    /// hide what carries a warning. The two that matter are air running
-    /// out and a temperature outside the comfort band, and both of them
-    /// are *already* hidden while they are fine -- so the failure would
-    /// be silent, a meter that appears because a player is drowning and
-    /// then fades away while they still are.
-    ///
-    /// It cannot happen by construction rather than by care, and this
-    /// says so: the same readings the gauges are drawn from decide
-    /// whether there is anything to say, in the same call.
-    #[test]
-    fn a_warning_is_never_faded_out_however_long_it_lasts() {
-        use primitive_shared::body;
-        let freezing = BodyGauges {
-            temperature_c: body::FREEZING + 1.0,
-            comfort: body::Comfort::of(body::FREEZING + 1.0),
-            hydration: 1.0,
-            fatigue: 0.0,
-            injuries: primitive_shared::injury::Injuries::default(),
-            // The four the health page reads and the HUD does not.
-            // `..Default::default()` would have been shorter and would
-            // also have stopped these tests failing the next time a
-            // gauge is added -- which is the one thing they are for.
-            wetness: 0.0,
-            grime: 0.0,
-            recovery: 1.0,
-            diet_groups: 0,
-            shelter: Default::default(),
-            smoke: 0.0,
-            downed: None,
-        };
-        for (name, reading) in [
-            ("air running out", (0.3f32, 1.0f32, all_well())),
-            ("a cold player", (1.0, 1.0, freezing)),
-            ("an empty stomach", (1.0, 0.2, all_well())),
-        ] {
-            let (breath, nourishment, body) = reading;
-            let mut attention = Attention::default();
-            // Long enough that anything with a timer on it has run out
-            // several times over.
-            for minute in 0..5u64 {
-                let drawn = stack_at(
-                    &mut attention,
-                    moment(minute * 60_000),
-                    20.0,
-                    1.0,
-                    breath,
-                    nourishment,
-                    body,
-                );
-                assert_eq!(
-                    strongest(&drawn),
-                    1.0,
-                    "{name} was faded out after {minute} minutes",
-                );
-            }
-        }
-    }
-
-    /// What is in a slot is not a gauge, and does not go with them.
-    ///
-    /// A player who is well, fed and watered is exactly the player who
-    /// is about to spend what they are carrying, and a count that
-    /// vanished because nothing was wrong would be the auto-hiding
-    /// taking away the one number that is never about the player at
-    /// all.
-    #[test]
-    fn the_counts_on_the_hotbar_do_not_fade_with_the_gauges() {
-        let mut stocked = Inventory::new();
-        stocked.add(BLOCK_STONE, 42);
-        let mut attention = Attention::default();
-        let mut vertices = Vec::new();
-        for at in [moment(0), moment(20_000)] {
-            vertices.clear();
-            build_into(
-                FontAtlas::for_test(),
-                20.0,
-                20.0,
-                20.0,
-                1.0,
-                false,
-                1.0,
-                1.0,
-                all_well(),
-                &stocked,
-                None,
-                &mut attention,
-                at,
-                &mut vertices,
-            );
-        }
-        assert!(
-            !vertices.is_empty() && strongest(&vertices) >= 1.0,
-            "the stack count went with the gauges",
-        );
-        // ...and what is left really is only the count: the gauges are
-        // gone rather than merely dim.
-        let (lo, hi) = vertical_extent(&vertices);
-        assert!(
-            lo >= BOTTOM - 0.01 && hi <= BOTTOM + SLOT + 0.01,
-            "something other than a stack count survived the fade: {lo}..{hi}",
-        );
-    }
-
-    #[test]
-    fn an_empty_slot_shows_no_count_and_a_stocked_one_does() {
-        let empty = Inventory::new();
-        let mut p = painter();
-        stack_counts(&mut p, &empty);
-        assert!(
-            p.vertices.is_empty(),
-            "an empty hotbar should print no numbers at all"
-        );
-
-        let mut stocked = Inventory::new();
-        stocked.add(BLOCK_STONE, 5);
-        let mut p = painter();
-        stack_counts(&mut p, &stocked);
-        assert!(!p.vertices.is_empty(), "a stocked slot printed no count");
-    }
-
-    #[test]
-    fn counts_stay_inside_their_slots() {
-        let mut inventory = Inventory::new();
-        inventory.add(BLOCK_STONE, 300);
-        let mut p = painter();
-        stack_counts(&mut p, &inventory);
-        let (lo, hi) = vertical_extent(&p.vertices);
-        assert!(
-            lo >= BOTTOM - 0.01 && hi <= BOTTOM + SLOT + 0.01,
-            "a stack count ({lo}..{hi}) escaped its slot"
-        );
-    }
-
-    /// **The other half of the same bug.** `no_meter_lands_on_the_hotbar`
-    /// checks that nothing here overlaps the bar *vertically*; nothing
-    /// checked horizontally, and so every strip in this file hung a
-    /// sixth of the screen out past the left end of the thing it is
-    /// drawn over for as long as it has existed.
-    ///
-    /// The slack the readout used to be allowed on the right is gone
-    /// with the reason for it: the figures are inside the stack now,
-    /// and the stack is the bar. Nothing may start left of the bar and
-    /// nothing may end right of it.
-    #[test]
-    fn the_gauges_are_laid_out_against_the_hotbar() {
-        use crate::ui::hotbar;
-        // That the *constants* line up is asserted at build time, beside
-        // them. What this checks is that what is actually drawn stays
-        // there too, which they only imply: a border is drawn outside
-        // the rectangle it is given, and the overhang that produced was
-        // the whole of the original bug.
-        let mut vertices = Vec::new();
-        build_into(
-            FontAtlas::for_test(),
-            13.0,
-            20.0,
-            16.0,
-            1.0,
-            false,
-            1.0,
-            1.0,
-            BodyGauges::default(),
-            &Inventory::new(),
-            None,
-            &mut Attention::default(),
-            std::time::Instant::now(),
-            &mut vertices,
-        );
-        let (lo, hi) = horizontal_extent(&vertices);
-        // **The marks are the one thing outside the bar's span, and by
-        // exactly the column they were given.** Everything else here is
-        // still held to the hotbar's own edges -- that was the original
-        // bug and it has not stopped being one. What changed is that
-        // there is now a column of pictograms to the left of the
-        // gauges; see `band_icon`. Written as the column rather than as
-        // a slacker bound, so a mark that grew or wandered still fails.
-        let marks = ICON_GAP + ICON_SIZE;
-        assert!(
-            lo >= hotbar::LEFT - marks - 1e-6,
-            "something is drawn at {lo}, left of the marks beside the bar at {}",
-            hotbar::LEFT - marks
-        );
-        assert!(
-            hi <= hotbar::RIGHT + 1e-6,
-            "something is drawn at {hi}, past the right end of the bar at {}",
-            hotbar::RIGHT
-        );
-    }
-
-    /// A phone's own aspect and interface size still put the stack on
-    /// the screen.
-    ///
-    /// The HUD is authored as if the window were square and then grown
-    /// about the bottom of the screen by whatever INTERFACE SIZE says,
-    /// so a stack that is now as wide as the hotbar is a stack that
-    /// grows with it: at 1.65 the bar reaches 0.77 either side of the
-    /// middle, and a narrow window is where that lands off the edge.
-    /// The device this is played on is 2712x1220 at 1.65.
-    #[test]
-    fn the_stack_stays_on_a_phone_screen_at_the_size_it_is_played_at() {
-        let mut vertices = Vec::new();
-        build_into(
-            FontAtlas::for_test(),
-            13.0,
-            20.0,
-            16.0,
-            0.5,
-            false,
-            0.4,
-            0.4,
-            BodyGauges {
-                temperature_c: 12.0,
-                comfort: primitive_shared::body::Comfort::of(12.0),
-                hydration: 0.4,
-                fatigue: 0.0,
-                injuries: primitive_shared::injury::Injuries::default(),
-                wetness: 0.0,
-                grime: 0.0,
-                recovery: 1.0,
-                diet_groups: 0,
-                shelter: Default::default(),
-                smoke: 0.0,
-                downed: None,
-            },
-            &Inventory::new(),
-            None,
-            &mut Attention::default(),
-            std::time::Instant::now(),
-            &mut vertices,
-        );
-        let (aspect, scale) = (2712.0_f32 / 1220.0, 1.65_f32);
-        widgets::scale_about(&mut vertices, widgets::anchor::BOTTOM(aspect), scale);
-        let (lo, hi) = horizontal_extent(&vertices);
-        assert!(
-            lo >= -aspect && hi <= aspect,
-            "at size {scale} the stack runs {lo}..{hi} across a screen {aspect} wide",
-        );
-        // ...and upward, where a phone has far less to spare: six
-        // strips grown by two thirds is a wall of bars, and the one
-        // thing it must not do is reach the crosshair.
-        let (_, top) = vertical_extent(&vertices);
-        assert!(top < 0.0, "at size {scale} the stack reaches {top}");
-    }
-
-    #[test]
-    fn no_meter_lands_on_the_hotbar_or_on_another_meter() {
-        // **The bug this exists to stop coming back.** Every thin strip
-        // used to spell out its own offset from the health gauge, and
-        // the fourth one added put itself straight through the top row
-        // of hotbar slots -- visible instantly in play and invisible to
-        // every test there was, because no test knew where the strips
-        // were supposed to be.
-        //
-        // Now they are placed by `band_below`/`band_above` and this
-        // checks the two things that can go wrong with a band: it can
-        // reach the hotbar, and it can land on its neighbour.
-        let mut used: Vec<(f32, f32)> = Vec::new();
-        for n in 0..BANDS_BELOW {
-            used.push(band_below(n));
-        }
-        // Water, breath, temperature.
-        for n in 0..BANDS_ABOVE {
-            used.push(band_above(n));
-        }
-        for &(y0, y1) in &used {
-            assert!(
-                y0 > HOTBAR_TOP,
-                "a meter at {y0}..{y1} is drawn over the hotbar (top {HOTBAR_TOP})"
-            );
-            assert!(y1 > y0, "a meter with no height");
-        }
-        // ...and the health gauge itself is nobody's band.
-        let gauge = (BAR_Y, BAR_Y + BAR_HEIGHT);
-        used.push(gauge);
-        for (i, &a) in used.iter().enumerate() {
-            for &b in used.iter().skip(i + 1) {
-                assert!(
-                    a.1 <= b.0 || b.1 <= a.0,
-                    "two meters overlap: {a:?} and {b:?}"
-                );
-            }
-        }
-    }
-
-    /// Which bands have a mark beside them, by the middle of the band.
-    ///
-    /// Found by looking in the column the marks are drawn in rather
-    /// than by counting quads: a mark is several quads and the count
-    /// depends on the picture, which is not what any of this is about.
-    fn marked_bands(vertices: &[HotbarVertex]) -> Vec<f32> {
-        let right = BAR_LEFT - ICON_GAP;
-        let left = right - ICON_SIZE - ICON_SIZE / ICON_GRID as f32;
-        // **Every vertex is snapped to the nearest band**, rather than
-        // grouped around whichever one the loop happened to see first.
-        //
-        // The first version did the latter and was quietly fragile: a
-        // mark is `ICON_SIZE` tall and the bands are only a hair
-        // further apart than that, so the top row of one mark and the
-        // bottom row of the mark above it are less than a band apart --
-        // and which of them became "the centre" decided whether the two
-        // were counted as one. It gave the right answer for six meters
-        // and the wrong one for seven, which is the worst way for a
-        // helper to be wrong: it reads as the feature being broken.
-        let bands: Vec<f32> = (0..BANDS_BELOW)
-            .map(band_below)
-            .chain((0..BANDS_ABOVE).map(band_above))
-            .chain(std::iter::once((BAR_Y, BAR_Y + BAR_HEIGHT)))
-            .map(|(y0, y1)| (y0 + y1) * 0.5)
-            .collect();
-        let mut centres: Vec<f32> = Vec::new();
-        for v in vertices {
-            if v.position[0] < left - 1e-4 || v.position[0] > right + 1e-4 {
-                continue;
-            }
-            let y = v.position[1];
-            let Some(&band) = bands
-                .iter()
-                .min_by(|a, b| (*a - y).abs().partial_cmp(&(*b - y).abs()).unwrap())
-            else {
-                continue;
-            };
-            if !centres.iter().any(|c: &f32| (c - band).abs() < 1e-6) {
-                centres.push(band);
-            }
-        }
-        centres.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        centres
-    }
-
-    /// Every meter on screen carries its own mark, and a meter that is
-    /// not on screen carries none.
-    ///
-    /// **The second half is the one worth a test.** Breath and
-    /// temperature come and go, and a mark left behind for a strip that
-    /// is not drawn would be a picture of nothing, floating in the gap
-    /// where a bar used to be. That cannot happen while each mark is
-    /// drawn by the function that draws its meter -- which is what this
-    /// is really asserting, from the outside.
-    #[test]
-    fn a_meter_is_marked_exactly_when_it_is_on_screen() {
-        // Cold, thirsty and *tired*: all seven meters have something to
-        // say, which is what the first half of this test is about.
-        // Tiredness has to be past `REST_SHOWS_AT` for the same reason
-        // the body has to be cold -- a meter with nothing to say is not
-        // drawn, and a fixture that forgot that would be asserting the
-        // wrong number.
-        let cold = BodyGauges {
-            temperature_c: 12.0,
-            comfort: primitive_shared::body::Comfort::of(12.0),
-            hydration: 0.5,
-            fatigue: 0.6,
-            injuries: primitive_shared::injury::Injuries::default(),
-            // The four the health page reads and the HUD does not.
-            // `..Default::default()` would have been shorter and would
-            // also have stopped these tests failing the next time a
-            // gauge is added -- which is the one thing they are for.
-            wetness: 0.0,
-            grime: 0.0,
-            recovery: 1.0,
-            diet_groups: 0,
-            shelter: Default::default(),
-            smoke: 0.0,
-            downed: None,
-        };
-        let everything = stack_at(
-            &mut Attention::default(),
-            std::time::Instant::now(),
-            13.0,
-            0.5,
-            0.4,
-            0.5,
-            cold,
-        );
-        let marks = marked_bands(&everything);
-        assert_eq!(
-            marks.len(),
-            BANDS_ABOVE + BANDS_BELOW + 1,
-            "not every meter on screen has a mark: {marks:?}",
-        );
-
-        // Air full, the body comfortable and the player rested: three
-        // meters gone, and their three marks with them.
-        let quiet = stack_at(
-            &mut Attention::default(),
-            std::time::Instant::now(),
-            13.0,
-            0.5,
-            1.0,
-            0.5,
-            all_well_but_thirsty(),
-        );
-        let quiet_marks = marked_bands(&quiet);
-        assert_eq!(
-            quiet_marks.len(),
-            BANDS_ABOVE + BANDS_BELOW + 1 - 3,
-            "a mark was drawn beside a meter that is not there: {quiet_marks:?}",
-        );
-    }
-
-    /// Comfortable, breathing, and short of water -- so the stack is up
-    /// and two of its six meters are not.
-    fn all_well_but_thirsty() -> BodyGauges {
-        BodyGauges {
-            hydration: 0.5,
-            ..all_well()
-        }
-    }
-
-    /// No two marks touch, and the lowest clears the hotbar.
-    ///
-    /// Asserted at build time as a relation between constants, and here
-    /// against what is actually drawn -- which is the half that can go
-    /// wrong on its own, because a mark is centred on its strip and the
-    /// strips are placed by two different functions.
-    #[test]
-    fn the_marks_beside_the_meters_touch_neither_each_other_nor_the_hotbar() {
-        let vertices = stack_at(
-            &mut Attention::default(),
-            std::time::Instant::now(),
-            13.0,
-            0.5,
-            0.4,
-            0.5,
-            BodyGauges {
-                temperature_c: 12.0,
-                comfort: primitive_shared::body::Comfort::of(12.0),
-                hydration: 0.5,
-                fatigue: 0.0,
-                injuries: primitive_shared::injury::Injuries::default(),
-                wetness: 0.0,
-                grime: 0.0,
-                recovery: 1.0,
-                diet_groups: 0,
-                shelter: Default::default(),
-                smoke: 0.0,
-                downed: None,
-            },
-        );
-        let right = BAR_LEFT - ICON_GAP;
-        let left = right - ICON_SIZE - ICON_SIZE / ICON_GRID as f32;
-        let mut lowest = f32::MAX;
-        for v in &vertices {
-            if v.position[0] >= left - 1e-4 && v.position[0] <= right + 1e-4 {
-                lowest = lowest.min(v.position[1]);
-            }
-        }
-        assert!(
-            lowest > HOTBAR_TOP,
-            "the lowest mark reaches {lowest}, over a hotbar whose top is {HOTBAR_TOP}",
-        );
-
-        // Six marks at six band centres, each one no taller than the
-        // pitch it is stacked at -- which is what stops it touching its
-        // neighbour.
-        let centres = marked_bands(&vertices);
-        for pair in centres.windows(2) {
-            assert!(
-                pair[1] - pair[0] >= ICON_SIZE,
-                "two marks at {} and {} are closer than a mark is tall",
-                pair[0],
-                pair[1],
-            );
-        }
-    }
-
-    /// Every mark is a picture rather than a blank or a full square.
-    ///
-    /// **A mark with no cells set draws nothing and a mark with all of
-    /// them draws a box**, and both look exactly like a bug in the
-    /// stack rather than like an icon. Cheap to state and it is the one
-    /// thing about the artwork a test can actually judge.
-    #[test]
-    fn no_mark_is_empty_and_none_is_a_solid_block() {
-        for gauge in GAUGE_LEGEND {
-            let (icon, msg) = (gauge.icon, gauge.name);
-            let set: u32 = icon.0.iter().map(|row| row.count_ones()).sum();
-            let cells = (ICON_GRID * ICON_GRID) as u32;
-            assert!(
-                set > 3 && set < cells - 3,
-                "{msg:?} sets {set} of {cells} cells, which is a blank or a block",
-            );
-            for row in icon.0 {
-                assert!(
-                    row < (1 << ICON_GRID),
-                    "{msg:?} has a row {row:#07b} wider than the grid",
-                );
-            }
-        }
-        // ...and no two of them are the same picture, which is the one
-        // way a legend of six can be a legend of five.
-        for (index, a) in GAUGE_LEGEND.iter().enumerate() {
-            for b in GAUGE_LEGEND.iter().skip(index + 1) {
-                assert_ne!(a.icon, b.icon, "two meters share a mark ({:?})", b.name);
-            }
-        }
-    }
-
-    /// The colour half of the same property, and it is the half that
-    /// actually failed.
-    ///
-    /// Seven strips of identical shape, identical width and identical
-    /// spacing carry their whole identity in a hue. Four of them had
-    /// quietly become the same blue and three the same brown, each for
-    /// a good local reason, over the releases that took the stack from
-    /// three meters to seven. Nothing could catch that but laying the
-    /// colours side by side, which is what this does.
-    ///
-    /// **Manhattan distance in straight RGB, not a perceptual space.**
-    /// A proper one would be better and is not worth a dependency for a
-    /// table of seven: what is being asked is "are these two obviously
-    /// different", and at a third of a unit summed across the channels
-    /// they always are. The number was set against the failures it has
-    /// to catch -- the old stamina and breath came to 0.10 between them
-    /// and the old food and thirst warning to 0.14.
-    ///
-    /// **Two meters are left out, and it is the same reason twice:
-    /// neither is a plain coloured strip.** Health is notched into ten
-    /// segments with a figure in a well at the end of it, and warmth is
-    /// a zoned track with a marker and a temperature written along it.
-    /// Both are recognised by shape before their colour is looked at,
-    /// and neither *has* a colour -- health's is a reading on a
-    /// green-to-red ramp and warmth's is one of six points on a scale,
-    /// so what stands for them in [`GAUGE_LEGEND`] is the nearest
-    /// single thing for the key and the health page rather than a name.
-    /// The five this does check are strips and nothing else, which is
-    /// exactly where the confusion was. Leaving warmth in would have
-    /// meant holding the food bar away from a temperature that is
-    /// *supposed* to be warm-coloured, and the whole stack would have
-    /// been pushed around by a comparison that no eye ever makes.
-    #[test]
-    fn no_two_meters_are_drawn_in_colours_a_player_could_confuse() {
-        const CONFUSABLE: f32 = 0.30;
-        let apart = |a: [f32; 4], b: [f32; 4]| {
-            (0..3).map(|c| (a[c] - b[c]).abs()).sum::<f32>()
-        };
-        let shaped = |gauge: &&Gauge| {
-            matches!(
-                gauge.name,
-                crate::ui::lang::Msg::GaugeHealth | crate::ui::lang::Msg::GaugeWarmth
-            )
-        };
-        let strips = || GAUGE_LEGEND.iter().filter(|g| !shaped(g));
-        assert_eq!(strips().count(), 5, "a meter arrived or left without this test being told");
-        for (index, a) in strips().enumerate() {
-            for b in strips().skip(index + 1) {
-                let distance = apart(a.ink, b.ink);
-                assert!(
-                    distance > CONFUSABLE,
-                    "{:?} and {:?} are {distance:.2} apart: {:?} against {:?}",
-                    a.name,
-                    b.name,
-                    a.ink,
-                    b.ink,
-                );
-            }
-        }
-        // The low-on-it colour of a meter is the *same* meter held
-        // back, never a hue somebody else owns. Thirst running out used
-        // to be drawn in the food bar's ochre, which is the worst
-        // possible moment for a meter to look like its neighbour.
-        for (low, full, name) in [
-            (PARCHED_FILL, WATER_FILL, "thirst"),
-            (HUNGRY_FILL, FED_FILL, "hunger"),
-            (WEARY_FILL, RESTED_FILL, "tiredness"),
-        ] {
-            for other in strips().filter(|g| apart(g.ink, full) > 1e-6) {
-                assert!(
-                    apart(low, other.ink) > apart(low, full),
-                    "a low {name} bar is nearer {:?} than it is to its own hue",
-                    other.name,
-                );
-            }
-        }
-        // ...and the green the key and the health page print is still
-        // the green the bar draws when the player is unhurt.
-        assert_eq!(HEALTH_FILL, fill_colour(1.0), "the health key drifted off its own ramp");
-    }
-
-    #[test]
-    fn the_breath_meter_is_only_there_while_the_air_is_going() {
-        // A gauge that is always on screen and always full is a gauge
-        // nobody reads -- and this one is full for almost the whole
-        // game.
-        let inventory = Inventory::new();
-        let hud = |breath| {
-            build(
-                FontAtlas::for_test(),
-                20.0,
-                20.0,
-                20.0,
-                1.0,
-                false,
-                breath,
-                // how full: irrelevant to what this test asserts
-                1.0,
-                // ...and so are the two the world drives.
-                BodyGauges::default(),
-                &inventory,
-                None,
-            )
-        };
-        let dry = hud(1.0).len();
-        assert!(hud(0.5).len() > dry, "no meter while the air is running out");
-        assert_eq!(hud(1.0).len(), dry);
-        // An empty one still draws its track: "no air left" has to look
-        // different from "no meter".
-        assert!(hud(0.0).len() > dry);
-        // Nonsense from the wire reads as full rather than as drowning.
-        assert_eq!(hud(f32::NAN).len(), dry);
-    }
-
-    #[test]
-    fn a_notice_is_drawn_while_it_lasts_and_not_after() {
-        let inventory = Inventory::new();
-        let hud = |notice| {
-            build(
-                FontAtlas::for_test(),
-                20.0,
-                20.0,
-                20.0,
-                1.0,
-                false,
-                1.0,
-                // how full: irrelevant to what this test asserts
-                1.0,
-                BodyGauges::default(),
-                &inventory,
-                notice,
-            )
-        };
-        let quiet = hud(None);
-        assert!(
-            hud(Some(("you are not carrying that", 1.0))).len() > quiet.len(),
-            "a refusal drew nothing"
-        );
-        assert_eq!(
-            hud(Some(("faded away", 0.0))).len(),
-            quiet.len(),
-            "a spent notice was still drawn"
-        );
-        assert_eq!(hud(Some(("", 1.0))).len(), quiet.len(), "an empty notice drew a plate");
-    }
-
-    #[test]
-    fn the_line_gauge_is_drawn_only_while_there_is_a_line_to_read() {
-        let mut painter = Painter::new(FontAtlas::for_test());
-        line_gauge(&mut painter, None, None);
-        assert!(painter.vertices.is_empty(), "the gauge was drawn with no rod in anybody's hand");
-        line_gauge(&mut painter, Some(0.5), None);
-        let winding = painter.vertices.len();
-        assert!(winding > 0, "a rod being wound back showed nothing");
-        // A fish on the line reads as strain whatever the wind-up says, and
-        // the two are different colours: one bar, two readings.
-        let mut fighting = Painter::new(FontAtlas::for_test());
-        line_gauge(&mut fighting, Some(0.5), Some(0.5));
-        assert_eq!(fighting.vertices.len(), winding, "the two readings are not the same bar");
-        let wind_colour = painter.vertices.last().expect("drawn").tint;
-        let strain_colour = fighting.vertices.last().expect("drawn").tint;
-        assert!(wind_colour != strain_colour, "the wind-up and the strain look the same");
-    }
-
-    #[test]
-    fn a_notice_sits_clear_of_the_hotbar_and_the_crosshair() {
-        // Over the bar it hides the thing the message is usually about;
-        // over the middle of the screen it is in the way of aiming.
-        let mut p = painter();
-        notice(&mut p, "no room for that", 1.0);
-        let (low, high) = vertical_extent(&p.vertices);
-        assert!(low > BOTTOM + SLOT, "the notice overlaps the hotbar");
-        assert!(high < 0.0, "the notice reaches the crosshair");
-    }
-
-    /// ...and clear of the gauges, which is the half nobody checked.
-    ///
-    /// **The notice was drawn across the temperature scale.** Its
-    /// height was a chosen offset from the health gauge, fixed when
-    /// there was one strip above it; there are three now, and the
-    /// plate's lower edge had ended up below the top of them. Both
-    /// bounds it did have were satisfied the whole time -- above the
-    /// hotbar, below the crosshair -- which is the shape of a guard
-    /// test that guards the wrong two things.
-    ///
-    /// Measured on what is drawn rather than on the offset, because the
-    /// offset was the thing that was wrong. That `STACK_TOP` is where
-    /// the gauges really end is `a_figure_stays_inside_the_gap_around_its_strip`'s
-    /// to say.
-    #[test]
-    fn a_notice_is_not_printed_across_the_gauges() {
-        let mut p = painter();
-        notice(&mut p, "you are not carrying that", 1.0);
-        let (plate, _) = vertical_extent(&p.vertices);
-        assert!(
-            plate > STACK_TOP,
-            "the notice starts at {plate}, over gauges reaching {STACK_TOP}",
-        );
-    }
-
-    /// **...and neither is the first minute's line**, which is the
-    /// same mistake made again one row up.
-    ///
-    /// It was placed "just over the belt" -- `hotbar::TOP + 0.055` -- and
-    /// the HUD snapshot showed it printed straight across the stamina
-    /// strip and the breath gauge, because the strip nothing else uses is
-    /// not over the belt. Measured on what is drawn, against the notice's
-    /// plate as well as the gauges: the two can be up at once, and a
-    /// refusal while a new player is being told to pick up a stone must
-    /// not land on the same row.
-    ///
-    /// In every language, because the plate is as wide as its words and
-    /// the words are not the same length twice: `there are stones lying
-    /// on the ground` is the English of a line Polish spells half again
-    /// longer, and a plate wider than the belt is a plate lying on the
-    /// world.
-    #[test]
-    fn the_first_minutes_line_clears_the_gauges_the_notice_and_the_belt() {
-        for language in crate::ui::lang::Language::ALL.iter().copied() {
-            let mut p = painter();
-            first_minute_line(&mut p, language.text(crate::ui::lang::Msg::StepStone));
-            let (low, high) = vertical_extent(&p.vertices);
-            assert!(low > STACK_TOP, "{language:?}: the line starts at {low}, over gauges reaching {STACK_TOP}");
-            assert!(
-                low > NOTICE_Y + NOTICE_HALF_HEIGHT,
-                "{language:?}: the line starts at {low}, on the notice's plate which reaches {}",
-                NOTICE_Y + NOTICE_HALF_HEIGHT,
-            );
-            assert!(high < 0.0, "{language:?}: the line reaches the crosshair");
-            // ...and its plate fits the window at its narrowest, which
-            // is the square one -- the belt is 0.93 across and a line
-            // wider than the glass is a line on the world.
-            let widest = p
-                .vertices
-                .iter()
-                .fold(0.0f32, |so_far, v| so_far.max(v.position[0].abs()));
-            assert!(widest < 1.0, "{language:?}: the plate is {widest} from the middle, past a square window's edge");
-        }
-    }
-
-    #[test]
-    fn a_server_with_a_different_maximum_still_gets_a_sane_bar() {
-        // `max` comes off the wire, so it is not this module's to trust.
-        for max in [1.0, 6.0, 20.0, 100.0] {
-            let mut p = painter();
-            health_bar(&mut p, max, max, max);
-            assert!(!p.vertices.is_empty(), "max {max} drew nothing");
-            assert_eq!(
-                lit_segments(&p.vertices, 1.0),
-                SEGMENTS,
-                "max {max} did not fill the gauge"
-            );
-        }
-    }
-
-    #[test]
-    fn nonsense_health_does_not_panic_or_overflow_the_bar() {
-        for (current, max, recent) in [
-            (-5.0, 0.0, 0.0),
-            (1e9, 20.0, 1e9),
-            (20.0, -1.0, 20.0),
-            (f32::NAN, 20.0, 20.0),
-        ] {
-            let mut p = painter();
-            health_bar(&mut p, current, max, recent);
-            let (lo, hi) = vertical_extent(&p.vertices);
-            assert!(lo.is_finite() && hi.is_finite(), "({current}, {max}) broke the bar");
-            let (left, right) = total_extent(&p.vertices);
-            // The mark beside the gauge is the leftmost thing drawn --
-            // see `the_gauges_are_laid_out_against_the_hotbar`.
-            assert!(
-                left >= BAR_LEFT - ICON_GAP - ICON_SIZE - 0.01 && right < 1.0,
-                "({current}, {max}) drew from {left} to {right}"
-            );
-        }
-    }
+        (None, _) => f32::NAN,
+    };
+    format!(
+        "[touch] at {:.0} dp a unit: pack square {square:.0} dp, book row {row:.0} dp, belt square {belt:.0} dp, meter {strip:.1} dp thick",
+        layout.unit_dp().unwrap_or(f32::NAN),
+    )
 }
 
+#[cfg(test)]
+#[path = "hud_tests.rs"]
+mod tests;
 
+/// **WHISTLE over the chat button** while it is held past
+/// `touch::WHISTLE_HOLD`: the word on a plate just above the button, drawn
+/// from the same box the button is pressed in (`touch::Layout::button_at`),
+/// so the word sits over the thumb that is whistling. Nothing presses the
+/// plate: it is a label, with no hit-test to be the inverse of.
+pub fn whistle_on_the_glass(
+    painter: &mut Painter,
+    size: crate::platform::Size,
+    button: &crate::platform::touch::Placed,
+    language: crate::ui::lang::Language,
+) {
+    let size = (size.width, size.height);
+    let (cx, cy) = crate::ui::widgets::cursor_to_ui((f64::from(button.centre.0), f64::from(button.centre.1)), size, 1.0);
+    let half_h = button.half.1 * 2.0 / size.1.max(1) as f32;
+    let text = language.text(crate::ui::lang::Msg::ThumbWhistle);
+    let scale = painter.legible(0.9);
+    let width = widgets::ink_width(text, scale);
+    let cell = widgets::cell_height(scale);
+    let top = cy + half_h + 0.02 + cell;
+    painter.quad(Rect::new(cx - width / 2.0 - 0.014, top - cell - 0.006, cx + width / 2.0 + 0.014, top + 0.012), SAIL_DIAL_BG);
+    painter.text_centred(text, cx, top, scale, widgets::ink::text());
+}

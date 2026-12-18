@@ -7,12 +7,58 @@
 //! the whole point of syncing it rather than each client running its own
 //! clock.
 //!
+//! **The clock itself is the engine's** since step 8b-1
+//! (`bad_engine_render::sky::SkyClock`: the sync, the catch-up, the jump
+//! onto a clock somebody set, and the sun's and the moon's circle). What is
+//! here is what has a colour, a weather or a calendar in it: this game's
+//! blues and oranges, how dark a storm is, how the moon's phase lights the
+//! night, the bolt, the cloud deck's drift with the raft's wind -- and what
+//! this game writes into the sky's WGSL ([`wgsl`]).
+//!
+//! **The sky's shader is the engine's** since step 8b-2b
+//! (`bad_engine_render::sky_shader`, `sky.wgsl` moved there with `git mv`).
+//! It ships a plain-disc moon and no grade; this game hands it its moon's
+//! face ([`MOON_ROWS`], art) and its colour grade (the block of
+//! `shader.wgsl`), and the text that comes back differs from the file this
+//! game used to keep only in comments -- checked line by line when it moved.
+//!
 //! Only the sun *direction* and *strength* change here. The per-block
 //! light levels baked into the chunk meshes never move, so a full
 //! day/night cycle costs zero re-meshing -- the shader does
 //! `max(skylight × daylight, blocklight)` per fragment.
 
 use glam::Vec3;
+use std::sync::OnceLock;
+
+/// The moon's face, sixteen pixels a row, two bits a pixel (0 the darkest
+/// sea, 3 a bright crater), the leftmost pixel lowest. The picture, in a
+/// form a person can read and redraw, is `engine::moon_face::PICTURE`, and
+/// `the_shader_carries_this_picture` holds these words to it -- through
+/// [`wgsl`], so what is held is what the sky draws.
+///
+/// Packed here rather than read off the picture at startup, as it was
+/// packed into the shader before: sixteen words that never change, and
+/// the picture module is a test's.
+pub const MOON_ROWS: [u32; 16] = [
+    0xaaaaaaaa, 0xaaa556aa, 0xaa4a006a, 0xaa020016, 0xa1080006, 0x880a4006, 0xa801a402, 0xa406b902, 0x9066a402, 0xa06aa40a,
+    0xa4a4681a, 0xaa90681a, 0xaaaaa96a, 0xaaaaeaaa, 0xaaaaaaaa, 0xaaaaaaaa,
+];
+
+/// **The sky's WGSL as this game draws it**: the engine's `sky.wgsl` with
+/// this game's moon and grade written in. Every pipeline over the sky, and
+/// every test that reads the sky's text, takes it from here -- one text, so
+/// a test cannot pass on a sky the game does not draw.
+///
+/// Built once: a splice and a line rewritten over 115 kilobytes, at the
+/// first call; the lighting step and the switches are rewritten on top of
+/// it where each pipeline is made, as they were over the file.
+pub fn wgsl() -> &'static str {
+    static TEXT: OnceLock<String> = OnceLock::new();
+    TEXT.get_or_init(|| {
+        let grade = bad_engine_render::grade::shared_block("shader.wgsl", include_str!("shader.wgsl"));
+        bad_engine_render::sky_shader::SkyLook { grade: Some(&grade), moon_rows: Some(MOON_ROWS) }.wgsl()
+    })
+}
 
 /// How much light there is with the sun below the horizon.
 ///
@@ -164,18 +210,34 @@ const FLASH_LIGHT: f32 = 0.9;
 /// daylight.
 const FLASH_SKY: f32 = 0.55;
 
+/// How far under the horizon the sun must be for a shooting star to be
+/// drawn, as the sine of its elevation: a fifth, about twelve degrees -- the
+/// end of the dusk, when the sky is dark enough that a star half a second
+/// long is seen at all. In the evening light before it the streak would be
+/// a grey scratch nobody could call a shooting star (`Sky::meteor`).
+const METEOR_SUN_BELOW: f32 = -0.2;
+
+/// How much weather a shooting star is still drawn through: a quarter. The
+/// shader hides the stars behind cloud by the same measure, and a streak
+/// across a sky with no stars left in it is a light in the cloud, not a
+/// star falling.
+const METEOR_OVERCAST: f32 = 0.25;
+
 pub struct Sky {
-    /// The world's age in days at the last sync, hour in the fraction.
-    /// The season is read off this plus whatever the hour has done since
-    /// -- see `world_days`.
-    days_at_sync: f32,
-    /// 0.0 = midnight, 0.5 = noon.
+    /// The hour the sky is drawn at, and how a server's word on it is
+    /// followed: the engine's [`SkyClock`](bad_engine_render::sky::SkyClock)
+    /// since step 8b-1, which holds the world's age in days with the hour
+    /// in the fraction -- the calendar and the clock in one number, so the
+    /// season and the hour cannot disagree about which day it is. `f64` for
+    /// the server clock's reason (`WorldClock::origin`).
+    clock: bad_engine_render::sky::SkyClock,
+    /// 0.0 = midnight, 0.5 = noon: the clock's hour, kept beside it for the
+    /// many readers that want only the hour. Written by the sky whenever the
+    /// clock moves (`sync_hour`); a write from outside is overwritten on the
+    /// next frame. **A copy and not a method** because it is a public field
+    /// read in a hundred places, and a field that became a call would have
+    /// been a hundred call sites changed for a move that changes nothing.
     pub time_of_day: f32,
-    day_length_seconds: f32,
-    /// Where the server last told us the clock was; we ease toward it
-    /// rather than snapping, so a late `TimeSync` doesn't visibly jolt
-    /// the sun.
-    target_time: f32,
     /// What is falling out of it. See `set_weather`.
     weather: primitive_shared::weather::Weather,
     /// How far the sky has *actually* got toward that weather, 0..1.
@@ -223,12 +285,15 @@ const CLOUD_SCALE: f32 = 0.0022;
 /// Where the drift wraps, in those units, so a session left running for a
 /// week does not sample the picture at a coordinate a float cannot hold.
 ///
-/// **Thirteen tiles, and not one.** The wrap has to land the deck exactly on
+/// **Thirteen tiles, and not one.** The wrap has to land the cloud exactly on
 /// itself: a whole number of tiles of the picture (`CLOUD_TILE`, six, in
-/// `sky.wgsl`) *and* a whole number of the grid's cells (`CLOUD_PIXEL`,
-/// 0.026) -- one tile is 230.8 cells, so wrapping at six jumped every cloud a
-/// fraction of a cell sideways every few minutes of storm. Seventy-eight is
-/// three thousand cells.
+/// `sky.wgsl`) *and* of the volume's noise (`NOISE_TILES`, two a unit, so a
+/// tile is half a unit: seventy-eight is a hundred and fifty-six of them).
+/// It was chosen when the deck was drawn on a grid of cells 0.026 across,
+/// which six was not a whole number of -- wrapping there jumped every cloud
+/// a fraction of a cell sideways every few minutes of storm. The grid is
+/// gone (`engine::clouds`); the noise is why the number still has to be
+/// chosen and not just be a tile.
 const CLOUD_WRAP: f32 = 78.0;
 
 /// How fast the deck runs, in blocks a second: a floor that even a dead
@@ -249,11 +314,10 @@ const CLOUD_WIND_SPEED: f32 = 12.0;
 
 impl Sky {
     pub fn new(time_of_day: f32, day_length_seconds: f32) -> Self {
+        let clock = bad_engine_render::sky::SkyClock::new(time_of_day, day_length_seconds, primitive_shared::protocol::TIME_SYNC_SECONDS);
         Self {
-            days_at_sync: time_of_day.rem_euclid(1.0),
-            time_of_day: time_of_day.rem_euclid(1.0),
-            day_length_seconds: day_length_seconds.max(1.0),
-            target_time: time_of_day.rem_euclid(1.0),
+            time_of_day: clock.time_of_day(),
+            clock,
             // A world opens dry, and so does a session: the server
             // sends the real weather with the handshake, and starting
             // from clear means the first frame is never a storm that
@@ -271,45 +335,54 @@ impl Sky {
         self.elapsed
     }
 
-    /// What the server says the time is.
-    ///
-    /// **Glided, but only when the correction is small enough to be
-    /// drift.** The client runs the same clock at the same rate, so an
-    /// ordinary sync is a few thousandths out and easing onto it hides
-    /// the step. A *large* delta is not drift -- it is a session that
-    /// has just begun, or a client that was asleep in a paused window --
-    /// and easing onto that is the sun visibly sliding across the sky
-    /// for a second and a half, which is the thing the player reported.
-    /// A jump nobody can see is better than a slide everybody can.
+    /// What the clock reads, taken at once: the session's first word
+    /// (`Welcome`), and every tool or test that wants a sky at an hour. A
+    /// sync off the wire goes through [`on_server_sync`](Self::on_server_sync).
     pub fn on_time_sync(&mut self, time_of_day: f32, world_days: f32) {
-        self.days_at_sync = world_days;
-        let wanted = time_of_day.rem_euclid(1.0);
-        self.target_time = wanted;
-        if shortest_way_round(wanted - self.time_of_day).abs() > SNAP_BEYOND {
-            self.time_of_day = wanted;
-        }
+        self.clock.on_time_sync(time_of_day, world_days);
+        self.sync_hour();
     }
 
-    /// The world's age in days with the hour in the fraction: the last
-    /// sync's day count carried forward by the hour the sky has kept
-    /// since. Syncs come every couple of seconds, so the only thing to
-    /// get right is midnight: if the hour has wrapped since the sync,
-    /// a day has passed.
+    /// The clock as `Welcome` has it, taken at once, with how many times it
+    /// had been set (`Welcome::clock_jumps`) -- so the first `/time` after
+    /// joining is known for one.
+    pub fn on_welcome(&mut self, time_of_day: f32, world_days: f32, clock_jumps: u32) {
+        self.clock.on_welcome(time_of_day, world_days, clock_jumps);
+        self.sync_hour();
+    }
+
+    /// A `TimeSync` off the wire, with the count of times the server's clock
+    /// has been set (`ServerMessage::TimeSync::jumps`). Kept for the frame's
+    /// step, not taken here: see the engine's
+    /// [`SkyClock::on_server_sync`](bad_engine_render::sky::SkyClock::on_server_sync)
+    /// for the frame three seconds long that this order was written for.
+    pub fn on_server_sync(&mut self, time_of_day: f32, world_days: f32, jumps: u32) {
+        self.clock.on_server_sync(time_of_day, world_days, jumps);
+    }
+
+    /// The world's age in days with the hour in the fraction: the hour the
+    /// sky is drawn at and the calendar it is in, which are one number here
+    /// as they are on the server (`primitive_shared::season`, "how time is
+    /// told").
     pub fn world_days(&self) -> f32 {
-        let day = self.days_at_sync.floor();
-        let hour_at_sync = self.days_at_sync - day;
-        let wrapped = self.time_of_day + 0.5 < hour_at_sync;
-        day + self.time_of_day + if wrapped { 1.0 } else { 0.0 }
+        self.clock.world_days()
+    }
+
+    /// `time_of_day` brought back in step with the clock, after anything
+    /// that moved it.
+    fn sync_hour(&mut self) {
+        self.time_of_day = self.clock.time_of_day();
     }
 
     pub fn tick(&mut self, dt: f32) {
-        self.elapsed += dt.max(0.0);
-        self.time_of_day = (self.time_of_day + dt / self.day_length_seconds).rem_euclid(1.0);
-
-        let delta = shortest_way_round(self.target_time - self.time_of_day);
-        self.time_of_day = (self.time_of_day + delta * (dt * 2.0).min(1.0)).rem_euclid(1.0);
-        self.target_time = (self.target_time + dt / self.day_length_seconds).rem_euclid(1.0);
-        self.flash = (self.flash - dt.max(0.0)).max(0.0);
+        let dt = dt.max(0.0);
+        self.elapsed += dt;
+        // The hour moves on and the word that came in this frame is taken
+        // after it, in that order, inside the clock: the order is the
+        // fix for a client a frame ahead of its server.
+        self.clock.tick(dt);
+        self.sync_hour();
+        self.flash = (self.flash - dt).max(0.0);
         self.step_the_weather(dt);
         self.blow_the_clouds(dt);
     }
@@ -392,12 +465,7 @@ impl Sky {
         // it, so the whole sky -- light, colour and cloud deck -- moves
         // together and takes about a quarter of a minute to do it.
         let wanted = self.weather.intensity();
-        let step = OVERCAST_RATE * dt.max(0.0);
-        self.overcast = if self.overcast < wanted {
-            (self.overcast + step).min(wanted)
-        } else {
-            (self.overcast - step).max(wanted)
-        };
+        self.overcast = bad_engine_render::sky::ease_toward(self.overcast, wanted, OVERCAST_RATE, dt);
     }
 
     /// How thoroughly the sky is covered, 0..1 -- the eased figure, not
@@ -410,18 +478,16 @@ impl Sky {
     /// Height of the sun above the horizon, -1..1. 0 = exactly at the
     /// horizon, 1 = directly overhead.
     pub fn sun_elevation(&self) -> f32 {
-        ((self.time_of_day - 0.25) * std::f32::consts::TAU).sin()
+        bad_engine_render::sky::sun_elevation(self.time_of_day)
     }
 
     /// Direction the sunlight *travels* (from the sun toward the ground),
     /// which is what the shader wants for a dot product against a face
-    /// normal.
+    /// normal. The circle and its tilt are the engine's
+    /// (`bad_engine_render::sky::SUN_TILT`); read from `time_of_day` the
+    /// field, which is what a tool that writes it moves.
     pub fn sun_direction(&self) -> Vec3 {
-        let angle = (self.time_of_day - 0.25) * std::f32::consts::TAU;
-        // A little Z tilt so faces on the north/south axis aren't lit
-        // perfectly evenly all day, which reads as flat.
-        let to_sun = Vec3::new(angle.cos(), angle.sin(), 0.25).normalize();
-        -to_sun
+        bad_engine_render::sky::sun_direction(self.time_of_day)
     }
 
     /// Direction the moonlight travels, as [`sun_direction`](Self::sun_direction)
@@ -434,9 +500,7 @@ impl Sky {
     /// the morning at the last. The sky draws the lit part from where the sun
     /// is (`sky.wgsl`), so this is also what gives a crescent its shape.
     pub fn moon_direction(&self) -> Vec3 {
-        let angle = (self.time_of_day - 0.25) * std::f32::consts::TAU
-            - primitive_shared::moon::phase(self.world_days()) * std::f32::consts::TAU;
-        -Vec3::new(angle.cos(), angle.sin(), 0.25).normalize()
+        bad_engine_render::sky::moon_direction(self.time_of_day, primitive_shared::moon::phase(self.world_days()))
     }
 
     /// How much moonlight falls on open ground, 0..1: how much of the moon is
@@ -464,6 +528,68 @@ impl Sky {
     pub fn moon_uniform(&self) -> [f32; 4] {
         let direction = self.moon_direction();
         [direction.x, direction.y, direction.z, self.night_floor() - 1.0]
+    }
+
+    /// The direction the moon's face is lit from, as the sky shader lights
+    /// it (`moon_face::face`): leaning from the moon toward the sun, by
+    /// exactly the angle the month puts between them.
+    ///
+    /// **Not the sun's own direction, though that is where the light comes
+    /// from.** The moon rides the sun's circle, and that circle is tilted a
+    /// quarter toward the south, so the angle between the two in the sky
+    /// is not the month's angle: at the full moon it is 152 degrees, not
+    /// 180, and lit from the real sun a full moon kept a dark sliver down
+    /// one edge -- six per cent of its face, on the one night it has to be
+    /// whole. Lit from here, the share of the face that is lit is
+    /// `moon::illumination` to the pixel, and the lit side still faces the
+    /// sun.
+    pub fn moon_light(&self) -> Vec3 {
+        let to_moon = -self.moon_direction();
+        let to_sun = -self.sun_direction();
+        let elongation = primitive_shared::moon::phase(self.world_days()) * std::f32::consts::TAU;
+        let toward_sun = (to_sun - to_moon * to_sun.dot(to_moon)).normalize_or(to_moon.any_orthonormal_vector());
+        // The sine's size and not its sign: waning or waxing, the lit side
+        // is the sun's side.
+        to_moon * elongation.cos() + toward_sun * elongation.sin().abs()
+    }
+
+    /// **The shooting star in this sky now, if one can be seen**: the world
+    /// clock's (`stars::meteor_at`, the same for every player), kept only on
+    /// a dark, clear night -- the sun well under the horizon, past the dusk
+    /// in which the band is still lost (`BAND_NIGHT` in sky.wgsl), and the
+    /// weather not yet in. A roof needs no rule: the sky is not drawn where
+    /// a block is.
+    pub fn meteor(&self) -> Option<bad_engine_render::stars::Meteor> {
+        if self.sun_elevation() > METEOR_SUN_BELOW || self.overcast > METEOR_OVERCAST {
+            return None;
+        }
+        bad_engine_render::stars::meteor_at(self.clock.world_days_exact(), f64::from(self.clock.day_length_seconds()))
+    }
+
+    /// The night sky as the sky shader reads it (`Globals::stars`): the
+    /// three rows of `stars::sky_frame` -- the first carrying tonight's
+    /// moonlight in w, which puts the faint stars and the band out -- and
+    /// `moon_light` with how much of the moon is lit.
+    ///
+    /// `latitude_degrees` is the player's (`WorldGen::latitude_degrees`);
+    /// none, as in the test world, is the equator, where the pole is on the
+    /// horizon -- the sky this game had before it had latitudes.
+    pub fn star_uniform(&self, latitude_degrees: Option<f32>) -> [[f32; 4]; 4] {
+        let frame = crate::engine::stars::sky_frame(self.time_of_day, self.world_days(), latitude_degrees.unwrap_or(0.0));
+        let (x, y, z) = (frame.row(0), frame.row(1), frame.row(2));
+        let light = self.moon_light();
+        // The shooting star rides in the two spare corners: how far through
+        // its fall in `star_y.w` (nought: none) and which one in `star_z.w`.
+        // Rejected: a field of its own in the globals, which is a line in
+        // every shader that declares the block for two numbers only the sky
+        // reads (`Globals::glow_dir` says the same of the cloud's drift).
+        let (progress, id) = self.meteor().map_or((0.0, 0.0), |m| (m.progress, m.id as f32));
+        [
+            [x.x, x.y, x.z, self.moonlight()],
+            [y.x, y.y, y.z, progress],
+            [z.x, z.y, z.z, id],
+            [light.x, light.y, light.z, primitive_shared::moon::illumination(self.world_days())],
+        ]
     }
 
     /// How strongly skylight is scaled right now.
@@ -680,21 +806,31 @@ impl Sky {
         if quality.is_simple() {
             return self.sun_color();
         }
-        const EMBER: Vec3 = Vec3::new(1.00, 0.50, 0.22);
-        const GOLD: Vec3 = Vec3::new(1.00, 0.70, 0.36);
-        const HONEY: Vec3 = Vec3::new(1.00, 0.83, 0.56);
+        // **Vivid reddens further as the sun sinks, and its moon is
+        // bluer** (HIGH's step, `lighting::Quality::Vivid`). The same four
+        // stops at the same heights, each pulled toward red: an afternoon
+        // at twenty degrees is honey going to gold rather than honey, and
+        // the last stop before the horizon is a red ember, not an orange
+        // one. Noon is left where `the_noon_sun_is_warm_and_not_a_filter_at_every_step`
+        // holds it. The moon's beam is dimmed in the shader
+        // (`VIVID_MOON_BEAM`); here it is only its colour.
+        let vivid = quality.is_vivid();
+        let pick = |balanced: Vec3, vivid_stop: Vec3| if vivid { vivid_stop } else { balanced };
+        let ember = pick(Vec3::new(1.00, 0.50, 0.22), Vec3::new(1.00, 0.40, 0.17));
+        let gold = pick(Vec3::new(1.00, 0.70, 0.36), Vec3::new(1.00, 0.62, 0.30));
+        let honey = pick(Vec3::new(1.00, 0.83, 0.56), Vec3::new(1.00, 0.78, 0.50));
         const NOON: Vec3 = Vec3::new(1.00, 0.92, 0.78);
-        const MOON: Vec3 = Vec3::new(0.70, 0.80, 1.00);
+        let moon = pick(Vec3::new(0.70, 0.80, 1.00), Vec3::new(0.55, 0.70, 1.00));
 
         let e = self.sun_elevation();
         let colour = if e >= 0.45 {
-            HONEY.lerp(NOON, smoothstep(0.45, 0.80, e))
+            honey.lerp(NOON, smoothstep(0.45, 0.80, e))
         } else if e >= 0.18 {
-            GOLD.lerp(HONEY, smoothstep(0.18, 0.45, e))
+            gold.lerp(honey, smoothstep(0.18, 0.45, e))
         } else if e >= 0.0 {
-            EMBER.lerp(GOLD, smoothstep(0.0, 0.18, e))
+            ember.lerp(gold, smoothstep(0.0, 0.18, e))
         } else {
-            EMBER.lerp(MOON, smoothstep(0.0, -0.12, e))
+            ember.lerp(moon, smoothstep(0.0, -0.12, e))
         };
         normalised(colour.lerp(Vec3::splat(1.0), 1.0 - self.daylight_factor()))
     }
@@ -724,8 +860,17 @@ impl Sky {
             return self.fill_color();
         }
         const SATURATION: f32 = 0.55;
+        // **Vivid's shade is bluer**: four fifths of the sky's own colour
+        // rather than just over half. The teal the note above turned down
+        // was the whole sky at seven tenths of the floor; Vivid hands the
+        // sky all of the floor (`VIVID_SKY_OF_FLOOR`) and the sharper split
+        // leaves fewer faces half-way, so the shade reads as blue sky-light
+        // on the ground's own colour rather than a filter -- which is the
+        // look HIGH was asked for.
+        const VIVID_SATURATION: f32 = 0.8;
         const SUNSET_SHARE: f32 = 0.4;
-        let sky = Vec3::ONE.lerp(normalised(self.sky_color_for(quality)), SATURATION);
+        let saturation = if quality.is_vivid() { VIVID_SATURATION } else { SATURATION };
+        let sky = Vec3::ONE.lerp(normalised(self.sky_color_for(quality)), saturation);
         let glow = self.horizon_glow(quality);
         normalised(sky.lerp(normalised(glow.truncate()), glow.w * SUNSET_SHARE))
     }
@@ -870,689 +1015,11 @@ fn normalised(colour: Vec3) -> Vec3 {
     }
 }
 
-fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+pub(crate) fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Where a time is relative to another, across the 0.0/1.0 wrap.
-///
-/// Midnight is a seam, not an edge: a target a hundredth *before* 0.00
-/// is a hundredth away, not most of a day away. Written once because
-/// both the sync and the glide ask it, and they have to agree -- a
-/// correction judged large by one and small by the other is a sky that
-/// snaps and then slides.
-fn shortest_way_round(delta: f32) -> f32 {
-    if delta > 0.5 {
-        delta - 1.0
-    } else if delta < -0.5 {
-        delta + 1.0
-    } else {
-        delta
-    }
-}
-
-/// How far out the client has to be before a sync is a jump rather than
-/// a glide.
-///
-/// Two hundredths of a day, which at the fifteen-minute day this game
-/// runs is eighteen seconds -- far more than a frame of drift and far
-/// less than the difference between a menu at dusk and a world at noon.
-const SNAP_BEYOND: f32 = 0.02;
-
 #[cfg(test)]
-mod tests {
-    /// **The ambient floor is a floor, and the shader has to keep
-    /// taking it as one.**
-    ///
-    /// `direct + fill + ambient` is what this line used to be, and it
-    /// reads as obviously right: a little light everywhere, added to
-    /// whatever else there is. By day the difference is invisible --
-    /// noon is fifty times the floor. At midnight it was more than half
-    /// of everything: measured on an open meadow with the player's own
-    /// settings, the ground came out at 13.5 levels of 255, of which
-    /// this term was 7.1 and the moon was 4.8. So *the night constant
-    /// could not reach half of what the player could see*, and "make
-    /// the night darker" was asked for twice and answered in the wrong
-    /// place both times.
-    ///
-    /// Read as source rather than run on a GPU, in the same way and for
-    /// the same reason as `the_solid_entry_point_does_not_discard`: the
-    /// property is one expression in a shading language, and a test
-    /// that needs an adapter is a test that does not run in CI.
-    #[test]
-    fn the_ambient_floor_is_taken_as_a_floor_and_not_added_on_top() {
-        let source = include_str!("shader.wgsl");
-        assert!(
-            // `light_floor` is `AMBIENT_COLOR` at the Simple step and a
-            // colour at the same luminance past it -- see `MOONLIT_FLOOR`.
-            source.contains("max(direct + fill, globals.fog_params.z * light_floor)"),
-            "the ambient is no longer taken as the floor it is documented to be",
-        );
-        assert!(
-            !source.contains("direct + fill + globals.fog_params.z"),
-            "the ambient is being added to the light again, which is what made midnight bright",
-        );
-    }
-
-    /// A big correction is a jump; a small one is a glide.
-    ///
-    /// **Both halves matter and they pull opposite ways.** Easing hides
-    /// the thousandths of drift between two clocks running the same day
-    /// at the same rate, which is what a sync usually is. Easing a
-    /// *large* delta -- a session that has just begun, a window that
-    /// was paused for a minute -- is the sun visibly sliding across the
-    /// sky, which is what the player reported as "заметно
-    /// подстраивается под игровое время". A jump nobody can see beats a
-    /// slide everybody can.
-    /// The day count rides on the last sync and the hour on the sky's
-    /// own clock; when the hour wraps past midnight between syncs, the
-    /// day has to turn with it, or the season would jump back for two
-    /// seconds every night.
-    #[test]
-    fn the_calendar_carries_the_day_across_midnight() {
-        let mut sky = Sky::new(0.99, 100.0);
-        sky.on_time_sync(0.99, 7.99);
-        assert!((sky.world_days() - 7.99).abs() < 1e-5);
-        // The sky's own hour crosses midnight before the next sync
-        // arrives (`tick` would also drift it back towards the last
-        // sync, which is why the hour is set outright here).
-        sky.time_of_day = 0.01;
-        assert!((sky.world_days() - 8.01).abs() < 1e-4, "day 8 should have begun: {}", sky.world_days());
-        // An hour that merely runs a little behind the sync is the same day.
-        sky.time_of_day = 0.98;
-        assert!((sky.world_days() - 7.98).abs() < 1e-4, "still day 7: {}", sky.world_days());
-        // ...and the sync that follows the wrap agrees with the estimate.
-        sky.on_time_sync(0.02, 8.02);
-        sky.time_of_day = 0.02;
-        assert!((sky.world_days() - 8.02).abs() < 1e-4);
-    }
-
-    /// A sky at `time` of the day on the world's `days`.
-    fn on_day(time: f32, days: f32) -> Sky {
-        let mut sky = Sky::new(time, 900.0);
-        sky.on_time_sync(time, days);
-        sky
-    }
-
-    #[test]
-    fn a_moonless_midnight_is_darker_than_one_under_a_full_moon_and_both_are_night() {
-        // Day 1 is full and day 5 new (`moon::START`).
-        let (full, new) = (on_day(0.0, 1.0), on_day(0.0, 5.0));
-        assert!(full.moonlight() > 0.9, "a full moon at midnight gives {}", full.moonlight());
-        assert!(new.moonlight() < 0.02, "a new moon at midnight gives {}", new.moonlight());
-        assert!(new.sun_intensity() < full.sun_intensity() * 0.5, "the moonless night is not the darker one");
-        assert!(new.night_floor() < 0.5 && full.night_floor() > 1.3, "floors {} and {}", new.night_floor(), full.night_floor());
-        assert!(full.sun_intensity() < 0.15, "a full moon made a day of the night: {}", full.sun_intensity());
-    }
-
-    #[test]
-    fn the_full_moon_stands_opposite_the_sun_and_the_new_moon_is_up_by_day() {
-        assert!(-on_day(0.0, 1.0).moon_direction().y > 0.9, "the full moon is not high at midnight");
-        assert!(-on_day(0.0, 5.0).moon_direction().y < -0.9, "the new moon is up at midnight");
-        let noon_near_new = on_day(0.5, 5.5);
-        assert!(-noon_near_new.moon_direction().y > 0.8, "the new moon is not up with the sun");
-        // ...and a bright moon still under the horizon lights nothing: after
-        // sunset on day 2 the waning moon is more than half lit and has not
-        // risen, so the start of that night is dark.
-        let before_moonrise = on_day(0.8, 2.8);
-        assert!(before_moonrise.sun_elevation() < 0.0, "the sun is still up");
-        assert!(primitive_shared::moon::illumination(before_moonrise.world_days()) > 0.5, "the moon is not a bright one");
-        assert!(-before_moonrise.moon_direction().y < 0.0, "the moon has already risen");
-        assert!(before_moonrise.moonlight() < 1e-3, "a moon under the horizon lights the ground: {}", before_moonrise.moonlight());
-    }
-
-    #[test]
-    fn a_moonless_sky_is_darker_than_one_with_a_full_moon_in_it() {
-        let (full, new) = (on_day(0.0, 1.0).clear_sky_color(), on_day(0.0, 5.0).clear_sky_color());
-        assert!(new.length() < full.length() * 0.6, "the moonless sky {new:?} is not darker than the full moon's {full:?}");
-        // Noon's sky has no moon in it.
-        assert_eq!(on_day(0.5, 1.5).clear_sky_color(), on_day(0.5, 5.5).clear_sky_color());
-    }
-
-    #[test]
-    fn by_day_the_moon_leaves_the_light_as_it_was() {
-        for days in [1.5, 5.5, 3.5] {
-            let noon = on_day(0.5, days);
-            assert!((noon.night_floor() - 1.0).abs() < 1e-6, "the moon moved the floor at noon on day {days}");
-        }
-        assert!((on_day(0.5, 1.5).sun_intensity() - on_day(0.5, 5.5).sun_intensity()).abs() < 1e-6);
-    }
-
-    #[test]
-    fn the_sky_glides_onto_a_drift_and_jumps_onto_a_difference() {
-        let mut sky = Sky::new(0.30, 900.0);
-        sky.on_time_sync(0.305, 0.305);
-        assert_eq!(
-            sky.time_of_day, 0.30,
-            "a five-thousandth correction was jumped rather than eased"
-        );
-
-        let mut sky = Sky::new(0.30, 900.0);
-        sky.on_time_sync(0.80, 0.80);
-        assert!(
-            (sky.time_of_day - 0.80).abs() < 1e-6,
-            "half a day of correction was eased: the sun slid across the sky"
-        );
-
-        // ...and midnight is a seam, not an edge: a hundredth before
-        // 0.00 is a hundredth away, not most of a day away.
-        let mut sky = Sky::new(0.005, 900.0);
-        sky.on_time_sync(0.995, 0.995);
-        assert!(
-            (sky.time_of_day - 0.005).abs() < 1e-6,
-            "a correction across midnight was read as most of a day and jumped"
-        );
-    }
-
-    use super::*;
-
-    const LUMA: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
-
-    fn at(time: f32) -> Sky {
-        Sky::new(time, 600.0)
-    }
-
-    /// **The property the whole design rests on.** Both light colours
-    /// carry hue and nothing else, so turning coloured light on changed
-    /// what the world looks like without changing how bright it is. A
-    /// colour that drifted off luminance one would be a brightness
-    /// change smuggled in as a colour change -- which is exactly the
-    /// kind of thing that gets "fixed" later by turning the ambient up.
-    #[test]
-    fn both_light_colours_carry_hue_and_not_brightness() {
-        for step in 0..48 {
-            let sky = at(step as f32 / 48.0);
-            for (what, colour) in [("sun", sky.sun_color()), ("fill", sky.fill_color())] {
-                let luminance = colour.dot(LUMA);
-                assert!(
-                    (luminance - 1.0).abs() < 1e-3,
-                    "{what} at {step}/48 has luminance {luminance}",
-                    what = what
-                );
-                assert!(colour.min_element() > 0.0, "{what} went negative");
-                assert!(colour.is_finite(), "{what} is not a number");
-            }
-        }
-    }
-
-    /// Sunrise is orange, noon is nearly white, and night is cool. If
-    /// these three stop being true the sky is still lit -- just lit by
-    /// nothing in particular, which is where this started.
-    #[test]
-    fn the_light_is_warm_low_down_and_cool_after_dark() {
-        let warmth = |c: Vec3| c.x - c.z;
-
-        // Walk the day and take the extremes rather than guessing which
-        // hour is which: the elevation curve is the thing under test,
-        // and hard-coding a time here would test the constant instead.
-        let mut warmest = f32::MIN;
-        let mut coolest = f32::MAX;
-        let mut noon = 0.0;
-        for step in 0..96 {
-            let sky = at(step as f32 / 96.0);
-            let w = warmth(sky.sun_color());
-            warmest = warmest.max(w);
-            coolest = coolest.min(w);
-            if sky.sun_elevation() > 0.9 {
-                noon = w;
-            }
-        }
-        assert!(warmest > 0.7, "nothing in the day was warm (best {warmest})");
-        assert!(coolest < -0.2, "nothing was cool (best {coolest})");
-        assert!(
-            noon.abs() < 0.25,
-            "the midday sun is tinted {noon}, which is a filter rather than a sun"
-        );
-    }
-
-    /// The property `both_light_colours_carry_hue_and_not_brightness`
-    /// holds, at every step: the warmer key and the cooler fill change
-    /// what colour the world is and never how bright, so turning the
-    /// setting up moved the exposure of the game by nothing.
-    #[test]
-    fn every_lighting_step_changes_the_colour_of_the_light_and_not_its_brightness() {
-        use crate::engine::lighting::Quality;
-        for quality in Quality::ALL {
-            for step in 0..96 {
-                let sky = at(step as f32 / 96.0);
-                for (what, colour) in [("sun", sky.sun_color_for(quality)), ("fill", sky.fill_color_for(quality))] {
-                    let luminance = colour.dot(LUMA);
-                    assert!(
-                        (luminance - 1.0).abs() < 1e-3,
-                        "{quality:?} {what} at {step}/96 has luminance {luminance}"
-                    );
-                    assert!(colour.min_element() > 0.0 && colour.is_finite(), "{quality:?} {what} at {step}/96 is {colour}");
-                }
-            }
-        }
-    }
-
-    /// Warm is what was asked for; a yellow filter over noon is not.
-    #[test]
-    fn the_noon_sun_is_warm_and_not_a_filter_at_every_step() {
-        use crate::engine::lighting::Quality;
-        let noon = at(0.5);
-        for quality in Quality::ALL {
-            let sun = noon.sun_color_for(quality);
-            let warmth = sun.x - sun.z;
-            assert!(warmth > 0.0, "{quality:?}: the noon sun is cool ({sun})");
-            assert!(warmth < 0.25, "{quality:?}: the noon sun is tinted {warmth}, which is a filter");
-        }
-        // ...and past Simple the fill is cooler than the key, which is
-        // the whole of what makes a shaded face read as shade.
-        for quality in [Quality::Balanced, Quality::High] {
-            let (sun, fill) = (noon.sun_color_for(quality), noon.fill_color_for(quality));
-            assert!(fill.z - fill.x > sun.z - sun.x + 0.2, "{quality:?}: the shade is not cooler than the sun");
-        }
-    }
-
-    /// The flat noon sky the player asked for survives every step; what
-    /// the setting changes is the evening.
-    #[test]
-    fn the_noon_sky_is_the_same_flat_blue_at_every_step() {
-        use crate::engine::lighting::Quality;
-        for quality in Quality::ALL {
-            assert_eq!(at(0.5).sky_color_for(quality), at(0.5).sky_color(), "{quality:?} repainted noon");
-            assert_eq!(at(0.5).horizon_glow(quality).w, 0.0, "{quality:?} put a sunset at noon");
-        }
-    }
-
-    /// Simple adds nothing; the glow belongs to a low sun and nowhere
-    /// else; the halo belongs to the top step.
-    #[test]
-    fn the_sunset_glow_is_a_low_sun_and_nothing_else() {
-        use crate::engine::lighting::Quality;
-        use primitive_shared::weather::Weather;
-        let sunset = at(0.75);
-        assert_eq!(sunset.horizon_glow(Quality::Simple), glam::Vec4::ZERO);
-        assert_eq!(sunset.sun_haze(Quality::Simple), glam::Vec4::ZERO);
-        assert_eq!(sunset.sun_haze(Quality::Balanced), glam::Vec4::ZERO, "the halo is a High purchase");
-        assert!(sunset.sun_haze(Quality::High).truncate().length() > 0.1, "High has no halo at sunset");
-
-        let glow = sunset.horizon_glow(Quality::Balanced);
-        assert!(glow.w > 0.6, "sunset has almost no glow: {glow}");
-        assert!(glow.x > glow.y && glow.y > glow.z, "the sunset glow is not orange: {glow}");
-        assert_eq!(at(0.0).horizon_glow(Quality::Balanced).w, 0.0, "midnight glows");
-
-        // Weather is the first thing to take it.
-        let mut storm = at(0.75);
-        storm.set_weather(Weather::Storm);
-        for _ in 0..400 {
-            storm.tick(0.05);
-            storm.time_of_day = 0.75;
-        }
-        assert!(storm.horizon_glow(Quality::Balanced).w < 0.01, "a storm kept its sunset");
-        assert!(storm.sun_haze(Quality::High).truncate().length() < 0.01, "a storm kept its halo");
-    }
-
-    /// The whole reason the evening sky changed: Simple paints every
-    /// direction orange while the sun sets, and past it the side away
-    /// from the sun keeps a colour of its own.
-    #[test]
-    fn the_evening_sky_away_from_the_sun_is_not_orange() {
-        use crate::engine::lighting::Quality;
-        let sunset = at(0.75);
-        let simple = sunset.sky_color_for(Quality::Simple);
-        let balanced = sunset.sky_color_for(Quality::Balanced);
-        assert!(simple.x > simple.z * 2.0, "the Simple sunset is no longer the orange this was measured against");
-        assert!(balanced.z >= balanced.x, "the sky behind a Balanced sunset is orange: {balanced}");
-    }
-
-    /// Overcast has no beam to be warm. The colour goes with the
-    /// brightness rather than leaving a grey sky lit by an orange sun,
-    /// which is the arrangement that reads as a bug.
-    #[test]
-    fn a_storm_takes_the_colour_out_of_the_light() {
-        let mut clear = at(0.25);
-        let mut storm = at(0.25);
-        storm.set_weather(primitive_shared::weather::Weather::Storm);
-        // The overcast figure is eased, so it has to be given time to
-        // arrive -- see `set_weather`.
-        for _ in 0..2000 {
-            clear.tick(0.05);
-            storm.tick(0.05);
-        }
-        let spread = |c: Vec3| c.max_element() - c.min_element();
-        assert!(
-            spread(storm.sun_color()) < spread(clear.sun_color()) + 1e-3,
-            "a storm was more strongly coloured than a clear sky"
-        );
-    }
-
-    /// The light never jumps, and least of all at sunset.
-    ///
-    /// **It used to jump hardest exactly there.** The curve is written
-    /// in two halves, one for the sun above the horizon and one for
-    /// below, and they were built from different numbers: the lower
-    /// half faded from 0.35 down to the night floor, the upper climbed
-    /// from the *night floor* up to noon. So the instant the sun
-    /// touched zero the light fell to 0.09 and the next instant it was
-    /// back at 0.35 -- a hole in the daylight, a fifth of a second wide
-    /// at this game's day length, at the one moment a player is looking
-    /// at the sky. Reported as "the evening darkens too abruptly".
-    ///
-    /// Asserted as a bound on the step rather than as a value, because
-    /// the value is a design decision and the smoothness is not. A
-    /// thousand samples is one every 0.9 seconds of real time at the
-    /// default day length; a step of a twentieth across one of those is
-    /// already a visible change, and the old seam was five times that.
-    #[test]
-    fn the_daylight_never_steps_and_the_worst_of_it_is_not_at_sunset() {
-        const SAMPLES: usize = 1000;
-        const MOST: f32 = 0.05;
-
-        let light_at = |t: f32| Sky::new(t, 900.0).clear_sun_intensity();
-
-        let mut worst = (0.0_f32, 0.0_f32);
-        let mut previous = light_at(0.0);
-        for i in 1..=SAMPLES {
-            let t = i as f32 / SAMPLES as f32;
-            let now = light_at(t);
-            let step = (now - previous).abs();
-            if step > worst.1 {
-                worst = (t, step);
-            }
-            previous = now;
-        }
-        assert!(
-            worst.1 <= MOST,
-            "the light steps by {} at {} of the day, which reads as a flicker",
-            worst.1,
-            worst.0,
-        );
-
-        // ...and specifically not at the horizon, which is where the
-        // two halves meet and where the seam was.
-        let before = light_at(0.749);
-        let at = light_at(0.750);
-        let after = light_at(0.751);
-        assert!(
-            before >= at && at >= after,
-            "the light rises again at sunset: {before} then {at} then {after}",
-        );
-    }
-
-    #[test]
-    fn noon_is_bright_and_midnight_is_not() {
-        let noon = Sky::new(0.5, 600.0);
-        let midnight = Sky::new(0.0, 600.0);
-        assert!(noon.sun_intensity() > 0.9);
-        assert!(midnight.sun_intensity() < 0.15);
-        assert!(noon.sun_elevation() > 0.99);
-        assert!(midnight.sun_elevation() < -0.99);
-    }
-
-    #[test]
-    fn the_sun_is_overhead_at_noon() {
-        let noon = Sky::new(0.5, 600.0);
-        // Light travels downward at noon.
-        assert!(noon.sun_direction().y < -0.9);
-    }
-
-    #[test]
-    fn time_wraps_instead_of_running_away() {
-        let mut sky = Sky::new(0.99, 10.0);
-        sky.tick(1.0);
-        assert!((0.0..1.0).contains(&sky.time_of_day), "{}", sky.time_of_day);
-    }
-
-    #[test]
-    fn weather_arrives_over_seconds_rather_than_between_two_frames() {
-        use primitive_shared::weather::Weather;
-        let mut sky = Sky::new(0.5, 100_000.0);
-        sky.set_weather(Weather::Storm);
-        assert_eq!(sky.overcast(), 0.0, "the message is instant, the sky is not");
-        sky.tick(1.0);
-        let after_a_second = sky.overcast();
-        assert!(
-            after_a_second > 0.0 && after_a_second < 0.5,
-            "a front that arrives in a second is a switch: {after_a_second}"
-        );
-        for _ in 0..60 {
-            sky.tick(0.5);
-        }
-        assert!((sky.overcast() - 1.0).abs() < 1e-3, "it never got there: {}", sky.overcast());
-        // ...and it clears again, rather than only ever getting darker.
-        sky.set_weather(Weather::Clear);
-        for _ in 0..60 {
-            sky.tick(0.5);
-        }
-        assert!(sky.overcast() < 1e-3, "the storm never lifted: {}", sky.overcast());
-    }
-
-    #[test]
-    fn a_storm_darkens_the_ground_and_not_only_the_sky() {
-        // The half of `set_weather`'s promise that was never written.
-        use primitive_shared::weather::Weather;
-        let mut clear = Sky::new(0.5, 100_000.0);
-        let mut storm = Sky::new(0.5, 100_000.0);
-        storm.set_weather(Weather::Storm);
-        for _ in 0..120 {
-            clear.tick(0.5);
-            storm.tick(0.5);
-        }
-        assert!(
-            storm.sun_intensity() < clear.sun_intensity() * 0.7,
-            "a storm at noon is as bright as a clear one: {} vs {}",
-            storm.sun_intensity(),
-            clear.sun_intensity()
-        );
-        // ...and it is still daylight. A storm is gloomy, not night.
-        assert!(storm.sun_intensity() > Sky::new(0.0, 600.0).sun_intensity());
-    }
-
-    #[test]
-    fn a_rainy_noon_is_not_darker_than_the_night_it_is_blended_over() {
-        // The sky colour used to dim the storm grey by an intensity that
-        // already had the storm in it. Cheap to get wrong, and it comes
-        // out as a noon darker than dusk.
-        use primitive_shared::weather::Weather;
-        let mut storm = Sky::new(0.5, 100_000.0);
-        storm.set_weather(Weather::Storm);
-        for _ in 0..120 {
-            storm.tick(0.5);
-        }
-        let midnight = Sky::new(0.0, 600.0);
-        let brightness = |c: Vec3| c.x + c.y + c.z;
-        assert!(
-            brightness(storm.sky_color()) > brightness(midnight.sky_color()) * 2.0,
-            "a storm at noon looks like midnight: {:?}",
-            storm.sky_color()
-        );
-    }
-
-    #[test]
-    fn a_sync_across_the_midnight_wrap_takes_the_short_way() {
-        let mut sky = Sky::new(0.99, 100_000.0);
-        sky.on_time_sync(0.01, 0.01);
-        for _ in 0..60 {
-            sky.tick(1.0 / 60.0);
-        }
-        // Should have crossed 0.0 forward, not run backwards through noon.
-        assert!(
-            sky.time_of_day < 0.1 || sky.time_of_day > 0.98,
-            "took the long way round: {}",
-            sky.time_of_day
-        );
-    }
-
-    #[test]
-    fn dusk_takes_minutes_rather_than_three_quarters_of_one() {
-        // **"Ночь быстро наступает".** Two numbers made it: how steeply the
-        // light falls once the sun is down (`TWILIGHT_FALL`) and how long a
-        // day is (`ServerSettings::day_length_seconds`). Written apart, each
-        // looked defensible -- a physically right twilight, a brisk day --
-        // and together they were a sunset a player could miss by looking at
-        // their inventory. So this holds them against each other, in the
-        // seconds somebody actually waits: at the eighth power and a
-        // fifteen-minute day it was 45 seconds, and the pair is only right
-        // when measured as a pair.
-        let day = primitive_server::settings::ServerSettings::default().day_length_seconds;
-        // How much of the light between the night floor and dusk is left:
-        // one at the moment the sun touches the horizon, nought once the
-        // world is down on the floor the moon leaves it (see `MOONLESS`).
-        let left = |t: f32| {
-            let sky = Sky::new(t, day);
-            let night = NIGHT_INTENSITY * (MOONLESS + (FULL_MOON - MOONLESS) * sky.moonlight());
-            (sky.clear_sun_intensity() - night) / (DUSK_INTENSITY - night)
-        };
-        let mut seconds = 0.0f32;
-        while seconds < day && left(0.75 + seconds / day) > 0.05 {
-            seconds += 1.0;
-        }
-        // A share of the day rather than seconds: the day has been fifteen,
-        // twenty and now thirty minutes long, and the fall of the light
-        // stretches with it -- 107 seconds at twenty minutes, 160 at thirty.
-        // What has to hold is that it is minutes, never the 45 seconds of
-        // a fifteen-minute day at the old power.
-        assert!(
-            (0.07 * day..=0.10 * day).contains(&seconds) && seconds >= 90.0,
-            "dusk lasts {seconds} seconds of a {day}-second day; it was 45 when a player said the night falls too fast"
-        );
-        // And the ends of the day are where they were: this stretched the
-        // middle of the fall, it did not lift the night or dim the noon.
-        assert!((Sky::new(0.5, day).clear_sun_intensity() - 1.0).abs() < 1e-6, "noon moved");
-        assert!(left(0.0) < 0.001, "midnight is no longer on the floor: {}", left(0.0));
-    }
-
-    /// A sky that has been in `weather` for `seconds`, stepped at thirty
-    /// frames, starting clear.
-    fn weathered(weather: primitive_shared::weather::Weather, seconds: f32, mut each: impl FnMut(&Sky)) -> Sky {
-        let mut sky = on_day(0.5, 12.5);
-        sky.set_weather(weather);
-        for _ in 0..(seconds * 30.0) as usize {
-            sky.tick(1.0 / 30.0);
-            each(&sky);
-        }
-        sky
-    }
-
-    #[test]
-    fn the_clouds_close_in_before_the_rain_falls_and_the_rain_stops_before_they_clear() {
-        use primitive_shared::weather::Weather;
-        let mut first_rain = None;
-        let sky = weathered(Weather::Rain, 20.0, |sky| {
-            if first_rain.is_none() && sky.rain_arrived() > 0.0 {
-                first_rain = Some(sky.overcast());
-            }
-        });
-        let covered = first_rain.expect("rain never arrived in twenty seconds of rain");
-        assert!(
-            covered >= Weather::Rain.intensity() * 0.45,
-            "the first drops fell out of a sky only {covered:.2} overcast"
-        );
-        assert!((sky.rain_arrived() - 1.0).abs() < 1e-4, "the rain never reached full strength under a closed sky");
-
-        let mut clearing = sky;
-        clearing.set_weather(Weather::Clear);
-        clearing.tick(1.0 / 30.0);
-        assert_eq!(clearing.rain_arrived(), 0.0, "rain went on falling after the weather cleared");
-        assert!(clearing.overcast() > 0.4, "the deck vanished with the rain instead of lingering");
-    }
-
-    #[test]
-    fn the_clouds_run_with_the_wind_and_faster_in_a_storm_than_on_a_fair_day() {
-        use primitive_shared::weather::Weather;
-        let travelled = |weather: Weather| {
-            let mut sky = on_day(0.5, 12.5);
-            sky.set_weather(weather);
-            let mut sum = glam::Vec2::ZERO;
-            let mut path = 0.0;
-            let mut last = sky.cloud_drift();
-            for _ in 0..(20.0 * 30.0) as usize {
-                sky.tick(1.0 / 30.0);
-                // Unwrapped, so a step across `CLOUD_WRAP` is not a jump.
-                let step = sky.cloud_drift() - last;
-                let step = step - (step / CLOUD_WRAP).round() * CLOUD_WRAP;
-                sum += step;
-                path += step.length();
-                last = sky.cloud_drift();
-            }
-            // The wind a moment in, which is what it was over the run to a
-            // few per cent: it veers over hours.
-            let wind = primitive_shared::raft::wind(on_day(0.5, 12.5).world_days() + 10.0 / 900.0, weather);
-            (sum, path, wind)
-        };
-        let (fair, fair_path, fair_wind) = travelled(Weather::Clear);
-        let (storm, storm_path, storm_wind) = travelled(Weather::Storm);
-        assert!(storm_wind.strength > fair_wind.strength, "the storm's wind is no stronger than a fair day's");
-        assert!(storm_path > fair_path, "a storm deck moved {storm_path} and a fair one {fair_path}");
-        for (moved, path, wind) in [(fair, fair_path, fair_wind), (storm, storm_path, storm_wind)] {
-            let expected = (CLOUD_CALM_SPEED + CLOUD_WIND_SPEED * wind.strength) * CLOUD_SCALE * 20.0;
-            assert!(
-                (path / expected - 1.0).abs() < 0.15,
-                "the deck moved {path} in twenty seconds of a wind that carries it {expected}"
-            );
-            // The drift runs against the wind (the layer is sampled at world
-            // plus drift), so the deck itself goes the wind's way.
-            let (sin, cos) = wind.toward.sin_cos();
-            let along = -moved.normalize().dot(glam::Vec2::new(cos, sin));
-            assert!(along > 0.9, "the deck ran {along:.2} along the wind it is blown by");
-        }
-    }
-
-    /// **A rain cloud is darker than a fair one, and there is more of it.**
-    /// Read as source, for the reason the ambient floor's test is: the
-    /// property is three lines of `sky.wgsl`, and a test that needs an adapter
-    /// does not run in CI. `sky_repro` has the pictures.
-    #[test]
-    fn rain_clouds_are_darker_and_cover_more_of_the_sky_than_fair_ones() {
-        let source = include_str!("sky.wgsl").replace("\r\n", "\n");
-        let luma = |v: &str| {
-            let parts: Vec<f32> = v.split(',').map(|p| p.trim().parse::<f32>().expect("a number")).collect();
-            0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2]
-        };
-        for name in ["sunlit", "shaded"] {
-            let line = source
-                .lines()
-                .find(|l| l.trim_start().starts_with(&format!("let {name} = mix(")))
-                .unwrap_or_else(|| panic!("no `{name}` cloud colour in sky.wgsl"));
-            let vectors: Vec<&str> = line.split("vec3<f32>(").skip(1).map(|v| v.split(')').next().unwrap()).collect();
-            assert_eq!(vectors.len(), 2, "`{name}` is not a mix of two colours: {line}");
-            assert!(line.contains("overcast"), "`{name}` does not follow the weather: {line}");
-            assert!(luma(vectors[1]) < luma(vectors[0]) * 0.6, "the {name} side of a rain cloud is not much darker: {line}");
-        }
-        assert!(
-            source.contains("let cover = mix(globals.sky_params.y, 0.94, overcast);"),
-            "the deck no longer spreads toward nearly solid under weather"
-        );
-        assert!(
-            source.contains("let drift = vec2<f32>(globals.glow_dir.y, globals.glow_dir.w);"),
-            "the deck no longer drifts on the wind the CPU integrates"
-        );
-    }
-
-    #[test]
-    fn a_bolt_lights_the_world_for_an_instant_and_then_leaves_it_as_dark_as_it_was() {
-        // The flash is the whole of how a bolt is drawn -- no mesh, no
-        // pass, no shape in the sky. See `Sky::strike`.
-        let mut sky = Sky::new(0.5, 900.0);
-        sky.set_weather(primitive_shared::weather::Weather::Storm);
-        // Let the front arrive, so the comparison is storm against storm.
-        for _ in 0..600 {
-            sky.tick(0.05);
-        }
-        let dark = sky.sun_intensity();
-        let grey = sky.sky_color();
-        sky.strike();
-        assert!(sky.flash() > 0.9, "the flash did not start at full");
-        assert!(sky.sun_intensity() > dark, "a bolt did not light the ground");
-        assert!(
-            sky.sky_color().length() > grey.length(),
-            "the cloud the bolt was inside did not light up"
-        );
-        // ...and it is gone in a fifth of a second, not a second.
-        sky.tick(primitive_shared::lightning::FLASH_SECONDS * 0.5);
-        assert!(sky.flash() < 0.3, "the flash held its brightness: {}", sky.flash());
-        sky.tick(primitive_shared::lightning::FLASH_SECONDS);
-        assert_eq!(sky.flash(), 0.0);
-        // Back to the storm's own light -- near enough, because the sun
-        // itself has moved a fraction of a degree in the meantime.
-        assert!(
-            (sky.sun_intensity() - dark).abs() < 0.01,
-            "the world stayed brighter after the bolt: {} against {dark}",
-            sky.sun_intensity()
-        );
-    }
-}
+#[path = "sky_tests.rs"]
+mod tests;

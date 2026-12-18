@@ -30,16 +30,18 @@ use crate::ui::field::{Motion, TextField};
 use crate::ui::widgets::{self, Painter, Rect};
 use crate::logic::worlds::{self, Worlds};
 use crate::ui::lang::{Language, Msg};
-use primitive_shared::worldgen::{Preset, Scale, Zone};
+use primitive_shared::meadow::Density;
+use primitive_shared::upheaval::Frequency;
+use primitive_shared::worldgen::making::Stage;
+use primitive_shared::worldgen::{Edition, PlanetSize, Preset, Scale, Zone};
 
-/// The skin every screen in this file is drawn in. See `widgets::Theme`.
-const MENU: widgets::Theme = widgets::Theme::DARK;
 
 /// How dark the world behind a menu is pushed.
 ///
 /// Nearly opaque: a menu is what you look at *instead of* the world, and
 /// a legible list matters more than a glimpse of the sky behind it.
-const MENU_SCRIM: [f32; 4] = [0.03, 0.035, 0.05, 0.86];
+// A neutral veil darkens the world without tinting it.
+const MENU_SCRIM: [f32; 4] = [0.0000, 0.0000, 0.0000, 0.88];
 
 /// How bright the menu's own world actually gets, as a luminance, and
 /// how hard the interface has to push it back.
@@ -87,7 +89,7 @@ const SCENE_HIGHLIGHT_UNDERGROUND: f32 = 0.04;
 /// `SCENE_HIGHLIGHT_OUTDOORS` at the 4.5:1 body-text floor. Both halves
 /// of that -- that it is enough, and that it is not more than enough --
 /// are checked by `every_word_over_the_menu_scene_is_readable_at_its_worst`.
-const VEIL_OUTDOORS: [f32; 4] = [0.03, 0.035, 0.05, 0.85];
+const VEIL_OUTDOORS: [f32; 4] = [0.0000, 0.0000, 0.0000, 0.88];
 
 /// ...and a cave.
 ///
@@ -99,7 +101,7 @@ const VEIL_OUTDOORS: [f32; 4] = [0.03, 0.035, 0.05, 0.85];
 /// having it on. What this alpha is for is the interface: enough
 /// separation that the dark panels read as panels standing in front of
 /// rock rather than as holes in it.
-const VEIL_UNDERGROUND: [f32; 4] = [0.03, 0.035, 0.05, 0.35];
+const VEIL_UNDERGROUND: [f32; 4] = [0.0000, 0.0000, 0.0000, 0.35];
 
 /// Which of the two a place gets.
 const fn veil_for(place: Place) -> [f32; 4] {
@@ -118,6 +120,9 @@ const fn veil_for(place: Place) -> [f32; 4] {
 enum ControlUnderHand {
     Stick,
     Button(usize),
+    /// The gauges' panel, which is not a control and is arranged like one:
+    /// `settings::TouchLayout::gauges`.
+    Gauges,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -237,6 +242,17 @@ pub enum Screen {
     /// field, for `Confirm`'s reason: it is impossible to arrive here and
     /// rename a world other than the one that was asked about.
     RenamingWorld(usize),
+    /// The first launch's question: what the player is called.
+    ///
+    /// **Before the main menu, and once.** The name was a settings row
+    /// with `player` in it, and a player who never opened the settings
+    /// walked onto a server as `player` beside two others of the same
+    /// name. A screen with one box on it, shaped like `RenamingWorld`,
+    /// because that is the form a phone already knows how to type into
+    /// (`accepts_text`, the field boxes the keyboard is raised for).
+    /// There is no way past it but a name: Escape and Back do nothing
+    /// here, since "skip" would be the `player` it exists to replace.
+    ChoosingName,
     Servers,
     /// The add/edit server form. `Some(index)` edits an existing entry.
     Editing(Option<usize>),
@@ -254,6 +270,15 @@ pub enum Screen {
     /// exactly where the key bindings are no use -- the two swap places
     /// in the settings footer.
     TouchControls,
+    /// The list a new button of the player's own is given its binding
+    /// from, reached by `+ BUTTON` on [`Screen::TouchControls`].
+    ///
+    /// **A list of the bindings by name, not "press the key"**, which is
+    /// how the controls screen rebinds: this screen exists for a phone, and
+    /// a phone has no keyboard to press the key on. Named as the controls
+    /// screen names them, with the key each is on now beside it, so the
+    /// player chooses what the button *does*.
+    PickTouchKey,
     /// Key bindings. Its own screen rather than more rows on Settings:
     /// eleven actions is already as long as that list, and rebinding
     /// swallows the next keypress, which the rest of the screen must
@@ -293,47 +318,32 @@ pub enum Screen {
     },
     /// Shown over the world, so it deliberately doesn't cover it.
     Paused,
+    /// A window the server opened -- at the door, before the world, or in
+    /// it. Drawn by `ui::server_form` in a frame no game screen has.
+    ServerForm,
+    /// The server asked for its own password and none (or the wrong one)
+    /// was given: one box, and the choice of using it once or keeping it.
+    /// The index is the server list's, carried for `Confirm`'s reason.
+    ServerPassword { index: usize, wrong: bool },
+    /// The server at this address showed a different key from the one
+    /// remembered -- see `net::trust`. Both fingerprints, and a yes that
+    /// has to be pressed on purpose.
+    KeyChanged { index: usize, remembered: String, offered: String },
+    /// The planet a world was just made on, from orbit: where to land.
+    /// What it shows is `Menu::orbit`, made with the world by `main.rs`.
+    ///
+    /// **After the form, not a row on it.** The planet cannot be looked at
+    /// until its seed, size and type are chosen, and a form that redrew a
+    /// globe every time the seed box took a digit would be reading a planet
+    /// per keystroke on a phone.
+    Orbit,
 }
 
-/// Two buttons side by side, brought back onto the glass.
-///
-/// `split` is how far each sits from the middle and `width` how wide it
-/// is, both at the size that was asked for. At the top of the
-/// interface-size range that pair is wider than a 4:3 window -- so both
-/// are scaled by whatever it takes to fit, together, which keeps the
-/// gap between them proportional instead of squeezing one of them into
-/// the other.
-fn side_by_side(layout: widgets::Layout, split: f32, width: f32) -> (f32, f32) {
-    let reach = split + width / 2.0;
-    let room = layout.edge();
-    if reach <= room || reach <= 0.0 {
-        return (split, width);
-    }
-    let shrink = room / reach;
-    (split * shrink, width * shrink)
-}
-
-/// Air between two buttons standing side by side under a panel: the four
-/// hundredths the settings screen has always left between CONTROLS and DONE.
-const BUTTON_GAP: f32 = 0.04;
-
-/// Columns `from..=to` of a row of `count` equal buttons laid across
-/// `span`, with `gap` between neighbours.
-///
-/// **Why the buttons under a panel are cut from the panel.** Each screen
-/// sized its own: three thirds of the width with a tenth taken off, four
-/// quarters with a twenty-fifth, and a BACK half a unit wide under both.
-/// No two screens agreed and nothing lined up with anything -- the world
-/// list's row stopped five hundredths inside the panel's edges, the server
-/// list's two, and BACK lined up with neither. Laid out of the panel's own
-/// width the row's outer edges *are* the panel's, and a button alone on the
-/// next row is one or two of the same columns, so the eye runs straight
-/// down the screen along one set of lines.
-///
-/// Rejected: one button width for every screen. It is the obvious
-/// consistency and it is wrong both ways -- four of the forms' buttons are
-/// wider than a desktop panel, and one of the lists' is a sliver under a
-/// phone's panel twice as wide.
+/// Columns `from..=to` of a row of `count` equal parts laid across
+/// `span`, with `gap` between neighbours: how a form row is shared by two
+/// controls, or by a field and its RANDOM button, so the parts' outer
+/// edges are the row's. The buttons under a screen are not cut this way
+/// any more -- they stand on the frame's bar (`Frame`).
 fn columns(span: (f32, f32), count: usize, gap: f32, from: usize, to: usize) -> (f32, f32) {
     let count = count.max(1) as f32;
     let width = ((span.1 - span.0) - gap * (count - 1.0)) / count;
@@ -341,6 +351,180 @@ fn columns(span: (f32, f32), count: usize, gap: f32, from: usize, to: usize) -> 
         span.0 + from as f32 * (width + gap),
         span.0 + to as f32 * (width + gap) + width,
     )
+}
+
+// ---- the frame every full-screen menu is laid into ----
+//
+// **The owner's three rules, as one piece of arithmetic.** "Sizes from
+// three or four fixed values: one button height in the whole game, the
+// buttons of one column the same width, gaps a multiple of one step";
+// "the screen's title always in one place"; "the actions -- Create,
+// Cancel, Back -- always at the bottom right, in one order". Every menu
+// screen used to lay itself out from a title height of its own (0.42 on
+// the delete question, 0.62 on a failed connection, 0.74 on a form, 0.86
+// on the server list) with its buttons under its panel in columns cut
+// from that panel, a BACK on a row of its own in the middle of one, a
+// DONE centred under another. Each was reasonable alone; screen to screen
+// nothing was where it had been, which is what "тупое расположение" was
+// about.
+//
+// [`Frame`] is the answer: the title's capitals at [`TITLE_TOP`], the
+// action bar on [`BAR_FLOOR`] with its buttons right-aligned in the order
+// given -- the action the screen is for first, the way out last, in the
+// corner -- every one of them [`button_height`] tall and as wide as the
+// widest word on that bar, the help line or the notice on the same row at
+// the left, and the body between the two, everything aligned to the
+// frame's two edges. Gaps are [`STEP`]s.
+//
+// Rejected:
+//
+// * **A frame per screen kind** (forms, lists, dialogs). Three frames is
+//   three places for the title and three corners for BACK, which is the
+//   complaint again in a tidier file.
+// * **The actions centred under the panel**, which is what the forms did.
+//   Centred is where one button looks right; with two it is a pair whose
+//   order a player has to read, and with six (the world list) it was two
+//   rows of three with BACK in the middle of the lower one.
+// * **One button width for the whole game.** A word that fits a desktop's
+//   bar is wider than a phone's finger-wide button; the rule kept is one
+//   width *per bar*, which is what the eye compares.
+
+/// One step: every gap and pad of a menu screen is a whole number of
+/// these, grown with the interface (`Layout::at`).
+const STEP: f32 = 0.02;
+
+/// Where every screen's name stands -- the top of its capitals -- on
+/// every screen, at every size. Not grown: a title is read once and
+/// never pressed, and the band under it is what the size setting is for.
+const TITLE_TOP: f32 = 0.92;
+
+/// The floor of the action bar: three steps' air under it at the bottom
+/// of the glass. On a phone a form's bar is under the keyboard while it
+/// is up, as the buttons under a form always were: the keyboard goes
+/// down with BACK, and a form whose six rows have to stand over the
+/// keys has no room left for a bar beside them.
+const BAR_FLOOR: f32 = -0.94;
+
+/// The one height every menu button has: a tenth of the glass at a
+/// desktop's size, grown with the setting up to a fifth of it, never
+/// under a finger.
+///
+/// **Capped, because the bar and the title are what a screen cannot give
+/// up.** At size four an uncapped button was two fifths of the glass, the
+/// bar and its help line took most of a phone, and the settings' rows
+/// were squeezed into what was left until their buttons were under a
+/// finger. A fifth of the glass is already a button a thumb cannot miss.
+fn button_height(layout: widgets::Layout) -> f32 {
+    layout.at(0.10).min(0.20).max(layout.finger())
+}
+
+/// One [`STEP`] at this layout's size, grown with the setting up to twice
+/// its desktop size -- for the frame's own gaps, for `button_height`'s
+/// reason.
+fn step(layout: widgets::Layout) -> f32 {
+    layout.at(STEP).min(STEP * 2.0)
+}
+
+/// A menu screen's frame: its column, its body and its action bar. See
+/// the notes above.
+#[derive(Debug, Clone, Copy)]
+struct Frame {
+    layout: widgets::Layout,
+    /// The band between the title and the action bar, as wide as the
+    /// screen's column. A screen lays its panel out in here.
+    body: Rect,
+    /// The bar's bottom row: the help line at its left, the buttons at
+    /// its right.
+    bar: Rect,
+    /// How wide every button on the bar is, and how many stand on a row.
+    button_width: f32,
+    per_row: usize,
+    /// How many buttons the bar carries.
+    count: usize,
+    /// Whether the help line has a row of its own over the bar, because
+    /// the buttons left it too little room beside them.
+    help_above: bool,
+    /// Whether the screen's name is drawn. Always, but on a phone's forms:
+    /// there the fields are packed against the top of the glass, over the
+    /// keyboard, and the title gives its band to them.
+    titled: bool,
+}
+
+impl Frame {
+    /// The frame for a screen whose column is `half_width` each side of
+    /// the middle, carrying `actions` (their labels, in bar order) and a
+    /// help line `help` (empty for none). `typed` is a screen with fields
+    /// a phone's keyboard comes up for (see `titled`).
+    fn of(layout: widgets::Layout, half_width: f32, actions: &[&str], help: &str, typed: bool) -> Self {
+        let half = half_width.min(layout.edge());
+        let gap = step(layout);
+        let span = half * 2.0;
+        let count = actions.len();
+        // The one button height, unless the bar would need more than a third
+        // of the glass for it -- six actions at size four on a 4:3 window
+        // came to six rows and ran off the top. Then the buttons are made
+        // shorter, never under a finger, and narrower with their words.
+        let mut height = button_height(layout);
+        let (mut button_width, mut per_row, mut rows) = (span, 1, count.max(1));
+        for _ in 0..12 {
+            let widest = actions.iter().map(|label| widgets::button_width_for(label, height)).fold(layout.at(0.36), f32::max);
+            button_width = widest.min(span);
+            per_row = (((span + gap) / (button_width + gap)).floor() as usize).max(1);
+            rows = count.div_ceil(per_row).max(1);
+            // Rows filled evenly: six on two rows is three and three, not
+            // five and PLAY alone over them.
+            per_row = count.div_ceil(rows).max(1);
+            if rows as f32 * (height + gap) <= 0.66 || height <= layout.finger() {
+                break;
+            }
+            height = (height * 0.85).max(layout.finger());
+        }
+        let bar = Rect::new(-half, BAR_FLOOR, half, BAR_FLOOR + height);
+        // The help line beside the bottom row if it fits there at the
+        // quiet size, over the bar if not.
+        let in_bottom_row = count - (rows - 1) * per_row;
+        let buttons = in_bottom_row as f32 * (button_width + gap);
+        let room = span - buttons - gap;
+        let help_above = !help.is_empty() && widgets::measure(help, layout.at(widgets::size::note())) > room;
+        let mut bar_top = bar.y1 + (rows - 1) as f32 * (height + gap);
+        if help_above {
+            bar_top += widgets::line_height(layout.at(widgets::size::note())) + gap;
+        }
+        let titled = !(typed && layout.keyboard_top().is_some());
+        let body_top = if titled {
+            TITLE_TOP - widgets::cell_height(crate::ui::style::size(crate::ui::style::Text::Display)) - step(layout) * 2.0
+        } else {
+            TITLE_TOP
+        };
+        let body = Rect::new(-half, bar_top + step(layout) * 2.0, half, body_top);
+        Self { layout, body, bar, button_width, per_row, count, help_above, titled }
+    }
+
+    /// Where the `index`th action of the bar is: right-aligned, the last
+    /// in the bottom-right corner, rows filling upward.
+    fn action(&self, index: usize) -> Rect {
+        let height = self.bar.height();
+        let gap = step(self.layout);
+        let from_end = self.count - 1 - index;
+        let (row, column_from_right) = (from_end / self.per_row, from_end % self.per_row);
+        let x1 = self.bar.x1 - column_from_right as f32 * (self.button_width + gap);
+        let y0 = self.bar.y0 + row as f32 * (height + gap);
+        Rect::new(x1 - self.button_width, y0, x1, y0 + height)
+    }
+
+    /// The room the help line or a notice has: left of the bottom row's
+    /// buttons, or a row of its own over the bar.
+    fn help_room(&self) -> Rect {
+        let gap = step(self.layout);
+        if self.help_above {
+            let rows = self.count.div_ceil(self.per_row).max(1);
+            let y0 = self.bar.y1 + (rows - 1) as f32 * (self.bar.height() + gap) + gap;
+            let line = widgets::line_height(self.layout.at(widgets::size::note()));
+            return Rect::new(self.bar.x0, y0, self.bar.x1, y0 + line);
+        }
+        let leftmost = if self.count == 0 { self.bar.x1 + gap } else { self.action(self.count.saturating_sub(self.per_row.min(self.count))).x0 };
+        Rect::new(self.bar.x0, self.bar.y0, leftmost - gap, self.bar.y1)
+    }
 }
 
 /// Where a form's rows go and how big they are.
@@ -384,34 +568,34 @@ struct FormRows {
 }
 
 impl FormRows {
-    /// Lays `count` rows out for this screen.
-    ///
-    /// `desktop` is the arrangement that has to come out unchanged on a
-    /// desktop: the panel top, the pitch, and the air above and below.
-    fn plan(layout: widgets::Layout, count: usize, desktop: (f32, f32, f32, f32)) -> Self {
-        let (top, pitch, head, tail) = desktop;
-        if let Some(_keyboard) = layout.keyboard_top() {
-            // Packed against the top of the glass and onto one line
-            // each, so that even the last of them clears the keyboard.
-            let field = layout.at(0.11).max(layout.finger());
-            let pitch = field + layout.at(0.02);
+    /// The same rows, laid into a screen's [`Frame`]: the panel's top is
+    /// the top of the frame's body, and the rows are squeezed (never
+    /// grown past what was asked) to the body less one line for the
+    /// explanation under the panel (`Menu::explain_under`).
+    fn in_frame(layout: widgets::Layout, count: usize, frame: &Frame, (pitch, head, tail): (f32, f32, f32)) -> Self {
+        let explanation = widgets::line_height(layout.at(widgets::size::note())) + layout.at(STEP);
+        if layout.keyboard_top().is_some() {
+            // Labels beside the fields, one line a row, a finger tall --
+            // and at a large size squeezed to the body, so the last row
+            // does not run down into the bar.
+            let stack = (0.11 + STEP) * count as f32 + STEP * 3.0;
+            let content = layout.squeezed(frame.body.height() - explanation, stack);
+            let field = content.at(0.11).max(layout.finger());
             return Self {
-                top: 0.86,
-                pitch,
+                top: frame.body.y1,
+                pitch: field + content.at(STEP),
                 field,
                 label_drop: 0.0,
-                head: layout.at(0.03),
-                tail: layout.at(0.03),
-                label_column: layout.at(0.42),
-                label_size: layout.content(),
+                head: content.at(STEP * 1.5),
+                tail: content.at(STEP * 1.5),
+                label_column: content.at(0.42),
+                label_size: content.content(),
             };
         }
-        // The vertical band the stack has, and what it comes to at a
-        // desktop's size -- see `Layout::within`.
-        let stack = head + 0.16 + pitch * (count as f32 - 1.0) + 0.11 + tail + 0.44;
-        let content = layout.within(top + 1.0 - 0.03, stack);
+        let stack = head + 0.16 + pitch * (count as f32 - 1.0) + 0.11 + tail;
+        let content = layout.squeezed(frame.body.height() - explanation, stack);
         Self {
-            top,
+            top: frame.body.y1,
             pitch: content.at(pitch),
             field: content.at(0.11).max(content.finger()),
             label_drop: content.at(0.16),
@@ -420,6 +604,23 @@ impl FormRows {
             label_column: 0.0,
             label_size: content.at(0.9),
         }
+    }
+
+    /// A row's label as it can be written, and the size to write it at.
+    ///
+    /// Over its box (a desktop) a label has the panel's width and comes
+    /// back as it was. Beside it (a phone) it has the label column and no
+    /// more, and «SERVER PASSWORD», «ПАРОЛЬ СЕРВЕРА» were wider than that:
+    /// they ran into the box they name (`ui::overflow_tests`). Shrunk to
+    /// the column first and cut short only past the legible floor, for
+    /// `widgets::fitted_scale`'s reason.
+    fn label(&self, text: &str) -> (String, f32) {
+        if self.label_column <= 0.0 {
+            return (text.to_string(), self.label_size);
+        }
+        let room = self.label_column * 0.95;
+        let size = widgets::fitted_scale(text, self.label_size, room, 0.6);
+        (widgets::fit(text, size, room), size)
     }
 
     /// The bottom of a panel holding `count` of these.
@@ -445,7 +646,7 @@ impl FormRows {
                 panel.x1 - pad,
                 field_y0 + self.field,
             );
-            let cap = widgets::PIXEL * self.label_size * 7.0;
+            let cap = widgets::cap_height(self.label_size);
             (panel.x0 + pad, field.centre_y() + cap / 2.0, field)
         } else {
             let field = Rect::new(panel.x0 + pad, field_y0, panel.x1 - pad, field_y0 + self.field);
@@ -504,8 +705,11 @@ impl ListRows {
         // finger that has to hit it -- and its buttons sit inside it by
         // `inset`, so the row has to be a finger *plus* that, or the
         // button comes out a finger short of one.
-        let row_height = layout.at(Self::HEIGHT).max(layout.finger() + inset * 2.0);
         let pad = layout.at(0.03);
+        // Never taller than the panel can hold: at size four a settings
+        // row was taller than the panel under the tabs and was drawn half
+        // out of the bottom of it.
+        let row_height = layout.at(Self::HEIGHT).max(layout.finger() + inset * 2.0).min(panel.height() - pad * 2.0);
         // `n` rows have `n - 1` gaps between them, not `n`: counting a
         // gap after the last row threw away a whole row whenever the
         // arithmetic landed just short, which on the phone's shape it
@@ -543,6 +747,25 @@ impl ListRows {
     }
 }
 
+/// **Whether the world behind the pause screen is shared**: not a world
+/// this game runs (a server somebody else's, or no world), one that could
+/// be opened to the network, or one open at an address -- written as the
+/// friend types it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Hosting {
+    #[default]
+    NotHere,
+    Closed,
+    Open(String),
+}
+
+/// What a pause screen entry says: a line of the language, or where the
+/// world is open.
+enum Entry {
+    Says(Msg),
+    OpenAt(String),
+}
+
 /// Which row of the new-world form the help line under it is about.
 ///
 /// Every row on that form now has something to say -- what a seed is,
@@ -559,14 +782,54 @@ pub enum FormRow {
     Preset,
     Zone,
     Scale,
+    /// How often the ground moves on its own (`upheaval::Frequency`).
+    Events,
+    /// How thick the meadow grows (`meadow::Density`).
+    Grass,
+    /// «Команды и тестирование»: whether the world's player is its
+    /// operator. See `World::commands`.
+    Commands,
+    /// Whether the recipe book is in the world's journal (`journal::Pages`).
+    Recipes,
+    /// Whether the give page is (`journal::Pages`).
+    Give,
 }
 
 /// Which field of the current form has focus.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Field {
     Name,
     Address,
     Seed,
+    /// The server's own password, on the add/edit form and on the screen
+    /// that asks for it. Drawn as stars.
+    Password,
+    /// A box on a server's window, by its element's index. See
+    /// `ui::server_form`.
+    Form(usize),
+}
+
+/// What happened to a server's window, for the frame loop: a window that
+/// opens over a world pauses it, and one that closes lets it go again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FormEvent {
+    Opened,
+    Closed,
+}
+
+/// The longest server password the box takes. The server refuses longer
+/// (`credentials::MAX_PASSWORD_CHARS`); the box stops the player typing one.
+const MAX_SERVER_PASSWORD: usize = 128;
+
+/// A password box as it is drawn: one star a character, the caret among
+/// them where it is in the real text.
+pub(super) fn masked(field: &TextField) -> TextField {
+    let before = field.text()[..field.caret()].chars().count();
+    let mut stars = TextField::with("*".repeat(field.chars()));
+    let anchor = field.selection().map_or(field.caret(), |(lo, hi)| if field.caret() == lo { hi } else { lo });
+    stars.place_caret(field.text()[..anchor].chars().count());
+    stars.extend_to(before);
+    stars
 }
 
 /// A setting the player can change in the game.
@@ -620,7 +883,6 @@ pub enum Setting {
     /// trades a *part* of the frame, and this trades all of it. See
     /// `ClientSettings::resolution_scale`.
     Resolution,
-    Fog,
     AmbientOcclusion,
     Anisotropy,
     /// How many samples a pixel of the world is drawn from.
@@ -660,6 +922,11 @@ pub enum Setting {
     /// How far the sun's shadows reach. Under the switch it tunes, and
     /// saying nothing while that switch is off, for `LodQuality`'s reason.
     ShadowDistance,
+    /// How fine the sun's shadow picture is (`SHADOW_RESOLUTIONS`). Under
+    /// the distance, because the two are one trade -- reach against edge --
+    /// and saying nothing while the shadows are off, for `LodQuality`'s
+    /// reason.
+    ShadowResolution,
     /// Which plants cast. Under the distance, as the last of the rows about
     /// the sun's shadows, and saying nothing while they are off, for
     /// `ShadowDistance`'s reason.
@@ -674,18 +941,50 @@ pub enum Setting {
     /// OFF rather than offering a choice that changes nothing
     /// (`ShadowDistance`'s reason again).
     FireShadows,
+    /// The sun in the eye (`engine::sun_fx::SunEffects`): the glare, the
+    /// ghosts, the shafts. Last on the LIGHT page, as the one row about
+    /// what the sun does to the *picture* rather than to the world.
+    SunEffects,
     DetailDistance,
     /// How far out stones and sticks on the ground keep their thickness.
     /// Under the grass-and-stone distance, which says how far they are
     /// drawn at all: the two are one question about the same things.
     ReliefDistance,
-    /// How thick the turf's own blades are (`engine::meadow`). Under the
-    /// two rows about what lies on the ground, as the third question about
-    /// it: how much grass.
-    GrassDensity,
+    /// How far out the turf's own blades are drawn (`engine::meadow::Reach`).
+    /// Under the two rows about what lies on the ground, as the third
+    /// question about it: how far the grass goes. **How thick it is left this
+    /// screen** for the new-world form (`MenuState::world_grass`): it is the
+    /// world's now, fixed when the world is made.
+    GrassReach,
     /// How much the wind moves the plants (`engine::sway`). Under the
     /// meadow's thickness, because what it moves is mostly that meadow.
     WindSway,
+    /// The heat haze over hot ground and fires (`engine::haze`). Under the
+    /// wind, as the other row about what the air does to the picture.
+    HeatHaze,
+    /// What a water surface reflects (`engine::water::Reflections`): off,
+    /// the sky, what is on the screen, or the world mirrored -- the last two
+    /// never on a phone. Under the haze, as the other row about what light
+    /// does on its way to the eye.
+    WaterReflections,
+    /// How sharp the mirrored world is (`engine::reflection::MirrorResolution`):
+    /// a quarter, half or all of the frame's pixels. Straight under the row
+    /// it sharpens, the two together the screen's reflections section, and
+    /// greyed while that row draws no mirror -- on a phone always, since a
+    /// phone is never offered the mirror (`Reflections::offered`).
+    ReflectionResolution,
+    /// Whether ice and worked metal mirror the world (`engine::shine`): on
+    /// or off. Last of LIGHT, under the sun: it was put under the water's
+    /// reflections first, which it shares a copy of the screen with, and
+    /// DETAIL then held twelve rows where a desktop shows eleven
+    /// (`every_page_fits_a_desktop_without_scrolling`). Greyed, and saying
+    /// it needs the reflections' SCREEN step, while the water's step copies
+    /// no screen (on a phone always).
+    BlockShine,
+    /// How much a planet's horizon bends for the eye (`engine::curvature`).
+    /// With the distance rows below it, because the curve is a thing seen
+    /// at a distance and nowhere else.
+    Curvature,
     /// Where distant terrain starts being meshed out of bigger blocks.
     ///
     /// Next to the grass distance because they answer the same
@@ -703,51 +1002,138 @@ pub enum Setting {
     /// interface is looking for exactly one row, and it should be the
     /// one their eye lands on.
     Language,
+    /// Numbers or words on the body's readings. See
+    /// `ClientSettings::detailed_numbers`. On the GAME page, under the
+    /// field of view: it is about what the game tells the player, not how
+    /// it is drawn.
+    DetailedNumbers,
+    /// The player's own body under the eye (`ClientSettings::first_person_body`).
+    /// On the GAME page under the field of view: it is about what the eye
+    /// sees of the player, the question the row above it asks, and it
+    /// costs no frames worth a graphics row.
+    FirstPersonBody,
+    /// "Цензура наготы" (`ClientSettings::censor_nudity`): bodies drawn with
+    /// a loincloth or without. The last row of GRAPHICS: it is a question of
+    /// what is drawn, and the GAME page is full -- a twelfth row there was
+    /// the scroll the pages were cut to end.
+    CensorNudity,
+    /// The dot in the middle of the view (`ClientSettings::centre_dot`),
+    /// off by default. On GRAPHICS under the nudity row, as the other
+    /// question of what is drawn over the world: the GAME page is full, and
+    /// a twelfth row there is the scroll its pages were cut to end.
+    CentreDot,
+    /// How see-through the on-glass buttons are
+    /// (`ClientSettings::button_opacity`). The first row of CONTROLS, above
+    /// the look sensitivity, the other row about the thumbs.
+    ///
+    /// **Only where there are buttons on the glass** (`widgets::touch_layout`:
+    /// a phone, or a desktop told a finger points). It was on a desktop's
+    /// page too, on the `Console` row's argument that the pages are one set;
+    /// but that row does something on some desktop, and this one does
+    /// nothing on any machine with a mouse -- a knob for buttons that are
+    /// never drawn is a row a desktop player turns and sees nothing change,
+    /// and decides is broken. Simply not there, like `DevConsole` on a
+    /// phone.
+    ///
+    /// **First rather than under the sensitivity** because a page is a run
+    /// of `ALL` (`SettingsTab::rows`): a phone drops the console off the
+    /// end and a desktop drops this off the front, and a row in the middle
+    /// could not be dropped by either without cutting the run in two.
+    ButtonOpacity,
+    /// The clock in front of each open chat line
+    /// (`ClientSettings::chat_timestamps`). On the GAME page under the
+    /// detailed numbers: another "what the game tells you" row.
+    ChatTimestamps,
+    /// The text window beside the game (`ClientSettings::console`). On the
+    /// GAME page under the chat clock: off by default, and a row rather
+    /// than nothing, because the window is how a player reads what the
+    /// game printed when something went wrong. A phone has no such window
+    /// and the row does nothing there; hiding it would make the GAME page
+    /// one page on a phone and another on a desktop.
+    Console,
+    /// The developer console (`ClientSettings::dev_console`): whether the
+    /// key left of 1 opens it. On CONTROLS, under the sensitivity, because it
+    /// is a key and what that key opens -- and not on GAME, which it would
+    /// have made one row longer than a desktop's panel shows
+    /// (`every_page_fits_a_desktop_without_scrolling`). Last of `ALL`, the
+    /// one place a row can be left off without moving any other. **Not on a
+    /// phone**: there is no key to open it with, and a row that does nothing
+    /// is the thing the `Console` row above had to argue for; this one is
+    /// simply not there (`SettingsTab::rows`).
+    DevConsole,
+    /// How the planet is drawn from orbit (`ClientSettings::planet_style`).
+    /// On the GAME page at its foot: it is about a screen of the menu, not
+    /// about frames, and it is also a button on that screen itself, where
+    /// the four are compared.
+    PlanetStyle,
 }
 
 impl Setting {
-    /// Every setting on the screen, top to bottom.
+    /// Every setting on the screen, page by page and top to bottom
+    /// within a page -- `SettingsTab::rows` cut out of this one list.
     ///
-    /// **Two halves now, and the line between them is the preset.** Above
-    /// `Setting::Preset` is everything a graphics set has no business
-    /// touching -- who you are, what language, how the mouse turns, how big
-    /// the interface is, how loud it is, and vsync; below it, down to the
-    /// cloud cover, is exactly what the set writes. The render distance
-    /// moved from third place to just under the preset when the row arrived:
-    /// it is the biggest thing the set changes, and it used to sit six rows
-    /// above the set that changes it.
-    pub const ALL: [Setting; 31] = [
+    /// **One list still, with the pages as runs of it**, so that "every
+    /// setting is somewhere a player can reach" stays one test over one
+    /// array (`every_setting_is_on_exactly_one_page`) rather than six
+    /// lists that can each forget a row.
+    ///
+    /// The order inside a page is the order the single long list had,
+    /// which is where every placement argument on the variants above
+    /// still applies: the language first, the preset first of the
+    /// graphics with the render distance under it, the volumes together.
+    pub const ALL: [Setting; 46] = [
+        // GAME
         Setting::Language,
         Setting::Username,
-        Setting::Fov,
-        Setting::Sensitivity,
         Setting::UiScale,
-        Setting::MasterVolume,
-        Setting::MusicVolume,
-        Setting::Vsync,
+        Setting::Fov,
+        Setting::FirstPersonBody,
+        Setting::DetailedNumbers,
+        Setting::ChatTimestamps,
+        Setting::Console,
+        Setting::MenuBackground,
+        Setting::MenuBackgroundScene,
+        Setting::PlanetStyle,
+        // GRAPHICS
         Setting::Preset,
         Setting::RenderDistance,
         Setting::Resolution,
-        Setting::Fog,
-        Setting::AmbientOcclusion,
+        Setting::Vsync,
         Setting::Anisotropy,
         Setting::Msaa,
+        Setting::AmbientOcclusion,
         Setting::SkyQuality,
-        Setting::TransparentLeaves,
+        Setting::Cloudiness,
+        Setting::CensorNudity,
+        Setting::CentreDot,
+        // LIGHT
         Setting::Lighting,
         Setting::Shadows,
         Setting::ShadowDistance,
+        Setting::ShadowResolution,
         Setting::PlantShadows,
         Setting::FireShadows,
+        Setting::SunEffects,
+        Setting::BlockShine,
+        // DETAIL
+        Setting::TransparentLeaves,
         Setting::DetailDistance,
         Setting::ReliefDistance,
-        Setting::GrassDensity,
+        Setting::GrassReach,
         Setting::WindSway,
+        Setting::HeatHaze,
+        Setting::WaterReflections,
+        Setting::ReflectionResolution,
+        Setting::Curvature,
         Setting::LodDistance,
         Setting::LodQuality,
-        Setting::Cloudiness,
-        Setting::MenuBackground,
-        Setting::MenuBackgroundScene,
+        // SOUND
+        Setting::MasterVolume,
+        Setting::MusicVolume,
+        // CONTROLS
+        Setting::ButtonOpacity,
+        Setting::Sensitivity,
+        Setting::DevConsole,
     ];
 
     /// What this row is called, as a message the language table knows.
@@ -769,8 +1155,15 @@ impl Setting {
             Setting::MasterVolume => Msg::Volume,
             Setting::MusicVolume => Msg::Music,
             Setting::Vsync => Msg::Vsync,
+            Setting::DetailedNumbers => Msg::DetailedNumbers,
+            Setting::CensorNudity => Msg::CensorNudity,
+            Setting::CentreDot => Msg::CentreDot,
+            Setting::ButtonOpacity => Msg::ButtonOpacity,
+            Setting::ChatTimestamps => Msg::ChatTimestamps,
+            Setting::Console => Msg::Console,
+            Setting::DevConsole => Msg::DevConsole,
+            Setting::FirstPersonBody => Msg::FirstPersonBody,
             Setting::Resolution => Msg::Resolution,
-            Setting::Fog => Msg::Fog,
             Setting::AmbientOcclusion => Msg::AmbientOcclusion,
             Setting::Anisotropy => Msg::Anisotropy,
             Setting::Msaa => Msg::AntiAliasing,
@@ -779,17 +1172,25 @@ impl Setting {
             Setting::Lighting => Msg::LightingQuality,
             Setting::Shadows => Msg::Shadows,
             Setting::ShadowDistance => Msg::ShadowDistance,
+            Setting::ShadowResolution => Msg::ShadowResolution,
             Setting::PlantShadows => Msg::PlantShadows,
             Setting::FireShadows => Msg::FireShadows,
+            Setting::SunEffects => Msg::SunEffects,
             Setting::DetailDistance => Msg::DetailDistance,
             Setting::ReliefDistance => Msg::ReliefDistance,
-            Setting::GrassDensity => Msg::GrassDensity,
+            Setting::GrassReach => Msg::GrassReach,
             Setting::WindSway => Msg::WindSway,
+            Setting::HeatHaze => Msg::HeatHaze,
+            Setting::WaterReflections => Msg::WaterReflections,
+            Setting::ReflectionResolution => Msg::ReflectionResolution,
+            Setting::BlockShine => Msg::BlockShine,
+            Setting::Curvature => Msg::Curvature,
             Setting::LodDistance => Msg::LodDistance,
             Setting::LodQuality => Msg::LodQuality,
             Setting::Cloudiness => Msg::Cloudiness,
             Setting::MenuBackground => Msg::MenuBackground,
             Setting::MenuBackgroundScene => Msg::MenuBackgroundScene,
+            Setting::PlanetStyle => Msg::PlanetStyle,
             Setting::Language => Msg::LanguageRow,
         }
     }
@@ -844,6 +1245,18 @@ impl Setting {
             Setting::MasterVolume => percent_or_off(settings.master_volume, language),
             Setting::MusicVolume => percent_or_off(settings.music_volume, language),
             Setting::Vsync => on_off(settings.vsync, language),
+            Setting::DetailedNumbers => on_off(settings.detailed_numbers, language),
+            Setting::CensorNudity => on_off(settings.censor_nudity, language),
+            Setting::CentreDot => on_off(settings.centre_dot, language),
+            // As transparency, which is what the row is called: 0% is a
+            // button as solid as it ever was, and the number goes up as it
+            // fades. Stored the other way round, as how much is drawn,
+            // because that is what multiplies a colour.
+            Setting::ButtonOpacity => format!("{:.0}%", (1.0 - settings.button_opacity) * 100.0),
+            Setting::ChatTimestamps => on_off(settings.chat_timestamps, language),
+            Setting::Console => on_off(settings.console, language),
+            Setting::DevConsole => on_off(settings.dev_console, language),
+            Setting::FirstPersonBody => on_off(settings.first_person_body, language),
             // A percentage, and the word rather than a number when the
             // game is choosing: "AUTO" is the honest label for a row
             // whose value depends on a screen the settings file has
@@ -853,7 +1266,43 @@ impl Setting {
                 Some(scale) => format!("{:.0}%", scale * 100.0),
                 None => language.text(Msg::Auto).to_string(),
             },
-            Setting::Fog => on_off(settings.fog_enabled, language),
+            Setting::HeatHaze => on_off(settings.heat_haze, language),
+            Setting::SunEffects => {
+                use crate::engine::sun_fx::SunEffects;
+                language
+                    .text(match settings.sun_effects {
+                        SunEffects::Off => Msg::Off,
+                        SunEffects::Glare => Msg::SunGlare,
+                        SunEffects::Flare => Msg::SunFlare,
+                        SunEffects::Rays => Msg::SunRays,
+                    })
+                    .to_string()
+            }
+            Setting::WaterReflections => {
+                use crate::engine::water::Reflections;
+                language
+                    .text(match settings.water_reflections {
+                        Reflections::Off => Msg::Off,
+                        Reflections::Sky => Msg::WaterReflectSky,
+                        Reflections::Screen => Msg::WaterReflectScreen,
+                        Reflections::Full => Msg::WaterReflectFull,
+                    })
+                    .to_string()
+            }
+            Setting::ReflectionResolution => {
+                use crate::engine::reflection::MirrorResolution;
+                language
+                    .text(match settings.mirror_resolution {
+                        MirrorResolution::Quarter => Msg::MirrorQuarter,
+                        MirrorResolution::Half => Msg::MirrorHalf,
+                        MirrorResolution::Full => Msg::MirrorFull,
+                    })
+                    .to_string()
+            }
+            // **Says why it is off**, not only that it is: a row greyed at ON
+            // reads as a broken row, and the reason is one row up.
+            Setting::BlockShine if !self.applies(settings) => language.text(Msg::BlockShineNeedsScreen).to_string(),
+            Setting::BlockShine => on_off(settings.block_shine, language),
             Setting::AmbientOcclusion => format!("{:.0}%", settings.ambient_occlusion * 100.0),
             Setting::Anisotropy => {
                 if settings.anisotropy <= 1 {
@@ -891,8 +1340,10 @@ impl Setting {
             // player did not ask.
             Setting::SkyQuality => language
                 .text(match settings.sky_scale {
+                    0 => Msg::PresetUltra,
                     1 => Msg::QualityHigh,
                     2 => Msg::QualityMedium,
+                    4 => Msg::PresetPotato,
                     _ => Msg::QualityLow,
                 })
                 .to_string(),
@@ -914,6 +1365,7 @@ impl Setting {
                 .text(match settings.lighting {
                     crate::engine::lighting::Quality::Simple => Msg::QualityLow,
                     crate::engine::lighting::Quality::Balanced => Msg::QualityMedium,
+                    crate::engine::lighting::Quality::Vivid => Msg::QualityVivid,
                     crate::engine::lighting::Quality::High => Msg::QualityHigh,
                 })
                 .to_string(),
@@ -931,6 +1383,13 @@ impl Setting {
                         settings.shadow_distance,
                         crate::ui::lang::counted(language, settings.shadow_distance as u64, Msg::Blocks)
                     )
+                } else {
+                    language.text(Msg::Off).to_string()
+                }
+            }
+            Setting::ShadowResolution => {
+                if settings.shadows.is_on() {
+                    settings.shadow_resolution.to_string()
                 } else {
                     language.text(Msg::Off).to_string()
                 }
@@ -963,16 +1422,15 @@ impl Setting {
                     .to_string()
             }
             Setting::DetailDistance => format!("{:.0}%", settings.detail_distance * 100.0),
-            Setting::GrassDensity => {
-                use crate::engine::meadow::Density;
-                language
-                    .text(match settings.grass_density {
-                        Density::Off => Msg::Off,
-                        Density::Sparse => Msg::GrassSparse,
-                        Density::Thick => Msg::GrassThick,
-                        Density::Lush => Msg::GrassLush,
-                    })
-                    .to_string()
+            // In blocks, the shadows' way: a distance is a number, and the
+            // number is where the blades have sunk into the ground.
+            Setting::GrassReach => {
+                let line = settings.grass_reach.fade_line();
+                if line > 0.0 {
+                    format!("{line:.0} {}", crate::ui::lang::counted(language, line as u64, Msg::Blocks))
+                } else {
+                    language.text(Msg::Off).to_string()
+                }
             }
             Setting::WindSway => {
                 use crate::engine::sway::Sway;
@@ -981,6 +1439,16 @@ impl Setting {
                         Sway::Off => Msg::Off,
                         Sway::Gentle => Msg::WindGentle,
                         Sway::Full => Msg::WindFull,
+                    })
+                    .to_string()
+            }
+            Setting::Curvature => {
+                use crate::engine::curvature::Curvature;
+                language
+                    .text(match settings.curvature {
+                        Curvature::Off => Msg::Off,
+                        Curvature::AsIs => Msg::CurvatureAsIs,
+                        Curvature::Strong => Msg::CurvatureStrong,
                     })
                     .to_string()
             }
@@ -1028,6 +1496,7 @@ impl Setting {
             }
             Setting::Cloudiness => format!("{:.0}%", settings.cloudiness * 100.0),
             Setting::MenuBackground => on_off(settings.menu_background, language),
+            Setting::PlanetStyle => language.text(settings.planet_style.msg()).to_string(),
             // Translated, unlike the block name this row used to show.
             // A block's name is an identifier -- it is in `blocks.toml`
             // and in save files, and the interface shows it as it is
@@ -1052,15 +1521,40 @@ impl Setting {
         matches!(
             self,
             Setting::Vsync
-                | Setting::Fog
+                | Setting::DetailedNumbers
+                | Setting::CensorNudity
+                | Setting::CentreDot
+                | Setting::ChatTimestamps
+                | Setting::Console
+                | Setting::DevConsole
+                | Setting::FirstPersonBody
                 | Setting::MenuBackground
                 | Setting::Shadows
+                | Setting::HeatHaze
+                | Setting::BlockShine
         )
     }
 
     /// True for the setting that is greyed out until another one is on.
     pub fn depends_on_menu_background(&self) -> bool {
         matches!(self, Setting::MenuBackgroundScene)
+    }
+
+    /// Whether this row does anything with `settings` as they stand: the
+    /// menu's backdrop scene only with the backdrop on, and the mirror's
+    /// resolution only at the step that draws a mirror. Greyed otherwise,
+    /// not hidden -- see where the row is drawn.
+    pub fn applies(&self, settings: &crate::settings::ClientSettings) -> bool {
+        match self {
+            Setting::MenuBackgroundScene => settings.menu_background,
+            Setting::ReflectionResolution => crate::engine::water::Reflections::offered()
+                .contains(&crate::engine::water::Reflections::Full)
+                && settings.water_reflections.draws_the_mirror(),
+            // The shine marches the water's copy of the screen
+            // (`opt::block_shine_drawn`): nothing to march below that step.
+            Setting::BlockShine => settings.water_reflections.reads_the_screen(),
+            _ => true,
+        }
     }
 
     /// True for the one setting that is typed rather than stepped.
@@ -1101,6 +1595,16 @@ impl Setting {
             Setting::MasterVolume => settings.master_volume += 0.05 * d,
             Setting::MusicVolume => settings.music_volume += 0.05 * d,
             Setting::Vsync => settings.vsync = !settings.vsync,
+            Setting::DetailedNumbers => settings.detailed_numbers = !settings.detailed_numbers,
+            Setting::CensorNudity => settings.censor_nudity = !settings.censor_nudity,
+            Setting::CentreDot => settings.centre_dot = !settings.centre_dot,
+            // A tenth at a time, and minus: the row reads transparency, so
+            // + is more see-through, which is less drawn.
+            Setting::ButtonOpacity => settings.button_opacity -= 0.1 * d,
+            Setting::ChatTimestamps => settings.chat_timestamps = !settings.chat_timestamps,
+            Setting::Console => settings.console = !settings.console,
+            Setting::DevConsole => settings.dev_console = !settings.dev_console,
+            Setting::FirstPersonBody => settings.first_person_body = !settings.first_person_body,
             // AUTO sits below the lowest share, so that stepping *left*
             // off the bottom of the row arrives at the choice the game
             // makes for itself rather than stopping at 60%. A player
@@ -1129,7 +1633,7 @@ impl Setting {
                     Some(stops[(next as usize).min(stops.len() - 1)])
                 };
             }
-            Setting::Fog => settings.fog_enabled = !settings.fog_enabled,
+            Setting::HeatHaze => settings.heat_haze = !settings.heat_haze,
             Setting::AmbientOcclusion => settings.ambient_occlusion += 0.05 * d,
             Setting::Anisotropy => {
                 // Steps through the powers of two rather than adding,
@@ -1159,8 +1663,8 @@ impl Setting {
                 // which every other row on this screen answers by
                 // making the number bigger -- makes the picture better.
                 // The stored value runs the other way: it is a divisor,
-                // and 1 is the finest sky there is.
-                let steps: [u32; 3] = [3, 2, 1];
+                // except that zero requests native-resolution clouds as well.
+                let steps = [4, 3, 2, 1, 0];
                 let current = steps
                     .iter()
                     .position(|v| *v == settings.sky_scale)
@@ -1196,14 +1700,29 @@ impl Setting {
                     .unwrap_or(3) as i32;
                 settings.shadow_distance = stops[(at + delta).clamp(0, stops.len() as i32 - 1) as usize];
             }
+            // Walked along the steps, as the distance is.
+            Setting::ShadowResolution => {
+                let steps = crate::settings::SHADOW_RESOLUTIONS;
+                let at = steps.iter().position(|r| *r == settings.shadow_resolution).unwrap_or(1) as i32;
+                settings.shadow_resolution = steps[(at + delta).clamp(0, steps.len() as i32 - 1) as usize];
+            }
             // Walked, not wrapped: see `PlantShadows::step`.
             Setting::PlantShadows => settings.plant_shadows = settings.plant_shadows.step(delta),
             // Walked, not wrapped: see `FireShadows::step`.
             Setting::FireShadows => settings.fire_shadows = settings.fire_shadows.step(delta),
+            // Walked, not wrapped: see `Reflections::step`.
+            Setting::WaterReflections => settings.water_reflections = settings.water_reflections.step(delta),
+            // Walked, not wrapped: see `MirrorResolution::step`.
+            Setting::ReflectionResolution => settings.mirror_resolution = settings.mirror_resolution.step(delta),
+            // Two states, so any step flips it, as the haze's row does.
+            Setting::BlockShine => settings.block_shine = !settings.block_shine,
+            // Walked, not wrapped: see `SunEffects::step`.
+            Setting::SunEffects => settings.sun_effects = settings.sun_effects.step(delta),
             Setting::DetailDistance => settings.detail_distance += 0.1 * d,
             // Walked, not wrapped, both: see `Setting::Lighting`.
-            Setting::GrassDensity => settings.grass_density = settings.grass_density.step(delta),
+            Setting::GrassReach => settings.grass_reach = settings.grass_reach.step(delta),
             Setting::WindSway => settings.wind_sway = settings.wind_sway.step(delta),
+            Setting::Curvature => settings.curvature = settings.curvature.step(delta),
             Setting::ReliefDistance => {
                 settings.relief_chunks = walk_stops(&crate::settings::RELIEF_STOPS, settings.relief_chunks, delta)
             }
@@ -1233,6 +1752,10 @@ impl Setting {
             }
             Setting::Cloudiness => settings.cloudiness += 0.1 * d,
             Setting::MenuBackground => settings.menu_background = !settings.menu_background,
+            Setting::PlanetStyle => {
+                settings.planet_style = settings.planet_style.step(delta);
+                settings.planet_style_chosen = true;
+            }
             // Five stops, not four: "any of them" is a choice about the
             // backdrop like the other four, and the only one that makes
             // the next launch different from this one. It sits at the
@@ -1260,6 +1783,130 @@ impl Setting {
             }
         }
         settings.sanitize();
+    }
+}
+
+/// A page of the settings screen.
+///
+/// ## Why pages
+///
+/// The settings were one list of thirty-two rows in a window of eleven,
+/// and the owner's word for it was a scroll nobody finds anything in: the
+/// music volume was row seven, the shadows row nineteen, and the only way
+/// to know a row existed was to wheel past it. A page is a *name* for a
+/// run of that list -- GAME, GRAPHICS, LIGHT, DETAIL, SOUND, CONTROLS --
+/// so the question "where is the fog" has an answer that is not "keep
+/// scrolling".
+///
+/// **Six, cut so each fits a desktop's panel without scrolling.** The
+/// window holds ten rows under the strip (it held eleven before the strip
+/// took its band), and the graphics rows are twenty-three: one GRAPHICS
+/// page would still scroll by thirteen. So the light and the sun's four
+/// shadow rows become LIGHT, and what is drawn far off or on the ground --
+/// the canopy, the grass and stones, the wind, the curve, the coarse
+/// bands -- becomes DETAIL. The preset stays first on GRAPHICS although it
+/// writes rows on all three pages: GRAPHICS is the page a player opens
+/// looking for frames, and the preset is the answer to that.
+///
+/// **The look sensitivity is on CONTROLS, not GAME**, where the owner's
+/// first sketch put it: a CONTROLS page with nothing on it but a door to
+/// the bindings is a tab that is really a button, and sensitivity is the
+/// one setting that is about the hand rather than the picture.
+///
+/// Rejected:
+///
+/// * **A rail of tabs down the left.** It keeps the eleventh row, and on a
+///   16:9 desktop there is room for it beside the panel -- but at an
+///   interface size of 1.5 the panel already reaches the glass
+///   (`Layout::panel_half_width`), and a layout that has to be a strip
+///   at one size and a rail at another is two layouts to keep hit-tested.
+/// * **Collapsible headings in the one list.** Still a scroll, and a
+///   heading that has been opened looks like a row.
+/// * **Two columns of rows.** Halves every label's room, and the Russian
+///   labels are the long ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SettingsTab {
+    #[default]
+    Game,
+    Graphics,
+    Light,
+    Detail,
+    Sound,
+    Controls,
+}
+
+impl SettingsTab {
+    /// The strip, left to right.
+    pub const ALL: [SettingsTab; 6] = [
+        SettingsTab::Game,
+        SettingsTab::Graphics,
+        SettingsTab::Light,
+        SettingsTab::Detail,
+        SettingsTab::Sound,
+        SettingsTab::Controls,
+    ];
+
+    /// The word on the tab.
+    pub fn msg(self) -> Msg {
+        match self {
+            SettingsTab::Game => Msg::TabGame,
+            SettingsTab::Graphics => Msg::TabGraphics,
+            SettingsTab::Light => Msg::TabLight,
+            SettingsTab::Detail => Msg::TabDetail,
+            SettingsTab::Sound => Msg::TabSound,
+            SettingsTab::Controls => Msg::Controls,
+        }
+    }
+
+    /// The settings on this page, top to bottom: a run of `Setting::ALL`.
+    pub fn rows(self) -> &'static [Setting] {
+        let (from, to) = match self {
+            SettingsTab::Game => (0, 11),
+            // Nine: LIGHTING is the first row of LIGHT, not the last of
+            // GRAPHICS -- the cut was one row late and showed it there.
+            // Eleven since the centre dot came back as a row.
+            SettingsTab::Graphics => (11, 22),
+            // Eight, the blocks' shine last.
+            SettingsTab::Light => (22, 30),
+            // Eleven, with the mirror's resolution under the reflections. A
+            // row added to `ALL` moves every cut after it: the shine's first
+            // build showed SIMPLIFICATION on the SOUND page and lost MUSIC
+            // off its end.
+            SettingsTab::Detail => (30, 41),
+            SettingsTab::Sound => (41, 43),
+            // The developer console's row is the last of `ALL`, and a
+            // phone stops one short of it: see `Setting::DevConsole`. The
+            // buttons' transparency is the first, and a machine with no
+            // buttons on the glass starts one past it: see
+            // `Setting::ButtonOpacity`.
+            SettingsTab::Controls => (
+                if crate::ui::widgets::touch_layout() { 43 } else { 44 },
+                if crate::console::available() { 46 } else { 45 },
+            ),
+        };
+        &Setting::ALL[from..to]
+    }
+
+    /// Rows on the page, counting the door to the bindings on CONTROLS --
+    /// what the scroll is clamped against.
+    fn row_count(self) -> usize {
+        self.rows().len() + usize::from(self == SettingsTab::Controls)
+    }
+
+    /// The page a setting is on.
+    pub fn of(setting: Setting) -> SettingsTab {
+        Self::ALL
+            .into_iter()
+            .find(|tab| tab.rows().contains(&setting))
+            .unwrap_or_default()
+    }
+
+    /// The page `delta` along the strip, wrapping at both ends: Right on
+    /// CONTROLS is GAME, as it is in every strip that wraps.
+    fn step(self, delta: i32) -> SettingsTab {
+        let at = Self::ALL.iter().position(|tab| *tab == self).unwrap_or(0) as i32;
+        let count = Self::ALL.len() as i32;
+        Self::ALL[(at + delta).rem_euclid(count) as usize]
     }
 }
 
@@ -1325,10 +1972,24 @@ pub enum Action {
     OpenTouchControls,
     /// Put the thumb controls back where the game shipped them.
     ResetTouchControls,
+    /// Open the list a new button of the player's own is chosen from.
+    OpenTouchKeyPicker,
+    /// Add a button of the player's own that presses this binding's key.
+    AddTouchButton(crate::ui::keybinds::Action),
+    /// Take the chosen button of the player's own off the glass.
+    RemoveTouchButton,
+    /// Make the chosen button a step smaller or bigger
+    /// (`touch::resize_in`), shipped or the player's own.
+    TouchButtonSmaller,
+    TouchButtonBigger,
     OpenCredits,
     /// Open the extensions screen, and ask the server for the list.
     /// The asking is `main.rs`'s -- the menu owns no socket.
     OpenExtensions,
+    /// Open the world behind the pause screen to the network
+    /// (`primitive_server::Server::open_to_network`). Carried out by
+    /// `main.rs`, which holds the server; see [`Hosting`].
+    OpenToNetwork,
     /// Highlight one row of that list, which is what decides whose
     /// description is in the other pane.
     SelectExtension(usize),
@@ -1360,6 +2021,10 @@ pub enum Action {
     /// Write the name that is in the box. Carried out by `main.rs`,
     /// which owns the saves folder.
     CommitRename(usize),
+    /// Keep the name in the first launch's box as the player's own.
+    /// Carried out by `main.rs`, which owns the settings file; the menu
+    /// only moves on to the main screen.
+    CommitName,
     /// Duplicate a world, keeping the original exactly as it is.
     ///
     /// **No confirmation gate, unlike DELETE**, and the asymmetry is the
@@ -1378,11 +2043,39 @@ pub enum Action {
     StepZone(i32),
     /// Step how big the country is drawn. See `worldgen::Scale`.
     StepScale(i32),
+    /// Step how often the ground moves on its own. See `upheaval::Frequency`.
+    StepEvents(i32),
+    /// Step how thick the new world's meadow grows. See `meadow::Density`.
+    StepGrass(i32),
+    /// Turn «команды и тестирование» on or off, on the new-world form or
+    /// in a world's settings. See `World::commands`.
+    ToggleCommands,
+    /// Keep or take away the recipe book, in a world's settings. See
+    /// `journal::Pages`.
+    ToggleRecipes,
+    /// Keep or take away the give page, in a world's settings.
+    ToggleGive,
     /// Roll a seed into the new-world form's seed box. See `random_seed`.
     RollSeed,
+    /// Land the world in this row of the list where the orbit's mark is,
+    /// and play it. Carried out by `main.rs`, which owns the saves folder
+    /// and starts the world.
+    Land(usize),
+    /// Leave the landing to the world's own search (`WorldGen::landing`),
+    /// and play it.
+    LandAnywhere(usize),
+    /// The orbit's + and - on the glass: closer or further, as the wheel
+    /// and a pinch are. Handled inside the menu.
+    OrbitZoom(i32),
+    /// Roll a name into the new-world form's name box, in the player's
+    /// language. Carried out by `main.rs`, which knows the language --
+    /// `placenames::world_name`.
+    RollName,
 
     // ---- settings ----
     Tweak(Setting, i32),
+    /// Turn the settings to this page.
+    ShowSettingsTab(SettingsTab),
     /// One change to where the thumb controls sit. Carried out of the
     /// menu because the menu only reads the settings; `main` is what
     /// owns them and what writes the file.
@@ -1392,6 +2085,18 @@ pub enum Action {
     ResetKeys,
     EditUsername,
     CommitUsername,
+
+    // ---- the door ----
+    /// Something on a server's window was pressed. Carried out by the
+    /// menu; what goes back to the server is left in its outbox
+    /// (`take_form_outbox`), because the menu owns no socket.
+    Form(crate::ui::server_form::Part),
+    /// Connect again with the password typed on `ServerPassword`, keeping
+    /// it in the keyring or not.
+    ConnectWithPassword { index: usize, remember: bool },
+    /// The player read both fingerprints and says the new key is the
+    /// server's.
+    TrustNewKey(usize),
 }
 
 pub struct Menu {
@@ -1432,6 +2137,10 @@ pub struct Menu {
     /// seventeen settings the rows had shrunk to a squint.
     settings_scroll: usize,
     settings_visible: usize,
+    /// The page of the settings on screen. Its own scroll is
+    /// `settings_scroll`, which goes back to the top whenever the page
+    /// changes: a position in one page means nothing in another.
+    settings_tab: SettingsTab,
     /// The same pair again for the key-bindings screen, which is the
     /// settings screen with bindings in it.
     ///
@@ -1481,6 +2190,45 @@ pub struct Menu {
     /// they mean to play, which is what this form is for -- and it was a
     /// constant in `Worlds::create_in` that nobody could see.
     pub world_scale: Scale,
+    /// How big the planet is, when the scale is a planet's: stepped on the
+    /// same row as the scale (`step_scale`), because a planet of each size
+    /// is a kind of world in the list rather than a question asked after
+    /// it. See `worldgen::PlanetSize`.
+    pub world_planet: PlanetSize,
+    /// The edition a world made from this form is drawn in
+    /// (`Edition::for_new_worlds`, read once a process). Kept on the menu
+    /// rather than asked where it is used, so the form's line about the
+    /// ball (`globe_help`) and the view from orbit agree with the server
+    /// that will lay the world -- and so a test can stand the form in an
+    /// edition without the environment.
+    pub new_world_edition: Edition,
+    /// The planet being looked at from orbit, while `Screen::Orbit` is up --
+    /// and kept after, for the loading screen to show it turning. See
+    /// `ui::orbit`.
+    pub orbit: Option<crate::ui::orbit::Orbit>,
+    /// How far the making of a new world has got while the connecting
+    /// screen waits on it (`worldgen::making`): set by the event loop every
+    /// frame from the generator's own record, and by a snapshot by hand.
+    pub making: Option<(Stage, f64)>,
+    /// How often the new world's ground moves on its own: off, rare (the
+    /// default) or as in life. See `upheaval::Frequency` -- and
+    /// `Worlds::set_ground_events`, which writes it beside the seed.
+    pub world_events: Frequency,
+    /// How thick the new world's meadow grows: «густота травы», chosen here
+    /// and written beside the seed (`Worlds::set_grass`), never changed
+    /// after. How far it is drawn is the graphics page's (`GrassReach`).
+    pub world_grass: Density,
+    /// Whether the world on the form -- the new one, or the one whose
+    /// settings are open -- lets its player use the chat's commands. Off
+    /// for a new world; see `World::commands`.
+    pub world_commands: bool,
+    /// Whether the world behind the pause screen can be opened to the
+    /// network, and where it is open if it is. Set by `main.rs`.
+    pub hosting: Hosting,
+    /// Which pages of the book the world whose settings are open keeps.
+    /// See `journal::Pages`. Filled from the world by `main.rs`, as the
+    /// name and the commands are.
+    pub world_pages: crate::ui::journal::Pages,
     /// Which row the line under the form is explaining: whichever was
     /// touched last.
     ///
@@ -1562,6 +2310,42 @@ pub struct Menu {
     /// the glass from teleporting the button somebody is aiming.
     drag_finger: Option<crate::platform::TouchId>,
 
+    /// The button last taken hold of on the arrangement screen: the one
+    /// SMALLER and BIGGER size, and -- if it is one of the player's own --
+    /// the one REMOVE takes away.
+    ///
+    /// **Chosen by taking hold of it, not by a mode.** A REMOVE that waited
+    /// for a tap on the button to remove ("now tap the one to go") is a
+    /// state the screen is in that the player has to remember, and on glass
+    /// it is a drag waiting to happen: the tap that should remove a button
+    /// moves it instead. Taking hold of a button is already the one thing
+    /// anybody does to it here, so that is what chooses it, and it is drawn
+    /// pressed while chosen (`hud::touch_controls`' `held`) so the player
+    /// sees which one REMOVE means. **A shipped button is chosen too, now
+    /// that a button has a size the player can set** -- for SMALLER and
+    /// BIGGER, never for REMOVE: those are switched off, never removed, and
+    /// REMOVE is not drawn while one of them is chosen.
+    chosen_button: Option<usize>,
+
+    /// The interface size and the lowest edge, in pixels, of the
+    /// arrangement screen's title and buttons, as it was last drawn.
+    ///
+    /// Kept because a new button is placed by `apply` -- a tap on a row of
+    /// the list of bindings -- which is handed neither, and the place it is
+    /// given has to be clear of those buttons as they are drawn
+    /// (`touch::room_for`): a control under DONE is grabbed by the finger
+    /// that meant DONE.
+    arranging_drawn: (f32, f32),
+
+    /// The arrangement screen's own band -- its title, and its hint, RESET
+    /// and DONE, the rows under them and the line under those -- as it was
+    /// last drawn, in the controls' pixels: what the gauges' block may not be
+    /// dragged onto (`drag_control`), so the screen's words and buttons are
+    /// never under it. Two boxes, because the band can step down under the
+    /// block while the title stays at the top, and one box round both would
+    /// hold the block that is between them.
+    arranging_band: [Option<crate::platform::touch::Placed>; 2],
+
     /// The action waiting for a key, if the player is rebinding one.
     /// While it is set the controls screen swallows the next keypress.
     rebinding: Option<crate::ui::keybinds::Action>,
@@ -1595,6 +2379,7 @@ pub struct Menu {
     /// second copy of the layout: the whole point of `hot` is that the
     /// pass which draws is the pass which decides where things are.
     field_boxes: Vec<(Rect, Field)>,
+    selecting_field: Option<Field>,
     /// The content scale the last build lettered with, which is the
     /// other half of what `caret_at_x` needs.
     content_drawn: f32,
@@ -1617,6 +2402,32 @@ pub struct Menu {
     /// next field down. The editor is back (see `Screen::TouchControls`)
     /// and the state it needs is `dragging`, which says so itself.
     caret_phase: f32,
+
+    // ---- the door ----
+    /// The server password box. **Never written to `servers.toml`**: what
+    /// is typed here goes to the keyring (`net::trust`) by way of the frame
+    /// loop, which owns it.
+    pub password_input: TextField,
+    /// The window a server has open on this screen, if any.
+    pub server_form: Option<crate::ui::server_form::ServerForm>,
+    /// Who the next window is from, as the player knows the server: the
+    /// name they gave the entry. See `ui::server_form` for why it is not
+    /// the name the server calls itself.
+    form_from: String,
+    /// What the windows have to say back to the server.
+    form_outbox: Vec<primitive_shared::protocol::ClientMessage>,
+    form_events: Vec<FormEvent>,
+    /// The client's side of the windows' rate limit
+    /// (`primitive_shared::form::FORMS_PER_SECOND`): a server that opens
+    /// more than this is ignored past it, so it cannot keep the keyboard
+    /// from the player by reopening its window every tick.
+    form_allowance: primitive_shared::form::Allowance,
+    form_clock: std::time::Instant,
+    /// When the last answer went, so a finger that bounces on SEND does not
+    /// send it three times.
+    last_answer: Option<std::time::Instant>,
+    /// Where the menu goes back to when the window closes.
+    before_form: Box<Screen>,
 }
 
 /// Longest name and address the form will accept. Both are generous;
@@ -1625,6 +2436,20 @@ const MAX_NAME: usize = 32;
 const MAX_ADDRESS: usize = 64;
 /// A `u32` is ten digits at most; anything longer cannot be a seed.
 const MAX_SEED_DIGITS: usize = 10;
+
+/// The seed a seed box's digits stand for, or `None` for a box with
+/// nothing a seed can be read from.
+///
+/// **Every ten digits the box accepts are a seed.** A `u32` stops at
+/// 4294967295, and the box takes ten digits, so `9000000000` used to fail
+/// `parse::<u32>` and the world was made from the settings' default seed
+/// instead -- a different world from the one typed, without a word. A
+/// number past the top is folded into the range, so each one is still its
+/// own world and the same one every time it is typed.
+pub fn seed_from_text(text: &str) -> Option<u32> {
+    let value = text.trim().parse::<u64>().ok()?;
+    Some(u32::try_from(value).unwrap_or((value ^ (value >> 32)) as u32))
+}
 
 /// A seed nobody chose: what a blank seed box makes a world from, and what
 /// the roll button writes into it.
@@ -1645,6 +2470,41 @@ pub fn random_seed() -> u32 {
     hasher.write_u128(now);
     let mixed = hasher.finish();
     (mixed ^ (mixed >> 32)) as u32
+}
+
+/// How much of a new world's making is done, 0 ..= 1, for the bar under
+/// the connecting screen (`Menu::paint_making`): the server's four stages
+/// a quarter each. The first chunks have the in-world loading bar of their
+/// own and read as the whole.
+fn making_share(stage: Stage, share: f64) -> f32 {
+    let index = match stage {
+        Stage::Landing => 0.0,
+        Stage::Seam => 1.0,
+        Stage::Rivers => 2.0,
+        Stage::Spawn => 3.0,
+        Stage::Chunks => return 1.0,
+    };
+    ((index + share.clamp(0.0, 1.0)) / 4.0) as f32
+}
+
+#[cfg(test)]
+mod making_tests {
+    use super::*;
+
+    /// **The bar under a new world only ever grows**: through every stage
+    /// in order, each from nothing to all of it, and never past the end.
+    #[test]
+    fn the_making_bar_grows_through_every_stage_and_never_runs_back() {
+        let mut was = -1.0f32;
+        for stage in Stage::ALL {
+            for share in [0.0, 0.25, 0.5, 1.0] {
+                let now = making_share(stage, share);
+                assert!(now >= was, "{stage:?} at {share} drew the bar at {now}, back from {was}");
+                assert!((0.0..=1.0).contains(&now), "{stage:?} at {share} drew the bar at {now}");
+                was = now;
+            }
+        }
+    }
 }
 
 /// What to say, in the language the player has chosen.
@@ -1769,20 +2629,105 @@ fn zone_help(zone: Zone) -> Msg {
     }
 }
 
-fn scale_label(scale: Scale) -> Msg {
+fn scale_label(scale: Scale, planet: PlanetSize) -> Msg {
     match scale {
-        Scale::Landforms => Msg::ScaleLandforms,
+        Scale::Planet => match planet {
+            PlanetSize::Small => Msg::PlanetSmall,
+            PlanetSize::Medium => Msg::PlanetMedium,
+            PlanetSize::Large => Msg::PlanetLarge,
+            PlanetSize::Earth => Msg::PlanetEarth,
+        },
+        // **The landforms are a plane now**, and say so: their old line
+        // called them a planet, which since the planets is the one thing
+        // they are not -- they go on for ever.
+        Scale::Landforms => Msg::ScaleEndless,
         Scale::Earth => Msg::ScaleEarth,
         Scale::Regional => Msg::ScaleRegional,
     }
 }
 
-fn scale_help(scale: Scale) -> Msg {
+/// What to call how often the ground moves, on the new-world form.
+fn events_label(frequency: Frequency) -> Msg {
+    match frequency {
+        Frequency::Off => Msg::GroundStill,
+        Frequency::Rare => Msg::GroundRare,
+        Frequency::Lifelike => Msg::GroundLifelike,
+    }
+}
+
+/// What to call how thick a world's meadow grows, on the new-world form.
+fn grass_label(density: Density) -> Msg {
+    match density {
+        Density::Off => Msg::Off,
+        Density::Sparse => Msg::GrassSparse,
+        Density::Thick => Msg::GrassThick,
+        Density::Lush => Msg::GrassLush,
+    }
+}
+
+fn recipes_help(on: bool) -> Msg {
+    if on {
+        Msg::RecipeBookOnHelp
+    } else {
+        Msg::RecipeBookOffHelp
+    }
+}
+
+fn give_help(on: bool) -> Msg {
+    if on {
+        Msg::GivePageOnHelp
+    } else {
+        Msg::GivePageOffHelp
+    }
+}
+
+fn commands_help(on: bool) -> Msg {
+    if on {
+        Msg::CommandsOnHelp
+    } else {
+        Msg::CommandsOffHelp
+    }
+}
+
+fn events_help(frequency: Frequency) -> Msg {
+    match frequency {
+        Frequency::Off => Msg::GroundStillHelp,
+        Frequency::Rare => Msg::GroundRareHelp,
+        Frequency::Lifelike => Msg::GroundLifelikeHelp,
+    }
+}
+
+/// The line under the form for a scale: for a planet, **how long the walk
+/// round its equator is**, which is the one number a person choosing a size
+/// can picture. Held to `PlanetSize::hours_round_on_foot` by
+/// `every_planet_says_how_long_the_walk_round_it_is`.
+fn scale_help(scale: Scale, planet: PlanetSize) -> Msg {
     match scale {
-        Scale::Landforms => Msg::ScaleLandformsHelp,
+        Scale::Planet => match planet {
+            PlanetSize::Small => Msg::PlanetSmallHelp,
+            PlanetSize::Medium => Msg::PlanetMediumHelp,
+            PlanetSize::Large => Msg::PlanetLargeHelp,
+            PlanetSize::Earth => Msg::PlanetEarthHelp,
+        },
+        Scale::Landforms => Msg::ScaleEndlessHelp,
         Scale::Earth => Msg::ScaleEarthHelp,
         Scale::Regional => Msg::ScaleRegionalHelp,
     }
+}
+
+/// **The line a globe adds under the size**: that its parallels shorten
+/// toward the poles, said as the one fact a player can picture -- the circle
+/// at sixty degrees is half the equator. Only where it is true and only
+/// where the size is being chosen: a planet's size row, in the `Globe`
+/// edition. A cylinder's sixtieth parallel is as long as its equator, and
+/// saying otherwise under its size would be the first lie the world told.
+///
+/// Rejected: **a row of its own on the form**, an edition stepper. The
+/// edition is not the player's to choose -- every later one is the earlier
+/// one and more, and a new world is always the newest -- so a control
+/// for it would be a question with one right answer.
+fn globe_help(explaining: FormRow, scale: Scale, edition: Edition) -> Option<Msg> {
+    (explaining == FormRow::Scale && scale == Scale::Planet && edition >= Edition::Globe).then_some(Msg::PlanetGlobeHelp)
 }
 
 /// The next scale along, wrapping.
@@ -1792,9 +2737,26 @@ fn scale_help(scale: Scale) -> Msg {
 /// control that opens on the newest generator should step to the
 /// second-newest when it is pressed once, not back through two versions
 /// of the world to the archipelago.
-fn step_scale(scale: Scale, delta: i32) -> Scale {
-    const ORDER: [Scale; 3] = [Scale::Landforms, Scale::Earth, Scale::Regional];
-    let at = ORDER.iter().position(|&s| s == scale).unwrap_or(0) as i32;
+///
+/// **The planets first, largest first, then the planes.** A planet of each
+/// size is a kind of world on this row rather than a second row under it:
+/// one stepper, seven worlds, and the line under the form says what each
+/// is -- for a planet, the walk round it. The Earth is first because it is
+/// the default and the country the game was built in (`PlanetSize`); the
+/// sizes step down from it toward the afternoon's walk, and past the
+/// smallest are the endless plane and the two older worlds.
+fn step_scale(scale: Scale, planet: PlanetSize, delta: i32) -> (Scale, PlanetSize) {
+    const ORDER: [(Scale, PlanetSize); 7] = [
+        (Scale::Planet, PlanetSize::Earth),
+        (Scale::Planet, PlanetSize::Large),
+        (Scale::Planet, PlanetSize::Medium),
+        (Scale::Planet, PlanetSize::Small),
+        (Scale::Landforms, PlanetSize::Earth),
+        (Scale::Earth, PlanetSize::Earth),
+        (Scale::Regional, PlanetSize::Earth),
+    ];
+    let here = if scale == Scale::Planet { (scale, planet) } else { (scale, PlanetSize::Earth) };
+    let at = ORDER.iter().position(|&s| s == here).unwrap_or(0) as i32;
     let count = ORDER.len() as i32;
     ORDER[(at + delta).rem_euclid(count) as usize]
 }
@@ -1848,7 +2810,7 @@ fn season_name(season: primitive_shared::season::Season) -> Msg {
 /// A one-line note under a list.
 ///
 /// Two kinds because the notes come from two places: fixed phrases the
-/// language table knows ("an address is required"), and lines built
+/// language table knows ("please enter an address"), and lines built
 /// around a name the player typed ("saved My Server"), which no table
 /// can hold. A `Translated` note is resolved when it is *drawn*, so it
 /// follows a language change instead of freezing in the old one.
@@ -1877,6 +2839,7 @@ impl Menu {
             world_visible: 1,
             settings_scroll: 0,
             settings_visible: 1,
+            settings_tab: SettingsTab::Game,
             controls_scroll: 0,
             controls_visible: 1,
             extensions: Extensions::Unasked,
@@ -1890,6 +2853,15 @@ impl Menu {
             world_preset: Preset::Normal,
             world_zone: Zone::Temperate,
             world_scale: Scale::default(),
+            world_planet: PlanetSize::default(),
+            new_world_edition: Edition::for_new_worlds(),
+            orbit: None,
+            making: None,
+            world_events: Frequency::default(),
+            world_grass: Density::default(),
+            world_commands: false,
+            hosting: Hosting::default(),
+            world_pages: crate::ui::journal::Pages::default(),
             explaining: FormRow::default(),
             focus: Field::Name,
             editing_username: false,
@@ -1899,6 +2871,12 @@ impl Menu {
             dragging: None,
             drag_scale: None,
             drag_finger: None,
+            chosen_button: None,
+            // Until the screen is drawn: its interface size unknown, and
+            // a third of the way down as the edge of its buttons, which
+            // is where they stand at INTERFACE SIZE 1.
+            arranging_drawn: (1.0, 720.0 / 3.0),
+            arranging_band: [None; 2],
             rebinding: None,
             notice: None,
             cursor: None,
@@ -1906,9 +2884,22 @@ impl Menu {
             came_from: Box::new(Screen::Main),
             hot: Vec::new(),
             field_boxes: Vec::new(),
+            selecting_field: None,
             content_drawn: 1.0,
             ime_owns_text: false,
             caret_phase: 0.0,
+            password_input: TextField::new(),
+            server_form: None,
+            form_from: String::new(),
+            form_outbox: Vec::new(),
+            form_events: Vec::new(),
+            form_allowance: primitive_shared::form::Allowance::new(
+                primitive_shared::form::FORMS_PER_SECOND,
+                primitive_shared::form::FORM_BURST,
+            ),
+            form_clock: std::time::Instant::now(),
+            last_answer: None,
+            before_form: Box::new(Screen::Main),
         }
     }
 
@@ -1949,6 +2940,13 @@ impl Menu {
 
     pub fn set_cursor(&mut self, position: Option<(f32, f32)>) {
         self.cursor = position;
+        if let Some(field) = self.selecting_field {
+            if position.is_some() && self.accepts_text() && self.focus == field {
+                self.place_caret_under_cursor(field, true);
+            } else {
+                self.selecting_field = None;
+            }
+        }
         if position.is_some() {
             self.button_focus = None;
         }
@@ -1959,6 +2957,14 @@ impl Menu {
         // is carrying.
         if let (Some(at), Some(scale)) = (position, self.drag_scale) {
             self.drag_control(at, scale);
+        }
+        // The globe turns under a held mouse the same way.
+        if let (Some(at), Some(orbit)) = (position, self.orbit.as_mut()) {
+            orbit.drag(at);
+        }
+        // ...and the hexagon under it is lit, which the screen's key reads.
+        if let Some(orbit) = self.orbit.as_mut() {
+            orbit.hover = position.filter(|&(x, y)| orbit.area.contains(x, y));
         }
     }
 
@@ -1982,20 +2988,17 @@ impl Menu {
     /// vertical stack of them.
     fn focus_actions(&self) -> Vec<Action> {
         match self.screen {
-            Screen::Main => vec![
+            Screen::Main => [
                 Action::OpenWorlds,
                 Action::OpenServers,
                 Action::OpenSettings,
                 Action::OpenCredits,
                 Action::Quit,
-            ],
-            Screen::Paused => vec![
-                Action::Resume,
-                Action::OpenSettings,
-                Action::OpenExtensions,
-                Action::LeaveWorld,
-                Action::Quit,
-            ],
+            ]
+            .into_iter()
+            .filter(|action| crate::brand::CREDITS || *action != Action::OpenCredits)
+            .collect(),
+            Screen::Paused => self.paused_entries().into_iter().map(|(_, action)| action).collect(),
             _ => Vec::new(),
         }
     }
@@ -2025,6 +3028,27 @@ impl Menu {
 
     pub fn tick(&mut self, dt: f32) {
         self.caret_phase = (self.caret_phase + dt).rem_euclid(1.0);
+        if let Some(orbit) = self.orbit.as_mut() {
+            orbit.tick(dt);
+        }
+    }
+
+    /// A finger on the orbit's globe, from the moment it lands, before
+    /// `touch::Pointer` can turn it into a click -- the arrangement editor's
+    /// exception (`arranging_touch`), for its reason: the globe is dragged,
+    /// pinched and tapped, and `Pointer` decides on the lift and swallows a
+    /// finger that travelled. A finger that lands off the globe is not
+    /// taken, and goes on to press whatever button it is on.
+    pub fn orbit_touch(&mut self, id: crate::platform::TouchId, phase: crate::platform::TouchPhase, at: (f32, f32)) -> bool {
+        if self.screen != Screen::Orbit {
+            return false;
+        }
+        // A finger landing on a button over the globe -- its + and -, its
+        // style -- is the button's, not a turn.
+        if phase == crate::platform::TouchPhase::Started && self.hot.iter().any(|(rect, _)| rect.contains(at.0, at.1)) {
+            return false;
+        }
+        self.orbit.as_mut().is_some_and(|orbit| orbit.touch(id, phase, at))
     }
 
     fn caret_visible(&self) -> bool {
@@ -2074,6 +3098,12 @@ impl Menu {
     /// and every screen that grows a list later should start scrolling
     /// without anybody touching `main`.
     pub fn scroll(&mut self, rows: i32) {
+        if self.screen == Screen::Orbit {
+            if let Some(orbit) = self.orbit.as_mut() {
+                orbit.wheel(-rows as f32);
+            }
+            return;
+        }
         match self.screen {
             Screen::Worlds => self.scroll_worlds(rows),
             Screen::Settings => self.scroll_settings(rows),
@@ -2082,9 +3112,17 @@ impl Menu {
             // backend turns into a wheel before it ever gets here (see
             // `touch::Gesture::Scrolled` in `lib.rs`). So a phone got a
             // scrollable bindings list without a control of its own.
-            Screen::Controls => self.scroll_controls(rows),
+            Screen::Controls | Screen::PickTouchKey => self.scroll_controls(rows),
             Screen::Servers => self.scroll_servers(rows),
             Screen::Extensions => self.scroll_extensions(rows),
+            // A row of a server's window is a finger tall on a phone, so
+            // one step of the wheel -- or one notch of a thumb drag -- moves
+            // it about a row.
+            Screen::ServerForm => {
+                if let Some(form) = self.server_form.as_mut() {
+                    form.scroll_by(rows as f32 * 0.12);
+                }
+            }
             _ => {}
         }
     }
@@ -2184,6 +3222,27 @@ impl Menu {
         self.settings_scroll = self.clamp_settings_scroll(self.settings_scroll as i32 + rows);
     }
 
+    /// Turns the settings to a page, at its top.
+    ///
+    /// **A name being typed is kept**, exactly as leaving the screen keeps
+    /// it (`keep_typed_username`): the field is on GAME, and a tab pressed
+    /// with the caret in it is the player moving on, not changing their
+    /// mind.
+    pub fn show_settings_tab(&mut self, tab: SettingsTab) {
+        if tab != self.settings_tab {
+            self.keep_typed_username();
+            self.settings_tab = tab;
+            self.settings_scroll = 0;
+        }
+    }
+
+    /// The page on screen -- for the tests and the snapshot tool; the
+    /// game itself only ever turns the page.
+    #[cfg(test)]
+    pub fn settings_tab(&self) -> SettingsTab {
+        self.settings_tab
+    }
+
     /// See `clamp_scroll` -- the same rule, for the server list.
     fn clamp_server_scroll(&self, wanted: i32) -> usize {
         let last = self
@@ -2213,7 +3272,7 @@ impl Menu {
 
     /// See `clamp_scroll` -- the same rule, for the settings list.
     fn clamp_settings_scroll(&self, wanted: i32) -> usize {
-        let last = Setting::ALL.len().saturating_sub(self.settings_visible.max(1)) as i32;
+        let last = self.settings_tab.row_count().saturating_sub(self.settings_visible.max(1)) as i32;
         wanted.clamp(0, last.max(0)) as usize
     }
 
@@ -2277,7 +3336,20 @@ impl Menu {
 
     /// A click at the current cursor position.
     pub fn click(&mut self) -> Option<Action> {
+        // On the orbit a press that is not on a button is on the globe: it
+        // turns it if it travels and picks a place if it does not (see
+        // `release_control`).
+        if self.screen == Screen::Orbit && self.hovered().is_none() {
+            if let (Some(at), Some(orbit)) = (self.cursor, self.orbit.as_mut()) {
+                orbit.press(at, None);
+            }
+            return None;
+        }
         let action = self.hovered().cloned()?;
+        self.selecting_field = match &action {
+            Action::Focus(field) if !self.ime_owns_text => Some(*field),
+            _ => None,
+        };
         Some(self.apply(action))
     }
 
@@ -2299,6 +3371,20 @@ impl Menu {
                 // never closes -- which is what the first version of
                 // this line did.
                 Key::Escape => Some(self.apply(Action::Back)),
+                _ => None,
+            },
+            // The bindings list's twin, with nothing listening for a key:
+            // Escape leaves, the arrows scroll.
+            Screen::PickTouchKey => match key {
+                Key::Escape => Some(self.apply(Action::Back)),
+                Key::Up => {
+                    self.scroll_controls(-1);
+                    None
+                }
+                Key::Down => {
+                    self.scroll_controls(1);
+                    None
+                }
                 _ => None,
             },
             Screen::Controls => match key {
@@ -2347,6 +3433,15 @@ impl Menu {
                 }),
                 _ => None,
             },
+
+            Screen::Orbit => {
+                let world = self.orbit.as_ref().map(|orbit| orbit.world)?;
+                match key {
+                    Key::Escape => Some(self.apply(Action::LandAnywhere(world))),
+                    Key::Enter if self.orbit_can_land() => Some(self.apply(Action::Land(world))),
+                    _ => None,
+                }
+            }
 
             Screen::Servers => match key {
                 Key::Up => {
@@ -2401,15 +3496,20 @@ impl Menu {
                 _ => None,
             },
 
-            Screen::Editing(_) | Screen::CreatingWorld | Screen::RenamingWorld(_) => {
+            Screen::Editing(_) | Screen::CreatingWorld | Screen::RenamingWorld(_) | Screen::ChoosingName => {
                 let save = match self.screen {
                     Screen::CreatingWorld => Action::CreateWorld,
                     Screen::RenamingWorld(index) => Action::CommitRename(index),
+                    Screen::ChoosingName => Action::CommitName,
                     _ => Action::Save,
                 };
                 match key {
                     Key::Tab => self.cycle_field(),
+                    // An empty box is not a name: Enter on it stays put
+                    // rather than storing nothing (`Screen::ChoosingName`).
+                    Key::Enter if matches!(self.screen, Screen::ChoosingName) && self.name_input.text().trim().is_empty() => {}
                     Key::Enter => return Some(self.apply(save)),
+                    Key::Escape if matches!(self.screen, Screen::ChoosingName) => {}
                     Key::Escape => return Some(self.apply(Action::Cancel)),
                     Key::Char(c) => self.type_char(c),
                     // Up and down do nothing on a form: there is no
@@ -2455,6 +3555,19 @@ impl Menu {
                 }
                 match key {
                     Key::Escape | Key::Enter => Some(self.apply(Action::Back)),
+                    // Left and right turn the page, and Tab does what it
+                    // does in every strip of tabs. Free to take: nothing
+                    // on this screen has a caret while the name is not
+                    // being typed, and while it is, the arm above has
+                    // already answered.
+                    Key::Left { .. } => {
+                        self.show_settings_tab(self.settings_tab.step(-1));
+                        None
+                    }
+                    Key::Right { .. } | Key::Tab => {
+                        self.show_settings_tab(self.settings_tab.step(1));
+                        None
+                    }
                     // The arrows scroll rather than select: nothing on
                     // this screen is "chosen", so a highlight would be
                     // a promise Enter cannot keep.
@@ -2512,6 +3625,62 @@ impl Menu {
                 _ => None,
             },
 
+            // A server's window: typed into like any form, Enter sends it
+            // with its first button, and Escape closes it -- which at the
+            // door is leaving, and the server is told so.
+            Screen::ServerForm => {
+                match key {
+                    Key::Escape => {
+                        return Some(self.apply(Action::Form(crate::ui::server_form::Part::Close)))
+                    }
+                    Key::Enter => self.send_form(None),
+                    Key::Tab => self.cycle_field(),
+                    Key::Char(c) => self.type_char(c),
+                    Key::Up => {
+                        if let Some(form) = self.server_form.as_mut() {
+                            form.scroll_by(-0.12);
+                        }
+                    }
+                    Key::Down => {
+                        if let Some(form) = self.server_form.as_mut() {
+                            form.scroll_by(0.12);
+                        }
+                    }
+                    other => {
+                        if let Some(edit) = edit_for(other) {
+                            self.edit(edit);
+                        }
+                    }
+                }
+                None
+            }
+
+            Screen::ServerPassword { index, .. } => {
+                let index = *index;
+                match key {
+                    Key::Enter if !self.password_input.is_empty() => {
+                        return Some(self.apply(Action::ConnectWithPassword { index, remember: false }))
+                    }
+                    Key::Escape => return Some(self.apply(Action::Back)),
+                    Key::Char(c) => self.type_char(c),
+                    Key::Tab | Key::Up | Key::Down | Key::Enter => {}
+                    other => {
+                        if let Some(edit) = edit_for(other) {
+                            self.edit(edit);
+                        }
+                    }
+                }
+                None
+            }
+
+            // **No key says yes here.** Enter is the reflex this screen
+            // exists to interrupt; the new key is trusted by pressing the
+            // button that says so, on purpose.
+            Screen::KeyChanged { .. } => match key {
+                Key::Escape => Some(self.apply(Action::Back)),
+                _ => None,
+            },
+
             Screen::Failed { .. } => match key {
                 Key::Enter => Some(Action::Retry),
                 Key::Escape => Some(self.apply(Action::Back)),
@@ -2543,10 +3712,19 @@ impl Menu {
         if self.focus == Field::Seed && !c.is_ascii_digit() {
             return;
         }
+        // A server's box keeps the server's rules: its own length, and a
+        // number box takes a number. See `ServerForm::accepts`.
+        if let Field::Form(index) = self.focus {
+            if !self.server_form.as_ref().is_some_and(|form| form.accepts(index, c)) {
+                return;
+            }
+        }
         let limit = match self.focus {
             Field::Name => MAX_NAME,
             Field::Address => MAX_ADDRESS,
             Field::Seed => MAX_SEED_DIGITS,
+            Field::Password => MAX_SERVER_PASSWORD,
+            Field::Form(index) => self.server_form.as_ref().map_or(0, |form| form.max_chars(index)),
         };
         let field = self.field_mut();
         // A selection is about to be replaced, so a field that is
@@ -2563,8 +3741,15 @@ impl Menu {
     pub fn accepts_text(&self) -> bool {
         matches!(
             self.screen,
-            Screen::Editing(_) | Screen::CreatingWorld | Screen::RenamingWorld(_)
+            Screen::Editing(_)
+                | Screen::CreatingWorld
+                | Screen::RenamingWorld(_)
+                | Screen::ChoosingName
+                | Screen::ServerPassword { .. }
         ) || (matches!(self.screen, Screen::Settings) && self.editing_username)
+            || (matches!(self.screen, Screen::ServerForm)
+                && matches!(self.focus, Field::Form(index)
+                    if self.server_form.as_ref().is_some_and(|f| f.text(index).is_some())))
     }
 
     fn field_mut(&mut self) -> &mut TextField {
@@ -2572,6 +3757,14 @@ impl Menu {
             Field::Name => &mut self.name_input,
             Field::Address => &mut self.address_input,
             Field::Seed => &mut self.seed_input,
+            Field::Password => &mut self.password_input,
+            // `accepts_text` is false unless the box exists, so the name
+            // field is never actually typed into from here -- it is only
+            // something to hand back rather than a panic.
+            Field::Form(index) => match self.server_form.as_mut().and_then(|f| f.text_mut(index)) {
+                Some(text) => text,
+                None => &mut self.name_input,
+            },
         }
     }
 
@@ -2597,6 +3790,11 @@ impl Menu {
             Field::Name => &self.name_input,
             Field::Address => &self.address_input,
             Field::Seed => &self.seed_input,
+            Field::Password => &self.password_input,
+            Field::Form(index) => match self.server_form.as_ref().and_then(|f| f.text(index)) {
+                Some(text) => text,
+                None => &self.name_input,
+            },
         }
     }
 
@@ -2611,15 +3809,7 @@ impl Menu {
         if !self.accepts_text() {
             return;
         }
-        let field = self.field_mut();
-        match edit {
-            Edit::Backspace { word: false } => field.backspace(),
-            Edit::Backspace { word: true } => field.backspace_word(),
-            Edit::Delete { word: false } => field.delete(),
-            Edit::Delete { word: true } => field.delete_word(),
-            Edit::Move { motion, extend } => field.move_caret(motion, extend),
-            Edit::SelectAll => field.select_all(),
-        }
+        edit.apply(self.field_mut());
     }
 
     /// What the focused field holds.
@@ -2638,6 +3828,14 @@ impl Menu {
             return "";
         }
         self.field().text()
+    }
+
+    pub fn selected_text(&self) -> Option<&str> {
+        // A masked server-form box is as private as the login prompt.
+        if !self.accepts_text() || self.secret_field(self.focus) {
+            return None;
+        }
+        self.field().selected_text()
     }
 
     /// Replaces the focused field with what an outside editor says it
@@ -2672,10 +3870,31 @@ impl Menu {
             // One box, so Tab is a no-op rather than a jump into a
             // field this screen does not draw -- which would be a
             // keystroke that types into nothing visible.
-            (Screen::RenamingWorld(_), _) => Field::Name,
+            (Screen::RenamingWorld(_) | Screen::ChoosingName, _) => Field::Name,
+            (Screen::ServerPassword { .. }, _) => Field::Password,
+            (Screen::ServerForm, _) => {
+                let next = self.server_form.as_ref().and_then(|f| f.next_field());
+                if let (Some(form), Some(next)) = (self.server_form.as_mut(), next) {
+                    form.set_focus(next);
+                }
+                next.map_or(self.focus, Field::Form)
+            }
             (_, Field::Name) => Field::Address,
+            (_, Field::Address) => Field::Password,
             _ => Field::Name,
         };
+    }
+
+    /// Opens the first launch's name screen, the box empty and in focus.
+    ///
+    /// Empty rather than holding `player`: a box with a name already in
+    /// it is a box a player presses Enter on, and the point of asking is
+    /// the answer. The placeholder says what the name is for.
+    pub fn begin_choosing_name(&mut self) {
+        self.name_input.clear();
+        self.focus = Field::Name;
+        self.notice = None;
+        self.screen = Screen::ChoosingName;
     }
 
     /// Starts typing into the name row of the settings screen.
@@ -2691,7 +3910,10 @@ impl Menu {
         // and not done there: moving a list the player did not move is a
         // surprise, and a desktop has nothing to hide behind.
         if crate::ui::lang::touch_primary() {
-            let name = Setting::ALL
+            self.settings_tab = SettingsTab::of(Setting::Username);
+            let name = self
+                .settings_tab
+                .rows()
                 .iter()
                 .position(|setting| setting.is_text())
                 .unwrap_or(0);
@@ -2772,14 +3994,21 @@ impl Menu {
                     // than to a fixed screen. Leaving the settings for
                     // the main menu when they were opened from a paused
                     // world looks exactly like being disconnected.
-                    Screen::Failed { .. } | Screen::Connecting { .. } | Screen::Settings => {
-                        (*self.came_from).clone()
-                    }
+                    Screen::Failed { .. }
+                    | Screen::Connecting { .. }
+                    | Screen::Settings
+                    | Screen::ServerPassword { .. }
+                    | Screen::KeyChanged { .. } => (*self.came_from).clone(),
                     Screen::TouchControls | Screen::Controls => Screen::Settings,
+                    // Back to the buttons it was opened over, with none
+                    // added: leaving the list is changing one's mind.
+                    Screen::PickTouchKey => Screen::TouchControls,
                     Screen::Extensions => (*self.came_from).clone(),
                     Screen::CreatingWorld
                     | Screen::RenamingWorld(_)
                     | Screen::Confirm { .. } => Screen::Worlds,
+                    // Nowhere to go back to before a name: see the screen.
+                    Screen::ChoosingName => Screen::ChoosingName,
                     _ => Screen::Main,
                 };
             }
@@ -2788,6 +4017,7 @@ impl Menu {
             Action::Add => {
                 self.name_input.clear();
                 self.address_input.clear();
+                self.password_input.clear();
                 self.focus = Field::Name;
                 self.notice = None;
                 self.screen = Screen::Editing(None);
@@ -2796,6 +4026,9 @@ impl Menu {
                 if let Some(entry) = self.servers.servers.get(*index) {
                     self.name_input.set_text(entry.name.clone());
                     self.address_input.set_text(entry.address.clone());
+                    // Whatever the keyring holds for it is put in by the
+                    // frame loop, which owns the keyring.
+                    self.password_input.clear();
                     self.selected = *index;
                     self.focus = Field::Name;
                     self.notice = None;
@@ -2813,6 +4046,9 @@ impl Menu {
             }
             Action::Focus(field) => {
                 self.focus = *field;
+                if let (Field::Form(index), Some(form)) = (field, self.server_form.as_mut()) {
+                    form.set_focus(*index);
+                }
                 // The line under the new-world form follows the row the
                 // player is on, and a box being typed into is a row they
                 // are on: before this, tapping NAME or SEED left the help
@@ -2824,10 +4060,21 @@ impl Menu {
                     Field::Seed => FormRow::Seed,
                     _ => self.explaining,
                 };
-                self.place_caret_under_cursor(*field);
+                self.place_caret_under_cursor(*field, false);
             }
             Action::StepPreset(delta) => {
                 self.world_preset = self.world_preset.step(*delta);
+                // **A test world's ground holds still unless asked.** It is
+                // a room for trying things in, and a landslide over the
+                // gallery or a quake under the tower is the world getting in
+                // the way of the thing being tried. So choosing TEST turns
+                // the upheavals off and choosing NORMAL puts back the
+                // default; the row is still there, and a player who wants a
+                // quake in their test world steps it on again after.
+                self.world_events = if self.world_preset == Preset::Test { Frequency::Off } else { Frequency::default() };
+                // ...and the commands the other way, for the same reason: a
+                // test world is where `/give` and `/time` are the point.
+                self.world_commands = self.world_preset == Preset::Test;
                 self.explaining = FormRow::Preset;
             }
             Action::StepZone(delta) => {
@@ -2835,8 +4082,34 @@ impl Menu {
                 self.explaining = FormRow::Zone;
             }
             Action::StepScale(delta) => {
-                self.world_scale = step_scale(self.world_scale, *delta);
+                (self.world_scale, self.world_planet) = step_scale(self.world_scale, self.world_planet, *delta);
                 self.explaining = FormRow::Scale;
+            }
+            Action::StepEvents(delta) => {
+                self.world_events = self.world_events.step(*delta);
+                self.explaining = FormRow::Events;
+            }
+            Action::StepGrass(delta) => {
+                self.world_grass = self.world_grass.step(*delta);
+                self.explaining = FormRow::Grass;
+            }
+            // Three notches of the wheel a press: a step a finger can see.
+            Action::OrbitZoom(delta) => {
+                if let Some(orbit) = self.orbit.as_mut() {
+                    orbit.wheel(3.0 * *delta as f32);
+                }
+            }
+            Action::ToggleCommands => {
+                self.world_commands = !self.world_commands;
+                self.explaining = FormRow::Commands;
+            }
+            Action::ToggleRecipes => {
+                self.world_pages.recipes = !self.world_pages.recipes;
+                self.explaining = FormRow::Recipes;
+            }
+            Action::ToggleGive => {
+                self.world_pages.give = !self.world_pages.give;
+                self.explaining = FormRow::Give;
             }
             Action::RollSeed => {
                 // Into the box, not straight into a world: the number is
@@ -2848,15 +4121,23 @@ impl Menu {
                 self.seed_input.set_text(random_seed().to_string());
             }
             Action::Save => return self.save_form(),
+            Action::Form(part) => self.press_form(*part),
+            Action::ConnectWithPassword { index, .. } | Action::TrustNewKey(index) => {
+                self.selected = *index;
+            }
             Action::Cancel => {
                 self.notice = None;
                 // Cancel means cancel.
                 self.drop_typed_username();
                 self.screen = match self.screen {
-                    Screen::Connecting { .. } | Screen::Failed { .. } => (*self.came_from).clone(),
+                    Screen::Connecting { .. }
+                    | Screen::Failed { .. }
+                    | Screen::ServerPassword { .. }
+                    | Screen::KeyChanged { .. } => (*self.came_from).clone(),
                     Screen::CreatingWorld
                     | Screen::RenamingWorld(_)
                     | Screen::Confirm { .. } => Screen::Worlds,
+                    Screen::ChoosingName => Screen::ChoosingName,
                     // Cancelling the add/edit server form returns to the
                     // server list.
                     _ => Screen::Servers,
@@ -2887,6 +4168,14 @@ impl Menu {
                 // player who once made an archipelago should not make
                 // every world after it out of islands by accident.
                 self.world_scale = Scale::default();
+                self.world_planet = PlanetSize::default();
+                // ...and the ground, back to the owner's default, for the
+                // zone's reason.
+                self.world_events = Frequency::default();
+                // ...and the meadow, for the zone's reason.
+                self.world_grass = Density::default();
+                // ...and the commands, off: see `World::commands`.
+                self.world_commands = false;
                 self.explaining = FormRow::default();
                 self.focus = Field::Name;
                 self.notice = None;
@@ -2902,11 +4191,20 @@ impl Menu {
                 // opened before that happens is empty rather than
                 // holding the last thing anybody typed anywhere.
                 self.name_input.clear();
+                // The line under it opens on the name's sentence, not on
+                // whatever the new-world form last explained.
+                self.explaining = FormRow::default();
                 self.screen = Screen::RenamingWorld(*index);
             }
             Action::CommitRename(_) => {
                 // Carried out by `main.rs`; this only closes the form.
                 self.screen = Screen::Worlds;
+            }
+            Action::CommitName => {
+                // Carried out by `main.rs`, which stores it; the menu
+                // only opens on what the name was standing in front of.
+                self.notice = None;
+                self.screen = Screen::Main;
             }
             Action::AskDeleteWorld(index) => {
                 self.world_selected = *index;
@@ -2928,10 +4226,13 @@ impl Menu {
                 self.screen = Screen::Worlds;
             }
 
-            Action::OpenCredits => {
+            // Nothing draws the button in the unbranded build; this is the
+            // door shut behind it, so no key or script can open the names.
+            Action::OpenCredits if crate::brand::CREDITS => {
                 self.notice = None;
                 self.screen = Screen::Credits;
             }
+            Action::OpenCredits => {}
 
             // ---- extensions ----
             Action::OpenExtensions => {
@@ -2960,8 +4261,11 @@ impl Menu {
                 self.notice = None;
                 self.drop_typed_username();
                 // From the top, whatever was looked at last time: the
-                // screen is opened to find something, not to resume.
+                // screen is opened to find something, not to resume. The
+                // first page, by the same argument -- and the first page
+                // is the one with the language on it.
                 self.settings_scroll = 0;
+                self.settings_tab = SettingsTab::Game;
                 *self.came_from = self.screen.clone();
                 self.screen = Screen::Settings;
             }
@@ -2973,6 +4277,7 @@ impl Menu {
                 // again. See `Menu::arranging_touch`.
                 self.release_control();
                 self.notice = None;
+                self.chosen_button = None;
             }
             Action::ResetTouchControls => {
                 // The whole point of `TouchLayout::default` being
@@ -2980,6 +4285,64 @@ impl Menu {
                 // somewhere to go back to.
                 self.arrangement = crate::settings::TouchLayout::default();
                 self.release_control();
+                // The player's own buttons go with RESET: it is "as the
+                // game shipped", and none shipped.
+                self.chosen_button = None;
+            }
+            Action::OpenTouchKeyPicker => {
+                self.notice = None;
+                self.release_control();
+                // From the top, like the bindings list it is the twin of.
+                self.controls_scroll = 0;
+                self.screen = Screen::PickTouchKey;
+            }
+            Action::AddTouchButton(bind) => {
+                self.screen = Screen::TouchControls;
+                let (ui_scale, below) = self.arranging_drawn;
+                let size = crate::platform::Size { width: self.window_px.0, height: self.window_px.1 };
+                let emits = crate::settings::Emits::Bound(*bind);
+                let gauges: Vec<_> = self.gauges_block(ui_scale).into_iter().collect();
+                match crate::platform::touch::room_for_clear_of(&self.arrangement, size, ui_scale, below, emits, &gauges)
+                    .and_then(|placement| self.arrangement.add_custom(placement))
+                {
+                    // Chosen at once, so the button just made is the one
+                    // drawn pressed -- the player sees where it went -- and
+                    // REMOVE undoes a wrong choice without hunting for it.
+                    Some(slot) => {
+                        self.chosen_button = Some(slot);
+                        self.notice = None;
+                    }
+                    None => self.notice = Some((Notice::Translated(Msg::NoRoomForButton), false)),
+                }
+            }
+            Action::RemoveTouchButton => {
+                if let Some(slot) = self.chosen_button.take() {
+                    self.arrangement.remove_custom(slot);
+                }
+                self.release_control();
+            }
+            Action::TouchButtonSmaller | Action::TouchButtonBigger => {
+                let bigger = matches!(action, Action::TouchButtonBigger);
+                let (ui_scale, _) = self.arranging_drawn;
+                let size = crate::platform::Size { width: self.window_px.0, height: self.window_px.1 };
+                let gauges: Vec<_> = self.gauges_block(ui_scale).into_iter().collect();
+                if let Some(slot) = self.chosen_button {
+                    // Refused only where even stepping aside leaves it on a
+                    // neighbour, and then said, the way a new button with
+                    // nowhere to go is: a press that does nothing silently
+                    // is a button the player decides is broken.
+                    let changed = crate::platform::touch::resize_in(&mut self.arrangement, slot, bigger, size, ui_scale, &gauges);
+                    let at_the_end = {
+                        let p = self.arrangement.placement(slot);
+                        let (narrow, wide) = (p.width.min(p.height), p.width.max(p.height));
+                        if bigger {
+                            wide * crate::platform::touch::BUTTON_SIZE_STEP > crate::platform::touch::LARGEST_BUTTON_SIDE + 1e-4
+                        } else {
+                            narrow / crate::platform::touch::BUTTON_SIZE_STEP < crate::platform::touch::smallest_side(size) - 1e-4
+                        }
+                    };
+                    self.notice = (!changed && !at_the_end).then_some((Notice::Translated(Msg::NoRoomForButton), false));
+                }
             }
             Action::OpenControls => {
                 self.notice = None;
@@ -3004,6 +4367,7 @@ impl Menu {
                 self.focus = Field::Name;
             }
             Action::CommitUsername => self.editing_username = false,
+            Action::ShowSettingsTab(tab) => self.show_settings_tab(*tab),
 
             _ => {}
         }
@@ -3020,7 +4384,7 @@ impl Menu {
     /// that would be a caret dropped at a coordinate nobody aimed with.
     /// So the caret moves only when the pointer is inside the box the
     /// field was drawn in -- which is what a click *is*.
-    fn place_caret_under_cursor(&mut self, field: Field) {
+    fn place_caret_under_cursor(&mut self, field: Field, extend: bool) {
         if self.ime_owns_text {
             return;
         }
@@ -3031,16 +4395,43 @@ impl Menu {
             .field_boxes
             .iter()
             .copied()
-            .find(|(rect, which)| *which == field && rect.contains(x, y))
+            .find(|(rect, which)| *which == field && (extend || rect.contains(x, y)))
         else {
             return;
         };
         let content = self.content_drawn;
+        // A password box is drawn as stars, and a star is not as wide as
+        // the letter under it -- so the click is read against the stars
+        // that were drawn, and the star it landed on is turned back into a
+        // place in the real text.
+        let secret = self.secret_field(field);
         let at = {
             let text = self.field();
-            widgets::caret_at_x(rect, content, text.text(), text.caret(), x)
+            if secret {
+                let stars = masked(text);
+                let star = widgets::caret_at_x(rect, content, stars.text(), stars.caret(), x);
+                text.text().char_indices().nth(star).map_or(text.text().len(), |(byte, _)| byte)
+            } else {
+                widgets::caret_at_x(rect, content, text.text(), text.caret(), x)
+            }
         };
-        self.field_mut().place_caret(at);
+        if extend {
+            self.field_mut().extend_to(at);
+        } else {
+            self.field_mut().place_caret(at);
+        }
+    }
+
+    fn secret_field(&self, field: Field) -> bool {
+        match field {
+            Field::Password => true,
+            Field::Form(index) => self
+                .server_form
+                .as_ref()
+                .and_then(|f| f.kind(index))
+                .is_some_and(|k| k == primitive_shared::form::InputKind::Secret),
+            _ => false,
+        }
     }
 
     /// Validates and stores the form. Returns `Action::Save` on success
@@ -3129,6 +4520,10 @@ impl Menu {
             Screen::Connecting { .. } | Screen::Failed { .. } => self.came_from.clone(),
             _ => Box::new(self.screen.clone()),
         };
+        // The name a server's windows will be framed with, for as long as
+        // this connection lasts: the player's own word for the server. See
+        // `ui::server_form`.
+        self.form_from = label.clone();
         self.screen = Screen::Connecting { label };
         self.button_focus = None;
         self.hot.clear();
@@ -3144,6 +4539,277 @@ impl Menu {
         };
         self.screen = Screen::Failed { label, reason };
         self.hot.clear();
+    }
+
+    // --- the door ---
+
+    /// The window that just opened is over a world: closing it goes back to
+    /// the pause screen, which the frame loop then lets go of, and it is
+    /// drawn over the world dimmed rather than over the menu's wallpaper.
+    pub fn form_over_world(&mut self) {
+        *self.before_form = Screen::Paused;
+    }
+
+    /// A window message from the server -- before the world or in it.
+    /// Opens, changes or closes `server_form`.
+    pub fn receive_form(&mut self, message: &primitive_shared::protocol::ServerMessage) {
+        use primitive_shared::protocol::ServerMessage;
+        let now = std::time::Instant::now();
+        let dt = now.duration_since(self.form_clock).as_secs_f32();
+        self.form_clock = now;
+        match message {
+            ServerMessage::OpenForm { id, title, elements } => {
+                if !self.form_allowance.take(dt) {
+                    eprintln!("[forms] the server is opening windows faster than anyone reads; ignored {id:?}");
+                    return;
+                }
+                match crate::ui::server_form::ServerForm::new(&self.form_from, id.clone(), title.clone(), elements.clone()) {
+                    Ok(form) => {
+                        self.focus = form.focus.map_or(Field::Name, Field::Form);
+                        self.server_form = Some(form);
+                        if self.screen != Screen::ServerForm {
+                            *self.before_form = self.screen.clone();
+                            self.screen = Screen::ServerForm;
+                            self.hot.clear();
+                            self.button_focus = None;
+                            self.form_events.push(FormEvent::Opened);
+                        }
+                    }
+                    Err(problem) => eprintln!("[forms] the server's window {id:?} was refused: {problem}"),
+                }
+            }
+            ServerMessage::UpdateForm { id, elements } => {
+                if !self.form_allowance.take(dt) {
+                    return;
+                }
+                if let Some(form) = self.server_form.as_mut().filter(|f| f.id() == id) {
+                    match form.update(elements.clone()) {
+                        Ok(()) => self.focus = form.focus.map_or(Field::Name, Field::Form),
+                        Err(problem) => eprintln!("[forms] the server's change to {id:?} was refused: {problem}"),
+                    }
+                }
+            }
+            ServerMessage::CloseForm { id } if self.server_form.as_ref().is_some_and(|f| f.id() == id) => {
+                self.drop_server_form();
+            }
+            _ => {}
+        }
+    }
+
+    /// Everything the last build offered to be pressed, where it was drawn.
+    /// For the scenarios, which press the menu the way a finger does.
+    #[cfg(test)]
+    pub fn hot_targets(&self) -> &[(Rect, Action)] {
+        &self.hot
+    }
+
+    /// Takes the window down without a word to the server: the server
+    /// closed it, or the connection it belonged to is gone.
+    pub fn drop_server_form(&mut self) {
+        if self.server_form.take().is_some() {
+            if self.screen == Screen::ServerForm {
+                self.screen = (*self.before_form).clone();
+                self.hot.clear();
+            }
+            self.form_events.push(FormEvent::Closed);
+        }
+    }
+
+    /// What the windows have to say back to the server, drained.
+    pub fn take_form_outbox(&mut self) -> Vec<primitive_shared::protocol::ClientMessage> {
+        std::mem::take(&mut self.form_outbox)
+    }
+
+    /// Windows that opened or closed since the last call, drained.
+    pub fn take_form_events(&mut self) -> Vec<FormEvent> {
+        std::mem::take(&mut self.form_events)
+    }
+
+    /// Sends the window with `button` pressed -- or the first button, for
+    /// the Enter key.
+    fn send_form(&mut self, button: Option<usize>) {
+        // **A finger that bounces is one press.** A quarter of a second is
+        // the server's own pace for answers (`form::SUBMITS_PER_SECOND`);
+        // past it, a second SEND would only be dropped there.
+        let now = std::time::Instant::now();
+        if self.last_answer.is_some_and(|at| now.duration_since(at).as_secs_f32() < 0.25) {
+            return;
+        }
+        if let Some(form) = &mut self.server_form {
+            if let Some(index) = form.unfinished_number() {
+                self.focus = Field::Form(index);
+                form.set_focus(index);
+                return;
+            }
+            self.form_outbox.push(form.submit(button));
+            self.last_answer = Some(now);
+        }
+    }
+
+    fn press_form(&mut self, part: crate::ui::server_form::Part) {
+        use crate::ui::server_form::Part;
+        match part {
+            Part::Button(index) => self.send_form(Some(index)),
+            Part::Close => {
+                if let Some(form) = &self.server_form {
+                    self.form_outbox.push(form.close_message());
+                }
+                self.drop_server_form();
+            }
+            Part::Field(index) => {
+                self.focus = Field::Form(index);
+                if let Some(form) = self.server_form.as_mut() {
+                    form.set_focus(index);
+                }
+            }
+            Part::Tick(index) => {
+                if let Some(form) = self.server_form.as_mut() {
+                    form.toggle(index);
+                }
+            }
+            Part::Choice(index) => {
+                if let Some(form) = self.server_form.as_mut() {
+                    form.open_or_close(index);
+                }
+            }
+            Part::Pick(index, option) => {
+                if let Some(form) = self.server_form.as_mut() {
+                    form.pick(index, option);
+                }
+            }
+            Part::Slider(index) => {
+                // Where along its track the finger landed: the row's rect
+                // is the one this frame drew and is still in `hot`.
+                let row = self
+                    .hot
+                    .iter()
+                    .find(|(_, action)| *action == Action::Form(part))
+                    .map(|(rect, _)| *rect);
+                if let (Some(row), Some((x, _)), Some(form)) = (row, self.cursor, self.server_form.as_mut()) {
+                    let track = crate::ui::server_form::slider_track(row, self.content_drawn);
+                    form.slide(index, track, x);
+                }
+            }
+        }
+    }
+
+    /// Whether a phone's keyboard is up over a server's window: a box on it
+    /// has the focus.
+    fn typing_on_form(&self, layout: widgets::Layout) -> bool {
+        layout.is_touch() && matches!(self.screen, Screen::ServerForm) && self.accepts_text()
+    }
+
+    fn build_server_form(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext) {
+        use crate::ui::server_form::Part;
+        let layout = ctx.layout;
+        if matches!(*self.before_form, Screen::Paused) {
+            // Over the world, dimmed rather than covered -- the pause
+            // screen's rule, since that is where the world is.
+            p.scrim([0.0, 0.0, 0.0, 0.62]);
+        } else {
+            self.backdrop(p, ctx);
+        }
+        let typing = self.typing_on_form(layout);
+        let caret = self.caret_visible();
+        let Some(form) = self.server_form.as_mut() else { return };
+        let plan = form.plan(layout, typing);
+        form.settle(&plan);
+        form.draw(p, &plan, cursor, ctx.settings.language, caret, layout);
+        // The cross first: a click goes to the first target that holds it.
+        self.hot.push((plan.close, Action::Form(Part::Close)));
+        for row in &plan.rows {
+            match row.part {
+                Some(Part::Field(index)) => {
+                    self.hot.push((row.rect, Action::Focus(Field::Form(index))));
+                    self.field_boxes.push((row.rect, Field::Form(index)));
+                }
+                Some(part) => self.hot.push((row.rect, Action::Form(part))),
+                None => {}
+            }
+        }
+    }
+
+    fn build_server_password(
+        &mut self,
+        p: &mut Painter,
+        cursor: Option<(f32, f32)>,
+        ctx: &MenuContext,
+        index: usize,
+        wrong: bool,
+    ) {
+        let layout = ctx.layout;
+        self.backdrop(p, ctx);
+        let (line, colour) = if wrong {
+            (say(ctx, Msg::ServerPasswordWrong), widgets::ink::danger())
+        } else {
+            (say(ctx, Msg::ServerAsksPassword), widgets::ink::faded())
+        };
+        let typed = !self.password_input.is_empty();
+        let actions = [
+            (say(ctx, Msg::EnterOnce), Action::ConnectWithPassword { index, remember: false }, typed),
+            (say(ctx, Msg::EnterAndRemember), Action::ConnectWithPassword { index, remember: true }, typed),
+            (say(ctx, Msg::Back), Action::Back, true),
+        ];
+        let frame = Frame::of(layout, layout.panel_half_width(0.95), &actions.iter().map(|a| a.0).collect::<Vec<_>>(), line, true);
+        if frame.titled {
+            self.title(p, layout, say(ctx, Msg::AskServerPassword));
+        }
+        let rows = FormRows::in_frame(layout, 1, &frame, (0.22, 0.08, 0.03));
+        let panel = Rect::new(frame.body.x0, rows.panel_bottom(1), frame.body.x1, rows.top);
+        p.panel(panel);
+        let pad = layout.at(STEP * 2.5);
+        let (label_x, label_y, rect) = rows.row(panel, pad, 0);
+        let label = self.servers.servers.get(index).map(|entry| entry.name.clone()).unwrap_or_default();
+        let heading = format!("{} -- {}", say(ctx, Msg::ServerPassword), label);
+        p.text(&widgets::fit(&heading, rows.label_size, rect.width()), label_x, label_y, rows.label_size, widgets::ink::faded());
+        let masked = masked(&self.password_input);
+        p.text_field(rect, &masked, "", self.focus == Field::Password, self.caret_visible());
+        self.hot.push((rect, Action::Focus(Field::Password)));
+        self.field_boxes.push((rect, Field::Password));
+        // The server's own line in the help line's place, in its colour.
+        self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), line, Some(colour));
+    }
+
+    #[allow(clippy::too_many_arguments)] // a screen, its cursor and what the two keys were
+    fn build_key_changed(
+        &mut self,
+        p: &mut Painter,
+        cursor: Option<(f32, f32)>,
+        ctx: &MenuContext,
+        index: usize,
+        remembered: &str,
+        offered: &str,
+    ) {
+        let layout = ctx.layout;
+        self.backdrop(p, ctx);
+        let actions = [
+            (say(ctx, Msg::TrustNewKey), Action::TrustNewKey(index), true),
+            (say(ctx, Msg::Back), Action::Back, true),
+        ];
+        let frame = Frame::of(layout, layout.panel_half_width(1.15), &actions.iter().map(|a| a.0).collect::<Vec<_>>(), "", false);
+        self.title(p, layout, say(ctx, Msg::KeyChangedTitle));
+        // A warning read top to bottom in the body: the server, why this
+        // matters, and the two keys.
+        let room = frame.body.width();
+        let size = layout.at(0.85);
+        let why = widgets::wrap_to(say(ctx, Msg::KeyChangedWhy), size, room);
+        let step = widgets::line_height(size);
+        let label = self.servers.servers.get(index).map(|e| e.name.clone()).unwrap_or_default();
+        let (label, label_size) = widgets::fit_line(&label, layout.at(1.1), room);
+        let mut y = frame.body.y1;
+        p.text_centred(&label, 0.0, y, label_size, widgets::ink::text());
+        y -= widgets::line_height(label_size) + layout.at(STEP);
+        for line in &why {
+            p.text_centred(line, 0.0, y, size, widgets::ink::danger());
+            y -= step;
+        }
+        y -= layout.at(STEP);
+        for (msg, print, colour) in [(Msg::KeyWas, remembered, widgets::ink::faded()), (Msg::KeyNow, offered, widgets::ink::text())] {
+            let (line, scale) = widgets::fit_line(&format!("{}: {print}", say(ctx, msg)), size, room);
+            p.text_centred(&line, 0.0, y, scale, colour);
+            y -= step;
+        }
+        self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), "", None);
     }
 
     // --- layout ---
@@ -3175,6 +4841,8 @@ impl Menu {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         std::mem::discriminant(&self.screen).hash(&mut h);
+        // A new style sheet is a new picture of the same screen.
+        crate::ui::style::generation().hash(&mut h);
         match &self.screen {
             Screen::Editing(existing) => existing.hash(&mut h),
             Screen::Confirm {
@@ -3195,19 +4863,90 @@ impl Menu {
                 // has to be seen moving. Left out, the menu is rebuilt
                 // only when something else changes and the button
                 // appears to stick to the glass until it is let go.
+                //
+                // The player's own buttons with the rest, and what each
+                // presses: a button added or removed changes no shipped
+                // placement, and was drawn a frame late without them.
                 for placement in std::iter::once(&self.arrangement.stick)
                     .chain(self.arrangement.buttons.iter())
+                    .chain(self.arrangement.custom.iter())
                 {
                     placement.corner.hash(&mut h);
                     placement.inset.0.to_bits().hash(&mut h);
                     placement.inset.1.to_bits().hash(&mut h);
+                    // ...and how big each is, now SMALLER and BIGGER
+                    // change it: a resized button was drawn a frame late.
+                    placement.width.to_bits().hash(&mut h);
+                    placement.height.to_bits().hash(&mut h);
                     placement.shown.hash(&mut h);
+                    placement.emits.hash(&mut h);
+                }
+                // ...and the gauges' block, which is dragged like them.
+                if let Some(at) = self.arrangement.gauges {
+                    at.corner.hash(&mut h);
+                    at.inset.0.to_bits().hash(&mut h);
+                    at.inset.1.to_bits().hash(&mut h);
+                }
+                self.chosen_button.hash(&mut h);
+            }
+            Screen::Connecting { label } => {
+                label.hash(&mut h);
+                // The planet turning behind the words, while there is one,
+                // and the tip under them (`ui::tips`).
+                if let Some(orbit) = &self.orbit {
+                    orbit.clock.to_bits().hash(&mut h);
+                    orbit.progress().to_bits().hash(&mut h);
+                }
+                crate::ui::tips::index_at(crate::ui::tips::clock()).hash(&mut h);
+                // The making's line and bar, and the light running along
+                // it, which moves on the clock alone (`paint_making`).
+                if let Some((stage, share)) = self.making {
+                    (stage as u8).hash(&mut h);
+                    share.to_bits().hash(&mut h);
+                    ((crate::ui::tips::clock() / 1.5).fract() * 60.0).floor().to_bits().hash(&mut h);
                 }
             }
-            Screen::Connecting { label } => label.hash(&mut h),
+            Screen::Orbit => {
+                // **The globe is the screen**, the arrangement editor's
+                // reason: it turns, forms and is picked on, and a menu
+                // rebuilt only when the selection moves would draw it
+                // standing still under a dragging finger.
+                if let Some(orbit) = &self.orbit {
+                    orbit.view.longitude.to_bits().hash(&mut h);
+                    orbit.view.latitude.to_bits().hash(&mut h);
+                    orbit.view.zoom.to_bits().hash(&mut h);
+                    orbit.picked.map(|(a, b)| (a.to_bits(), b.to_bits())).hash(&mut h);
+                    orbit.progress().to_bits().hash(&mut h);
+                    orbit.labels.len().hash(&mut h);
+                    // ...and how it is drawn, and the hexagon under the
+                    // pointer, which is lit and moves nothing else.
+                    crate::ui::orbit::PlanetStyle::effective(ctx.settings.planet_style).hash(&mut h);
+                    orbit.hovered_hex().hash(&mut h);
+                    if !orbit.is_formed() {
+                        orbit.clock.to_bits().hash(&mut h);
+                    }
+                }
+            }
             Screen::Failed { label, reason } => {
                 label.hash(&mut h);
                 reason.hash(&mut h);
+            }
+            Screen::ServerPassword { index, wrong } => {
+                index.hash(&mut h);
+                wrong.hash(&mut h);
+            }
+            Screen::KeyChanged { index, remembered, offered } => {
+                index.hash(&mut h);
+                remembered.hash(&mut h);
+                offered.hash(&mut h);
+            }
+            // **The window is the screen**, for the arrangement's reason:
+            // what is typed, ticked and scrolled on it is what is drawn, and
+            // none of it moves anything else this key reads.
+            Screen::ServerForm => {
+                if let Some(form) = &self.server_form {
+                    form.fingerprint(&mut h);
+                }
             }
             _ => {}
         }
@@ -3223,6 +4962,9 @@ impl Menu {
         // rebuilt at the same moment. The list read as frozen.
         self.server_scroll.hash(&mut h);
         self.settings_scroll.hash(&mut h);
+        // ...and the page, for the same reason: a tab pressed changes
+        // nothing else this key hashes.
+        self.settings_tab.hash(&mut h);
         // ...and the bindings list's, for exactly the reason above: a
         // scroll that does not reach this key is a list that goes on
         // being drawn -- and pressed -- where it was.
@@ -3248,12 +4990,12 @@ impl Menu {
         // The text *and* the caret: moving the caret moves a bar on
         // screen and nothing else, so without it the field would go on
         // being drawn with the caret where it used to be.
-        for field in [&self.name_input, &self.address_input, &self.seed_input] {
+        for field in [&self.name_input, &self.address_input, &self.seed_input, &self.password_input] {
             field.text().hash(&mut h);
             field.caret().hash(&mut h);
             field.selection().hash(&mut h);
         }
-        std::mem::discriminant(&self.focus).hash(&mut h);
+        self.focus.hash(&mut h);
         self.editing_username.hash(&mut h);
         self.rebinding
             .as_ref()
@@ -3272,7 +5014,11 @@ impl Menu {
         let caret_on_screen = self.editing_username
             || matches!(
                 self.screen,
-                Screen::Editing(_) | Screen::CreatingWorld | Screen::RenamingWorld(_)
+                Screen::Editing(_)
+                    | Screen::CreatingWorld
+                    | Screen::RenamingWorld(_)
+                    | Screen::ServerPassword { .. }
+                    | Screen::ServerForm
             );
         if caret_on_screen {
             self.caret_visible().hash(&mut h);
@@ -3339,9 +5085,24 @@ impl Menu {
         // Lettered for this screen, not for a desktop: a button drawn
         // for a finger and written on for a mouse is a big empty slab
         // with a small word in the middle of it. See `Painter::content`.
-        let mut p = Painter::onto_themed(ctx.font, std::mem::take(out), widgets::Theme::DARK)
+        // The settings and the other system screens are their own surface
+        // in the style sheet (`[material] system`), so they can be drawn in
+        // a different material from the menu they are reached through.
+        let surface = match self.screen {
+            Screen::Settings | Screen::Controls | Screen::TouchControls | Screen::PickTouchKey | Screen::Extensions => {
+                crate::ui::style::Surface::System
+            }
+            // A server's window is a page to read, and wears the reading
+            // material -- its blue rim still says whose it is.
+            Screen::ServerForm => crate::ui::style::Surface::Reading,
+            _ => crate::ui::style::Surface::Menu,
+        };
+        let mut p = Painter::onto_themed(ctx.font, std::mem::take(out), crate::ui::style::theme(surface))
             .with_content(ctx.layout.content());
         let hover = self.cursor;
+        // Every element placed from here on is `<screen>.<element>` in
+        // the style sheet. See `ui::style::place`.
+        crate::ui::style::set_scope(&screen_scope(&self.screen));
 
         match self.screen.clone() {
             Screen::Main => self.build_main(&mut p, hover, ctx),
@@ -3351,6 +5112,7 @@ impl Menu {
             Screen::Editing(existing) => self.build_form(&mut p, hover, ctx, existing.is_some()),
             Screen::Settings => self.build_settings(&mut p, hover, ctx),
             Screen::TouchControls => self.build_touch_controls(&mut p, ctx),
+            Screen::PickTouchKey => self.build_pick_touch_key(&mut p, hover, ctx),
             Screen::Controls => self.build_controls(&mut p, hover, ctx),
             Screen::Credits => self.build_credits(&mut p, hover, ctx),
             Screen::Extensions => self.build_extensions(&mut p, hover, ctx),
@@ -3363,6 +5125,7 @@ impl Menu {
                 self.build_confirm(&mut p, hover, ctx, question, &detail, confirm_label, *action)
             }
             Screen::Connecting { label } => self.build_connecting(&mut p, hover, ctx, &label),
+            Screen::Orbit => self.build_orbit(&mut p, hover, ctx),
             Screen::Failed { label, reason } => {
                 self.build_failed(&mut p, hover, ctx, &label, &reason)
             }
@@ -3370,235 +5133,86 @@ impl Menu {
             Screen::RenamingWorld(index) => {
                 self.build_rename_world(&mut p, hover, ctx, index)
             }
+            Screen::ChoosingName => self.build_choose_name(&mut p, hover, ctx),
+            Screen::ServerForm => self.build_server_form(&mut p, hover, ctx),
+            Screen::ServerPassword { index, wrong } => {
+                self.build_server_password(&mut p, hover, ctx, index, wrong)
+            }
+            Screen::KeyChanged { index, remembered, offered } => {
+                self.build_key_changed(&mut p, hover, ctx, index, &remembered, &offered)
+            }
         }
 
+        crate::ui::style::set_scope("");
         *out = p.into_vertices();
     }
 
     fn build_worlds(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext) {
-        // A list, so it gets the treatment the settings list got: rows
-        // as tall as the finger that has to hit them, and *fewer of
-        // them* when there is no room -- never the same number squeezed.
         let layout = ctx.layout;
         self.backdrop(p, ctx);
-
-        // Built from the bottom of the glass upward, because that is
-        // where the furniture under the list is pinned; the panel takes
-        // what is left between it and the title.
-        let help_top = -0.83;
-        let button_height = layout.at(0.10).max(layout.finger());
-        let back_y0 = help_top + layout.at(0.08);
-        let row_y0 = back_y0 + button_height + layout.at(0.08);
-        let notice_y = row_y0 + button_height + layout.at(0.11);
-
         let worlds = ctx.worlds.list();
+        let any = !worlds.is_empty();
+        let selected = self.world_selected;
+        // The bar in its one order: what the screen is for, then what can
+        // be done to the chosen world, then the way out in the corner.
+        let actions = [
+            (say(ctx, Msg::Play), Action::PlayWorld(selected), any),
+            (say(ctx, Msg::New), Action::NewWorld, true),
+            (say(ctx, Msg::Settings), Action::RenameWorld(selected), any),
+            (say(ctx, Msg::CopyWorld), Action::CopyWorld(selected), any),
+            (say(ctx, Msg::Delete), Action::AskDeleteWorld(selected), any),
+            (say(ctx, Msg::Back), Action::Back, true),
+        ];
+        let help = say(ctx, crate::ui::lang::by_input(Msg::WorldsHelpWithRename, Msg::WorldsHelpTouch));
+        let frame = Frame::of(layout, layout.panel_half_width(1.4), &actions.iter().map(|a| a.0).collect::<Vec<_>>(), help, false);
+        self.title(p, layout, say(ctx, Msg::Worlds));
 
-        let half_width = layout.panel_half_width(0.95);
-        let floor = notice_y + layout.at(0.06);
-        // **Rule 2 at the top of `widgets`: a panel is sized to what is
-        // in it, never to the worst case.** This one reached from the
-        // furniture to a fixed 0.66 whatever was in the list, so the
-        // screen a player actually has -- three or four worlds on a
-        // panel with room for eight -- was a slab with a hole in the
-        // bottom two thirds of it.
-        //
-        // **Its floor stays where it always was and its top is what
-        // moves.** The other way round -- top pinned, floor rising --
-        // would pull the whole list up the glass as worlds are added,
-        // so the row a thumb reaches for would be somewhere new every
-        // time one is made. The title follows the top down instead,
-        // which is a word moving rather than a target moving.
-        //
-        // Three rows is the floor: below that the panel is smaller than
-        // the sentence an empty list has to hold, and a list is a place
-        // before it is a list.
-        let pad = layout.at(0.03);
-        let gap = layout.at(0.014);
+        // The list's panel fills the body from the top down, as tall as
+        // the worlds in it (three at least) and no taller than the body.
+        let pad = layout.at(STEP * 1.5);
+        let gap = layout.at(STEP * 0.5);
         let row_height = layout.at(0.11).max(layout.finger());
         let wanted = worlds.len().max(3) as f32;
-        let top = (floor + pad * 2.0 + row_height * wanted + gap * (wanted - 1.0)).min(0.66);
-        let panel = Rect::new(-half_width, floor, half_width, top);
+        let tall = pad * 2.0 + row_height * wanted + gap * (wanted - 1.0);
+        let panel = Rect::new(frame.body.x0, (frame.body.y1 - tall).max(frame.body.y0), frame.body.x1, frame.body.y1);
+        let row_height = row_height.min(panel.height() - pad * 2.0);
         p.panel(panel);
-        // **The title follows the panel down**, and never further up
-        // than the 0.86 it has always been at. A heading pinned to the
-        // top of the glass over a panel that is now as tall as its
-        // contents is a word on its own in an empty half of the screen,
-        // which is the hole rule 2 moved rather than closed.
-        self.title(
-            p,
-            say(ctx, Msg::Worlds),
-            (panel.y1 + layout.at(0.06) + widgets::cell_height(3.0)).min(0.86),
-        );
         if worlds.is_empty() {
-            p.text_centred(
+            let (line, scale) = widgets::fit_line(
                 say(ctx, crate::ui::lang::by_input(Msg::NoWorldsYet, Msg::NoWorldsYetTouch)),
-                panel.centre_x(),
-                // Down from the top by a fixed amount, or by a share of
-                // the panel -- whichever is less. Scaled on its own it
-                // ends up under the last row it is standing in for.
-                panel.y1 - layout.at(0.41).min(panel.height() * 0.43),
                 layout.content(),
-                MENU.ink_dim,
+                panel.width() - pad * 2.0,
             );
+            let cap = widgets::cap_height(scale);
+            p.text_centred(&line, panel.centre_x(), panel.centre_y() + cap / 2.0, scale, widgets::ink::faded());
         }
 
-        let mut y = panel.y1 - pad - row_height;
-        // `n` rows have `n - 1` gaps between them; counting one after
-        // the last throws away a row that had room for itself.
-        let visible = (((panel.height() - pad * 2.0 + gap + 0.002) / (row_height + gap)) as usize)
-            .max(1);
-        // The panel decides how many rows fit, so the input handler is
-        // told rather than asked: the wheel arrives between frames and
-        // has no panel to measure.
+        let visible = (((panel.height() - pad * 2.0 + gap + 0.002) / (row_height + gap)) as usize).max(1);
         self.world_visible = visible;
-        // Clamped, not re-shown. **The wheel is allowed to scroll the
-        // selection off the screen**, which is the whole difference
-        // between a list you can look around and one that snaps back to
-        // the highlight the instant you let go of the wheel. The
-        // selection is brought back into view when it *moves* (see
-        // `show_world`) and when the screen is opened, and at no other
-        // time.
         self.world_scroll = self.clamp_scroll(self.world_scroll as i32);
         let first = self.world_scroll;
         let now = worlds::unix_now();
-
-        // Room for the scrollbar, taken out of the rows whether or not
-        // there is one to draw: a list that reflows the moment it grows
-        // past the window is a list where every row shifts sideways when
-        // you add a world.
         let gutter = layout.at(0.022);
-
-        // By index, not by iterator: the index *is* the row's identity
-        // -- it goes into `Action::PlayWorld` and is compared against
-        // the selection -- so enumerating a slice would only put it back.
+        let mut y = panel.y1 - pad - row_height;
         #[allow(clippy::needless_range_loop)]
         for index in first..worlds.len().min(first + visible) {
             let world = &worlds[index];
             let rect = Rect::new(panel.x0 + pad, y, panel.x1 - pad - gutter, y + row_height);
-            let selected = index == self.world_selected;
-
-            p.well(rect, if selected { MENU.row_selected } else { MENU.row });
-            if selected || self.is_hovered(rect, cursor) {
-                p.border(rect, 0.003, if selected { MENU.accent } else { MENU.dark });
-            }
-            // **What the world *is*, not what its file is.** The row
-            // used to be a seed and "3 d ago", which answers neither of
-            // the two questions anybody opens this screen with: which of
-            // these was I last in, and which one is the one I got through
-            // the winter in. See `world_detail`.
+            let chosen = index == self.world_selected;
+            self.list_row(p, cursor, rect, chosen);
             let detail = world_detail(world, now, ctx.settings.language);
-            p.row_labels(
-                rect,
-                layout.at(0.025),
-                &world.name,
-                // **The name is the bright ink whether the row is
-                // chosen or not.** It was the quiet one, so a list of
-                // four worlds was four dim names and four dim detail
-                // lines at the same weight, with nothing to run an eye
-                // down. What the highlight says is already said by the
-                // row's own fill and its amber edge; what the ink has to
-                // say is "this is the name and that is the note".
-                if selected { widgets::TEXT } else { MENU.ink },
-                &detail,
-                MENU.ink_dim,
-                layout.content(),
-            );
-
-            // Same rule as the server list: click to select, click the
-            // selected row again to play.
-            let action = if selected {
-                Action::PlayWorld(index)
-            } else {
-                Action::SelectWorld(index)
-            };
+            p.row_labels(rect, layout.at(0.025), &world.name, widgets::ink::text(), &detail, widgets::ink::faded(), layout.content());
+            let action = if chosen { Action::PlayWorld(index) } else { Action::SelectWorld(index) };
             self.hot.push((rect, action));
             y -= row_height + gap;
         }
-
-        // The scrollbar: a track down the gutter with a thumb on it as
-        // long a share of the track as the window is of the list.
-        //
-        // Only when there is something to scroll. A full-length thumb
-        // that can never move is not information, it is furniture --
-        // and, worse, it is furniture that says "there is more" to
-        // anybody glancing at it.
         p.scrollbar(
-            Rect::new(
-                panel.x1 - pad - gutter + layout.at(0.006),
-                panel.y0 + pad,
-                panel.x1 - pad,
-                panel.y1 - pad,
-            ),
+            Rect::new(panel.x1 - pad - gutter + layout.at(0.006), panel.y0 + pad, panel.x1 - pad, panel.y1 - pad),
             first,
             visible,
             worlds.len(),
         );
-
-        if let Some((text, good)) = self.notice_line(ctx) {
-            let colour = if good { widgets::TEXT_GOOD } else { widgets::TEXT_BAD };
-            p.text_centred(&text, 0.0, notice_y, layout.at(0.9), colour);
-        }
-
-        let any = !worlds.is_empty();
-        let selected = self.world_selected;
-        // Three across, cut from the panel's own width so the row ends
-        // where the panel does, and BACK under the middle one -- see
-        // `columns`. On a 22:9 screen the panel is twice as wide, and the
-        // buttons are as wide as the room they stand under.
-        let span = (panel.x0, panel.x1);
-        let column_gap = layout.at(BUTTON_GAP);
-        // **Six buttons in the two rows that were already there.** The
-        // screen had PLAY, NEW, DELETE and a BACK alone under the middle
-        // column, so a third of the furniture was empty air -- and the
-        // two things a list of saves has always wanted, a new name and a
-        // spare copy, had nowhere to be. RENAME and COPY take the two
-        // columns beside BACK, which stays in the middle where it is
-        // drawn today: nothing moved, two things arrived.
-        //
-        // The five that act on a world are dark until there is one, so
-        // the screen a new install opens on offers exactly the one thing
-        // there is to do.
-        for (row_y, buttons) in [
-            (
-                row_y0,
-                [
-                    (say(ctx, Msg::Play), Action::PlayWorld(selected), any),
-                    (say(ctx, Msg::New), Action::NewWorld, true),
-                    (say(ctx, Msg::Delete), Action::AskDeleteWorld(selected), any),
-                ],
-            ),
-            (
-                back_y0,
-                [
-                    (say(ctx, Msg::Rename), Action::RenameWorld(selected), any),
-                    (say(ctx, Msg::Back), Action::Back, true),
-                    (say(ctx, Msg::CopyWorld), Action::CopyWorld(selected), any),
-                ],
-            ),
-        ] {
-            for (column, (label, action, enabled)) in buttons.into_iter().enumerate() {
-                let (x0, x1) = columns(span, 3, column_gap, column, column);
-                self.add_button(
-                    p,
-                    cursor,
-                    Rect::new(x0, row_y, x1, row_y + button_height),
-                    label,
-                    action,
-                    enabled,
-                );
-            }
-        }
-
-        p.text_centred(
-            say(
-                ctx,
-                crate::ui::lang::by_input(Msg::WorldsHelpWithRename, Msg::WorldsHelpTouch),
-            ),
-            0.0,
-            help_top,
-            0.8,
-            widgets::TEXT_DIM,
-        );
+        self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), help, None);
     }
 
     /// The rename form: one box, two buttons, and the name that is in it.
@@ -3608,6 +5222,50 @@ impl Menu {
     /// the same place and dodges the on-screen keyboard the same way. A
     /// screen with one field on it that was arranged by hand would be the
     /// one form on this menu whose field a phone's keyboard could cover.
+    /// The first launch's name screen: one box, one button, one line.
+    ///
+    /// Laid out by the rename form's own plan (`FormRows`), so the box
+    /// stands where the box of every other one-field form stands, and on
+    /// a phone with its keyboard up the panel is moved above it by the
+    /// same arithmetic -- the title goes, as it goes there.
+    /// One row of a list a player picks from -- worlds, servers,
+    /// extensions: the row's band, the amber's brown and an amber outline
+    /// on the chosen one, a lighter outline under the pointer. One
+    /// function so the three lists cannot drift into three looks.
+    fn list_row(&self, p: &mut Painter, cursor: Option<(f32, f32)>, rect: Rect, chosen: bool) {
+        p.well(rect, if chosen { p.theme().row_selected } else { p.theme().row });
+        if chosen {
+            p.flat_box(rect, [0.0; 4], widgets::ink::accent());
+        } else if self.is_hovered(rect, cursor) {
+            p.flat_box(rect, [0.0; 4], p.theme().edge_hover);
+        }
+    }
+
+    fn build_choose_name(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext) {
+        let layout = ctx.layout;
+        self.backdrop(p, ctx);
+        let actions = [(say(ctx, Msg::Done), Action::CommitName, !self.name_input.text().trim().is_empty())];
+        let help = say(ctx, crate::ui::lang::by_input(Msg::NameScreenHelp, Msg::NameScreenHelpTouch));
+        let frame = Frame::of(layout, layout.panel_half_width(0.95), &[actions[0].0], help, true);
+        if frame.titled {
+            self.title(p, layout, say(ctx, Msg::WhatAreYouCalled));
+        }
+        let rows = FormRows::in_frame(layout, 1, &frame, (0.22, 0.08, 0.03));
+        let panel = Rect::new(frame.body.x0, rows.panel_bottom(1), frame.body.x1, rows.top);
+        p.panel(panel);
+        let pad = layout.at(STEP * 2.5);
+        let (label_x, label_y, rect) = rows.row(panel, pad, 0);
+        let (label, size) = rows.label(say(ctx, Msg::Name));
+        p.text(&label, label_x, label_y, size, widgets::ink::faded());
+        p.text_field(rect, &self.name_input, say(ctx, Msg::UsernamePlaceholder), self.focus == Field::Name, self.caret_visible());
+        self.hot.push((rect, Action::Focus(Field::Name)));
+        self.field_boxes.push((rect, Field::Name));
+        // Who sees the name, and where it is changed later: under the box
+        // it is about, inside the body.
+        self.explain_under(p, layout, panel, frame.body.y0, say(ctx, Msg::NameScreenNote));
+        self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), help, None);
+    }
+
     fn build_rename_world(
         &mut self,
         p: &mut Painter,
@@ -3617,261 +5275,189 @@ impl Menu {
     ) {
         let layout = ctx.layout;
         self.backdrop(p, ctx);
-        let rows = FormRows::plan(layout, 1, (0.48, 0.22, 0.08, 0.03));
-        if layout.keyboard_top().is_none() {
-            self.title(p, say(ctx, Msg::RenameThisWorld), 0.74);
+        // **SAVE, not RENAME**: the screen is the world's settings now --
+        // its name and three switches -- and a button that said RENAME
+        // read as a button that would leave the switches as they were.
+        let actions = [
+            (say(ctx, Msg::Save), Action::CommitRename(index), !self.name_input.text().trim().is_empty()),
+            (say(ctx, Msg::Cancel), Action::Cancel, true),
+        ];
+        let help = say(ctx, crate::ui::lang::by_input(Msg::RenameFormHelp, Msg::RenameFormHelpTouch));
+        let frame = Frame::of(layout, layout.panel_half_width(0.95), &actions.iter().map(|a| a.0).collect::<Vec<_>>(), help, true);
+        if frame.titled {
+            self.title(p, layout, say(ctx, Msg::WorldSettings));
         }
-
-        let half_width = layout.panel_half_width(0.95);
-        let panel = Rect::new(-half_width, rows.panel_bottom(1), half_width, rows.top);
+        let rows = FormRows::in_frame(layout, 4, &frame, (0.22, 0.08, 0.03));
+        let panel = Rect::new(frame.body.x0, rows.panel_bottom(4), frame.body.x1, rows.top);
         p.panel(panel);
-
-        let pad = layout.at(0.05);
+        let pad = layout.at(STEP * 2.5);
         let (label_x, label_y, rect) = rows.row(panel, pad, 0);
-        p.text(say(ctx, Msg::Name), label_x, label_y, rows.label_size, MENU.ink_dim);
-        p.text_field(
-            rect,
-            &self.name_input,
-            say(ctx, Msg::WorldNamePlaceholder),
-            self.focus == Field::Name,
-            self.caret_visible(),
-        );
+        let (label, size) = rows.label(say(ctx, Msg::Name));
+        p.text(&label, label_x, label_y, size, widgets::ink::faded());
+        p.text_field(rect, &self.name_input, say(ctx, Msg::WorldNamePlaceholder), self.focus == Field::Name, self.caret_visible());
         self.hot.push((rect, Action::Focus(Field::Name)));
         self.field_boxes.push((rect, Field::Name));
-
-        let content = layout.within(panel.y0 + 1.0 - 0.03, 0.44);
-        let notice_y = panel.y0 - content.at(0.06);
-        if let Some((text, good)) = self.notice_line(ctx) {
-            let colour = if good { widgets::TEXT_GOOD } else { widgets::TEXT_BAD };
-            p.text_centred(&text, 0.0, notice_y, content.at(0.9), colour);
-        } else {
-            // **The folder is not moving, and saying so is the point.**
-            // A player renaming a save is asking "will this lose it"; the
-            // honest answer is a sentence, and it is the same sentence
-            // `Worlds::rename` explains itself with.
-            p.text_centred(
-                say(ctx, Msg::NameHelp),
-                0.0,
-                notice_y,
-                content.at(0.8),
-                widgets::TEXT_DIM,
-            );
+        let (label_x, label_y, rect) = rows.row(panel, pad, 1);
+        let (label, size) = rows.label(say(ctx, Msg::CommandsAndTesting));
+        p.text(&label, label_x, label_y, size, widgets::ink::faded());
+        let value = say(ctx, if self.world_commands { Msg::On } else { Msg::Off });
+        self.add_button(p, cursor, rect, value, Action::ToggleCommands, true);
+        // The book's two pages a world can go without (`journal::Pages`),
+        // under the commands they are most often wanted beside.
+        let pages = self.world_pages;
+        for (row, name, on, action) in
+            [(2, Msg::RecipeBook, pages.recipes, Action::ToggleRecipes), (3, Msg::GivePage, pages.give, Action::ToggleGive)]
+        {
+            let (label_x, label_y, rect) = rows.row(panel, pad, row);
+            let (label, size) = rows.label(say(ctx, name));
+            p.text(&label, label_x, label_y, size, widgets::ink::faded());
+            let value = say(ctx, if on { Msg::On } else { Msg::Off });
+            self.add_button(p, cursor, rect, value, action, true);
         }
-
-        let button_height = content.at(0.10).max(content.finger());
-        let button_y = notice_y - content.at(0.09) - button_height / 2.0;
-        let span = (panel.x0, panel.x1);
-        let column_gap = layout.at(BUTTON_GAP);
-        let (y0, y1) = (button_y - button_height / 2.0, button_y + button_height / 2.0);
-        let (x0, x1) = columns(span, 2, column_gap, 0, 0);
-        self.add_button(
-            p,
-            cursor,
-            Rect::new(x0, y0, x1, y1),
-            say(ctx, Msg::Rename),
-            Action::CommitRename(index),
-            !self.name_input.text().trim().is_empty(),
-        );
-        let (x0, x1) = columns(span, 2, column_gap, 1, 1);
-        self.add_button(p, cursor, Rect::new(x0, y0, x1, y1), say(ctx, Msg::Cancel), Action::Cancel, true);
-
-        // **Not the new-world form's line**, which names a key this
-        // screen has not got: there is one box here, so "tab switches
-        // field" is an instruction to press a key that does nothing.
-        p.text_centred(
-            say(ctx, crate::ui::lang::by_input(Msg::RenameFormHelp, Msg::RenameFormHelpTouch)),
-            0.0,
-            button_y - button_height / 2.0 - content.at(0.11),
-            0.8,
-            widgets::TEXT_DIM,
-        );
+        // What the row being worked on does, under the panel -- or the
+        // notice, which takes the help line's place on the bar.
+        let explained = match self.explaining {
+            FormRow::Commands => commands_help(self.world_commands),
+            FormRow::Recipes => recipes_help(pages.recipes),
+            FormRow::Give => give_help(pages.give),
+            _ => Msg::NameHelp,
+        };
+        self.explain_under(p, layout, panel, frame.body.y0, say(ctx, explained));
+        self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), help, None);
     }
 
     fn build_world_form(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext) {
-        // **The screen standing between a phone and playing at all**,
-        // drawn for a desktop at 40% of the width of a 22:9 screen with
-        // empty margins all round it.
-        //
-        // Sideways it has room to spare, so the panel takes the width
-        // and the fields get long -- which is what a field being typed
-        // into wants anyway. Downwards it has almost none, and what
-        // gives there is the *arrangement*: see `FormRows`.
         let layout = ctx.layout;
         self.backdrop(p, ctx);
-        // The title goes where the rows need the room. It is decoration:
-        // a player who has just pressed NEW knows what screen this is.
-        // Four rows since the world is laid somewhere on the planet: the
-        // zone is a choice nobody can make later (`worldgen::Zone`), so it
-        // is on the form rather than in a settings file.
-        //
-        // **A tighter pitch since that fourth row, and it is a fix.** The
-        // arrangement was drawn for three rows -- a panel top of 0.44, a
-        // row every 0.28 and 0.13 of air over the first -- and CLIMATE was
-        // added under it at the same pitch. The panel grew down by a whole
-        // row, CREATE and CANCEL ended on the bottom edge of the glass,
-        // and the line under them saying what the keys do was drawn off
-        // it altogether. 0.22 keeps each label as close to its own box
-        // as it was and closes the gap to the *next* label instead, which
-        // is the gap that was only ever air; the panel starts a little
-        // higher, under a title moved up to match.
-        //
-        // **Five rows since the country's size came onto it.** That was a
-        // constant in `Worlds::create_in` -- every world was the newest
-        // generator and nobody could ask for the archipelago -- and it is
-        // the one choice here with no better answer, so it is a row.
-        // `FormRows` takes the count, so the pitch closes to hold it and
-        // the panel does not grow off the bottom of a phone; what pays
-        // for the fifth row is the air between labels, which was only
-        // ever air.
-        const ROWS: usize = 5;
-        let rows = FormRows::plan(layout, ROWS, (0.48, 0.22, 0.08, 0.03));
-        if layout.keyboard_top().is_none() {
-            self.title(p, say(ctx, Msg::NewWorld), 0.74);
-        }
-
-        let half_width = layout.panel_half_width(0.95);
-        let panel = Rect::new(-half_width, rows.panel_bottom(ROWS), half_width, rows.top);
-        p.panel(panel);
-
-        let pad = layout.at(0.05);
-        for (index, msg) in
-            [Msg::Name, Msg::Seed, Msg::WorldType, Msg::Climate, Msg::WorldScale]
+        // The climate row is gone where the whole planet is generated: the
+        // landing on the globe picks the climate (`Screen::Orbit`).
+        let globe_lands = self.world_scale == Scale::Planet && self.world_preset != Preset::Test;
+        let shown: Vec<(usize, Msg)> =
+            [Msg::Name, Msg::Seed, Msg::WorldType, Msg::Climate, Msg::WorldScale, Msg::GroundMoves]
                 .into_iter()
                 .enumerate()
-        {
-            let (label_x, label_y, rect) = rows.row(panel, pad, index);
-            p.text(say(ctx, msg), label_x, label_y, rows.label_size, MENU.ink_dim);
+                .filter(|&(index, _)| !(globe_lands && index == 3))
+                .collect();
+        let row_count = shown.len();
+        let actions = [(say(ctx, Msg::Create), Action::CreateWorld, true), (say(ctx, Msg::Cancel), Action::Cancel, true)];
+        let help = say(ctx, crate::ui::lang::by_input(Msg::WorldFormHelp, Msg::WorldFormHelpTouch));
+        let frame = Frame::of(layout, layout.panel_half_width(0.95), &actions.iter().map(|a| a.0).collect::<Vec<_>>(), help, true);
+        if frame.titled {
+            self.title(p, layout, say(ctx, Msg::NewWorld));
+        }
+        let rows = FormRows::in_frame(layout, row_count, &frame, (0.20, 0.05, 0.03));
+        let panel = Rect::new(frame.body.x0, rows.panel_bottom(row_count), frame.body.x1, rows.top);
+        p.panel(panel);
+
+        let pad = layout.at(STEP * 2.5);
+        let beside = rows.label_column > 0.0;
+        let label_room = rows.label_column - layout.at(STEP);
+        let fitted = |text: &str, room: f32| -> (String, f32) {
+            let size = widgets::fitted_scale(text, rows.label_size, room, 0.6);
+            (widgets::fit(text, size, room), size)
+        };
+        let grid_gap = layout.at(STEP);
+        let halves = |rect: Rect| -> (Rect, Rect) {
+            let (a0, a1) = columns((rect.x0, rect.x1), 2, grid_gap * 2.0, 0, 0);
+            let (b0, b1) = columns((rect.x0, rect.x1), 2, grid_gap * 2.0, 1, 1);
+            (Rect::new(a0, rect.y0, a1, rect.y1), Rect::new(b0, rect.y0, b1, rect.y1))
+        };
+        // A field and its RANDOM button: the button a quarter of the row
+        // and never under a finger, the field the rest.
+        let rolled = |rect: Rect| -> (Rect, Rect) {
+            let (x0, _) = columns((rect.x0, rect.x1), 4, grid_gap, 3, 3);
+            let x0 = x0.min(rect.x1 - layout.finger());
+            (Rect::new(rect.x0, rect.y0, x0 - grid_gap, rect.y1), Rect::new(x0, rect.y0, rect.x1, rect.y1))
+        };
+        for (slot, (index, msg)) in shown.into_iter().enumerate() {
+            let (label_x, label_y, rect) = rows.row(panel, pad, slot);
+            let room = if beside {
+                label_room
+            } else if index == 5 || index == 2 {
+                rect.width() / 2.0 - grid_gap * 2.0
+            } else {
+                rect.width()
+            };
+            let (label, size) = fitted(say(ctx, msg), room);
+            p.text(&label, label_x, label_y, size, widgets::ink::faded());
+            // The second control of a shared row, with its own name over it
+            // on a desktop, beside it on a phone.
+            let second = |half: Rect, words: Msg| -> (Rect, f32) {
+                if beside {
+                    let wanted = widgets::ink_width(say(ctx, words), rows.label_size) + grid_gap * 1.5;
+                    let column = rows.label_column.min(half.width() * 0.4).min(wanted);
+                    (Rect::new(half.x0 + column, half.y0, half.x1, half.y1), column - grid_gap)
+                } else {
+                    (half, half.width())
+                }
+            };
             match index {
                 0 => {
-                    p.text_field(
-                        rect,
-                        &self.name_input,
-                        say(ctx, Msg::WorldNamePlaceholder),
-                        self.focus == Field::Name,
-                        self.caret_visible(),
-                    );
-                    self.hot.push((rect, Action::Focus(Field::Name)));
-                    self.field_boxes.push((rect, Field::Name));
+                    let (field, button) = rolled(rect);
+                    p.text_field(field, &self.name_input, say(ctx, Msg::WorldNamePlaceholder), self.focus == Field::Name, self.caret_visible());
+                    self.hot.push((field, Action::Focus(Field::Name)));
+                    self.field_boxes.push((field, Field::Name));
+                    self.add_button(p, cursor, button, say(ctx, Msg::RollSeed), Action::RollName, true);
                 }
                 1 => {
-                    // **What a blank field will actually do, as a
-                    // placeholder rather than as a value**: roll a seed.
-                    // It used to be the settings' one fixed number, so
-                    // every world nobody typed a seed for was the same
-                    // world ("возможность выбрать случайный сид"). A
-                    // placeholder rather than a number written in, for the
-                    // reason it always was one: a number in the box reads
-                    // as one somebody chose.
-                    //
-                    // **And a button to roll one now**, at the end of the
-                    // box and a finger wide, for the player who wants to
-                    // see the number before the world is made from it --
-                    // or to roll again. The box is what is left, and it is
-                    // the box that hit-tests as the box.
-                    let roll = layout.at(0.16).max(layout.finger()).min(rect.width() / 3.0);
-                    let field = Rect::new(rect.x0, rect.y0, rect.x1 - roll - layout.at(0.01), rect.y1);
-                    let button = Rect::new(rect.x1 - roll, rect.y0, rect.x1, rect.y1);
-                    p.text_field(
-                        field,
-                        &self.seed_input,
-                        say(ctx, Msg::SeedRandom),
-                        self.focus == Field::Seed,
-                        self.caret_visible(),
-                    );
+                    let (field, button) = rolled(rect);
+                    p.text_field(field, &self.seed_input, say(ctx, Msg::SeedRandom), self.focus == Field::Seed, self.caret_visible());
                     self.hot.push((field, Action::Focus(Field::Seed)));
                     self.field_boxes.push((field, Field::Seed));
                     self.add_button(p, cursor, button, say(ctx, Msg::RollSeed), Action::RollSeed, true);
                 }
+                5 => {
+                    let (ground, commands) = halves(rect);
+                    let value = say(ctx, events_label(self.world_events));
+                    self.stepper(p, cursor, layout, ground, value, Action::StepEvents(-1), Action::StepEvents(1));
+                    let name = if beside { Msg::CommandsShort } else { Msg::CommandsAndTesting };
+                    let (control, room) = second(commands, name);
+                    let (heading, size) = fitted(say(ctx, name), room);
+                    p.text(&heading, commands.x0, label_y, size, widgets::ink::faded());
+                    let value = say(ctx, if self.world_commands { Msg::On } else { Msg::Off });
+                    self.add_button(p, cursor, control, value, Action::ToggleCommands, true);
+                }
                 4 => {
-                    // How big the country is: the archipelago the game
-                    // shipped with, or the planet. See `Scale`.
-                    let value = say(ctx, scale_label(self.world_scale));
+                    let value = say(ctx, scale_label(self.world_scale, self.world_planet));
                     self.stepper(p, cursor, layout, rect, value, Action::StepScale(-1), Action::StepScale(1));
                 }
                 3 => {
-                    // The zone: stepped, on the world type's terms, and
-                    // for its reason -- a latitude typed as a number is a
-                    // world laid on the ice by a typo.
-                    //
-                    // **What this row chooses is where the player wakes up
-                    // on the planet, not which planet they get.** A seed is
-                    // one globe (`worldgen::PLANET_ORIGIN_DEGREES`) and a
-                    // zone is a place on it, so the same seed in two zones
-                    // is two countries of one world rather than two worlds.
-                    // The row is still headed `Msg::Climate`, which says
-                    // the true thing about *living* there and nothing about
-                    // the choice being a place; the wording that would say
-                    // both lives in `ui::lang`, which this change did not
-                    // own. Whoever moves it: the label wants to read "where
-                    // you wake" rather than "climate", and the four help
-                    // lines want the latitude in them, which they already
-                    // have.
                     let value = say(ctx, zone_label(self.world_zone));
                     self.stepper(p, cursor, layout, rect, value, Action::StepZone(-1), Action::StepZone(1));
                 }
                 _ => {
-                    // The world type: a stepped row rather than a text
-                    // field, because it is a choice from a short list
-                    // and typing "tset" should not be able to produce a
-                    // world nobody meant to make.
+                    let (kind, grass) = halves(rect);
                     let value = say(ctx, preset_label(self.world_preset));
-                    self.stepper(p, cursor, layout, rect, value, Action::StepPreset(-1), Action::StepPreset(1));
+                    self.stepper(p, cursor, layout, kind, value, Action::StepPreset(-1), Action::StepPreset(1));
+                    let name = if beside { Msg::GrassShort } else { Msg::GrassDensity };
+                    let (control, room) = second(grass, name);
+                    let (heading, size) = fitted(say(ctx, name), room);
+                    p.text(&heading, grass.x0, label_y, size, widgets::ink::faded());
+                    let value = say(ctx, grass_label(self.world_grass));
+                    self.stepper(p, cursor, layout, control, value, Action::StepGrass(-1), Action::StepGrass(1));
                 }
             }
         }
 
-        // Under the panel, and following it down rather than pinned to
-        // the bottom of the glass: on a screen with no vertical room the
-        // panel is what moves, and furniture measured from the edge ends
-        // up underneath it.
-        let content = layout.within(panel.y0 + 1.0 - 0.03, 0.44);
-        let notice_y = panel.y0 - content.at(0.06);
-        if let Some((text, good)) = self.notice_line(ctx) {
-            let colour = if good { widgets::TEXT_GOOD } else { widgets::TEXT_BAD };
-            p.text_centred(&text, 0.0, notice_y, content.at(0.9), colour);
-        } else {
-            // What the chosen type *is*, under the row that chose it:
-            // "TEST" means nothing until something says the world is a
-            // flat field with one of everything already built on it.
-            let help = match self.explaining {
-                FormRow::Name => Msg::NameHelp,
-                FormRow::Seed => Msg::SeedHelp,
-                FormRow::Preset => preset_help(self.world_preset),
-                FormRow::Zone => zone_help(self.world_zone),
-                FormRow::Scale => scale_help(self.world_scale),
-            };
-            p.text_centred(
-                say(ctx, help),
-                0.0,
-                notice_y,
-                content.at(0.8),
-                widgets::TEXT_DIM,
-            );
-        }
-
-        let button_height = content.at(0.10).max(content.finger());
-        let button_y = notice_y - content.at(0.09) - button_height / 2.0;
-        // The two halves of the panel over them, so the pair ends where the
-        // panel does, as the rows under the lists do. See `columns`.
-        //
-        // Tried first and dropped: the middle two quarters. It kept the pair
-        // the width it had always been, and under a panel twice as wide as
-        // the two of them it read as the same small afterthought it was.
-        let span = (panel.x0, panel.x1);
-        let column_gap = layout.at(BUTTON_GAP);
-        let (y0, y1) = (button_y - button_height / 2.0, button_y + button_height / 2.0);
-        let (x0, x1) = columns(span, 2, column_gap, 0, 0);
-        self.add_button(p, cursor, Rect::new(x0, y0, x1, y1), say(ctx, Msg::Create), Action::CreateWorld, true);
-        let (x0, x1) = columns(span, 2, column_gap, 1, 1);
-        self.add_button(p, cursor, Rect::new(x0, y0, x1, y1), say(ctx, Msg::Cancel), Action::Cancel, true);
-
-        p.text_centred(
-            say(ctx, crate::ui::lang::by_input(Msg::WorldFormHelp, Msg::WorldFormHelpTouch)),
-            0.0,
-            button_y - button_height / 2.0 - content.at(0.11),
-            0.8,
-            widgets::TEXT_DIM,
-        );
+        // What the row being worked on does, under the panel.
+        let explained = match self.explaining {
+            FormRow::Name => Msg::NameHelp,
+            FormRow::Seed => Msg::SeedHelp,
+            FormRow::Preset => preset_help(self.world_preset),
+            FormRow::Zone => zone_help(self.world_zone),
+            FormRow::Scale => scale_help(self.world_scale, self.world_planet),
+            FormRow::Events => events_help(self.world_events),
+            FormRow::Grass => Msg::GrassDensityHelp,
+            FormRow::Commands => commands_help(self.world_commands),
+            // Not rows of the new-world form; a world is made with both.
+            FormRow::Recipes | FormRow::Give => Msg::NameHelp,
+        };
+        let explained = match globe_help(self.explaining, self.world_scale, self.new_world_edition) {
+            Some(ball) => format!("{}. {}", say(ctx, explained), say(ctx, ball)),
+            None => say(ctx, explained).to_string(),
+        };
+        self.explain_under(p, layout, panel, frame.body.y0, &explained);
+        self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), help, None);
     }
 
     fn build_settings(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext) {
@@ -3901,23 +5487,22 @@ impl Menu {
         let layout = ctx.layout;
         self.backdrop(p, ctx);
 
-        // Measured from the edge of the window rather than written down
-        // as `0.90`, which is the top of a screen that is not being
-        // scaled and half a title above the top of one that is.
-        const EDGE: f32 = 1.0;
-        let title_top = EDGE - 0.10;
-        self.title(p, say(ctx, Msg::Settings), title_top);
-        let help_top = -EDGE + 0.10;
-
-        // The two buttons under the panel get pressed, so they get a
-        // finger; everything else down here is only read.
-        let footer_height = layout.at(0.10).max(layout.finger());
-        let footer_y0 = help_top + 0.07;
-        let footer_y1 = footer_y0 + footer_height;
-
-        let half_width = layout.panel_half_width(1.15);
-        let panel = Rect::new(-half_width, footer_y1 + 0.11, half_width, title_top - 0.14);
+        // In the frame every screen has (`Frame`): the name at the top, DONE
+        // in the bottom-right corner with the help line at its left, and
+        // the pages and their panel between, the panel's edges the bar's.
+        let help = say(ctx, if layout.is_touch() { Msg::SettingsHelp } else { Msg::SettingsTabsHelp });
+        let actions = [(say(ctx, Msg::Done), Action::Back, true)];
+        let frame = Frame::of(layout, layout.panel_half_width(1.15), &[actions[0].0], help, false);
+        self.title(p, layout, say(ctx, Msg::Settings));
+        // **The strip of pages stands at the top of the body, and the panel
+        // starts under it** -- a tab is a piece of the panel pulled up, so
+        // the two meet with no air between them.
+        let strip_top = frame.body.y1;
+        let tab_height = layout.at(Self::SETTINGS_TAB_HEIGHT).min(0.17).max(layout.finger());
+        let panel = Rect::new(frame.body.x0, frame.body.y0, frame.body.x1, strip_top - tab_height);
         p.panel(panel);
+        self.settings_tabs(p, cursor, ctx, Rect::new(panel.x0, panel.y1, panel.x1, strip_top));
+        let tab = self.settings_tab;
 
         // A window onto the list, exactly the way the world list is
         // one: full-size rows, the wheel and the arrow keys to move,
@@ -3952,7 +5537,7 @@ impl Menu {
         self.settings_visible = visible;
         self.settings_scroll = self.clamp_settings_scroll(self.settings_scroll as i32);
         let first = self.settings_scroll;
-        let count = Setting::ALL.len();
+        let count = tab.row_count();
         // How much of a row its buttons own, and therefore what
         // everything else on it keeps clear of. Wide enough for the two
         // of them side by side with a finger's width each, which on a
@@ -3966,12 +5551,31 @@ impl Menu {
             value: 1.0,
             controls,
         };
-        for (index, setting) in Setting::ALL.iter().skip(first).take(visible).copied().enumerate() {
+        // The door to the bindings is the row after CONTROLS' last setting,
+        // laid out by the same `ListRows` so it scrolls and is pressed
+        // exactly like the rows above it.
+        let door = (tab == SettingsTab::Controls).then_some(tab.rows().len());
+        if let Some(at) = door.filter(|at| (first..first + visible).contains(at)) {
+            let row = rows.row(panel, at - first);
+            let (label, action) = if layout.is_touch() {
+                (Msg::ArrangeControlsRow, Action::OpenTouchControls)
+            } else {
+                (Msg::KeyBindingsRow, Action::OpenControls)
+            };
+            p.setting_row(row, say(ctx, label), "", true, style);
+            let open = Rect::new(row.x1 - controls, row.y0 + inset, row.x1 - edge, row.y1 - inset);
+            self.add_button(p, cursor, open, say(ctx, Msg::OpenPage), action, true);
+        }
+        for (index, setting) in tab.rows().iter().skip(first).take(visible).copied().enumerate() {
             let row = rows.row(panel, index);
 
             if setting.is_text() {
-                p.well(row, MENU.row);
-                p.label_left(row, setting.label_in(ctx.settings), 0.025, layout.content(), MENU.ink);
+                p.well(row, p.theme().row);
+                // Fitted to what the name field leaves of the row: at size
+                // three on a 4:3 window `NAME` ran into `player`.
+                let room = row.width() - layout.at(0.78).max(controls) - 0.025 - step(layout);
+                let (label, scale) = widgets::fit_line(setting.label_in(ctx.settings), layout.content(), room);
+                p.label_left(row, &label, 0.025, scale, widgets::ink::text());
                 // The name field ends where the buttons on every other
                 // row begin, so the right-hand edge of the screen is one
                 // line rather than two.
@@ -4013,8 +5617,7 @@ impl Menu {
                 // A setting that does nothing while another is off is
                 // shown greyed rather than hidden: knowing the option
                 // exists is most of what the row is there for.
-                let enabled =
-                    !setting.depends_on_menu_background() || ctx.settings.menu_background;
+                let enabled = setting.applies(ctx.settings);
                 // A switch reads a word and everything else reads a
                 // number. The word comes down a notch -- see
                 // `RowStyle::value` -- and the numbers stay exactly the
@@ -4025,7 +5628,15 @@ impl Menu {
                     &setting.value(ctx.settings),
                     enabled,
                     widgets::RowStyle {
-                        value: if setting.is_toggle() { TOGGLE_TEXT_SCALE } else { 1.0 },
+                        // The notch down never under what a phone can read
+                        // (`Layout::smallest_writing`): at the bottom of
+                        // INTERFACE SIZE, which shrinks a phone's menus now,
+                        // ON and OFF came to capitals of 7.7 dp.
+                        value: if setting.is_toggle() {
+                            TOGGLE_TEXT_SCALE.max(layout.smallest_writing() / layout.content().max(1e-4))
+                        } else {
+                            1.0
+                        },
                         ..style
                     },
                 );
@@ -4049,70 +5660,40 @@ impl Menu {
         // only when there is something to scroll.
         p.scrollbar(rows.track(layout, panel), first, visible, count);
 
-        if let Some((text, good)) = self.notice_line(ctx) {
-            let colour = if good { widgets::TEXT_GOOD } else { widgets::TEXT_BAD };
-            p.text_centred(&text, 0.0, panel.y0 - 0.08, 0.9, colour);
-        }
+        self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), help, None);
+    }
 
-        // The CONTROLS screen is a list of keys to rebind, which is a
-        // screen for hardware a phone has not got. Hidden rather than
-        // greyed out: a row saying "you cannot have this" is still a row
-        // taking space on a screen with none to spare, and DONE on its
-        // own centres.
-        // Never wider than the panel above them, which is what keeps
-        // the pair inside the glass at the top of the scale: at 4.0 two
-        // buttons at their asked-for width are wider than the window.
-        let footer_half = layout
-            .at(0.60)
-            .max(layout.finger() * 2.0)
-            .min(half_width - 0.02);
-        if layout.is_touch() {
-            // One button, centred. A phone used to have a second one
-            // arranging the thumb controls, which is what stands here
-            // instead of the key bindings: a phone has no keys to bind
-            // and a desktop has no thumb controls to move, so the two
-            // swap places rather than both being offered everywhere.
-            self.add_button(
-                p,
-                cursor,
-                Rect::new(-footer_half - 0.02, footer_y0, -0.02, footer_y1),
-                say(ctx, Msg::ArrangeControls),
-                Action::OpenTouchControls,
-                true,
-            );
-            self.add_button(
-                p,
-                cursor,
-                Rect::new(0.02, footer_y0, footer_half + 0.02, footer_y1),
-                say(ctx, Msg::Done),
-                Action::Back,
-                true,
-            );
-        } else {
-            self.add_button(
-                p,
-                cursor,
-                Rect::new(-footer_half - 0.02, footer_y0, -0.02, footer_y1),
-                say(ctx, Msg::Controls),
-                Action::OpenControls,
-                true,
-            );
-            self.add_button(
-                p,
-                cursor,
-                Rect::new(0.02, footer_y0, footer_half + 0.02, footer_y1),
-                say(ctx, Msg::Done),
-                Action::Back,
-                true,
-            );
+    /// How tall a settings tab is on a desktop: a little under a row
+    /// (`ListRows::HEIGHT`), because it is pressed far less often than a
+    /// row and every hundredth it takes is a hundredth of the window.
+    const SETTINGS_TAB_HEIGHT: f32 = 0.085;
+
+    /// The strip of pages over the settings panel.
+    ///
+    /// **Each tab is placed through the style sheet and pushed where it is
+    /// drawn** -- `settings.show_settings_tab_<page>` in the sheet -- so the
+    /// owner's editor can move one, and the hit test moves with it (rule 7
+    /// in `widgets`). The page on screen is drawn standing forward and is
+    /// not pressable: pressing the page you are on does nothing, and a
+    /// target that does nothing is one a finger can land on by mistake.
+    fn settings_tabs(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext, band: Rect) {
+        let gap = ctx.layout.at(0.008);
+        let count = SettingsTab::ALL.len() as f32;
+        let width = (band.width() - gap * (count - 1.0)) / count;
+        for (index, tab) in SettingsTab::ALL.into_iter().enumerate() {
+            let x0 = band.x0 + index as f32 * (width + gap);
+            let action = Action::ShowSettingsTab(tab);
+            let Some(rect) =
+                crate::ui::style::place(&element_of(&action), Rect::new(x0, band.y0, x0 + width, band.y1))
+            else {
+                continue;
+            };
+            let showing = tab == self.settings_tab;
+            p.tab(rect, say(ctx, tab.msg()), showing, self.is_hovered(rect, cursor), true);
+            if !showing {
+                self.hot.push((rect, action));
+            }
         }
-        p.text_centred(
-            say(ctx, Msg::SettingsHelp),
-            0.0,
-            help_top,
-            0.8,
-            widgets::TEXT_DIM,
-        );
     }
 
     /// Whether a keypress should be swallowed as a new binding.
@@ -4191,8 +5772,31 @@ impl Menu {
         if found.is_none() && touch.stick.contains(px, py, 0.0) {
             found = Some((ControlUnderHand::Stick, touch.stick.centre));
         }
+        // The gauges' block last: it never stands on a control (it is kept
+        // clear of them both ways), so the order only matters for a
+        // hand-edited file, and there a button is what a thumb wants.
+        //
+        // **...and never under one of the screen's own buttons.** The panel
+        // in its shipped corner reaches under RESET and DONE, and the
+        // controls are asked before the buttons (`arranging_touch`): a thumb
+        // pressing RESET took hold of the gauges instead. The thumb
+        // controls are kept out of that band by `room_for`; the panel is
+        // where the HUD puts it, so the band wins where they meet.
+        let on_a_button = self.hot.iter().any(|(rect, _)| rect.contains(at.0, at.1));
+        if found.is_none() && !on_a_button {
+            if let Some(panel) = self.gauges_block(ui_scale).filter(|panel| panel.contains(px, py, 0.0)) {
+                found = Some((ControlUnderHand::Gauges, panel.centre));
+            }
+        }
         let Some((which, centre)) = found else {
             return false;
+        };
+        // Taking hold of a button chooses it, for SMALLER and BIGGER and,
+        // if it is the player's own, REMOVE; taking hold of anything else
+        // chooses nothing (see the field).
+        self.chosen_button = match which {
+            ControlUnderHand::Button(slot) => Some(slot),
+            _ => None,
         };
         // **Held where it was taken hold of, not by its middle.**
         // Without the offset a control snaps its centre under the
@@ -4219,20 +5823,82 @@ impl Menu {
         // `touch::clear_of_the_others` for why it pushes rather than
         // refuses.
         let placed = self.placed_controls(ui_scale);
-        let (mine, others) = match which {
-            ControlUnderHand::Stick => (placed.stick, placed.others_than_the_stick()),
-            ControlUnderHand::Button(index) => (placed.buttons[index], placed.others_than(index)),
+        // The gauges' block is an obstacle to every control, and every
+        // control to it: "must not be covered by buttons" is both ways
+        // round, or a button dropped on the panel covers it.
+        let gauges = self.gauges_block(ui_scale);
+        let (mine, others): (_, Vec<crate::platform::touch::Placed>) = match which {
+            ControlUnderHand::Stick => (placed.stick, placed.others_than_the_stick().into_iter().chain(gauges).collect()),
+            ControlUnderHand::Button(index) => (placed.buttons[index], placed.others_than(index).into_iter().chain(gauges).collect()),
+            ControlUnderHand::Gauges => {
+                let Some(panel) = gauges else {
+                    return;
+                };
+                // ...and the screen's own band: a panel dragged onto RESET is
+                // a RESET under the panel (see `arranging_band`).
+                let all: Vec<_> = placed
+                    .others_than_the_stick()
+                    .into_iter()
+                    .chain(std::iter::once(placed.stick).filter(|stick| stick.shown))
+                    .chain(self.arranging_band.into_iter().flatten())
+                    .collect();
+                (panel, all)
+            }
         };
         let wanted = crate::platform::touch::clear_of_the_others(wanted, &mine, &others, size);
         let slot = match which {
             ControlUnderHand::Stick => &mut self.arrangement.stick,
-            ControlUnderHand::Button(index) => &mut self.arrangement.buttons[index],
+            ControlUnderHand::Button(index) => self.arrangement.placement_mut(index),
+            ControlUnderHand::Gauges => {
+                // **Stuck rather than dropped on a button.** The panel is far
+                // bigger than a control, and among a column of them four
+                // pushes can leave it still on one -- measured, dropped on
+                // JUMP it came to rest on the act button. A button there is
+                // a crowded but pressable arrangement; a panel there is one
+                // that gives way by shrinking about its middle, which sits on
+                // the button, so it would shrink to nothing. So where the
+                // push leaves it crowding, it stays where it last stood clear
+                // and the finger slides on without it.
+                if !crate::platform::touch::clear_of_all(wanted, &mine, &others, size) {
+                    return;
+                }
+                // Into the interface's units the panel is laid out in, and
+                // written down from its corner (`hud::panel_at`), so the
+                // game draws it with its middle under the finger's.
+                let (x, y) = widgets::cursor_to_ui((wanted.0 as f64, wanted.1 as f64), self.window_px, 1.0);
+                let aspect = self.window_px.0 as f32 / self.window_px.1.max(1) as f32;
+                self.arrangement.gauges = Some(crate::ui::hud::panel_at(aspect, (x, y)));
+                return;
+            }
         };
         *slot = crate::platform::touch::placement_for(wanted, size, *slot);
     }
 
+    /// The gauges' panel on the arrangement screen, as the box a control
+    /// is, in the controls' pixels: the meters' column exactly as the game
+    /// will draw it for this arrangement at this size
+    /// (`hud::gauges_block_on_glass_in`), so what is dragged is what is drawn
+    /// and where the game draws it. `None` where the style sheet hides the
+    /// panel.
+    fn gauges_block(&self, ui_scale: f32) -> Option<crate::platform::touch::Placed> {
+        let aspect = self.window_px.0 as f32 / self.window_px.1.max(1) as f32;
+        let panel = crate::ui::hud::gauges_block_on_glass_in(aspect, ui_scale, &self.arrangement)?;
+        let (x0, y0) = widgets::ui_to_cursor((panel.x0, panel.y1), self.window_px, 1.0);
+        let (x1, y1) = widgets::ui_to_cursor((panel.x1, panel.y0), self.window_px, 1.0);
+        Some(crate::platform::touch::Placed {
+            centre: ((x0 + x1) / 2.0, (y0 + y1) / 2.0),
+            half: ((x1 - x0).abs() / 2.0, (y1 - y0).abs() / 2.0),
+            shown: true,
+            emits: crate::settings::Emits::Mine,
+        })
+    }
+
     /// The finger has come off.
     pub fn release_control(&mut self) {
+        self.selecting_field = None;
+        if let Some(orbit) = self.orbit.as_mut() {
+            orbit.release();
+        }
         self.dragging = None;
         self.drag_scale = None;
         self.drag_finger = None;
@@ -4341,40 +6007,270 @@ impl Menu {
         // Drawn by the call the HUD makes, from the layout the game
         // hit-tests. See `placed_controls`.
         let touch = self.placed_controls(ctx.settings.ui_scale);
-        crate::ui::hud::touch_controls(p, &touch, |_| false, ctx.settings.language);
+        // **The gauges' panel, as a block to drag** (`gauges_block`): the
+        // size and place the game will draw it at, framed like a control and
+        // named, under the controls so a control is never drawn under it.
+        // The rows themselves are not drawn here -- the arrangement is of
+        // where things stand, and six meters over the backdrop would be a
+        // HUD with no game under it.
+        let gauges_held = matches!(self.dragging, Some((ControlUnderHand::Gauges, _)));
+        let block = self.gauges_block(ctx.settings.ui_scale);
+        if let Some(block) = &block {
+            crate::ui::hud::gauges_block(p, &touch, block, gauges_held, say(ctx, Msg::GaugesBlock));
+        }
+        // The chosen button drawn pressed, so it is plain which one SMALLER,
+        // BIGGER and REMOVE mean (see `chosen_button`) -- and every control
+        // as see-through as the game will draw it, so the player sees what
+        // the setting does while arranging.
+        let chosen = self.chosen_button;
+        crate::ui::hud::touch_controls_faded(p, &touch, |slot| chosen == Some(slot), None, ctx.settings.language, ctx.settings.button_opacity);
 
-        const EDGE: f32 = 1.0;
-        self.title(p, say(ctx, Msg::ArrangeControls), EDGE - 0.10);
+        self.title(p, layout, say(ctx, Msg::ArrangeControls));
         // One line, at the top where the controls are not. The bottom
         // corners belong to the thumbs and to the things being moved.
-        p.text_centred(
-            say(ctx, Msg::DragToArrange),
-            0.0,
-            EDGE - 0.24,
-            layout.content() * 0.9,
-            MENU.ink_dim,
-        );
+        //
+        // **Fitted between the controls that share its band.** On a
+        // squarer window at a large size the top corners' buttons reach
+        // in far enough that the line ran under them and their labels
+        // were written across it. The room is the gap the nearest one
+        // leaves either side of the middle.
+        let title_foot = TITLE_TOP - widgets::cell_height(crate::ui::style::size(crate::ui::style::Text::Display));
+        let (mut top, wanted) = (title_foot - STEP, layout.content() * 0.9);
+        // The controls are placed in pixels (`hud::touch_controls` says
+        // why); brought into the interface's units the way it draws them.
+        let size = (touch.size.width, touch.size.height);
+        let to_len = |pixels: f32| pixels * 2.0 / size.1.max(1) as f32;
+        let height = button_height(layout);
+        let gap = layout.at(STEP) / 2.0;
+        let line_scale = wanted * 0.85;
+        // A third row while a button is chosen: SMALLER and BIGGER. Its own
+        // row rather than beside + BUTTON and REMOVE, for the reason those
+        // two have theirs -- four in a row came out narrower than their
+        // words on a squarer window.
+        let sizing = self.chosen_button.filter(|slot| self.arrangement.placement(*slot).shown).is_some();
+        let rows_below = if sizing { 2.0 } else { 1.0 };
+        // How much of the glass the band wants, before anything squeezes it:
+        // RESET and DONE side by side at the width their words ask, and the
+        // rows and the line under them.
+        let row_half = [say(ctx, Msg::ResetControls), say(ctx, Msg::Done), say(ctx, Msg::AddThumbButton), say(ctx, Msg::ThumbSmaller), say(ctx, Msg::ThumbBigger)]
+            .iter()
+            .map(|label| widgets::button_width_for(label, height))
+            .fold(layout.at(0.36), f32::max)
+            + gap;
+        // **At its tallest whether or not a button is chosen**: the size row
+        // comes and goes with a tap, and a band measured without it was
+        // judged clear of the block, then grew a row over it the moment JUMP
+        // was chosen -- and stepped down under the block and off the glass.
+        let band_tall = widgets::cell_height(wanted)
+            + layout.at(STEP * 2.0)
+            + height
+            + gap * 2.0
+            + height * 2.0
+            + gap * 3.0
+            + widgets::cell_height(line_scale);
+        // **Under the gauges' block where the block stands in its way.** In
+        // its shipped corner on a small phone the meters' column reaches in
+        // past the middle's left edge (to x = -0.47 at 1280x720 and two
+        // pixels a dp), and the band fitted between it and its mirror was
+        // RESET and DONE too narrow for their words -- and before the block
+        // was one column it lay right across them, and a thumb on RESET took
+        // hold of the gauges. So the hint and everything under it step down
+        // below the block; the title stays, centred and narrower than any of
+        // it. Rejected: the band shifted sideways off the block, which puts
+        // RESET under a thumb control on the other side as often as not.
+        if let Some(block) = &block {
+            let (cx, cy) = widgets::cursor_to_ui((block.centre.0 as f64, block.centre.1 as f64), size, 1.0);
+            let (hx, hy) = (to_len(block.half.0), to_len(block.half.1));
+            let across = cx + hx > -row_half - 0.02 && cx - hx < row_half + 0.02;
+            let level = cy - hy < top && cy + hy > top - band_tall;
+            // ...and only where the band then still ends on the glass. Where
+            // it would not, it stays at the top: the block cannot be dragged
+            // onto it (`arranging_band`), and a tap on one of its buttons is
+            // the button's whatever stands under it (`grab_control`).
+            let lowered = cy - hy - layout.at(STEP);
+            if across && level && lowered - band_tall > -1.0 {
+                top = top.min(lowered);
+            }
+        }
+        let band = (top - widgets::cell_height(wanted), top);
+        let mut half_room = layout.edge();
+        for placed in touch.others_than_the_stick().into_iter().chain(block) {
+            let (cx, cy) = widgets::cursor_to_ui((placed.centre.0 as f64, placed.centre.1 as f64), size, 1.0);
+            let (hx, hy) = (to_len(placed.half.0), to_len(placed.half.1));
+            if cy + hy > band.0 && cy - hy < band.1 {
+                half_room = half_room.min((cx.abs() - hx - 0.02).max(0.0));
+            }
+        }
+        let (line, scale) = widgets::fit_line(say(ctx, Msg::DragToArrange), wanted, half_room * 2.0);
+        p.text_centred(&line, 0.0, top, scale, widgets::ink::faded());
 
-        let footer_height = layout.at(0.10).max(layout.finger());
-        let footer_y0 = -EDGE + 0.06;
-        let footer_y1 = footer_y0 + footer_height;
-        let half = layout.panel_half_width(0.42);
+        // RESET and DONE under the hint, in the middle of the top of the
+        // glass: the one place every arrangement leaves free. At the
+        // bottom middle -- where they stood -- the thumbs grow into them
+        // at a large size and BOW/DIG UP was written across DONE. This
+        // screen is the one exception to the bar in the bottom-right
+        // corner (`Frame`), because that corner is a thumb's.
+        let width = [say(ctx, Msg::ResetControls), say(ctx, Msg::Done)]
+            .iter()
+            .map(|label| widgets::button_width_for(label, height))
+            .fold(layout.at(0.36), f32::max)
+            .min(half_room - layout.at(STEP));
+        let y1 = band.0 - layout.at(STEP * 2.0);
         self.add_button(
             p,
             self.cursor,
-            Rect::new(-half - 0.02, footer_y0, -0.02, footer_y1),
+            Rect::new(-width - gap, y1 - height, -gap, y1),
             say(ctx, Msg::ResetControls),
             Action::ResetTouchControls,
             true,
         );
-        self.add_button(
-            p,
-            self.cursor,
-            Rect::new(0.02, footer_y0, half + 0.02, footer_y1),
-            say(ctx, Msg::Done),
-            Action::Back,
-            true,
-        );
+        self.add_button(p, self.cursor, Rect::new(gap, y1 - height, width + gap, y1), say(ctx, Msg::Done), Action::Back, true);
+
+        // ## The player's own buttons: + BUTTON, and REMOVE while one is chosen
+        //
+        // **A row of their own under RESET and DONE**, rather than two
+        // more in that row: the row is fitted between the top corners'
+        // controls, and on a squarer window at a large size four buttons
+        // there came out narrower than their words. Fitted the same way
+        // against whatever stands level with *this* row, and with the
+        // line under it that says what happened (no room, or which button
+        // is chosen) -- so the band the editor keeps for itself is all of
+        // it, and a new button is put below the whole band (`room_for`).
+        let row_top = y1 - height - gap * 2.0;
+        let foot = row_top - height * rows_below - gap * (2.0 * rows_below - 1.0) - widgets::cell_height(line_scale);
+        let mut room_two = layout.edge();
+        for placed in touch.others_than_the_stick().into_iter().chain(block) {
+            let (cx, cy) = widgets::cursor_to_ui((placed.centre.0 as f64, placed.centre.1 as f64), size, 1.0);
+            let (hx, hy) = (to_len(placed.half.0), to_len(placed.half.1));
+            if cy + hy > foot && cy - hy < row_top {
+                room_two = room_two.min((cx.abs() - hx - 0.02).max(0.0));
+            }
+        }
+        let full = self.arrangement.custom_count() >= crate::settings::TouchLayout::CUSTOM;
+        let removing = self.chosen_button.filter(|slot| self.arrangement.is_custom(*slot)).is_some();
+        let add = say(ctx, Msg::AddThumbButton);
+        let remove = say(ctx, Msg::RemoveThumbButton);
+        let width_two = [add, remove]
+            .iter()
+            .map(|label| widgets::button_width_for(label, height))
+            .fold(layout.at(0.36), f32::max)
+            .min(room_two - layout.at(STEP));
+        // Alone in the middle while there is nothing to remove; beside
+        // REMOVE, on the left, once there is -- the same side as RESET,
+        // which is the other button here that takes something away.
+        let add_rect = if removing {
+            Rect::new(-width_two - gap, row_top - height, -gap, row_top)
+        } else {
+            Rect::new(-width_two / 2.0, row_top - height, width_two / 2.0, row_top)
+        };
+        // Greyed at the cap rather than gone: a button that disappears is
+        // a feature the player cannot find again, and a grey one says
+        // "not now" (see `TouchLayout::CUSTOM` for why there is a cap).
+        self.add_button(p, self.cursor, add_rect, add, Action::OpenTouchKeyPicker, !full);
+        if removing {
+            self.add_button(
+                p,
+                self.cursor,
+                Rect::new(gap, row_top - height, width_two + gap, row_top),
+                remove,
+                Action::RemoveTouchButton,
+                true,
+            );
+        }
+        let mut line_top = row_top - height - gap;
+        if sizing {
+            let top = line_top - gap;
+            let (smaller, bigger) = (say(ctx, Msg::ThumbSmaller), say(ctx, Msg::ThumbBigger));
+            let width_three = [smaller, bigger]
+                .iter()
+                .map(|label| widgets::button_width_for(label, height))
+                .fold(layout.at(0.36), f32::max)
+                .min(room_two - layout.at(STEP));
+            self.add_button(p, self.cursor, Rect::new(-width_three - gap, top - height, -gap, top), smaller, Action::TouchButtonSmaller, true);
+            self.add_button(p, self.cursor, Rect::new(gap, top - height, width_three + gap, top), bigger, Action::TouchButtonBigger, true);
+            line_top = top - height - gap;
+        }
+        let said = match &self.notice {
+            Some((Notice::Translated(msg), _)) => Some((say(ctx, *msg), widgets::ink::danger())),
+            _ if removing => Some((say(ctx, Msg::ChosenThumbButton), widgets::ink::faded())),
+            _ if sizing => Some((say(ctx, Msg::ChosenShippedButton), widgets::ink::faded())),
+            _ => None,
+        };
+        if let Some((text, ink)) = said {
+            let (line, scale) = widgets::fit_line(text, line_scale, room_two * 2.0);
+            p.text_centred(&line, 0.0, line_top, scale, ink);
+        }
+        // Where the editor's own band ends, in the controls' pixels, for
+        // the next button `apply` places (see `arranging_drawn`).
+        let (_, foot_px) = widgets::ui_to_cursor((0.0, foot), self.window_px, 1.0);
+        self.arranging_drawn = (ctx.settings.ui_scale, foot_px);
+        // ...and the band itself, for the gauges' block to keep off: as wide
+        // as it is drawn (the rows fitted between the controls), from the
+        // hint's top to the foot of the line under the rows.
+        let half = row_half.min(half_room.max(room_two));
+        let boxed = |(x0, y0): (f32, f32), (x1, y1): (f32, f32)| {
+            let (x0, y0) = widgets::ui_to_cursor((x0, y0), self.window_px, 1.0);
+            let (x1, y1) = widgets::ui_to_cursor((x1, y1), self.window_px, 1.0);
+            crate::platform::touch::Placed {
+                centre: ((x0 + x1) / 2.0, (y0 + y1) / 2.0),
+                half: ((x1 - x0).abs() / 2.0, (y1 - y0).abs() / 2.0),
+                shown: true,
+                emits: crate::settings::Emits::Mine,
+            }
+        };
+        // The title, from the top of the glass to its foot, as wide as its
+        // word: the block slid under it on a 1280x720 phone, the word written
+        // across the meters.
+        let title = say(ctx, Msg::ArrangeControls);
+        let title_half = widgets::ink_width(title, crate::ui::style::size(crate::ui::style::Text::Display)) / 2.0 + 0.02;
+        self.arranging_band = [Some(boxed((-title_half, 1.0), (title_half, title_foot))), Some(boxed((-half, top), (half, top - band_tall)))];
+    }
+
+    /// The list a new button of the player's own takes its binding from:
+    /// every binding by the name the controls screen gives it, with the key
+    /// it is on now at the right, one tap a row.
+    ///
+    /// **`build_controls`' twin, row for row** -- the same `ListRows`, the
+    /// same scroll, the same finger floor -- because it is the same list
+    /// read for a different question, and a second way of laying out a
+    /// list of bindings would be a second set of sizes to keep at a
+    /// finger's height on a phone.
+    fn build_pick_touch_key(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext) {
+        use crate::ui::keybinds::Action as Bind;
+
+        let layout = ctx.layout;
+        self.backdrop(p, ctx);
+        let actions = [(say(ctx, Msg::Cancel), Action::Back, true)];
+        let help = say(ctx, Msg::PickThumbKeyHelp);
+        let frame = Frame::of(layout, layout.panel_half_width(1.05), &[actions[0].0], help, false);
+        self.title(p, layout, say(ctx, Msg::PickThumbKey));
+        let panel = frame.body;
+        p.panel(panel);
+
+        let rows = ListRows::plan(layout, panel);
+        let visible = rows.visible;
+        self.controls_visible = visible;
+        self.controls_scroll = self.clamp_controls_scroll(self.controls_scroll as i32);
+        let first = self.controls_scroll;
+        let count = Bind::ALL.len();
+        for (index, bind) in Bind::ALL.iter().copied().skip(first).take(visible).enumerate() {
+            // The whole row is the button: what is pressed is a choice of
+            // binding, and a row is the biggest target the list has.
+            let row = rows.row(panel, index);
+            let key = ctx.settings.keybinds.label(bind);
+            self.add_button(p, cursor, row, "", Action::AddTouchButton(bind), true);
+            // The key the button will press, at the right in the quiet ink;
+            // the name, at the left, gets the rest of the row.
+            let key_width = widgets::measure(key, layout.at(0.85)).min(row.width() * 0.3);
+            let (key_line, key_scale) = widgets::fit_line(key, layout.at(0.85), row.width() * 0.3);
+            let key_x = row.x1 - layout.at(0.025) - key_width;
+            p.label_left(Rect::new(key_x, row.y0, row.x1, row.y1), &key_line, 0.0, key_scale, widgets::ink::faded());
+            let room = key_x - row.x0 - layout.at(0.025) - layout.at(STEP);
+            let (name, scale) = widgets::fit_line(bind.label(ctx.settings.language), layout.at(0.95), room);
+            p.label_left(row, &name, layout.at(0.025), scale, widgets::ink::text());
+        }
+        p.scrollbar(rows.track(layout, panel), first, visible, count);
+        self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), help, None);
     }
 
     fn build_controls(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext) {
@@ -4400,17 +6296,16 @@ impl Menu {
 
         let layout = ctx.layout;
         self.backdrop(p, ctx);
-        const EDGE: f32 = 1.0;
-        let title_top = EDGE - 0.10;
-        self.title(p, say(ctx, Msg::Controls), title_top);
-        let help_top = -EDGE + 0.10;
-
-        let footer_height = layout.at(0.10).max(layout.finger());
-        let footer_y0 = help_top + 0.07;
-        let footer_y1 = footer_y0 + footer_height;
-
-        let half_width = layout.panel_half_width(1.05);
-        let panel = Rect::new(-half_width, footer_y1 + 0.11, half_width, title_top - 0.14);
+        // The settings screen's twin in the same frame: RESET and DONE in
+        // the bottom-right corner, DONE last.
+        let actions = [
+            (say(ctx, Msg::ResetToDefaults), Action::ResetKeys, true),
+            (say(ctx, Msg::Done), Action::Back, true),
+        ];
+        let help = say(ctx, Msg::ControlsHelp);
+        let frame = Frame::of(layout, layout.panel_half_width(1.05), &actions.iter().map(|a| a.0).collect::<Vec<_>>(), help, false);
+        self.title(p, layout, say(ctx, Msg::Controls));
+        let panel = frame.body;
         p.panel(panel);
 
         let rows = ListRows::plan(layout, panel);
@@ -4446,8 +6341,12 @@ impl Menu {
             // away is a click that rebinds something the player cannot
             // see.
             let row = rows.row(panel, index);
-            p.well(row, MENU.row);
-            p.label_left(row, action.label(ctx.settings.language), layout.at(0.025), layout.at(0.95), MENU.ink);
+            p.well(row, p.theme().row);
+            // Fitted to what the key's button leaves of the row: at a large
+            // size `WALK FORWARD` ran under its own key.
+            let room = row.width() - controls - layout.at(0.025) - layout.at(STEP);
+            let (name, scale) = widgets::fit_line(action.label(ctx.settings.language), layout.at(0.95), room);
+            p.label_left(row, &name, layout.at(0.025), scale, widgets::ink::text());
 
             let button = Rect::new(
                 row.x1 - controls,
@@ -4466,9 +6365,9 @@ impl Menu {
             // the only way to notice is to look here.
             let unbound = ctx.settings.keybinds.key(action).is_none();
             if unbound && !listening {
-                p.well(button, MENU.field);
-                p.border(button, 0.003, widgets::TEXT_BAD);
-                p.label_in(button, "--", layout.at(0.95), widgets::TEXT_BAD);
+                p.well(button, p.theme().field);
+                p.border(button, 0.003, widgets::ink::danger());
+                p.label_in(button, "--", layout.at(0.95), widgets::ink::danger());
                 self.hot.push((button, Action::RebindKey(action)));
             } else if listening {
                 self.add_pressed_button(
@@ -4489,112 +6388,41 @@ impl Menu {
         // there is something below the fold.
         p.scrollbar(rows.track(layout, panel), first, visible, count);
 
-        if let Some((text, good)) = self.notice_line(ctx) {
-            let colour = if good { widgets::TEXT_GOOD } else { widgets::TEXT_BAD };
-            p.text_centred(&text, 0.0, panel.y0 - 0.06, 0.85, colour);
-        }
-
-        let footer_half = layout
-            .at(0.60)
-            .max(layout.finger() * 2.0)
-            .min(half_width - 0.02);
-        self.add_button(
-            p,
-            cursor,
-            Rect::new(-footer_half - 0.02, footer_y0, -0.02, footer_y1),
-            say(ctx, Msg::ResetToDefaults),
-            Action::ResetKeys,
-            true,
-        );
-        self.add_button(
-            p,
-            cursor,
-            Rect::new(0.02, footer_y0, footer_half + 0.02, footer_y1),
-            say(ctx, Msg::Done),
-            Action::Back,
-            true,
-        );
-        p.text_centred(
-            say(ctx, Msg::ControlsHelp),
-            0.0,
-            help_top,
-            0.75,
-            widgets::TEXT_DIM,
-        );
+        self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), help, None);
     }
 
     fn build_credits(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext) {
         let layout = ctx.layout;
         self.backdrop(p, ctx);
-        // At the main menu's height, which is the screen this one is
-        // opened from.
-        self.title(p, say(ctx, Msg::Credits), 0.62);
-
-        // A fixed number of rows, so unlike the lists this one grows by
-        // however much all of them together can afford.
-        // Air, the rows, the space the version line sits in, and the
-        // button under the panel: what the screen comes to at a
-        // desktop's size, which is what `within` needs.
-        //
-        // **The foot is 0.22, and it was 0.35.** Four credits and a
-        // version number sat in a panel whose lower third was empty, and
-        // an empty third of a panel reads as something that failed to
-        // load. What the foot holds is one line of small print and its
-        // air, and this is that.
-        const FOOT: f32 = 0.22;
-        let stack = 0.05 + 0.115 * CREDITS.len() as f32 + FOOT + 0.18 + 0.105;
-        let panel_top = 0.40;
-        let content = layout.within(panel_top + 1.0 - 0.03, stack);
-
+        let actions = [(say(ctx, Msg::Back), Action::Back, true)];
+        let frame = Frame::of(layout, layout.panel_half_width(1.0), &[actions[0].0], ctx.version, false);
+        self.title(p, layout, say(ctx, Msg::Credits));
+        // A row a credit, squeezed to the body: the role at the left, the
+        // name at the right. The version stands in the help line's place.
+        let stack = 0.05 * 2.0 + 0.115 * CREDITS.len() as f32;
+        let content = layout.squeezed(frame.body.height(), stack);
         let row_height = content.at(0.115);
         let head = content.at(0.05);
-        let foot = content.at(FOOT);
-        let half_width = layout.panel_half_width(1.0);
         let panel = Rect::new(
-            -half_width,
-            panel_top - head - row_height * CREDITS.len() as f32 - foot,
-            half_width,
-            panel_top,
+            frame.body.x0,
+            frame.body.y1 - head * 2.0 - row_height * CREDITS.len() as f32,
+            frame.body.x1,
+            frame.body.y1,
         );
         p.panel(panel);
-
-        // Role on the left, who did it on the right. Two columns rather
-        // than one line each, because the question a credits screen
-        // answers is "who did the art", and a list of names does not
-        // answer it.
         let pad = content.at(0.04);
         let mut y = panel.y1 - head - row_height;
         for (role, who) in CREDITS {
             let row = Rect::new(panel.x0 + pad, y, panel.x1 - pad, y + row_height);
-            p.label_left(row, say(ctx, *role), content.at(0.02), content.at(0.9), MENU.ink_dim);
-            let width = widgets::measure(who, content.at(1.1));
-            p.label_left(
-                Rect::new(row.x1 - width, row.y0, row.x1, row.y1),
-                who,
-                0.0,
-                content.at(1.1),
-                MENU.ink,
-            );
+            let half = row.width() / 2.0 - pad;
+            let (role, role_scale) = widgets::fit_line(say(ctx, *role), content.at(0.9), half);
+            p.label_left(row, &role, 0.0, role_scale, widgets::ink::faded());
+            let (who, who_scale) = widgets::fit_line(who, content.at(1.1), half);
+            let width = widgets::measure(&who, who_scale);
+            p.label_left(Rect::new(row.x1 - width, row.y0, row.x1, row.y1), &who, 0.0, who_scale, widgets::ink::text());
             y -= row_height;
         }
-
-        p.text_centred(ctx.version, 0.0, panel.y0 + content.at(0.09), content.at(0.8), MENU.ink_dim);
-
-        let height = content.at(0.105).max(content.finger());
-        // The middle third of the panel, as under every list. See `columns`.
-        let (x0, x1) = columns((panel.x0, panel.x1), 3, layout.at(BUTTON_GAP), 1, 1);
-        let centre_y = panel.y0 - content.at(0.18);
-        self.add_button(
-            p,
-            cursor,
-            // Centred rather than measured from its top edge: there is
-            // a screen of room under this panel, so a button grown for a
-            // finger can spread both ways without meeting anything.
-            Rect::new(x0, centre_y - height / 2.0, x1, centre_y + height / 2.0),
-            say(ctx, Msg::Back),
-            Action::Back,
-            true,
-        );
+        self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), ctx.version, None);
     }
 
     /// What is extending the server, in two panes: the list on the left
@@ -4617,120 +6445,60 @@ impl Menu {
     fn build_extensions(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext) {
         let layout = ctx.layout;
         self.backdrop(p, ctx);
-        self.title(p, say(ctx, Msg::Extensions), 0.86);
-
-        let help_top = -0.83;
-        let button_height = layout.at(0.10).max(layout.finger());
-        let back_y0 = help_top + layout.at(0.08);
-        let half_width = layout.panel_half_width(0.95);
-        let panel = Rect::new(
-            -half_width,
-            back_y0 + button_height + layout.at(0.08),
-            half_width,
-            0.66,
-        );
+        let actions = [(say(ctx, Msg::Back), Action::Back, true)];
+        let help = say(ctx, crate::ui::lang::by_input(Msg::ExtensionsHelp, Msg::ExtensionsHelpTouch));
+        let frame = Frame::of(layout, layout.panel_half_width(1.15), &[actions[0].0], help, false);
+        self.title(p, layout, say(ctx, Msg::Extensions));
+        let panel = frame.body;
         p.panel(panel);
 
-        let pad = layout.at(0.03);
-        let gap = layout.at(0.014);
+        let pad = layout.at(STEP * 1.5);
+        let gap = layout.at(STEP * 0.5);
         let items = self.extensions.items().len();
-
-        // The list gets a little under half, because the names in it are
-        // short and the prose beside it is not.
+        // The list on the left and what the chosen one is on the right.
         let list_width = (panel.width() - pad * 3.0) * 0.42;
         let list = Rect::new(panel.x0 + pad, panel.y0 + pad, panel.x0 + pad + list_width, panel.y1 - pad);
         let detail = Rect::new(list.x1 + pad, panel.y0 + pad, panel.x1 - pad, panel.y1 - pad);
-
         if items == 0 {
-            // The empty screen is the ordinary one, so it gets a whole
-            // sentence rather than a dash. Which sentence depends on
-            // something the list itself cannot say -- see `Extensions`.
             let msg = empty_extensions_line(&self.extensions, this_build_loads_mods());
             let scale = layout.content();
             let width = (panel.width() - pad * 2.0).max(0.1);
             let lines = widgets::wrap(say(ctx, msg), chars_that_fit(width, scale));
             let mut y = panel.centre_y() + widgets::line_height(scale) * lines.len() as f32 / 2.0;
             for line in &lines {
-                p.text_centred(line, panel.centre_x(), y, scale, MENU.ink_dim);
+                p.text_centred(line, panel.centre_x(), y, scale, widgets::ink::faded());
                 y -= widgets::line_height(scale);
             }
         } else {
-            let row_height = layout.at(0.10).max(layout.finger());
+            let row_height = layout.at(0.10).max(layout.finger()).min(list.height());
             let gutter = layout.at(0.022);
             let visible = (((list.height() + gap + 0.002) / (row_height + gap)) as usize).max(1);
             self.extension_visible = visible;
             self.extension_scroll = self.clamp_extension_scroll(self.extension_scroll as i32);
             let first = self.extension_scroll;
             let mut y = list.y1 - row_height;
-
             for index in first..items.min(first + visible) {
                 let rect = Rect::new(list.x0, y, list.x1 - gutter, y + row_height);
-                let selected = index == self.extension_selected;
-                let hovered = self.is_hovered(rect, cursor);
-                p.well(rect, if selected { MENU.row_selected } else { MENU.row });
-                if selected || hovered {
-                    p.border(rect, 0.003, if selected { MENU.accent } else { MENU.dark });
-                }
+                let chosen = index == self.extension_selected;
+                self.list_row(p, cursor, rect, chosen);
                 let item = &self.extensions.items()[index];
                 let name = item.name.clone();
-                // The kind and the version on the quiet line: what a
-                // player scanning the list wants is the names, and
-                // "which loader was this" is the question they ask
-                // second.
                 let second = format!("{} {}", say(ctx, kind_msg(item.kind)), item.version);
-                // The one row that is not running is marked on the row
-                // rather than only in the pane beside it: a list where
-                // the dead entry looks exactly like the live ones is a
-                // list an operator has to click through to read.
-                let live = item.enabled;
-                p.row_labels(
-                    rect,
-                    layout.at(0.025),
-                    &name,
-                    if !live {
-                        widgets::TEXT_BAD
-                    } else if selected {
-                        widgets::TEXT
-                    } else {
-                        MENU.ink_dim
-                    },
-                    second.trim(),
-                    MENU.ink_dim,
-                    layout.content(),
-                );
+                let ink = if !item.enabled {
+                    widgets::ink::danger()
+                } else if chosen {
+                    widgets::ink::text()
+                } else {
+                    widgets::ink::faded()
+                };
+                p.row_labels(rect, layout.at(0.025), &name, ink, second.trim(), widgets::ink::faded(), layout.content());
                 self.hot.push((rect, Action::SelectExtension(index)));
                 y -= row_height + gap;
             }
-
-            p.scrollbar(
-                Rect::new(list.x1 - gutter + layout.at(0.006), list.y0, list.x1, list.y1),
-                first,
-                visible,
-                items,
-            );
-
+            p.scrollbar(Rect::new(list.x1 - gutter + layout.at(0.006), list.y0, list.x1, list.y1), first, visible, items);
             self.build_extension_detail(p, ctx, detail);
         }
-
-        // The middle third of the panel, the column BACK stands in under
-        // every list in the menu. See `columns`.
-        let (x0, x1) = columns((panel.x0, panel.x1), 3, layout.at(BUTTON_GAP), 1, 1);
-        self.add_button(
-            p,
-            cursor,
-            Rect::new(x0, back_y0, x1, back_y0 + button_height),
-            say(ctx, Msg::Back),
-            Action::Back,
-            true,
-        );
-
-        p.text_centred(
-            say(ctx, crate::ui::lang::by_input(Msg::ExtensionsHelp, Msg::ExtensionsHelpTouch)),
-            0.0,
-            help_top,
-            0.8,
-            widgets::TEXT_DIM,
-        );
+        self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), help, None);
     }
 
     /// Everything the highlighted extension says about itself.
@@ -4762,7 +6530,7 @@ impl Menu {
             pane.x0,
             y + widgets::cell_height(heading),
             heading,
-            MENU.ink,
+            widgets::ink::text(),
         );
         let state = say(ctx, if item.enabled { Msg::ExtensionOn } else { Msg::ExtensionOff });
         let state_width = widgets::measure(state, body);
@@ -4771,7 +6539,7 @@ impl Menu {
             pane.x1 - state_width,
             y + widgets::cell_height(heading),
             body,
-            if item.enabled { widgets::TEXT_GOOD } else { widgets::TEXT_BAD },
+            if item.enabled { widgets::ink::good() } else { widgets::ink::danger() },
         );
         y -= widgets::line_height(body);
 
@@ -4791,7 +6559,7 @@ impl Menu {
             pane.x0,
             y + widgets::cell_height(body),
             body,
-            MENU.ink_dim,
+            widgets::ink::faded(),
         );
         y -= widgets::line_height(body) * 1.4;
 
@@ -4813,7 +6581,7 @@ impl Menu {
 
         if !item.description.is_empty() {
             for text in widgets::wrap(&item.description, columns) {
-                if !line(p, &mut y, &text, MENU.ink) {
+                if !line(p, &mut y, &text, widgets::ink::text()) {
                     return;
                 }
             }
@@ -4826,7 +6594,7 @@ impl Menu {
             // in -- see `ExtensionInfo::authors`.
             let who = format!("{}: {}", say(ctx, Msg::ExtensionBy), item.authors.join(", "));
             for text in widgets::wrap(&who, columns) {
-                if !line(p, &mut y, &text, MENU.ink_dim) {
+                if !line(p, &mut y, &text, widgets::ink::faded()) {
                     return;
                 }
             }
@@ -4834,14 +6602,14 @@ impl Menu {
         }
 
         if item.settings.is_empty() {
-            line(p, &mut y, say(ctx, Msg::ExtensionNoSettings), MENU.ink_dim);
+            line(p, &mut y, say(ctx, Msg::ExtensionNoSettings), widgets::ink::faded());
             return;
         }
-        if !line(p, &mut y, say(ctx, Msg::ExtensionSettings), MENU.accent) {
+        if !line(p, &mut y, say(ctx, Msg::ExtensionSettings), widgets::ink::accent()) {
             return;
         }
         for (key, value) in &item.settings {
-            if !line(p, &mut y, &format!("{key} = {value}"), MENU.ink) {
+            if !line(p, &mut y, &format!("{key} = {value}"), widgets::ink::text()) {
                 return;
             }
         }
@@ -4849,7 +6617,7 @@ impl Menu {
         // Last, and only if there was room: the sentence explaining why
         // none of the above can be touched. It is the least important
         // thing on the pane and the first thing to be squeezed out.
-        line(p, &mut y, say(ctx, Msg::ExtensionsReadOnly), MENU.ink_dim);
+        line(p, &mut y, say(ctx, Msg::ExtensionsReadOnly), widgets::ink::faded());
     }
 
     #[allow(clippy::too_many_arguments)] // a screen, its cursor and its text
@@ -4865,50 +6633,22 @@ impl Menu {
     ) {
         let layout = ctx.layout;
         self.backdrop(p, ctx);
-        self.title(p, say(ctx, question), 0.42);
-        // A question, a warning and two answers: the emptiest screen in
-        // the game, and the one the old single cap held to five percent
-        // because the settings panel could not grow.
-        let content = layout.within(0.24 + 0.60, 0.60);
+        // The answer first and CANCEL in the corner, where it is on every
+        // screen: the safe answer is the one a player's hand already knows.
+        let actions = [(say(ctx, confirm_label), action, true), (say(ctx, Msg::Cancel), Action::Cancel, true)];
+        let help = say(ctx, crate::ui::lang::by_input(Msg::ConfirmHelp, Msg::ConfirmHelpTouch));
+        let frame = Frame::of(layout, layout.panel_half_width(0.95), &actions.iter().map(|a| a.0).collect::<Vec<_>>(), help, false);
+        self.title(p, layout, say(ctx, question));
+        let room = frame.body.width();
+        let mut y = frame.body.y1;
         if !detail.is_empty() {
-            p.text_centred(detail, 0.0, 0.18, content.at(1.2), MENU.ink);
+            let (detail, scale) = widgets::fit_line(detail, layout.at(1.2), room);
+            p.text_centred(&detail, 0.0, y, scale, widgets::ink::text());
+            y -= widgets::line_height(scale) + layout.at(STEP);
         }
-        p.text_centred(
-            say(ctx, Msg::CannotBeUndone),
-            0.0,
-            0.02,
-            content.at(0.9),
-            widgets::TEXT_BAD,
-        );
-
-        let height = content.at(0.10).max(content.finger());
-        let (split, width) = side_by_side(layout, content.at(0.32), content.at(0.56));
-        let button_y = 0.02 - content.at(0.30);
-        // Cancel first and on the left, where the eye lands: the safe
-        // answer should be the easy one to hit.
-        self.add_button(
-            p,
-            cursor,
-            Rect::centred(-split, button_y, width, height),
-            say(ctx, Msg::Cancel),
-            Action::Cancel,
-            true,
-        );
-        self.add_button(
-            p,
-            cursor,
-            Rect::centred(split, button_y, width, height),
-            say(ctx, confirm_label),
-            action,
-            true,
-        );
-        p.text_centred(
-            say(ctx, crate::ui::lang::by_input(Msg::ConfirmHelp, Msg::ConfirmHelpTouch)),
-            0.0,
-            button_y - height / 2.0 - content.at(0.13),
-            0.8,
-            widgets::TEXT_DIM,
-        );
+        let (warning, scale) = widgets::fit_line(say(ctx, Msg::CannotBeUndone), layout.at(0.9), room);
+        p.text_centred(&warning, 0.0, y, scale, widgets::ink::danger());
+        self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), help, None);
     }
 
     /// The backdrop every full-screen menu starts with.
@@ -4941,9 +6681,12 @@ impl Menu {
         action: Action,
         enabled: bool,
     ) {
+        // Placed first, so the hover, the drawing and the hit test are all
+        // of the one rectangle the style sheet leaves it at.
+        let Some(rect) = crate::ui::style::place(&element_of(&action), rect) else { return };
         let hovered = enabled && self.is_hovered(rect, cursor);
         let press = if hovered { widgets::Press::Hovered } else { widgets::Press::Idle };
-        self.add_pressed_button(p, rect, label, action, press, enabled);
+        self.push_button(p, rect, label, action, press, enabled);
     }
 
     /// The same, for a button the screen knows is *engaged* rather than
@@ -4966,7 +6709,48 @@ impl Menu {
         press: widgets::Press,
         enabled: bool,
     ) {
-        p.pressable(rect, label, press, enabled);
+        let Some(rect) = crate::ui::style::place(&element_of(&action), rect) else { return };
+        self.push_button(p, rect, label, action, press, enabled);
+    }
+
+    /// Draws a button where it has already been placed and makes it
+    /// pressable there -- the one rectangle for both, which is rule 7.
+    fn push_button(
+        &mut self,
+        p: &mut Painter,
+        rect: Rect,
+        label: &str,
+        action: Action,
+        press: widgets::Press,
+        enabled: bool,
+    ) {
+        let id = element_of(&action);
+        let (scale_by, colour) = crate::ui::style::text_of(&id, 1.0, [0.0; 4]);
+        // The action a screen exists for is its one amber button
+        // (`Painter::primary`): play, create, connect, save, retry,
+        // and the two names a player commits.
+        let primary = matches!(
+            action,
+            Action::PlayWorld(_)
+                | Action::Connect(_)
+                | Action::CreateWorld
+                | Action::CommitName
+                | Action::CommitRename(_)
+                | Action::Save
+                | Action::Retry
+        );
+        if primary && scale_by == 1.0 && colour == [0.0; 4] {
+            p.primary(rect, label, press, enabled);
+        } else if scale_by == 1.0 && colour == [0.0; 4] {
+            p.pressable(rect, label, press, enabled);
+        } else {
+            // An override on the label: the face drawn bare, the words
+            // written the way the sheet says.
+            p.pressable(rect, "", press, enabled);
+            let scale = widgets::button_label_scale(rect, label, p.content()) * scale_by;
+            let ink = if colour == [0.0; 4] { widgets::ink::text() } else { colour };
+            p.label_in(rect, label, scale, ink);
+        }
         if enabled {
             self.hot.push((rect, action));
         }
@@ -4983,10 +6767,21 @@ impl Menu {
         action: Action,
         index: usize,
     ) {
+        let Some(rect) = crate::ui::style::place(&element_of(&action), rect) else { return };
         let highlighted =
             self.is_hovered(rect, cursor) || self.button_focus == Some(index);
-        p.button(rect, label, highlighted, true);
+        let press = if highlighted { widgets::Press::Hovered } else { widgets::Press::Idle };
+        // A word rather than a plate (`Painter::menu_item`); the sheet's
+        // label size still applies, as on any button.
+        let (scale_by, _) = crate::ui::style::text_of(&element_of(&action), 1.0, [0.0; 4]);
+        p.menu_item(rect, label, press, true, scale_by);
         self.hot.push((rect, action));
+        // The arrow keys' place gets its own ring on top of the hover's
+        // lighter face, so a player who has used both can see which one
+        // Enter presses. See `Painter::focus_ring`.
+        if self.button_focus == Some(index) {
+            p.focus_ring(rect);
+        }
     }
 
     /// A choice from a short list, stepped rather than typed: `<` on the
@@ -5034,18 +6829,18 @@ impl Menu {
         let right = Rect::new(rect.x1 - arrow, rect.y0, rect.x1, rect.y1);
         let middle = Rect::new(left.x1, rect.y0, right.x0, rect.y1);
 
-        p.well(middle, MENU.field);
+        p.well(middle, p.theme().field);
         if self.is_hovered(middle, cursor) {
             // The same quiet frame a hovered list row gets, in the lit
             // edge rather than the dark one: this is a dark well, and a
             // dark line on it is no line.
-            p.border(middle, 0.003, MENU.light);
+            p.border(middle, 0.003, p.theme().light);
         }
         // Written the size a field on this row would write it, and fitted
         // to the room between the arrows rather than trusted to be short.
         let wanted = widgets::field_metrics(middle, layout.content(), value, value.len()).scale;
         let scale = widgets::fitted_scale(value, wanted, (middle.width() - 0.036).max(0.0), 0.7);
-        p.label_in(middle, value, scale, MENU.ink);
+        p.label_in(middle, value, scale, widgets::ink::text());
 
         // The arrows first: see above for what the other order did.
         self.add_button(p, cursor, left, "<", back, true);
@@ -5053,26 +6848,124 @@ impl Menu {
         self.hot.push((middle, forward));
     }
 
-    /// Where the pause screen's title is written.
+    /// A menu screen's own name, in the sheet's `display` role.
     ///
-    /// Named because two things measure from it: the title, and the key
-    /// to the gauges written in the band under it. They used to share a
-    /// bare `0.52` written twice, forty lines apart. It is also higher
-    /// than it was, at the main menu's own height: at 0.52 that band came
-    /// to a hundredth of a screen more than the legend's own letters, so
-    /// the key read as a line squeezed between the title and RESUME
-    /// rather than as a caption with room of its own.
-    const PAUSE_TITLE_TOP: f32 = 0.62;
+    /// **Placed, so the sheet can move it**: the title is the element the
+    /// audit found at a different height on every screen, and the one an
+    /// owner most wants to nudge without a rebuild.
+    fn title(&self, p: &mut Painter, layout: widgets::Layout, text: &str) {
+        self.title_at(p, text, 0.0, TITLE_TOP, layout.edge() * 2.0);
+    }
 
-    /// The game's name over the wallpaper.
+    /// Draws a frame's action bar, and at its left the notice if there is
+    /// one, else `help` -- in `help_ink` if given, the quiet ink if not.
     ///
-    /// A *light* gold, unlike the one headings on stone are printed in:
-    /// this one is over the world, and the two are the same colour only
-    /// in the sense that ink and paint are.
-    const TITLE_GOLD: [f32; 4] = [1.0, 0.82, 0.34, 1.0];
+    /// **One status line, in one place.** A notice ("server added",
+    /// "the address is required") was written under each screen's panel
+    /// at a height of that screen's own, and the help line under its
+    /// buttons; now the two take turns in the one slot every screen has.
+    #[allow(clippy::too_many_arguments)] // a screen, its frame, its actions and its line
+    fn action_bar(
+        &mut self,
+        p: &mut Painter,
+        cursor: Option<(f32, f32)>,
+        ctx: &MenuContext,
+        frame: &Frame,
+        actions: Vec<(&str, Action, bool)>,
+        help: &str,
+        help_ink: Option<[f32; 4]>,
+    ) {
+        for (index, (label, action, enabled)) in actions.into_iter().enumerate() {
+            self.add_button(p, cursor, frame.action(index), label, action, enabled);
+        }
+        let (text, colour) = match self.notice_line(ctx) {
+            Some((text, good)) => (text, if good { widgets::ink::good() } else { widgets::ink::danger() }),
+            None => (help.to_string(), help_ink.unwrap_or_else(widgets::ink::faded)),
+        };
+        let room = frame.help_room();
+        if text.is_empty() || room.width() <= 0.0 {
+            return;
+        }
+        let (mut line, mut scale) = widgets::fit_line(&text, frame.layout.at(widgets::size::note()), room.width());
+        // **Never under what a phone can read** (`Layout::smallest_writing`),
+        // shortened with `..` instead: at the bottom of INTERFACE SIZE, which
+        // shrinks a phone's menus now (`widgets::phone_share`), the help
+        // line under the settings came to capitals of 6.9 dp. Nothing on a
+        // desktop, where the floor is zero.
+        let floor = frame.layout.smallest_writing();
+        if scale < floor {
+            scale = floor;
+            line = widgets::fit(&text, floor, room.width());
+        }
+        p.label_left(room, &line, 0.0, scale, colour);
+    }
 
-    fn title(&self, p: &mut Painter, text: &str, y: f32) {
-        p.text_centred(text, 0.0, y, 3.0, Self::TITLE_GOLD);
+    /// What the row being worked on does, on a card of its own under the
+    /// form's panel, no lower than the frame's `floor` -- or, where
+    /// there is no room for a card, one line under the panel in the room
+    /// `FormRows::in_frame` keeps for it.
+    ///
+    /// **A card, because the line under the panel was the screen's one
+    /// answer printed as a footnote.** "Oceans, mountains, rivers and
+    /// caves -- the usual game" is what a player choosing a world type
+    /// needs, and it stood in small print a step under the panel with
+    /// a third of the glass empty between it and the buttons: the form
+    /// looked unfinished and the explanation looked like a stray. Valheim
+    /// puts the description of what is chosen on a panel of its own under
+    /// the choice; so does this.
+    /// Rejected: the panel itself grown to the floor with the line at its
+    /// foot -- one box with a hole in the middle, the rows and the words
+    /// further apart than either is from the edge.
+    fn explain_under(&self, p: &mut Painter, layout: widgets::Layout, panel: Rect, floor: f32, text: &str) {
+        let gap = layout.at(STEP);
+        let pad = layout.at(STEP * 1.5);
+        let size = layout.at(widgets::size::body());
+        let card = Rect::new(panel.x0, floor, panel.x1, panel.y0 - gap);
+        let room = card.width() - pad * 2.0;
+        // As big as the body text, smaller if the card is short, and never
+        // under the note size the line had: past that it is a line again.
+        let mut scale = size;
+        let mut lines = widgets::wrap_to(text, scale, room);
+        let note = layout.at(widgets::size::note());
+        while scale > note && widgets::line_height(scale) * lines.len() as f32 > card.height() - pad * 2.0 {
+            scale = (scale * 0.9).max(note);
+            lines = widgets::wrap_to(text, scale, room);
+        }
+        if widgets::line_height(scale) * lines.len() as f32 > card.height() - pad * 2.0 {
+            let (line, scale) = widgets::fit_line(text, note, panel.width());
+            p.text(&line, panel.x0, panel.y0 - gap, scale, widgets::ink::faded());
+            return;
+        }
+        // **As tall as its words, not down to the floor.** Run to the
+        // bar, a one-line note -- "others on a server see it; change it in
+        // SETTINGS" -- was a panel two thirds of the glass tall with one
+        // line at its top, which the real game showed the first time it
+        // was looked at rather than a test sheet.
+        let card = Rect::new(card.x0, card.y1 - widgets::line_height(scale) * lines.len() as f32 - pad * 2.0, card.x1, card.y1);
+        p.panel(card);
+        let mut y = card.y1 - pad;
+        for line in lines {
+            p.text(&line, card.x0 + pad, y, scale, widgets::ink::faded());
+            y -= widgets::line_height(scale);
+        }
+    }
+
+    /// The same, centred on `x` rather than on the middle of the glass:
+    /// the main menu's column stands at the left (`MenuColumn`).
+    ///
+    /// Fitted to `room` and kept on the glass: the game's name at the size
+    /// it is set at was wider than a 4:3 window's column at a small
+    /// interface size, and stood half off the left edge.
+    fn title_at(&self, p: &mut Painter, text: &str, x: f32, y: f32, room: f32) {
+        let scale = crate::ui::style::size(crate::ui::style::Text::Display);
+        let (scale, colour) = crate::ui::style::text_of("title", scale, widgets::ink::gold());
+        let scale = widgets::fitted_scale(text, scale, room, 0.4);
+        let height = widgets::cell_height(scale);
+        let half = widgets::ink_width(text, scale) / 2.0;
+        let x = if half * 2.0 >= room { 0.0 } else { x.clamp(-room / 2.0 + half, room / 2.0 - half) };
+        if let Some(at) = crate::ui::style::place("title", Rect::new(x - half, y - height, x + half, y)) {
+            p.text_centred(text, at.centre_x(), at.y1, scale, colour);
+        }
     }
 
     fn build_main(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext) {
@@ -5080,25 +6973,96 @@ impl Menu {
         // unlike the forms, this one has room and can take most of what
         // is asked for. The title, the subtitle and the version line
         // stay the size they are: they are read once and never pressed.
+        //
+        // **At the left of the glass now, on a band of its own, with the
+        // world clear on the right** -- see `MenuColumn` for why, and for
+        // what was tried instead.
         let layout = ctx.layout;
-        self.backdrop(p, ctx);
-        self.title(p, "PRIMITIVE", 0.62);
-        p.text_centred(say(ctx, Msg::Subtitle), 0.0, 0.44, 1.0, widgets::TEXT_DIM);
-
+        // **One main menu, whether or not a world stands behind it.** With
+        // the backdrop switched off (`menu_background`) this used to be
+        // another screen: the column moved to the middle of the glass and
+        // stood on a framed panel, because a column at the left of an empty
+        // glass was thought three quarters of a screen of nothing. What a
+        // player met was "какой-то старый интерфейс": «в главном меню
+        // кнопки переходят на центр экрана и теряют обводку» -- a switch
+        // about what is *behind* the menu had redrawn the menu, and the
+        // second drawing was nobody's: never photographed, never styled in
+        // the editor, its entries off the band whose edge frames them.
+        // Rejected, then: **the centred panel**, and with it a second
+        // layout to keep in step with the first. The dark on the right is
+        // what the backdrop being off means.
+        let column = MenuColumn::of(layout);
+        match ctx.background {
+            // The scene is the one thing behind this screen worth seeing,
+            // so it is left alone right of the column, and the column
+            // stands on a solid slab of the menu's own panel -- see
+            // `MenuColumn::band` for why it is not a veil any more.
+            Backdrop::Scene(_) => column.band(p),
+            // No scene, yet or ever: the flat dark the menu has always
+            // been, and the band on it, so nothing moves when a world
+            // appears behind it and nothing differs when none will.
+            Backdrop::Bare => {
+                p.scrim(MENU_SCRIM);
+                column.band(p);
+            }
+        }
+        // The game's name, or "VOXEL GAME" in the build without one
+        // (`brand`).
+        // **The whole stack a tenth lower than it stood**, so the name and
+        // the buttons sit in the middle of the glass between the top edge
+        // and the version line: at 0.62 the stack's middle was a tenth
+        // above the screen's, and under the last button stood four tenths
+        // of empty slab -- the column read as hung from the top rather
+        // than standing.
+        const DROP: f32 = 0.10;
         // The band between the subtitle and the version line, and what
         // five buttons and four gaps come to inside it. See
         // `Layout::within`.
-        const TOP: f32 = 0.2525;
         const STACK: f32 = 0.105 * 5.0 + 0.03 * 4.0;
-        let content = layout.within(TOP + 0.75, STACK);
-
-        let width = layout.panel_half_width(0.45) * 2.0;
+        // Where the version line is written, and the air kept over it.
+        const VERSION_TOP: f32 = -0.82;
+        // As much as two buttons stand apart and more: at the gap alone a
+        // phone's last button read as sitting on the version line.
+        const VERSION_AIR: f32 = 0.06;
+        let content = layout.within(0.2525 - DROP + 0.75, STACK);
+        let width = column.width;
         let height = content.at(0.105).max(content.finger());
         let pitch = height + content.at(0.03);
+        let shown = if crate::brand::CREDITS { 5 } else { 4 };
+        let stack = height * shown as f32 + content.at(0.03) * (shown as f32 - 1.0);
+        // **...and lifted back up, as far as it takes, when a finger-high
+        // column would run onto the version line.** `within` shrinks the
+        // buttons to their room, but the finger is a floor under that, and
+        // on a phone at the top of the size range five fingers and their
+        // gaps are taller than the room: the last button was drawn over the
+        // version, and a tenth lower it would have been at the foot of the
+        // glass. Never so far the title leaves the top of it.
+        let foot = 0.2525 - DROP - stack;
+        let lift = (VERSION_TOP + VERSION_AIR - foot).clamp(0.0, 0.95 - (0.62 - DROP));
+        let shift = lift - DROP;
+        self.title_at(p, crate::brand::TITLE, column.centre, 0.62 + shift, layout.edge() * 2.0);
+        // Fitted to the column: "мир из блоков" is short, but a column is
+        // narrower than the glass the line was written for.
+        let subtitle = say(ctx, Msg::Subtitle);
+        let heading = crate::ui::style::size(crate::ui::style::Text::Heading);
+        // ...and never under what a phone can read (`Layout::smallest_writing`),
+        // which the heading size alone, drawn unscaled, was: capitals of 6 dp.
+        let heading = widgets::fitted_scale(subtitle, heading.max(layout.smallest_writing()), column.width, 0.7);
+        p.text_centred(subtitle, column.centre, 0.44 + shift, heading, widgets::ink::faded());
+        let top = 0.2525 + shift;
+
+        // **A scored line between the name and the buttons**, midway from
+        // the subtitle's foot to the first button: the name is something
+        // read and the buttons are something pressed, and with nothing
+        // between them the subtitle read as the first button's caption.
+        // Two thirds of the column wide, so it marks the middle without
+        // reaching for the edges the buttons already draw.
+        let subtitle_foot = 0.44 + shift - widgets::cell_height(heading);
+        p.rule(column.centre - width / 3.0, column.centre + width / 3.0, (subtitle_foot + top) / 2.0, p.theme().dark);
         // Measured from the top of the first button rather than from its
         // centre, so a taller column grows downward into the air it has
         // rather than up through the subtitle.
-        let mut y = TOP - height / 2.0;
+        let mut y = top - height / 2.0;
         for (index, (label, action)) in [
             (say(ctx, Msg::Singleplayer), Action::OpenWorlds),
             (say(ctx, Msg::Multiplayer), Action::OpenServers),
@@ -5107,240 +7071,373 @@ impl Menu {
             (say(ctx, Msg::Quit), Action::Quit),
         ]
         .into_iter()
+        // No CREDITS in the build with no authors on it (`brand`). Left
+        // out before `enumerate`, so each index is still its place in
+        // `focus_actions`, which leaves it out the same way.
+        .filter(|(_, action)| crate::brand::CREDITS || *action != Action::OpenCredits)
         .enumerate()
         {
-            let rect = Rect::centred(0.0, y, width, height);
+            let rect = Rect::centred(column.centre, y, width, height);
             self.add_menu_button(p, cursor, rect, label, action, index);
             y -= pitch;
         }
 
-        p.text_centred(ctx.version, 0.0, -0.82, 0.8, widgets::TEXT_DIM);
+        // Never under what a phone can read (`Layout::smallest_writing`): at
+        // 0.8 it was capitals of 5 dp there, a number nobody could make out.
+        p.text_centred(ctx.version, column.centre, VERSION_TOP, 0.8f32.max(ctx.layout.smallest_writing()), widgets::ink::faded());
     }
 
     fn build_servers(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext) {
-        // The world list's twin -- see `build_worlds` for why it is
-        // built from the bottom of the glass upward.
         let layout = ctx.layout;
         self.backdrop(p, ctx);
-        self.title(p, say(ctx, Msg::Servers), 0.86);
+        let any = !self.servers.servers.is_empty();
+        let selected = self.selected;
+        let actions = [
+            (say(ctx, Msg::Play), Action::Connect(selected), any),
+            (say(ctx, Msg::Add), Action::Add, true),
+            (say(ctx, Msg::Edit), Action::Edit(selected), any),
+            (say(ctx, Msg::Delete), Action::Delete(selected), any),
+            (say(ctx, Msg::Back), Action::Back, true),
+        ];
+        let help = say(ctx, crate::ui::lang::by_input(Msg::ServersHelp, Msg::ServersHelpTouch));
+        let frame = Frame::of(layout, layout.panel_half_width(1.4), &actions.iter().map(|a| a.0).collect::<Vec<_>>(), help, false);
+        self.title(p, layout, say(ctx, Msg::Servers));
 
-        let help_top = -0.83;
-        let button_height = layout.at(0.10).max(layout.finger());
-        let back_y0 = help_top + layout.at(0.08);
-        let row_y0 = back_y0 + button_height + layout.at(0.08);
-        let notice_y = row_y0 + button_height + layout.at(0.11);
-
-        let half_width = layout.panel_half_width(0.95);
-        let panel = Rect::new(-half_width, notice_y + layout.at(0.06), half_width, 0.66);
+        let pad = layout.at(STEP * 1.5);
+        let gap = layout.at(STEP * 0.5);
+        let row_height = layout.at(0.11).max(layout.finger());
+        let wanted = self.servers.servers.len().max(3) as f32;
+        let tall = pad * 2.0 + row_height * wanted + gap * (wanted - 1.0);
+        let panel = Rect::new(frame.body.x0, (frame.body.y1 - tall).max(frame.body.y0), frame.body.x1, frame.body.y1);
+        let row_height = row_height.min(panel.height() - pad * 2.0);
         p.panel(panel);
-
         if self.servers.servers.is_empty() {
-            p.text_centred(
+            let (line, scale) = widgets::fit_line(
                 say(ctx, crate::ui::lang::by_input(Msg::NoServersYet, Msg::NoServersYetTouch)),
-                panel.centre_x(),
-                panel.y1 - layout.at(0.41).min(panel.height() * 0.43),
                 layout.content(),
-                MENU.ink_dim,
+                panel.width() - pad * 2.0,
             );
+            let cap = widgets::cap_height(scale);
+            p.text_centred(&line, panel.centre_x(), panel.centre_y() + cap / 2.0, scale, widgets::ink::faded());
         }
 
-        let pad = layout.at(0.03);
-        let gap = layout.at(0.014);
-        let row_height = layout.at(0.11).max(layout.finger());
-        let mut y = panel.y1 - pad - row_height;
-        let visible = (((panel.height() - pad * 2.0 + gap + 0.002) / (row_height + gap)) as usize)
-            .max(1);
-        // **Scrolled by an offset, like the world list.** It used to
-        // derive the first visible row from the selection, which meant
-        // the wheel could not move it and a thumb dragged down it did
-        // nothing at all -- the list simply refused to go anywhere until
-        // the selection was walked with the arrow keys, which a phone
-        // has not got.
+        let visible = (((panel.height() - pad * 2.0 + gap + 0.002) / (row_height + gap)) as usize).max(1);
         self.server_visible = visible;
         self.server_scroll = self.clamp_server_scroll(self.server_scroll as i32);
         let first = self.server_scroll;
         let gutter = layout.at(0.022);
-
+        let mut y = panel.y1 - pad - row_height;
         for index in first..self.servers.servers.len().min(first + visible) {
-            let entry = &self.servers.servers[index];
             let rect = Rect::new(panel.x0 + pad, y, panel.x1 - pad - gutter, y + row_height);
-            let selected = index == self.selected;
-            let hovered = self.is_hovered(rect, cursor);
-
-            p.well(rect, if selected { MENU.row_selected } else { MENU.row });
-            if selected || hovered {
-                p.border(rect, 0.003, if selected { MENU.accent } else { MENU.dark });
-            }
+            let chosen = index == self.selected;
+            self.list_row(p, cursor, rect, chosen);
+            let entry = &self.servers.servers[index];
             p.row_labels(
                 rect,
                 layout.at(0.025),
                 &entry.name,
-                if selected { widgets::TEXT } else { MENU.ink_dim },
+                if chosen { widgets::ink::text() } else { widgets::ink::faded() },
                 &entry.address,
-                MENU.ink_dim,
+                widgets::ink::faded(),
                 layout.content(),
             );
-
-            // A row both selects and, on the already-selected row,
-            // connects -- so a second click plays.
-            let action = if selected {
-                Action::Connect(index)
-            } else {
-                Action::Select(index)
-            };
+            let action = if chosen { Action::Connect(index) } else { Action::Select(index) };
             self.hot.push((rect, action));
             y -= row_height + gap;
         }
-
         p.scrollbar(
-            Rect::new(
-                panel.x1 - pad - gutter + layout.at(0.006),
-                panel.y0 + pad,
-                panel.x1 - pad,
-                panel.y1 - pad,
-            ),
+            Rect::new(panel.x1 - pad - gutter + layout.at(0.006), panel.y0 + pad, panel.x1 - pad, panel.y1 - pad),
             first,
             visible,
             self.servers.servers.len(),
         );
-
-        if let Some((text, good)) = self.notice_line(ctx) {
-            let colour = if good { widgets::TEXT_GOOD } else { widgets::TEXT_BAD };
-            p.text_centred(&text, 0.0, notice_y, layout.at(0.9), colour);
-        }
-
-        let any = !self.servers.servers.is_empty();
-        let selected = self.selected;
-        // Four across, cut from the panel -- see the world list -- and
-        // BACK under the middle two, which is where the middle of a row of
-        // four is.
-        let span = (panel.x0, panel.x1);
-        let column_gap = layout.at(BUTTON_GAP);
-        for (column, label, action, enabled) in [
-            (0, say(ctx, Msg::Play), Action::Connect(selected), any),
-            (1, say(ctx, Msg::Add), Action::Add, true),
-            (2, say(ctx, Msg::Edit), Action::Edit(selected), any),
-            (3, say(ctx, Msg::Delete), Action::Delete(selected), any),
-        ] {
-            let (x0, x1) = columns(span, 4, column_gap, column, column);
-            self.add_button(p, cursor, Rect::new(x0, row_y0, x1, row_y0 + button_height), label, action, enabled);
-        }
-        let (x0, x1) = columns(span, 4, column_gap, 1, 2);
-        self.add_button(
-            p,
-            cursor,
-            Rect::new(x0, back_y0, x1, back_y0 + button_height),
-            say(ctx, Msg::Back),
-            Action::Back,
-            true,
-        );
-
-        p.text_centred(
-            say(ctx, crate::ui::lang::by_input(Msg::ServersHelp, Msg::ServersHelpTouch)),
-            0.0,
-            help_top,
-            0.8,
-            widgets::TEXT_DIM,
-        );
+        self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), help, None);
     }
 
     fn build_form(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext, editing: bool) {
-        // The create-world form one row shorter -- see it, and see
-        // `FormRows`, for why the width and the height get different
-        // answers and why a phone gets a different arrangement.
         let layout = ctx.layout;
         self.backdrop(p, ctx);
-        let rows = FormRows::plan(layout, 2, (0.44, 0.32, 0.14, 0.12));
-        if layout.keyboard_top().is_none() {
-            self.title(p, say(ctx, if editing { Msg::EditServer } else { Msg::AddServer }), 0.70);
+        let actions = [(say(ctx, Msg::Save), Action::Save, true), (say(ctx, Msg::Cancel), Action::Cancel, true)];
+        let help = say(ctx, crate::ui::lang::by_input(Msg::ServerFormHelp, Msg::ServerFormHelpTouch));
+        let frame = Frame::of(layout, layout.panel_half_width(0.95), &actions.iter().map(|a| a.0).collect::<Vec<_>>(), help, true);
+        if frame.titled {
+            self.title(p, layout, say(ctx, if editing { Msg::EditServer } else { Msg::AddServer }));
         }
-
-        let half_width = layout.panel_half_width(0.95);
-        let panel = Rect::new(-half_width, rows.panel_bottom(2), half_width, rows.top);
+        let rows = FormRows::in_frame(layout, 3, &frame, (0.32, 0.14, 0.12));
+        let panel = Rect::new(frame.body.x0, rows.panel_bottom(3), frame.body.x1, rows.top);
         p.panel(panel);
-
-        let pad = layout.at(0.05);
-        for (index, msg) in [Msg::Name, Msg::Address].into_iter().enumerate() {
+        let pad = layout.at(STEP * 2.5);
+        let stars = masked(&self.password_input);
+        for (index, msg) in [Msg::Name, Msg::Address, Msg::ServerPassword].into_iter().enumerate() {
             let (label_x, label_y, rect) = rows.row(panel, pad, index);
-            p.text(say(ctx, msg), label_x, label_y, rows.label_size, MENU.ink_dim);
-            let (text, field, action, hint) = if index == 0 {
-                (
-                    &self.name_input,
-                    Field::Name,
-                    Action::Focus(Field::Name),
-                    Msg::ServerNamePlaceholder,
-                )
-            } else {
-                (
-                    &self.address_input,
-                    Field::Address,
-                    Action::Focus(Field::Address),
-                    Msg::AddressPlaceholder,
-                )
+            let (label, size) = rows.label(say(ctx, msg));
+            p.text(&label, label_x, label_y, size, widgets::ink::faded());
+            let (text, field, hint) = match index {
+                0 => (&self.name_input, Field::Name, Msg::ServerNamePlaceholder),
+                1 => (&self.address_input, Field::Address, Msg::AddressPlaceholder),
+                _ => (&stars, Field::Password, Msg::ServerPasswordHint),
             };
-            p.text_field(
-                rect,
-                text,
-                say(ctx, hint),
-                self.focus == field,
-                self.caret_visible(),
-            );
-            self.hot.push((rect, action));
+            p.text_field(rect, text, say(ctx, hint), self.focus == field, self.caret_visible());
+            self.hot.push((rect, Action::Focus(field)));
             self.field_boxes.push((rect, field));
         }
-
-        let content = layout.within(panel.y0 + 1.0 - 0.03, 0.44);
-        let notice_y = panel.y0 - content.at(0.08);
-        if let Some((text, good)) = self.notice_line(ctx) {
-            let colour = if good { widgets::TEXT_GOOD } else { widgets::TEXT_BAD };
-            p.text_centred(&text, 0.0, notice_y, content.at(0.9), colour);
-        } else {
-            p.text_centred(
-                say(ctx, Msg::AddressHelp),
-                0.0,
-                notice_y,
-                content.at(0.8),
-                widgets::TEXT_DIM,
-            );
-        }
-
-        let button_height = content.at(0.10).max(content.finger());
-        let button_y = notice_y - content.at(0.13) - button_height / 2.0;
-        // The two halves of the panel, as on the world form.
-        let span = (panel.x0, panel.x1);
-        let column_gap = layout.at(BUTTON_GAP);
-        let (y0, y1) = (button_y - button_height / 2.0, button_y + button_height / 2.0);
-        let (x0, x1) = columns(span, 2, column_gap, 0, 0);
-        self.add_button(p, cursor, Rect::new(x0, y0, x1, y1), say(ctx, Msg::Save), Action::Save, true);
-        let (x0, x1) = columns(span, 2, column_gap, 1, 1);
-        self.add_button(p, cursor, Rect::new(x0, y0, x1, y1), say(ctx, Msg::Cancel), Action::Cancel, true);
-
-        p.text_centred(
-            say(ctx, crate::ui::lang::by_input(Msg::ServerFormHelp, Msg::ServerFormHelpTouch)),
-            0.0,
-            button_y - button_height / 2.0 - content.at(0.13),
-            0.8,
-            widgets::TEXT_DIM,
-        );
+        self.explain_under(p, layout, panel, frame.body.y0, say(ctx, Msg::AddressHelp));
+        self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), help, None);
     }
 
     fn build_connecting(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext, label: &str) {
-        // Three things on an otherwise empty screen, so `within` gives
-        // it very nearly everything it asks for.
         let layout = ctx.layout;
+        let aspect = layout.aspect();
+        let seconds = crate::ui::tips::clock();
+        let tip = crate::ui::tips::tip_at(seconds, self.world_selected as u32);
+        let actions = [(say(ctx, Msg::Cancel), Action::Cancel, true)];
+        let frame = Frame::of(layout, layout.panel_half_width(1.15), &[actions[0].0], "", false);
+        if let Some(orbit) = self.orbit.as_mut() {
+            orbit.style = crate::ui::orbit::PlanetStyle::effective(ctx.settings.planet_style);
+        }
+        if let Some(orbit) = &self.orbit {
+            // Over the planet being landed on: the globe above, the name
+            // and a tip under it, CANCEL in the corner every screen has it in.
+            crate::ui::orbit::paint_backdrop(p, Rect::new(-aspect, -1.0, aspect, 1.0), orbit.style);
+            crate::ui::orbit::paint_loading(p, orbit, Rect::new(-aspect, -0.30, aspect, 0.98), orbit.clock);
+            let (label, scale) = widgets::fit_line(label, layout.at(1.0), frame.body.width());
+            p.text_centred(&label, 0.0, -0.32, scale, widgets::ink::text());
+            let below = -0.32 - widgets::line_height(scale) - layout.at(STEP);
+            let tip_top = self.paint_making(p, ctx, below, frame.body.width(), seconds).unwrap_or(-0.46);
+            crate::ui::tips::paint(p, tip, ctx.settings.language, 0.0, tip_top, frame.body.width().min(2.4), layout.at(0.85));
+            self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), "", None);
+            return;
+        }
         self.backdrop(p, ctx);
-        self.title(p, say(ctx, Msg::Connecting), 0.42);
-        let content = layout.within(0.20 + 0.70, 0.45);
-        p.text_centred(label, 0.0, 0.16, content.at(1.2), MENU.ink);
-        let height = content.at(0.10).max(content.finger());
-        self.add_button(
-            p,
-            cursor,
-            Rect::centred(0.0, -0.20, content.at(0.6).min(layout.edge() * 2.0), height),
-            say(ctx, Msg::Cancel),
-            Action::Cancel,
-            true,
-        );
+        self.title(p, layout, say(ctx, Msg::Connecting));
+        let (label, scale) = widgets::fit_line(label, layout.at(1.2), frame.body.width());
+        p.text_centred(&label, 0.0, frame.body.y1, scale, widgets::ink::text());
+        let below = frame.body.y1 - widgets::line_height(scale) - layout.at(STEP * 2.0);
+        let tip_top = self.paint_making(p, ctx, below, frame.body.width(), seconds).unwrap_or(below);
+        crate::ui::tips::paint(p, tip, ctx.settings.language, 0.0, tip_top, frame.body.width().min(2.4), layout.at(0.85));
+        self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), "", None);
+    }
+
+    /// **What the new world's making is doing**, under the connecting
+    /// screen's name, while the server inside the game lays it
+    /// (`worldgen::making`): the stage in a line and a bar under it, from
+    /// `top` down. Returns where the next thing goes, or `None` -- nothing
+    /// drawn -- while no world is being made (an old world opening, a
+    /// server joined).
+    ///
+    /// **The bar is the four stages together**, each a quarter, the share
+    /// of the one under way filled into its quarter: a bar that ran to the
+    /// end once a stage and started again read as a world that kept
+    /// starting over. A world that has no seam (a cylinder) passes that
+    /// quarter at a stride. And a short light runs along the filled part
+    /// on the clock, so a stage that reports nothing between its start and
+    /// its end -- the rivers -- is still visibly a game at work, not a
+    /// window that hung.
+    fn paint_making(&self, p: &mut Painter, ctx: &MenuContext, top: f32, width: f32, seconds: f64) -> Option<f32> {
+        let (stage, share) = self.making?;
+        let layout = ctx.layout;
+        let msg = match stage {
+            Stage::Landing => Msg::MakingLanding,
+            Stage::Seam => Msg::MakingSeam,
+            Stage::Rivers => Msg::MakingRivers,
+            Stage::Spawn => Msg::MakingSpawn,
+            Stage::Chunks => Msg::MakingChunks,
+        };
+        let (line, scale) = widgets::fit_line(say(ctx, msg), layout.at(0.9), width);
+        p.text_centred(&line, 0.0, top, scale, widgets::ink::faded());
+        let made = making_share(stage, share);
+        let half = (width * 0.5).min(0.6);
+        let bar_top = top - widgets::line_height(scale) - layout.at(STEP * 0.5);
+        let thick = layout.at(0.022);
+        let bar = Rect::new(-half, bar_top - thick, half, bar_top);
+        let rim = layout.at(0.005);
+        p.quad(Rect::new(bar.x0 - rim, bar.y0 - rim, bar.x1 + rim, bar.y1 + rim), [0.85, 0.88, 0.92, 0.85]);
+        p.quad(bar, [0.04, 0.04, 0.04, 0.95]);
+        let filled = bar.x0 + bar.width() * made;
+        if made > 0.0 {
+            p.quad(Rect::new(bar.x0, bar.y0, filled, bar.y1), [0.42, 0.78, 0.45, 1.0]);
+            // The light along the fill, a tenth of the bar, a pass every
+            // second and a half.
+            let run = (seconds / 1.5).fract() as f32;
+            let glint = bar.width() * 0.1;
+            let from = (bar.x0 + (filled - bar.x0 + glint) * run - glint).max(bar.x0);
+            let to = (from + glint).min(filled);
+            if to > from {
+                p.quad(Rect::new(from, bar.y0, to, bar.y1), [0.70, 0.92, 0.70, 1.0]);
+            }
+        }
+        Some(bar.y0 - layout.at(STEP * 2.0))
+    }
+
+    /// Whether the orbit's mark is somewhere a player can be put down:
+    /// on land, on a planet that has finished forming.
+    fn orbit_can_land(&self) -> bool {
+        self.orbit.as_ref().is_some_and(|orbit| {
+            orbit.is_formed()
+                && orbit.picked.is_some_and(|(lat, lon)| orbit.facts_at(lat, lon).is_some_and(|cell| cell.land))
+        })
+    }
+
+    /// The globe, and a panel beside it saying what the mark is on.
+    ///
+    /// **The globe takes what the panel leaves**, and the panel is as wide
+    /// as its buttons need and no wider: on a phone the buttons are a
+    /// finger tall and the writing half again as big, so the panel grows
+    /// and the planet gives way -- it is still the biggest thing on the
+    /// glass. A window taller than it is wide puts the panel under the
+    /// globe instead of beside it.
+    fn build_orbit(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext) {
+        let layout = ctx.layout;
+        let language = ctx.settings.language;
+        let aspect = layout.aspect();
+        let screen = Rect::new(-aspect, -1.0, aspect, 1.0);
+        let planet_style = crate::ui::orbit::PlanetStyle::effective(ctx.settings.planet_style);
+        crate::ui::orbit::paint_backdrop(p, screen, planet_style);
+        let margin = 0.04;
+        let tall = aspect < 1.1;
+        let content = layout.content().max(1.0);
+        let button_height = layout.at(0.10).max(layout.finger());
+        let (panel, globe) = if tall {
+            let panel_height = (0.62 * content + 2.0 * button_height).min(1.0);
+            (
+                Rect::new(-aspect + margin, -1.0 + margin, aspect - margin, -1.0 + margin + panel_height),
+                Rect::new(-aspect, -1.0 + margin * 2.0 + panel_height, aspect, 1.0),
+            )
+        } else {
+            let width = (0.80 * content).min(aspect * 0.9).max(0.62);
+            (
+                Rect::new(aspect - margin - width, -1.0 + margin, aspect - margin, 1.0 - margin),
+                Rect::new(-aspect, -1.0, aspect - margin * 2.0 - width, 1.0),
+            )
+        };
+        let Some(world) = self.orbit.as_ref().map(|orbit| orbit.world) else {
+            return;
+        };
+        let can_land = self.orbit_can_land();
+        let label_scale = layout.at(0.8).max(0.8);
+        // The hint, at the top of the globe's side, on a plate: how to turn
+        // it, on this hardware. It sat on the bottom edge once, over the
+        // planet's rim and a star, and read as neither.
+        let hint = say(ctx, crate::ui::lang::by_input(Msg::OrbitHint, Msg::OrbitHintTouch));
+        let hint_size = widgets::fitted_scale(hint, widgets::size::note() * content, globe.width() * 0.92, 0.5);
+        let hint_width = widgets::measure(hint, hint_size);
+        let hint_height = widgets::line_height(hint_size);
+        let plate = Rect::centred(globe.centre_x(), 1.0 - margin - hint_height / 2.0 - 0.01, hint_width + 0.06, hint_height + 0.03);
+        // The row of buttons in the globe's foot corner: laid out below,
+        // and kept clear of names here, as the plate is.
+        let gap = layout.at(0.02);
+        let side = button_height;
+        let foot = globe.y0 + margin;
+        let left = globe.x0 + margin;
+        let name = say(ctx, planet_style.msg());
+        let wide = (widgets::measure(name, widgets::size::body() * content) + side * 0.6).max(side * 2.0);
+        let buttons = Rect::new(left, foot, (left + side * 2.0 + gap * 4.0 + wide).min(globe.x1 - margin), foot + side);
+        if let Some(orbit) = self.orbit.as_mut() {
+            orbit.area = globe;
+            orbit.style = planet_style;
+            orbit.hover = cursor.filter(|&(x, y)| globe.contains(x, y));
+            orbit.keep_clear = vec![plate, buttons];
+            let light = if orbit.is_formed() { crate::ui::orbit::Light::PICKING } else { crate::ui::orbit::Light::FORMING };
+            crate::ui::orbit::paint_globe(p, orbit, orbit.view, orbit.clock, globe, light, Some(language), label_scale);
+        }
+        p.quad(plate, crate::ui::orbit::plate(planet_style));
+        p.text_centred(hint, globe.centre_x(), plate.y1 - 0.015, hint_size, widgets::ink::faded());
+
+        p.panel(panel);
+        let pad = layout.at(0.04);
+        let inner = panel.width() - pad * 2.0;
+        let mut y = panel.y1 - pad;
+        let line = |p: &mut Painter, text: &str, wanted: f32, colour: [f32; 4], y: &mut f32| {
+            let size = widgets::fitted_scale(text, wanted, inner, 0.45);
+            p.text(text, panel.x0 + pad, *y, size, colour);
+            *y -= widgets::line_height(size) * 1.15;
+        };
+        line(p, say(ctx, Msg::OrbitTitle), widgets::size::title() * content, widgets::ink::gold(), &mut y);
+        y -= 0.02;
+        let orbit = self.orbit.as_ref().expect("checked above");
+        if !orbit.is_formed() {
+            let progress = orbit.progress();
+            let text = if progress < 1.0 {
+                say(ctx, Msg::OrbitForming).replace("{}", &format!("{}", (progress * 100.0).round() as i32))
+            } else {
+                say(ctx, Msg::OrbitNaming).to_string()
+            };
+            line(p, &text, widgets::size::body() * content, widgets::ink::text(), &mut y);
+            let bar = Rect::new(panel.x0 + pad, y - 0.03, panel.x1 - pad, y);
+            p.quad(bar, crate::ui::orbit::style::WELL);
+            p.quad(Rect::new(bar.x0, bar.y0, bar.x0 + bar.width() * progress, bar.y1), crate::ui::orbit::style::PROGRESS);
+        } else if let Some((latitude, longitude)) = orbit.picked {
+            match orbit.facts_at(latitude, longitude) {
+                Some(cell) if cell.land => {
+                    let place = match orbit.continent_at(latitude, longitude) {
+                        Some(label) => label.name(language.tongue()).to_uppercase(),
+                        None => say(ctx, Msg::OrbitIsland).to_string(),
+                    };
+                    line(p, &place, 1.1 * content, widgets::ink::text(), &mut y);
+                    line(p, &crate::ui::names::biome(cell.biome, language), widgets::size::body() * content, widgets::ink::text(), &mut y);
+                    let weather = format!(
+                        "{}, {}",
+                        say(ctx, crate::ui::orbit::warmth(cell.temperature)),
+                        say(ctx, crate::ui::orbit::wetness(cell.rainfall))
+                    );
+                    line(p, &weather, widgets::size::body() * content, widgets::ink::faded(), &mut y);
+                    let height = say(ctx, Msg::OrbitHeight)
+                        .replace("{}", &(cell.height - primitive_shared::worldgen::SEA_LEVEL).max(0).to_string());
+                    line(p, &height, widgets::size::note() * content, widgets::ink::faded(), &mut y);
+                    let (degrees, walk) = crate::ui::orbit::from_the_equator(latitude, orbit.size, language);
+                    line(p, &degrees, widgets::size::note() * content, widgets::ink::faded(), &mut y);
+                    if let Some(walk) = walk {
+                        line(p, &walk, widgets::size::note() * content, widgets::ink::faded(), &mut y);
+                    }
+                    // What is round it, a day's walk out, as far as the
+                    // overview knows (`orbit::nearby`).
+                    let near = crate::ui::orbit::nearby(orbit, latitude, longitude);
+                    if !near.is_empty() {
+                        y -= 0.01;
+                        line(p, say(ctx, Msg::OrbitNearby), widgets::size::note() * content, widgets::ink::text(), &mut y);
+                        let list = near.iter().map(|&msg| say(ctx, msg)).collect::<Vec<_>>().join(", ");
+                        for row in widgets::wrap(&list, chars_that_fit(inner, widgets::size::note() * content)) {
+                            line(p, &row, widgets::size::note() * content, widgets::ink::faded(), &mut y);
+                        }
+                    }
+                    // **A close look at the mark**, in whatever room is left
+                    // above the buttons: the same globe, as close as it
+                    // comes, centred on the place. The panel was two-thirds
+                    // empty, and this is the one picture that answers "is
+                    // it coast, is it hills" before the player commits.
+                    let floor = panel.y0 + pad + button_height * 2.0 + layout.at(0.02) + pad;
+                    let room = (y - floor - 0.02).min(inner);
+                    if room > 0.25 {
+                        let closeup = Rect::new(panel.centre_x() - room / 2.0, y - 0.01 - room, panel.centre_x() + room / 2.0, y - 0.01);
+                        p.quad(closeup, crate::ui::orbit::style::WELL);
+                        let view = crate::ui::orbit::View { longitude, latitude, zoom: crate::ui::orbit::MOST_ZOOM };
+                        crate::ui::orbit::paint_globe(p, orbit, view, orbit.clock, closeup, crate::ui::orbit::Light::PICKING, None, label_scale);
+                        p.border(closeup, 0.004, [0.0, 0.0, 0.0, 0.8]);
+                    }
+                }
+                _ => line(p, say(ctx, Msg::OrbitAtSea), widgets::size::body() * content, widgets::ink::danger(), &mut y),
+            }
+        } else {
+            line(p, say(ctx, Msg::OrbitPickLand), widgets::size::body() * content, widgets::ink::faded(), &mut y);
+        }
+
+        // The two answers at the foot of the panel, a finger tall each.
+        let skip = Rect::new(panel.x0 + pad, panel.y0 + pad, panel.x1 - pad, panel.y0 + pad + button_height);
+        let land = Rect::new(skip.x0, skip.y1 + gap, skip.x1, skip.y1 + gap + button_height);
+        self.add_button(p, cursor, land, say(ctx, Msg::OrbitLand), Action::Land(world), can_land);
+        self.add_button(p, cursor, skip, say(ctx, Msg::OrbitSkip), Action::LandAnywhere(world), true);
+
+        // **On the glass, in the globe's corner**: closer, further, and the
+        // way the planet is drawn. A phone has no wheel, and a pinch is a
+        // thing a player has to know to try; the style is the owner's
+        // choice between four, made by looking at them side by side.
+        // `orbit_touch` leaves a finger on these to the buttons.
+        let minus = Rect::new(left, foot, left + side, foot + side);
+        let plus = Rect::new(minus.x1 + gap, foot, minus.x1 + gap + side, foot + side);
+        let switch = Rect::new(plus.x1 + gap * 3.0, foot, (plus.x1 + gap * 3.0 + wide).min(globe.x1 - margin), foot + side);
+        self.add_button(p, cursor, minus, "-", Action::OrbitZoom(-1), true);
+        self.add_button(p, cursor, plus, "+", Action::OrbitZoom(1), true);
+        self.add_button(p, cursor, switch, name, Action::Tweak(Setting::PlanetStyle, 1), true);
     }
 
     fn build_failed(
@@ -5353,93 +7450,116 @@ impl Menu {
     ) {
         let layout = ctx.layout;
         self.backdrop(p, ctx);
-        self.title(p, say(ctx, Msg::CannotConnect), 0.62);
-        // The reason can run to several lines, so what this screen
-        // stacks is not a constant. Measured before anything is drawn,
-        // or a long error grows the text and then finds the buttons
-        // already off the bottom.
-        let lines = widgets::wrap(reason, 52);
-        let stack = 0.18 + widgets::line_height(0.9) * lines.len() as f32 + 0.10;
-        let content = layout.within(0.40 + 0.70, stack);
-
-        p.text_centred(label, 0.0, 0.38, content.at(1.2), MENU.ink);
-
-        // The reason is shown in full, wrapped. A truncated network
-        // error tells the player nothing about what to fix.
-        let mut y = 0.20;
-        for line in lines {
-            p.text_centred(&line, 0.0, y, content.at(0.9), widgets::TEXT_BAD);
-            y -= widgets::line_height(content.at(0.9));
+        let actions = [(say(ctx, Msg::Retry), Action::Retry, true), (say(ctx, Msg::Back), Action::Back, true)];
+        let frame = Frame::of(layout, layout.panel_half_width(1.15), &actions.iter().map(|a| a.0).collect::<Vec<_>>(), "", false);
+        self.title(p, layout, say(ctx, Msg::CannotConnect));
+        // The server, and the reason in full, wrapped to the body: a
+        // truncated network error tells the player nothing about what to fix.
+        let room = frame.body.width();
+        let (label, label_scale) = widgets::fit_line(label, layout.at(1.2), room);
+        p.text_centred(&label, 0.0, frame.body.y1, label_scale, widgets::ink::text());
+        let mut y = frame.body.y1 - widgets::line_height(label_scale) - layout.at(STEP);
+        // As big as asked, unless the wrapped reason would run past the
+        // body into the bar: then smaller until it fits.
+        let mut size = layout.at(0.9);
+        let mut lines = widgets::wrap_to(reason, size, room);
+        while size > 0.4 && widgets::line_height(size) * lines.len() as f32 > y - frame.body.y0 {
+            size *= 0.9;
+            lines = widgets::wrap_to(reason, size, room);
         }
-
-        let height = content.at(0.10).max(content.finger());
-        let (split, width) = side_by_side(layout, content.at(0.28), content.at(0.5));
-        // Below whatever the reason came to, rather than at a fixed
-        // -0.36: a five-line error used to be drawn straight through
-        // them.
-        let button_y = (y - content.at(0.10) - height / 2.0).min(-0.36);
-        self.add_button(
-            p,
-            cursor,
-            Rect::centred(-split, button_y, width, height),
-            say(ctx, Msg::Retry),
-            Action::Retry,
-            true,
-        );
-        self.add_button(
-            p,
-            cursor,
-            Rect::centred(split, button_y, width, height),
-            say(ctx, Msg::Back),
-            Action::Back,
-            true,
-        );
+        for line in lines {
+            p.text_centred(&line, 0.0, y, size, widgets::ink::danger());
+            y -= widgets::line_height(size);
+        }
+        self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), "", None);
     }
 
     fn build_paused(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext) {
-        // Dimmed, not covered: the pause screen sits over the world, and
-        // seeing where you left off is half of what makes it read as a
-        // pause rather than a disconnect.
+        // **The main menu's composition, over the world.** A band down
+        // the left of the glass with the name at the top, the entries
+        // under it and the key to the gauges at its foot; the world on
+        // the right dimmed, not covered -- seeing where you left off is
+        // half of what makes it read as a pause rather than a disconnect.
+        //
+        // It was a title, a line of key and a framed box of five words
+        // in the middle of the glass: the same entries the main menu has
+        // drawn in a column since it learnt to stand beside its scene,
+        // in another shape, so the two screens a player sees most read
+        // as two different games. Rejected for the same reason: a box in
+        // the middle hides the middle of the world, which is the part a
+        // paused player is looking at.
         let layout = ctx.layout;
-        p.scrim([0.02, 0.03, 0.05, 0.62]);
-        self.title(p, say(ctx, Msg::Paused), Self::PAUSE_TITLE_TOP);
-        self.gauge_legend(p, ctx);
+        p.scrim(widgets::SCRIM);
+        let column = MenuColumn::of(layout);
+        column.band(p);
+        // Kept on the glass rather than in the column (`title_at` clamps
+        // to a room centred on the glass): the word is short in every
+        // language, and a room the column's width would have pulled it
+        // to the middle of the screen.
+        self.title_at(p, say(ctx, Msg::Paused), column.centre, TITLE_TOP, layout.edge() * 2.0);
+        let title_foot = TITLE_TOP - widgets::cell_height(crate::ui::style::size(crate::ui::style::Text::Display));
 
-        // Nothing under the column, so it has the rest of the screen --
-        // see `build_main`, which is the same shape with a version line
-        // in the way.
-        const TOP: f32 = 0.2525;
-        const STACK: f32 = 0.105 * 5.0 + 0.03 * 4.0;
-        let content = layout.within(TOP + 0.95, STACK);
+        // The key first, from the floor up, because its height is what
+        // the entries have to give way to -- and not the other way round:
+        // the entries are a finger tall whatever is asked of them.
+        let shown = self.paused_entries();
+        let entries = shown.len();
+        let gap = layout.at(STEP);
+        let top = title_foot - layout.at(STEP * 3.0);
+        let height = button_height(layout);
+        let stack = height * entries as f32 + gap * (entries as f32 - 1.0);
+        // Never less than a third of the glass, though: at the largest
+        // sizes five buttons would reach the floor, and a key with no room
+        // was a key printed upside down under it. The entries give way
+        // instead, down to a finger.
+        let legend_top = (top - stack - layout.at(STEP * 3.0)).clamp(BAR_FLOOR + 0.34, -0.30);
+        let legend_floor = self.gauge_legend(p, ctx, &column, (BAR_FLOOR, legend_top));
 
-        let width = layout.panel_half_width(0.45) * 2.0;
-        let height = content.at(0.105).max(content.finger());
-        let pitch = height + content.at(0.03);
-        let mut y = TOP - height / 2.0;
-        for (index, (label, action)) in [
-            (say(ctx, Msg::Resume), Action::Resume),
-            (say(ctx, Msg::Settings), Action::OpenSettings),
+        // The entries, squeezed only if five of them would not stand
+        // between the title and the key -- and never under a finger.
+        let room = top - legend_floor - layout.at(STEP * 3.0);
+        let height = height.min((room - gap * (entries as f32 - 1.0)) / entries as f32).max(layout.finger());
+        let mut y = top - height / 2.0;
+        for (index, (label, action)) in shown.into_iter().enumerate() {
+            let label = match label {
+                Entry::Says(msg) => say(ctx, msg).to_string(),
+                Entry::OpenAt(address) => format!("{} {address}", say(ctx, Msg::OpenAt)),
+            };
+            let rect = Rect::centred(column.centre, y, column.width, height);
+            self.add_menu_button(p, cursor, rect, &label, action, index);
+            y -= height + gap;
+        }
+    }
+
+    /// The pause screen's entries, in order: what it draws and what the
+    /// keys step through, from one list.
+    fn paused_entries(&self) -> Vec<(Entry, Action)> {
+        let mut entries = vec![(Entry::Says(Msg::Resume), Action::Resume), (Entry::Says(Msg::Settings), Action::OpenSettings)];
+        // **Under the settings, in a world inside the game only**: the
+        // world is the player's to share, and a server somebody else runs
+        // is not. Once open it names where, which is what the friend at the
+        // other screen has to type.
+        match &self.hosting {
+            Hosting::NotHere => {}
+            Hosting::Closed => entries.push((Entry::Says(Msg::OpenToNetwork), Action::OpenToNetwork)),
+            Hosting::Open(address) => entries.push((Entry::OpenAt(address.clone()), Action::OpenToNetwork)),
+        }
+        entries.extend([
             // Here and not on the main menu: the list is a fact about a
             // server, and the main menu is the screen with no server
             // behind it. See `Screen::Extensions`.
-            (say(ctx, Msg::Extensions), Action::OpenExtensions),
-            (say(ctx, Msg::LeaveWorld), Action::LeaveWorld),
-            (say(ctx, Msg::Quit), Action::Quit),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let rect = Rect::centred(0.0, y, width, height);
-            self.add_menu_button(p, cursor, rect, label, action, index);
-            y -= pitch;
-        }
+            (Entry::Says(Msg::Extensions), Action::OpenExtensions),
+            (Entry::Says(Msg::LeaveWorld), Action::LeaveWorld),
+            (Entry::Says(Msg::Quit), Action::Quit),
+        ]);
+        entries
     }
 
     /// The key to the strips over the hotbar.
     ///
     /// **The complaint: "что за полоска под температурой".** The player
     /// was looking at the water bar. The gauges now carry a mark each
-    /// (see `hud::GAUGE_LEGEND`), which answers it for a heart and a
+    /// (see `hud::GAUGE_LEGEND`), which answers it for a stomach and a
     /// drop and does not for a bolt or a thermometer -- so the six are
     /// named here, once, with the same marks beside them and **in the
     /// order they are stacked on screen**.
@@ -5453,83 +7573,75 @@ impl Menu {
     /// -- and printing four words beside four strips for the whole of a
     /// session is the thing that design exists to avoid.
     ///
-    /// ## Why in the band between the title and the buttons
+    /// ## Why at the foot of the column
     ///
-    /// It is the one part of this screen whose height does not move.
-    /// The button column's top edge is `TOP` at every interface size
-    /// (the buttons grow downward from it) and the title's baseline is
-    /// fixed, so the gap between them is the same band whatever the
-    /// player has asked for. Under the buttons would have been nearer
-    /// the bars it explains and is not available: at a large interface
-    /// size the column already reaches down into the gauges.
-    fn gauge_legend(&self, p: &mut Painter, ctx: &MenuContext) {
+    /// The pause screen is the main menu's column now -- the same band
+    /// down the left of the glass, the world dimmed on the right -- and
+    /// the foot of that column is where the main menu writes its version
+    /// line: the one place on it that is read and never pressed. Seven
+    /// short lines, a mark and a word each, are a key the eye runs down;
+    /// the one long line it was, under the title, ran across the whole
+    /// glass and at a large interface size was shrunk to fit it.
+    /// Draws the key in the column, its last line standing on `floor`,
+    /// no higher than `ceiling`; answers the top of what it drew.
+    fn gauge_legend(&self, p: &mut Painter, ctx: &MenuContext, column: &MenuColumn, (floor, ceiling): (f32, f32)) -> f32 {
         use crate::ui::hud;
         let layout = ctx.layout;
         let items = hud::GAUGE_LEGEND;
         let title = say(ctx, Msg::GaugesTitle);
 
-        // Every part of one entry, in units of the scale it is drawn
-        // at, so the width is linear in the scale and the fit below is
-        // a division rather than a search.
+        // A line is a mark, air and a word, in units of the scale it is
+        // drawn at, so the fit below is a division rather than a search.
         const ICON: f32 = 0.040;
         const AFTER_ICON: f32 = 0.014;
-        const BETWEEN: f32 = 0.038;
-        let unit_width = {
-            let names: f32 = items
-                .iter()
-                .map(|gauge| widgets::measure(say(ctx, gauge.name), 1.0))
-                .sum();
-            widgets::measure(title, 1.0)
-                + BETWEEN
-                + names
-                + (ICON + AFTER_ICON) * items.len() as f32
-                + BETWEEN * items.len() as f32
-        };
-
-        // As big as the interface size asks for, and no wider than the
-        // glass. The row is one line of small print: it has no second
-        // line to wrap onto, so the only thing that can give is the
-        // size -- and it gives all the way down rather than clipping,
-        // because a key with the last two entries cut off is a key that
-        // has stopped answering the question it exists for.
-        const BUTTONS_TOP: f32 = 0.2525;
-        let title_bottom = Self::PAUSE_TITLE_TOP - widgets::cell_height(3.0);
-        let centre_y = (title_bottom + BUTTONS_TOP) / 2.0;
-        let band = title_bottom - BUTTONS_TOP;
-
-        let wanted = layout.content() * 1.25;
-        let room = layout.edge() * 2.0 * 0.94;
-        // Three caps, and the smallest wins: what the player asked for,
-        // what the glass is wide enough for, and what the band is tall
-        // enough for. The third exists because a wide window lets the
-        // second one off entirely -- on a 22:9 phone there is width to
-        // spare and no height at all, and a row lettered to fill the
-        // width would be printed through the title above it.
-        let scale = wanted
-            .min(room / unit_width.max(1e-4))
-            .min(band * 0.62 / widgets::cell_height(1.0).max(ICON));
-
-        let cap = widgets::cell_height(scale);
-        let mut x = -unit_width * scale / 2.0;
-        p.text(title, x, centre_y + cap / 2.0, scale, MENU.ink_dim);
-        x += (widgets::measure(title, 1.0) + BETWEEN) * scale;
-
-        for gauge in items {
+        let widest = items
+            .iter()
+            .map(|gauge| ICON + AFTER_ICON + widgets::measure(say(ctx, gauge.name), 1.0))
+            .fold(widgets::measure(title, 1.0), f32::max);
+        let lines = items.len() as f32 + 1.0;
+        let pitch_at_one = widgets::line_height(1.0).max(ICON) * 1.15;
+        // Three caps, the smallest winning: the note size grown as the
+        // player asked, the column's width, and the band between the floor and the
+        // entries. A key with its last lines cut off has stopped
+        // answering the question it exists for, so it gives size instead.
+        // Small print: the entries are what is pressed, the key is read.
+        let scale = layout
+            .at(widgets::size::note())
+            .min(column.width / widest.max(1e-4))
+            .min((ceiling - floor) / (lines * pitch_at_one));
+        // **...and on a phone, left off rather than shrunk past reading.**
+        // The squeeze took it to capitals of 5 dp under the buttons of a
+        // phone's pause screen -- a key nobody could read, standing where a
+        // thumb rests. The bolt and the thermometer it explains are on the
+        // HUD itself, at a size that can be (`hud::PHONE_STRIP_DP`).
+        if scale < layout.smallest_writing() {
+            return floor;
+        }
+        let pitch = pitch_at_one * scale;
+        let left = column.centre - widest * scale / 2.0;
+        let cap = widgets::cap_height(scale);
+        // From the floor up: the last gauge on the floor, the caption on
+        // top, so the key stands on the same line the bars of a form do.
+        //
+        // **The column's order, which is not the same way up on both
+        // shapes**: a desktop's stands on the floor in the bottom corner
+        // with the food at its foot, a phone's hangs from the top corner
+        // with the food at its head (`hud::row_rect`). A key read the
+        // other way up from the thing it explains is the legend in a
+        // different order from the stack that this list exists to avoid.
+        let mut centre_y = floor + pitch / 2.0;
+        let upward: Vec<&hud::Gauge> = if layout.is_touch() { items.iter().collect() } else { items.iter().rev().collect() };
+        for gauge in upward {
             let side = ICON * scale;
             // **Each mark in its own meter's colour**, which turns a
-            // list of names into a key. The marks used to be drawn in
-            // one pale ink, so a player who had worked out that the
-            // violet strip was the one they wanted still had to count
-            // strips to find it; now the violet moon in this row *is*
-            // the violet strip over the hotbar. It costs nothing -- the
-            // shadow underneath is what makes a mark legible over a
-            // world, and it is unchanged.
-            hud::draw_icon_inked(p, gauge.icon, (x + side / 2.0, centre_y), side, gauge.ink);
-            x += (ICON + AFTER_ICON) * scale;
-            let name = say(ctx, gauge.name);
-            p.text(name, x, centre_y + cap / 2.0, scale, MENU.ink);
-            x += (widgets::measure(name, 1.0) + BETWEEN) * scale;
+            // list of names into a key: the violet moon here *is* the
+            // violet strip over the hotbar.
+            hud::draw_mark(p, gauge.icon, gauge.picture, (left + side / 2.0, centre_y), side, gauge.ink);
+            p.text(say(ctx, gauge.name), left + (ICON + AFTER_ICON) * scale, centre_y + cap / 2.0, scale, widgets::ink::text());
+            centre_y += pitch;
         }
+        p.text(title, left, centre_y + cap / 2.0, scale, widgets::ink::faded());
+        centre_y + pitch / 2.0
     }
 }
 
@@ -5538,12 +7650,143 @@ impl Menu {
 /// A table rather than a formatted // of text: the screen lays it out
 /// in two columns, and a credit whose role is not spelled out is not
 /// really a credit.
-pub const CREDITS: &[(Msg, &str)] = &[
-    (Msg::RoleTextures, "NYukichi.I"),
-    (Msg::RoleCode, "Claude (Anthropic)"),
-    (Msg::RoleCode, "George Perry Floyd Jr"),
-    (Msg::RoleEngine, "Rust, wgpu, tokio"),
-];
+///
+/// **Empty in the unbranded build**, and not merely unreachable: the
+/// button is gone there too (`brand::CREDITS`), but a name left in this
+/// table would still be in the binary for anyone who looks.
+pub const CREDITS: &[(Msg, &str)] = if crate::brand::CREDITS {
+    &[
+        (Msg::RoleTextures, "NYukichi.I"),
+        (Msg::RoleCode, "Claude (Anthropic)"),
+        (Msg::RoleCode, "George Perry Floyd Jr"),
+        (Msg::RoleEngine, "Rust, wgpu, tokio"),
+    ]
+} else {
+    &[]
+};
+
+/// Where the main menu stands: a column at the left of the glass, on a
+/// band of its own, with the world it opens over left clear on the right.
+///
+/// ## Why the left
+///
+/// The owner's words were "put the main menu's element on the left". The
+/// menu used to be a column in the middle of a veil over the whole glass,
+/// and the scene behind it -- a shore, a wood, a cave, rendered live for
+/// this screen (`logic::menu_scene`) -- was a dark texture showing round
+/// the edges of a stack of buttons. Moved to the left on its own band, the
+/// right two thirds of a 16:9 window are the scene at full strength: the
+/// screen reads as a place with a sign standing in it, which is what the
+/// live backdrop was built to be.
+///
+/// **The band is a solid slab of the menu's panel** with its frame on the
+/// right (`MenuColumn::band`): every word is read against that panel, and
+/// nothing is written on the right to need anything at all. It was a veil
+/// with a soft edge until the owner asked for nothing translucent under
+/// the menu.
+///
+/// ## The margin, and why it is a guess on a phone
+///
+/// Android does not tell this interface where its display cutout is
+/// (`android-activity` 0.5 reports that insets changed, not what they
+/// became -- the same gap `widgets::KEYBOARD_TOP` is written around), and a
+/// phone held sideways puts the cutout on one of the two short edges. So
+/// the column keeps a finger and a half off the left edge on a phone,
+/// which clears the punch-holes and the curved glass of the phones this
+/// game has been measured on, and a desktop's own air on a desktop.
+///
+/// ## Rejected
+///
+/// * **Moving the pause screen with it.** Its key to the gauges is one line
+///   as wide as the glass (`Menu::gauge_legend`), and in a column it would
+///   be lettered at a third of its size; the world behind the pause screen
+///   is already seen round a centred column, dimmed rather than covered.
+/// * **A panel with a frame.** A framed box at the left reads as a dialog
+///   that has slid off-centre; a band from the edge reads as the edge of
+///   the menu. The band keeps the frame on its one visible edge, and only
+///   that edge.
+/// * **A veiled band whose right edge fades into the scene**, which is what
+///   this was: the owner's words were that there should be no translucent
+///   transition under the elements. A fade is the scene and the menu both
+///   half-present in one strip, and it read as smoke rather than as a
+///   material.
+/// * **Text shadow over the bare scene, and no slab.** The title and the
+///   version line would read; the buttons would be stone slabs floating in
+///   the sky with nothing joining them into one menu.
+/// * **The column centred in the left half.** On a 22:9 phone that is a
+///   column floating in the middle of nowhere a thumb rests; against the
+///   edge it is where the left thumb already is.
+#[derive(Debug, Clone, Copy)]
+struct MenuColumn {
+    /// The column's middle, which the title, the buttons and the version
+    /// line are centred on.
+    centre: f32,
+    /// How wide the buttons are -- what the centred column always had.
+    width: f32,
+    /// Where the slab under the column ends: its framed right edge.
+    edge: f32,
+    /// The left edge of the glass, which the slab runs off.
+    glass_left: f32,
+}
+
+impl MenuColumn {
+    /// Air between the left edge of the glass and the column, on a desktop.
+    const MARGIN: f32 = 0.14;
+    /// Air between the column and the slab's edge.
+    const PAD: f32 = 0.10;
+
+    fn of(layout: widgets::Layout) -> Self {
+        let margin = Self::MARGIN.max(layout.finger() * 1.5);
+        // **Never past the middle of the glass.** The column grows with the
+        // interface size like the centred one did, and at 2.0 on a 16:9
+        // window that was 1.8 wide -- a left column reaching across the
+        // middle is a centred column standing a little to the left, with
+        // the scene squeezed out of the one side it was moved to show.
+        // The buttons still grow in height; only their width stops.
+        let room = (layout.aspect() - margin).max(0.2);
+        let width = (layout.panel_half_width(0.45) * 2.0).min(room);
+        let left = -layout.aspect() + margin;
+        Self { centre: left + width / 2.0, width, edge: left + width + Self::PAD, glass_left: -layout.aspect() }
+    }
+
+    /// The slab behind the column: the menu's own panel, solid, from off
+    /// the left edge of the glass to `edge`, where its frame is the one
+    /// edge that shows.
+    ///
+    /// **Opaque and hard-edged, because the owner asked for nothing
+    /// see-through under the menu.** It was a veil at 0.85 with its right
+    /// edge fading over sixteen steps into the scene -- a soft dark smear
+    /// down the left of the glass, the one translucent transition left on
+    /// a screen otherwise made of stone and hide. The slab is the material
+    /// every other panel in the game is cut from, its frame and stitching
+    /// included (`Painter::slab`), at full alpha: the words on it are read
+    /// against the panel and nothing else, which is the contrast every menu
+    /// panel is already held to (`small_text_is_readable_against_everything_it_is_drawn_on`),
+    /// and the scene to the right of the frame is the scene, untouched.
+    ///
+    /// Bigger than the glass on three sides by a frame's width, so the
+    /// frame's top, bottom and left fall off the screen and only the right
+    /// edge -- the edge of the menu -- is drawn. That is what keeps it a
+    /// side of the screen rather than the framed box "A panel with a frame"
+    /// rejects in the type's notes.
+    ///
+    /// **Placed through the style sheet as `main.band`**, so the editor
+    /// can widen or narrow it like any button.
+    fn band(&self, p: &mut Painter) {
+        let over = widgets::PANEL_BORDER;
+        let authored = Rect::new(self.glass_left - over, -1.0 - over, self.edge, 1.0 + over);
+        let Some(slab) = crate::ui::style::place("band", authored) else {
+            return;
+        };
+        // The panel's charcoal, opaque. Every other panel lets the world
+        // through at 88%; this one is read over a sunlit scene with the
+        // game's name and its subtitle on it, and at 88% the subtitle
+        // fell to 2.6:1 over a bright shore
+        // (`every_word_over_the_menu_scene_is_readable_at_its_worst`).
+        let [r, g, b, _] = p.theme().panel;
+        p.slab(slab, [r, g, b, 1.0]);
+    }
+}
 
 /// What stands behind a full-screen menu.
 ///
@@ -5622,11 +7865,24 @@ pub enum Key {
 /// happens to text -- and exactly one of those two is what a phone,
 /// which has neither Home nor control, would ever be able to send.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Edit {
+pub(super) enum Edit {
     Backspace { word: bool },
     Delete { word: bool },
     Move { motion: Motion, extend: bool },
     SelectAll,
+}
+
+impl Edit {
+    pub(super) fn apply(self, field: &mut TextField) {
+        match self {
+            Self::Backspace { word: false } => field.backspace(),
+            Self::Backspace { word: true } => field.backspace_word(),
+            Self::Delete { word: false } => field.delete(),
+            Self::Delete { word: true } => field.delete_word(),
+            Self::Move { motion, extend } => field.move_caret(motion, extend),
+            Self::SelectAll => field.select_all(),
+        }
+    }
 }
 
 /// What a key does to the text in a field, or nothing when it is not an
@@ -5635,7 +7891,7 @@ enum Edit {
 /// A free function rather than a method, so the two screens that have
 /// fields share one answer -- which is the whole of the fix for a
 /// settings row that only knew about Backspace.
-fn edit_for(key: Key) -> Option<Edit> {
+pub(super) fn edit_for(key: Key) -> Option<Edit> {
     Some(match key {
         Key::Backspace { word } => Edit::Backspace { word },
         Key::Delete { word } => Edit::Delete { word },
@@ -5681,3922 +7937,8 @@ pub fn controls_row_height() -> f32 {
 
 
 #[cfg(test)]
-mod tests {
-
-    /// A phone, in the pixels the one this was found on has.
-    fn phone() -> (u32, u32) {
-        (2712, 1220)
-    }
-
-    /// The arrangement screen, open, at phone proportions.
-    fn arranging() -> Menu {
-        let mut menu = Menu::new(ServerList::default());
-        menu.set_screen_size(phone().0, phone().1);
-        menu.begin_arranging(crate::settings::TouchLayout::default());
-        menu.open(Screen::TouchControls);
-        assert!(menu.is_arranging());
-        menu
-    }
-
-    /// A point on the glass, in the interface space the frame loop
-    /// hands the menu -- exactly the conversion `frame::events` does
-    /// for a touch.
-    fn on_glass(px: (f32, f32)) -> (f32, f32) {
-        widgets::cursor_to_ui((px.0 as f64, px.1 as f64), phone(), 1.0)
-    }
-
-    /// A thumb drags a control and it goes with the thumb.
-    ///
-    /// **The player's report, in one test.** The editor was driven by
-    /// `Pointer`, which decides on the lift and decides nothing at all
-    /// when the finger travelled -- so a drag, which is travel, moved
-    /// nothing on any phone. This drives the finger the way the frame
-    /// loop does now: down, along, up.
-    #[test]
-    fn a_thumb_dragging_a_control_carries_it_across_the_glass() {
-        use crate::platform::{TouchPhase, TouchId};
-        const THUMB: TouchId = 7;
-        let scale = 1.5;
-        let mut menu = arranging();
-
-        let before = menu.placed_controls(scale);
-        let slot = before
-            .buttons
-            .iter()
-            .position(|b| matches!(b.emits, crate::settings::Emits::Key(crate::platform::Key::Space)))
-            .expect("the jump button is on the glass");
-        let from = before.buttons[slot].centre;
-        // Taken hold of off-centre, which is what a thumb does.
-        let grab = (from.0 + 30.0, from.1 - 20.0);
-        assert!(
-            menu.arranging_touch(THUMB, TouchPhase::Started, on_glass(grab), scale),
-            "the thumb landed on JUMP and picked nothing up",
-        );
-
-        let steps = [(0.55, 0.45), (0.40, 0.42), (0.30, 0.40)];
-        for (fx, fy) in steps {
-            let at = (phone().0 as f32 * fx, phone().1 as f32 * fy);
-            assert!(menu.arranging_touch(THUMB, TouchPhase::Moved, on_glass(at), scale));
-            // ...and it is under the thumb *during* the drag, not only
-            // at the end of it: a control that catches up on release is
-            // a control being aimed blind.
-            let now = menu.placed_controls(scale).buttons[slot].centre;
-            let held = (at.0 - (grab.0 - from.0), at.1 - (grab.1 - from.1));
-            assert!(
-                (now.0 - held.0).abs() < 2.0 && (now.1 - held.1).abs() < 2.0,
-                "the thumb is at {at:?} holding it at {held:?} and it is drawn at {now:?}",
-            );
-        }
-        let last = (
-            phone().0 as f32 * steps[2].0,
-            phone().1 as f32 * steps[2].1,
-        );
-        assert!(menu.arranging_touch(THUMB, TouchPhase::Ended, on_glass(last), scale));
-
-        // ...and the next finger, anywhere at all, does not take it
-        // with it. There is no release event on a phone, and a control
-        // that goes on following every later touch is what a tap on one
-        // used to do.
-        let settled = menu.arrangement();
-        menu.set_cursor(Some(on_glass((100.0, 100.0))));
-        assert!(
-            !menu.arranging_touch(THUMB + 1, TouchPhase::Moved, on_glass((100.0, 100.0)), scale),
-            "a finger that grabbed nothing was allowed to carry something",
-        );
-        assert!(
-            menu.arrangement().same_as(&settled),
-            "the control was still being carried after the thumb left",
-        );
-    }
-
-    /// Every control the game puts on the glass can be taken hold of on
-    /// the screen that exists to move it.
-    ///
-    /// **Two of them could not.** The editor holds the wheel open so
-    /// its members can be seen, and in play an open wheel takes off the
-    /// glass whatever it is standing on -- so PACK and MAP were drawn
-    /// nowhere on the arrangement screen at INTERFACE SIZE 1.5 on a
-    /// 2712x1220 phone, and a player could not move the two buttons the
-    /// wheel was covering, which are precisely the two they would want
-    /// to move.
-    #[test]
-    fn every_control_in_play_can_be_taken_hold_of_in_the_editor() {
-        use crate::platform::{TouchPhase, TouchId};
-        for scale in [1.0, 1.5, 2.0] {
-            let in_play = crate::platform::touch::Layout::for_size(
-                crate::platform::Size { width: phone().0, height: phone().1 },
-                crate::settings::TouchLayout::default(),
-                scale,
-                false,
-            );
-            for slot in 0..crate::settings::TouchLayout::BUTTONS {
-                if !in_play.buttons[slot].shown {
-                    continue;
-                }
-                let mut menu = arranging();
-                let editor = menu.placed_controls(scale);
-                assert!(
-                    editor.buttons[slot].shown,
-                    "at {scale} the game draws {:?} and the editor does not",
-                    in_play.buttons[slot].emits,
-                );
-                let at = editor.buttons[slot].centre;
-                assert!(
-                    menu.arranging_touch(0 as TouchId, TouchPhase::Started, on_glass(at), scale),
-                    "at {scale} nothing was picked up from the middle of {:?}",
-                    editor.buttons[slot].emits,
-                );
-            }
-        }
-    }
-
-    /// The editor draws the controls the game draws, and only those.
-    ///
-    /// **Where the whole screen went wrong.** It used to lay itself out
-    /// with the wheel held open, so that the three buttons inside it
-    /// could be seen -- and an open wheel is a state with two rules
-    /// attached. Its members are placed by the ring rather than by the
-    /// arrangement, so dragging one wrote a number nothing reads; and
-    /// an open wheel takes off the glass whatever it stands on, so PACK
-    /// and MAP were drawn nowhere at all on the screen whose only job
-    /// is moving them. Three controls that could not be moved, two that
-    /// could not be reached, and no sign of why.
-    ///
-    /// Compared against the game's own layout rather than against a
-    /// list of expected numbers: what this screen must never again do
-    /// is show a control somewhere the game will not put it.
-    #[test]
-    fn the_editor_draws_what_the_game_draws() {
-        for scale in [1.0, 1.5, 2.5] {
-            let menu = arranging();
-            let editor = menu.placed_controls(scale);
-            let in_play = crate::platform::touch::Layout::for_size(
-                crate::platform::Size { width: phone().0, height: phone().1 },
-                crate::settings::TouchLayout::default(),
-                scale,
-                false,
-            );
-            for slot in 0..crate::settings::TouchLayout::BUTTONS {
-                assert_eq!(
-                    (editor.buttons[slot].shown, editor.buttons[slot].centre),
-                    (in_play.buttons[slot].shown, in_play.buttons[slot].centre),
-                    "at {scale} the editor and the game disagree about {:?}",
-                    in_play.buttons[slot].emits,
-                );
-            }
-            assert_eq!(editor.stick.centre, in_play.stick.centre);
-        }
-    }
-
-    /// A thumb still on a control when the screen is left does not
-    /// hold it for the rest of the session.
-    ///
-    /// A finger's drag is owned by its id, and only the editor hears
-    /// that finger lift. Leave the screen with a control in hand --
-    /// one thumb dragging, another pressing DONE -- and the lift goes
-    /// somewhere that is no longer listening, so the editor would come
-    /// back believing something was still being carried and refuse to
-    /// pick anything up. One control at a time is a rule that has to
-    /// end when the screen does.
-    #[test]
-    fn leaving_the_editor_with_a_control_in_hand_does_not_jam_it() {
-        use crate::platform::{TouchPhase, TouchId};
-        const THUMB: TouchId = 9;
-        let scale = 1.5;
-        let mut menu = arranging();
-        let before = menu.placed_controls(scale);
-        let slot = before.buttons.iter().position(|b| b.shown).expect("a button");
-        assert!(menu.arranging_touch(
-            THUMB,
-            TouchPhase::Started,
-            on_glass(before.buttons[slot].centre),
-            scale
-        ));
-        // The other thumb presses DONE, and the screen goes.
-        menu.apply(Action::Back);
-        menu.open(Screen::TouchControls);
-
-        let again = menu.placed_controls(scale);
-        assert!(
-            menu.arranging_touch(
-                THUMB + 1,
-                TouchPhase::Started,
-                on_glass(again.buttons[slot].centre),
-                scale
-            ),
-            "the editor still thought the last thumb was holding something",
-        );
-    }
-
-    /// Two controls cannot be dropped in one place.
-    ///
-    /// Two boxes drawn through one another is one button that can never
-    /// be pressed: `Layout::button_at` answers with the first control
-    /// whose drawn box the thumb is inside, so the other one is a
-    /// picture. The player cannot see which of the two they have lost,
-    /// which is why the editor will not let it happen.
-    #[test]
-    fn two_controls_cannot_be_dropped_on_one_another() {
-        use crate::platform::{TouchPhase, TouchId};
-        const THUMB: TouchId = 1;
-        let scale = 1.0;
-        let mut menu = arranging();
-        let before = menu.placed_controls(scale);
-        let jump = before
-            .buttons
-            .iter()
-            .position(|b| matches!(b.emits, crate::settings::Emits::Key(crate::platform::Key::Space)))
-            .expect("JUMP");
-        let pack = before
-            .buttons
-            .iter()
-            .position(|b| matches!(b.emits, crate::settings::Emits::Key(crate::platform::Key::KeyI)))
-            .expect("PACK");
-        let onto = before.buttons[pack].centre;
-
-        assert!(menu.arranging_touch(
-            THUMB,
-            TouchPhase::Started,
-            on_glass(before.buttons[jump].centre),
-            scale
-        ));
-        assert!(menu.arranging_touch(THUMB, TouchPhase::Moved, on_glass(onto), scale));
-        menu.arranging_touch(THUMB, TouchPhase::Ended, on_glass(onto), scale);
-
-        let after = menu.placed_controls(scale);
-        let (a, b) = (after.buttons[jump], after.buttons[pack]);
-        let apart = (a.centre.0 - b.centre.0).abs() >= a.half.0 + b.half.0
-            || (a.centre.1 - b.centre.1).abs() >= a.half.1 + b.half.1;
-        assert!(
-            apart,
-            "JUMP at {:?} and PACK at {:?} are drawn through one another",
-            a.centre, b.centre,
-        );
-        // ...and both are still the button a thumb on them presses.
-        assert_eq!(after.button_at(a.centre.0, a.centre.1), Some(jump));
-        assert_eq!(after.button_at(b.centre.0, b.centre.1), Some(pack));
-    }
-
-    /// A control that has been moved is pressed where it is drawn --
-    /// in the game, not in the editor, and at any interface size.
-    ///
-    /// The editor writes an arrangement and the game lays it out again
-    /// through three further rules. If the two ends disagree the button
-    /// is drawn in one place and answers in another, which is the one
-    /// failure this whole screen can produce and never explain.
-    #[test]
-    fn a_control_that_has_been_moved_is_pressed_where_the_game_draws_it() {
-        use crate::platform::{TouchPhase, TouchId};
-        const THUMB: TouchId = 2;
-        for scale in [1.0, 1.5, 2.5] {
-            let mut menu = arranging();
-            let before = menu.placed_controls(scale);
-            let slot = before
-                .buttons
-                .iter()
-                .position(|b| matches!(b.emits, crate::settings::Emits::Key(crate::platform::Key::Space)))
-                .expect("JUMP");
-            let to = (phone().0 as f32 * 0.62, phone().1 as f32 * 0.30);
-            assert!(menu.arranging_touch(
-                THUMB,
-                TouchPhase::Started,
-                on_glass(before.buttons[slot].centre),
-                scale
-            ));
-            assert!(menu.arranging_touch(THUMB, TouchPhase::Moved, on_glass(to), scale));
-            menu.arranging_touch(THUMB, TouchPhase::Ended, on_glass(to), scale);
-
-            // The layout the *game* builds, wheel shut, from the
-            // arrangement the editor wrote.
-            let played = crate::platform::touch::Layout::for_size(
-                crate::platform::Size { width: phone().0, height: phone().1 },
-                menu.arrangement(),
-                scale,
-                false,
-            );
-            let drawn = played.buttons[slot];
-            assert!(drawn.shown, "at {scale} the moved button is not on the glass");
-            assert_eq!(
-                played.button_at(drawn.centre.0, drawn.centre.1),
-                Some(slot),
-                "at {scale} a thumb in the middle of the button pressed something else",
-            );
-        }
-    }
-
-    /// The arrangement survives the settings file.
-    ///
-    /// A drag writes a `Placement`, the settings file writes it as
-    /// text, and the next launch reads it back: a control moved on a
-    /// phone has to be where the player put it tomorrow, or the screen
-    /// is a toy.
-    #[test]
-    fn an_arrangement_dragged_out_survives_being_written_down_and_read_back() {
-        use crate::platform::{TouchPhase, TouchId};
-        const THUMB: TouchId = 4;
-        let scale = 1.5;
-        let mut menu = arranging();
-        let before = menu.placed_controls(scale);
-        let slot = before
-            .buttons
-            .iter()
-            .position(|b| matches!(b.emits, crate::settings::Emits::Key(crate::platform::Key::Space)))
-            .expect("JUMP");
-        let to = (phone().0 as f32 * 0.35, phone().1 as f32 * 0.25);
-        assert!(menu.arranging_touch(
-            THUMB,
-            TouchPhase::Started,
-            on_glass(before.buttons[slot].centre),
-            scale
-        ));
-        assert!(menu.arranging_touch(THUMB, TouchPhase::Moved, on_glass(to), scale));
-        menu.arranging_touch(THUMB, TouchPhase::Ended, on_glass(to), scale);
-        let moved = menu.arrangement();
-
-        // Through the file, in the format the game really writes.
-        let settings = crate::settings::ClientSettings {
-            touch_layout: moved,
-            ..crate::settings::ClientSettings::default()
-        };
-        let text = toml::to_string(&settings).expect("the settings serialise");
-        let read: crate::settings::ClientSettings =
-            toml::from_str(&text).expect("and come back");
-        assert!(
-            read.touch_layout.same_as(&moved),
-            "the arrangement did not survive the settings file",
-        );
-
-        // ...and a game started from that file draws the control in the
-        // same place.
-        let after_restart = crate::platform::touch::Layout::for_size(
-            crate::platform::Size { width: phone().0, height: phone().1 },
-            read.touch_layout,
-            scale,
-            false,
-        );
-        let played = crate::platform::touch::Layout::for_size(
-            crate::platform::Size { width: phone().0, height: phone().1 },
-            moved,
-            scale,
-            false,
-        );
-        assert_eq!(
-            after_restart.buttons[slot].centre,
-            played.buttons[slot].centre,
-        );
-    }
-
-    /// A control keeps its corner of the glass when the phone is turned.
-    ///
-    /// The arrangement is written down as an inset from a corner for
-    /// exactly this reason. A button moved to the right thumb has to
-    /// still be under the right thumb in the other orientation, and a
-    /// button that is off the glass in one of them is a button that is
-    /// gone.
-    #[test]
-    fn an_arrangement_made_in_one_orientation_is_still_on_the_glass_in_the_other() {
-        use crate::platform::{TouchPhase, TouchId};
-        const THUMB: TouchId = 5;
-        let scale = 1.5;
-        let mut menu = arranging();
-        let before = menu.placed_controls(scale);
-        let slot = before
-            .buttons
-            .iter()
-            .position(|b| matches!(b.emits, crate::settings::Emits::Key(crate::platform::Key::Space)))
-            .expect("JUMP");
-        let to = (phone().0 as f32 * 0.80, phone().1 as f32 * 0.70);
-        assert!(menu.arranging_touch(
-            THUMB,
-            TouchPhase::Started,
-            on_glass(before.buttons[slot].centre),
-            scale
-        ));
-        assert!(menu.arranging_touch(THUMB, TouchPhase::Moved, on_glass(to), scale));
-        menu.arranging_touch(THUMB, TouchPhase::Ended, on_glass(to), scale);
-
-        let turned = crate::platform::touch::Layout::for_size(
-            crate::platform::Size { width: phone().1, height: phone().0 },
-            menu.arrangement(),
-            scale,
-            false,
-        );
-        let placed = turned.buttons[slot];
-        assert!(
-            placed.centre.0 - placed.half.0 >= -0.5
-                && placed.centre.0 + placed.half.0 <= phone().1 as f32 + 0.5
-                && placed.centre.1 - placed.half.1 >= -0.5
-                && placed.centre.1 + placed.half.1 <= phone().0 as f32 + 0.5,
-            "turned the phone and the button is at {:?}",
-            placed.centre,
-        );
-        // Measured from the right-hand side, it stays on the right.
-        assert!(
-            placed.centre.0 * 2.0 > phone().1 as f32,
-            "a button under the right thumb crossed to the left when the phone turned",
-        );
-    }
-
-    /// RESET puts the controls back exactly as they shipped.
-    #[test]
-    fn resetting_the_arrangement_gives_back_the_one_the_game_ships() {
-        use crate::platform::{TouchPhase, TouchId};
-        const THUMB: TouchId = 6;
-        let scale = 1.5;
-        let mut menu = arranging();
-        let before = menu.placed_controls(scale);
-        let slot = 0;
-        let to = (phone().0 as f32 * 0.5, phone().1 as f32 * 0.5);
-        assert!(menu.arranging_touch(
-            THUMB,
-            TouchPhase::Started,
-            on_glass(before.buttons[slot].centre),
-            scale
-        ));
-        assert!(menu.arranging_touch(THUMB, TouchPhase::Moved, on_glass(to), scale));
-        menu.arranging_touch(THUMB, TouchPhase::Ended, on_glass(to), scale);
-        assert!(!menu.arrangement().same_as(&crate::settings::TouchLayout::default()));
-
-        menu.apply(Action::ResetTouchControls);
-        assert!(
-            menu.arrangement().same_as(&crate::settings::TouchLayout::default()),
-            "RESET left the arrangement somewhere in between",
-        );
-    }
-
-    /// A control dragged with a finger ends up under the finger.
-    ///
-    /// **The whole of what the arrangement screen has to get right.**
-    /// It moves a control by writing an arrangement, and the game then
-    /// draws the control from that arrangement, through three rules
-    /// that run afterwards. If the two ends disagree, the button slides
-    /// out from under the thumb the moment it is released -- and a
-    /// player aiming a button at their thumb would be chasing it around
-    /// the glass.
-    #[test]
-    fn a_control_dragged_across_the_glass_ends_up_where_it_was_dropped() {
-        let mut menu = Menu::new(ServerList::default());
-        menu.set_screen_size(2712, 1220);
-        menu.begin_arranging(crate::settings::TouchLayout::default());
-        menu.open(Screen::TouchControls);
-        assert!(menu.is_arranging());
-
-        // Where the jump button starts, in interface space.
-        let before = menu.placed_controls(1.5);
-        let slot = before
-            .buttons
-            .iter()
-            .position(|button| button.shown)
-            .expect("some button is on the glass to move");
-        let from = before.buttons[slot].centre;
-        let grab = widgets::cursor_to_ui((from.0 as f64, from.1 as f64), (2712, 1220), 1.0);
-
-        menu.set_cursor(Some(grab));
-        assert!(
-            menu.grab_at_cursor(1.5),
-            "the finger landed on a control and picked nothing up",
-        );
-
-        // Carried a long way across the glass -- far enough to change
-        // which corner it is measured from, which is the seam.
-        let to_px = (2712.0 * 0.25, 1220.0 * 0.30);
-        let to = widgets::cursor_to_ui((to_px.0 as f64, to_px.1 as f64), (2712, 1220), 1.0);
-        menu.set_cursor(Some(to));
-        menu.release_control();
-
-        let after = menu.placed_controls(1.5);
-        let landed = after.buttons[slot].centre;
-        assert!(
-            (landed.0 - to_px.0).abs() < 2.0 && (landed.1 - to_px.1).abs() < 2.0,
-            "dropped at {to_px:?} and landed at {landed:?}",
-        );
-    }
-
-    /// Letting go stops the control following the finger.
-    ///
-    /// A control that goes on being carried after the thumb has left is
-    /// a control that cannot be put down -- and on a phone there is no
-    /// second button to let go with.
-    #[test]
-    fn a_control_that_has_been_let_go_stops_following_the_finger() {
-        let mut menu = Menu::new(ServerList::default());
-        menu.set_screen_size(2712, 1220);
-        menu.begin_arranging(crate::settings::TouchLayout::default());
-        menu.open(Screen::TouchControls);
-
-        let placed = menu.placed_controls(1.5);
-        let slot = placed.buttons.iter().position(|b| b.shown).expect("a button");
-        let from = placed.buttons[slot].centre;
-        let grab = widgets::cursor_to_ui((from.0 as f64, from.1 as f64), (2712, 1220), 1.0);
-        menu.set_cursor(Some(grab));
-        assert!(menu.grab_at_cursor(1.5));
-        menu.release_control();
-
-        let settled = menu.arrangement();
-        menu.set_cursor(Some((0.0, 0.0)));
-        assert!(
-            menu.arrangement().same_as(&settled),
-            "the control was still being carried after the finger left",
-        );
-    }
-    use super::*;
-
-    /// A context for `build`. The tests care about layout and hit
-    /// testing, not about what is in the settings, so this is the
-    /// defaults plus an empty world list unless a test says otherwise.
-    struct Fixture {
-        settings: ClientSettings,
-        worlds: Worlds,
-        /// A folder of real saves, where a test asked for some. Kept so
-        /// it is removed when the fixture goes, rather than left in the
-        /// machine's temp directory once per run of the suite.
-        saves: Option<std::path::PathBuf>,
-    }
-
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            if let Some(saves) = &self.saves {
-                let _ = std::fs::remove_dir_all(saves);
-            }
-        }
-    }
-
-    impl Fixture {
-        fn new() -> Self {
-            Self {
-                settings: ClientSettings::default(),
-                // A path that cannot exist, so nothing is read from disk
-                // and nothing can be written to it.
-                worlds: Worlds::load(
-                    std::env::temp_dir().join("primitive-menu-tests-no-such-folder"),
-                ),
-                saves: None,
-            }
-        }
-
-        /// The same, over `count` real worlds on disk.
-        ///
-        /// **Real ones, because the screen reads them.** The buttons that
-        /// act on a world are dark while the list is empty, so a test that
-        /// only told the menu how many rows to expect
-        /// (`Menu::set_world_count`) would find nothing pressable and
-        /// would be checking the empty screen it did not mean to check.
-        fn with_worlds(count: usize) -> Self {
-            let root = std::env::temp_dir().join(format!(
-                "primitive-menu-worlds-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-            std::fs::create_dir_all(&root).expect("a saves folder");
-            let mut worlds = Worlds::load(&root);
-            for index in 0..count {
-                worlds
-                    .create_in(&format!("World {index}"), index as u32, Preset::Normal, Zone::Temperate)
-                    .expect("a world");
-            }
-            Self {
-                settings: ClientSettings::default(),
-                worlds: Worlds::load(&root),
-                saves: Some(root),
-            }
-        }
-
-        fn ctx(&self) -> MenuContext<'_> {
-            MenuContext {
-                version: "test",
-                font: crate::engine::texture::FontAtlas::for_test(),
-                settings: &self.settings,
-                worlds: &self.worlds,
-                background: Backdrop::Bare,
-                layout: widgets::Layout::desktop(),
-            }
-        }
-    }
-
-    /// Hashes a run of finished geometry, to a ten-thousandth of a
-    /// screen.
-    ///
-    /// **Quantised, and it has to be.** A screen that used to write
-    /// `-0.41` and now works the same number out as a sum of four
-    /// smaller ones gets `-0.40999997`, because f32 addition is not
-    /// associative. That is not the layout moving -- it is a hundred
-    /// thousandth of a pixel -- and a check that cannot tell the two
-    /// apart is a check that has to be silenced every time an
-    /// expression is rearranged. A real layout change is never smaller
-    /// than a thousandth.
-    /// **Two hashes, not one, and that is the point.**
-    ///
-    /// This used to be a single number over positions *and* colours,
-    /// under a test called "not one vertex moved". So a deliberate
-    /// change to the palette failed a layout test, with a message
-    /// saying the screen was drawn "not in the same places" -- which
-    /// was untrue, and is exactly the kind of report that sends
-    /// somebody hunting a layout bug that is not there.
-    ///
-    /// Split, each hash answers one question and the failure says which:
-    /// did the screen move, or did it change colour.
-    fn fingerprint_of(out: &[crate::ui::hotbar::HotbarVertex]) -> (u64, u64) {
-        let grid = |v: f32| (v * 10_000.0).round() as i64 as u64;
-        let fold = |words: &[u64]| {
-            let mut hash = 1469598103934665603u64;
-            for word in words {
-                hash ^= word;
-                hash = hash.wrapping_mul(1099511628211);
-            }
-            hash
-        };
-
-        let mut where_it_is = Vec::with_capacity(out.len() * 5);
-        let mut what_colour = Vec::with_capacity(out.len() * 4);
-        for v in out {
-            where_it_is.extend([
-                grid(v.position[0]),
-                grid(v.position[1]),
-                grid(v.uv[0]),
-                grid(v.uv[1]),
-                u64::from(v.tex_layer),
-            ]);
-            what_colour.extend([
-                grid(v.tint[0]),
-                grid(v.tint[1]),
-                grid(v.tint[2]),
-                grid(v.tint[3]),
-            ]);
-        }
-        (fold(&where_it_is), fold(&what_colour))
-    }
-
-    fn fingerprint(screen: Screen) -> (usize, u64, u64) {
-        let fixture = Fixture::new();
-        let mut menu = Menu::new(ServerList::default());
-        menu.screen = screen;
-        let mut out = Vec::new();
-        menu.build_into(&fixture.ctx(), &mut out);
-        let (shape, colour) = fingerprint_of(&out);
-        (out.len(), shape, colour)
-    }
-
-    #[test]
-    #[ignore = "a tool: prints the goldens for the test below"]
-    fn print_goldens() {
-        for (name, screen) in golden_screens() {
-            let (count, shape, colour) = fingerprint(screen);
-            println!("        (\"{name}\", {count}, {shape}, {colour}),");
-        }
-    }
-
-    fn build(menu: &mut Menu) -> Vec<crate::ui::hotbar::HotbarVertex> {
-        let fixture = Fixture::new();
-        menu.build(&fixture.ctx())
-    }
-
-    /// The same, over a list of real worlds. See `Fixture::with_worlds`.
-    fn build_over_worlds(menu: &mut Menu, count: usize) -> Vec<crate::ui::hotbar::HotbarVertex> {
-        let fixture = Fixture::with_worlds(count);
-        menu.build(&fixture.ctx())
-    }
-
-    fn hot_rect(menu: &Menu, wanted: &Action) -> Option<Rect> {
-        menu.hot
-            .iter()
-            .find(|(_, action)| action == wanted)
-            .map(|(rect, _)| *rect)
-    }
-
-    fn settings_on(layout: widgets::Layout) -> Menu {
-        let fixture = Fixture::new();
-        let mut menu = Menu::new(ServerList::default());
-        menu.screen = Screen::Settings;
-        let ctx = MenuContext { layout, ..fixture.ctx() };
-        let _ = menu.build(&ctx);
-        menu
-    }
-
-    fn near(a: Rect, b: Rect) -> bool {
-        (a.x0 - b.x0).abs() < 1e-5
-            && (a.y0 - b.y0).abs() < 1e-5
-            && (a.x1 - b.x1).abs() < 1e-5
-            && (a.y1 - b.y1).abs() < 1e-5
-    }
-
-    /// Every screen the golden test pins, by the name it is reported
-    /// under.
-    fn golden_screens() -> Vec<(&'static str, Screen)> {
-        vec![
-            ("main", Screen::Main),
-            ("paused", Screen::Paused),
-            ("worlds", Screen::Worlds),
-            ("world_form", Screen::CreatingWorld),
-            ("rename_world", Screen::RenamingWorld(0)),
-            ("servers", Screen::Servers),
-            ("server_form", Screen::Editing(None)),
-            ("settings", Screen::Settings),
-            ("controls", Screen::Controls),
-            ("credits", Screen::Credits),
-            // Pinned in the state a fresh menu is really in -- nothing
-            // asked yet, so one sentence and a BACK button. The screen
-            // with a list on it is checked by
-            // `an_extension_row_is_pressed_where_it_is_drawn` and drawn
-            // by `ui::snapshot`; what this pins is the empty one, which
-            // is the one every singleplayer world will ever see.
-            ("extensions", Screen::Extensions),
-            (
-                "confirm",
-                Screen::Confirm {
-                    question: Msg::Delete,
-                    detail: "a world".to_string(),
-                    confirm_label: Msg::Delete,
-                    action: Box::new(Action::Back),
-                },
-            ),
-            ("connecting", Screen::Connecting { label: "host".to_string() }),
-            (
-                "failed",
-                Screen::Failed {
-                    label: "host".to_string(),
-                    reason: "connection refused".to_string(),
-                },
-            ),
-        ]
-    }
-
-    /// Everything a screen offered to be pressed, at this layout.
-    /// Every pressable thing on a screen, at a given shape and size.
-    ///
-    /// **Over a list that has worlds in it**, and that is not a detail:
-    /// five of the six buttons under the world list are dark while the
-    /// list is empty, and a dark button is not in `hot` at all. Built
-    /// against an empty fixture, the test that keeps controls on the
-    /// glass was checking NEW and BACK and nothing else -- on the screen
-    /// with the most controls on it.
-    ///
-    /// The fixture is the caller's so that sixteen shapes do not mean
-    /// sixteen folders of saves made and removed.
-    fn targets_on(
-        fixture: &Fixture,
-        screen: Screen,
-        layout: widgets::Layout,
-    ) -> Vec<(Rect, Action)> {
-        let mut menu = Menu::new(ServerList::default());
-        menu.screen = screen;
-        let ctx = MenuContext { layout, ..fixture.ctx() };
-        let mut out = Vec::new();
-        menu.build_into(&ctx, &mut out);
-        menu.hot.clone()
-    }
-
-    /// The phone this was all for, held sideways.
-    const PHONE: f32 = 2712.0 / 1220.0;
-
-    #[test]
-    fn every_screen_grows_when_the_interface_size_does() {
-        // **The report this answers, in the player's words: "the
-        // interface size changes only on the settings screen and
-        // in-game".** It was exactly true. The blanket scaling that used
-        // to carry all twelve was removed when the settings screen
-        // learned to lay itself out, and for a while the settings screen
-        // was the only one that had.
-        //
-        // So: every screen, on both shapes of window. What must hold is
-        // that the buttons a player presses actually get bigger --
-        // measured on their area, because some screens grow sideways
-        // more than downwards and either counts.
-        // Three worlds on disk, so the five buttons that act on one are
-        // in the list at all -- see `targets_on`.
-        let fixture = Fixture::with_worlds(3);
-        for aspect in [16.0f32 / 9.0, PHONE] {
-            for (name, screen) in golden_screens() {
-                let small =
-                    targets_on(&fixture, screen.clone(), widgets::Layout::for_screen(aspect, 1.0));
-                let large =
-                    targets_on(&fixture, screen, widgets::Layout::for_screen(aspect, 2.0));
-                assert!(!small.is_empty(), "{name} offers nothing to press");
-                // The *biggest* target rather than the total, because a
-                // list screen answers a bigger interface by showing
-                // fewer rows -- which is the point of it -- so the sum
-                // is allowed to go down while every row on it goes up.
-                let biggest = |targets: &[(Rect, Action)]| -> f32 {
-                    targets
-                        .iter()
-                        .map(|(r, _)| r.width() * r.height())
-                        .fold(0.0f32, f32::max)
-                };
-                let (was, now) = (biggest(&small), biggest(&large));
-                assert!(
-                    now > was * 1.2,
-                    "{name} at {aspect:.2}: its targets came to {was} and grew only to {now}",
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn no_screen_puts_anything_pressable_off_the_glass() {
-        // The other half: growing is only an improvement while it all
-        // stays on the screen. Checked at the top of the range and on a
-        // window far squarer than anything was designed for.
-        let fixture = Fixture::with_worlds(3);
-        for aspect in [16.0f32 / 9.0, PHONE, 4.0 / 3.0, 1.0] {
-            // The whole range the setting is sanitised to (see
-            // `ClientSettings::sanitize`), not a sample of it: the size
-            // a control comes out at is a floor and a fit interacting,
-            // and both ends are where that goes wrong.
-            for requested in [0.5f32, 1.0, 1.5, 2.0, 4.0] {
-                let layout = widgets::Layout::for_screen(aspect, requested);
-                for (name, screen) in golden_screens() {
-                    for (rect, action) in targets_on(&fixture, screen.clone(), layout) {
-                        assert!(
-                            rect.x0 >= -aspect - 1e-3 && rect.x1 <= aspect + 1e-3,
-                            "{name} at {aspect:.2}x{requested}: {action:?} is off the side at {rect:?}",
-                        );
-                        assert!(
-                            rect.y0 >= -1.0 - 1e-3 && rect.y1 <= 1.0 + 1e-3,
-                            "{name} at {aspect:.2}x{requested}: {action:?} is off the top or bottom at {rect:?}",
-                        );
-                        assert!(
-                            rect.width() > 0.0 && rect.height() > 0.0,
-                            "{name} at {aspect:.2}x{requested}: {action:?} has no area at all",
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn the_buttons_under_a_list_stand_on_the_panels_own_edges() {
-        // The row under the world and server lists used to stop short of
-        // the panel by an amount each screen chose for itself, and BACK
-        // lined up with nothing. See `columns`.
-        let fixture = Fixture::new();
-        for aspect in [16.0f32 / 9.0, PHONE] {
-            let layout = widgets::Layout::for_screen(aspect, 1.0);
-            let ctx = MenuContext { layout, ..fixture.ctx() };
-            let edge = layout.panel_half_width(0.95);
-            // The *last* target with an action: the selected row answers
-            // `Connect(0)` too, and it is pushed before the buttons.
-            let last = |menu: &Menu, wanted: &Action| {
-                menu.hot.iter().rev().find(|(_, action)| action == wanted).map(|(rect, _)| *rect)
-            };
-
-            let mut servers = Menu::new(ServerList {
-                servers: vec![ServerEntry { name: "home".to_string(), address: "10.0.0.1:7878".to_string() }],
-            });
-            servers.screen = Screen::Servers;
-            let _ = servers.build(&ctx);
-            let play = last(&servers, &Action::Connect(0)).expect("PLAY");
-            let add = last(&servers, &Action::Add).expect("ADD");
-            let edit = last(&servers, &Action::Edit(0)).expect("EDIT");
-            let delete = last(&servers, &Action::Delete(0)).expect("DELETE");
-            let back = last(&servers, &Action::Back).expect("BACK");
-            assert!(
-                (play.x0 + edge).abs() < 1e-4 && (delete.x1 - edge).abs() < 1e-4,
-                "at {aspect:.2} the server buttons run {:.3}..{:.3} under a panel of +-{edge:.3}",
-                play.x0,
-                delete.x1,
-            );
-            assert!(
-                (back.x0 - add.x0).abs() < 1e-4 && (back.x1 - edit.x1).abs() < 1e-4,
-                "at {aspect:.2} BACK is not under ADD and EDIT: {back:?}",
-            );
-
-            let mut worlds = Menu::new(ServerList::default());
-            worlds.screen = Screen::Worlds;
-            let _ = worlds.build(&ctx);
-            let new = last(&worlds, &Action::NewWorld).expect("NEW");
-            let back = last(&worlds, &Action::Back).expect("BACK");
-            assert!(
-                (new.x0 - back.x0).abs() < 1e-4 && (new.x1 - back.x1).abs() < 1e-4,
-                "at {aspect:.2} BACK is not under NEW",
-            );
-            assert!((new.x0 + new.x1).abs() < 1e-4, "at {aspect:.2} NEW is not the middle column");
-        }
-    }
-
-    #[test]
-    fn a_phone_can_reach_every_row_of_the_server_list() {
-        // The list scrolled by *selection*, which reads as scrolling
-        // only while the arrow keys are what moves it. A phone has none,
-        // so the wheel -- which is what a thumb drag arrives as -- has
-        // to move the view.
-        let mut menu = Menu::new(ServerList {
-            servers: (0..20)
-                .map(|i| ServerEntry {
-                    name: format!("server {i}"),
-                    address: format!("10.0.0.{i}:7878"),
-                })
-                .collect(),
-        });
-        menu.screen = Screen::Servers;
-        let fixture = Fixture::new();
-        let ctx = MenuContext {
-            layout: widgets::Layout::for_screen(PHONE, 1.5),
-            ..fixture.ctx()
-        };
-        let mut out = Vec::new();
-        menu.build_into(&ctx, &mut out);
-        let visible = menu.server_visible;
-        assert!(visible > 0 && visible < 20, "the whole list fits; nothing to test");
-
-        // Every row is reachable by scrolling, and the list stops at the
-        // end rather than running off into blank space.
-        menu.scroll(1);
-        assert_eq!(menu.server_scroll, 1, "the wheel did not move the list");
-        for _ in 0..40 {
-            menu.scroll(1);
-        }
-        assert_eq!(
-            menu.server_scroll,
-            20 - visible,
-            "the list overscrolled past its last row",
-        );
-        for _ in 0..40 {
-            menu.scroll(-1);
-        }
-        assert_eq!(menu.server_scroll, 0, "the list would not come back to the top");
-    }
-
-    /// A list of extensions, as a small server would answer.
-    fn some_extensions(count: usize) -> primitive_shared::protocol::ExtensionList {
-        use primitive_shared::protocol::{ExtensionInfo, ExtensionKind, ExtensionList};
-        ExtensionList {
-            native_api: Some((2, 1)),
-            scripts_supported: true,
-            items: (0..count)
-                .map(|i| ExtensionInfo {
-                    kind: if i % 2 == 0 { ExtensionKind::Native } else { ExtensionKind::Script },
-                    name: format!("thing {i}"),
-                    version: "1.0.0".to_string(),
-                    description: "does a thing".to_string(),
-                    authors: vec!["someone".to_string()],
-                    enabled: true,
-                    reason: String::new(),
-                    built_for: Some((2, 1)),
-                    settings: vec![("scale".to_string(), "1.4".to_string())],
-                })
-                .collect(),
-        }
-    }
-
-    /// A row of the extensions list is pressed exactly where it is
-    /// drawn, at every interface size.
-    ///
-    /// **The rule in CLAUDE.md, on the newest screen.** The list is laid
-    /// out from a panel whose height depends on the button under it and
-    /// whose row height is floored at a finger, and the hit-test table
-    /// is filled in by the same pass that draws -- so the only way this
-    /// can go wrong is if the two stop being one pass. It is worth a
-    /// test anyway: this screen has two panes, and a row that is hit
-    /// against the *panel* rather than against the list would answer a
-    /// finger over the description beside it.
-    #[test]
-    fn an_extension_row_is_pressed_where_it_is_drawn() {
-        for aspect in [4.0f32 / 3.0, 16.0 / 9.0, PHONE] {
-            for step in 0..=5 {
-                let scale = 0.6 + step as f32 * 0.2;
-                let fixture = Fixture::new();
-                let mut menu = Menu::new(ServerList::default());
-                menu.screen = Screen::Extensions;
-                menu.set_extensions(some_extensions(4));
-                let ctx = MenuContext {
-                    layout: widgets::Layout::for_screen(aspect, scale),
-                    ..fixture.ctx()
-                };
-                let mut out = Vec::new();
-                menu.build_into(&ctx, &mut out);
-
-                let rows: Vec<(Rect, usize)> = menu
-                    .hot
-                    .iter()
-                    .filter_map(|(rect, action)| match action {
-                        Action::SelectExtension(index) => Some((*rect, *index)),
-                        _ => None,
-                    })
-                    .collect();
-                assert!(!rows.is_empty(), "no row was offered at {aspect}/{scale}");
-                for (rect, index) in rows {
-                    let hit = menu
-                        .hot
-                        .iter()
-                        .find(|(r, _)| r.contains(rect.centre_x(), rect.centre_y()))
-                        .map(|(_, action)| action.clone());
-                    assert_eq!(
-                        hit,
-                        Some(Action::SelectExtension(index)),
-                        "row {index} at {aspect}/{scale} is not pressed where it is drawn",
-                    );
-                }
-            }
-        }
-    }
-
-    /// A server running nothing says so, and says something different
-    /// from a server that has not answered yet.
-    ///
-    /// **The commonest case is the empty one.** The client's own
-    /// embedded server has no loaders at all -- see
-    /// `primitive_client/Cargo.toml` -- so every singleplayer world in
-    /// the game reaches this screen and finds nothing on it. A blank
-    /// panel there reads as a broken screen; three different sentences
-    /// is the whole feature.
-    #[test]
-    fn an_empty_extensions_screen_says_which_kind_of_empty_it_is() {
-        use primitive_shared::protocol::ExtensionList;
-        let fixture = Fixture::new();
-        let draw = |extensions: Extensions| {
-            let mut menu = Menu::new(ServerList::default());
-            menu.screen = Screen::Extensions;
-            menu.extensions = extensions;
-            let mut out = Vec::new();
-            menu.build_into(&fixture.ctx(), &mut out);
-            (out.len(), fingerprint_of(&out).0)
-        };
-
-        let waiting = draw(Extensions::Waiting);
-        let none = draw(Extensions::Known(ExtensionList {
-            native_api: Some((2, 1)),
-            scripts_supported: true,
-            items: Vec::new(),
-        }));
-        let no_loader = draw(Extensions::Known(ExtensionList::default()));
-
-        assert!(waiting.0 > 0, "an unanswered screen drew nothing at all");
-        assert_ne!(
-            waiting, none,
-            "waiting for the list and being told there is none look the same",
-        );
-        assert_ne!(
-            none, no_loader,
-            "a server with no mods and a build with no loader look the same",
-        );
-    }
-
-    /// Nothing a mod wrote in its own manifest can reach past the pane
-    /// it is drawn in.
-    ///
-    /// The description, the authors and the settings are all somebody
-    /// else's text, of whatever length they liked. Left unbounded, a mod
-    /// with a paragraph in its manifest writes over the BACK button and
-    /// then off the bottom of the screen.
-    ///
-    /// **Checked against the empty band under the panel**, which is the
-    /// gap between the bottom of the panel and the top of the BACK
-    /// button. Nothing is ever drawn there, and text that overflowed the
-    /// pane would march into it before it reached anything else --
-    /// lines are laid out downward one after another, so the first thing
-    /// too much writing does is cross that gap. Counting vertices
-    /// instead was tried and thrown away: ten times the manifest draws
-    /// *almost* the same picture, differing by the few glyphs of
-    /// whichever line happens to be the last one to fit, and a test that
-    /// has to be told how many glyphs that is measures nothing.
-    #[test]
-    fn a_talkative_manifest_never_writes_under_its_panel() {
-        use primitive_shared::protocol::{ExtensionInfo, ExtensionKind, ExtensionList};
-        let list = ExtensionList {
-            native_api: Some((2, 1)),
-            scripts_supported: true,
-            items: vec![ExtensionInfo {
-                kind: ExtensionKind::Native,
-                name: "a mod with a very long name indeed, far longer than its column".to_string(),
-                version: "1.0.0".to_string(),
-                description: "a description ".repeat(200),
-                authors: (0..40).map(|i| format!("author number {i}")).collect(),
-                enabled: true,
-                reason: String::new(),
-                built_for: Some((2, 1)),
-                settings: (0..200)
-                    .map(|i| (format!("setting_{i}"), format!("value {i}")))
-                    .collect(),
-            }],
-        };
-
-        for aspect in [4.0f32 / 3.0, 16.0 / 9.0, PHONE] {
-            for step in 0..=4 {
-                let scale = 0.6 + step as f32 * 0.2;
-                let fixture = Fixture::new();
-                let mut menu = Menu::new(ServerList::default());
-                menu.screen = Screen::Extensions;
-                menu.set_extensions(list.clone());
-                let ctx = MenuContext {
-                    layout: widgets::Layout::for_screen(aspect, scale),
-                    ..fixture.ctx()
-                };
-                let mut out = Vec::new();
-                menu.build_into(&ctx, &mut out);
-
-                // The band, worked out the way the screen works it out.
-                let layout = ctx.layout;
-                let button_height = layout.at(0.10).max(layout.finger());
-                let button_top = -0.83 + layout.at(0.08) + button_height;
-                let panel_bottom = button_top + layout.at(0.08);
-                for v in &out {
-                    assert!(
-                        v.position[1] <= button_top + 1e-4
-                            || v.position[1] >= panel_bottom - 1e-4,
-                        "at aspect {aspect} size {scale} the pane wrote into the gap under \
-                         the panel, at {:?}",
-                        v.position,
-                    );
-                }
-            }
-        }
-    }
-
-    /// A shorter list than last time never leaves the highlight on a row
-    /// that is not there.
-    ///
-    /// A player who leaves a server with six mods for one with two would
-    /// otherwise arrive with row four selected, and the detail pane
-    /// would be blank with nothing on screen to explain it.
-    #[test]
-    fn a_shorter_list_pulls_the_highlight_back_onto_a_row_that_exists() {
-        let mut menu = Menu::new(ServerList::default());
-        menu.set_extensions(some_extensions(6));
-        menu.move_extension_selection(5);
-        assert_eq!(menu.extension_selected, 5);
-
-        menu.set_extensions(some_extensions(2));
-        assert!(
-            menu.extension_selected < 2,
-            "the highlight stayed on row {} of a two-row list",
-            menu.extension_selected,
-        );
-
-        // ...and an empty one is not a panic, which is the case every
-        // singleplayer world is in.
-        menu.set_extensions(some_extensions(0));
-        menu.move_extension_selection(1);
-        let fixture = Fixture::new();
-        menu.screen = Screen::Extensions;
-        let mut out = Vec::new();
-        menu.build_into(&fixture.ctx(), &mut out);
-        assert!(!out.is_empty(), "an empty list drew nothing");
-    }
-
-    #[test]
-    fn a_phone_with_no_mods_says_so_instead_of_blaming_the_world() {
-        // On Android the client is built without the server's `mods`
-        // feature -- `primitive_client/Cargo.toml` asks for it on every
-        // other target -- so an in-process world there reports no
-        // native loader and no scripting engine, which is exactly what
-        // a desktop's singleplayer world reports when it has neither.
-        // The screen said the same thing to both, and on a phone that
-        // sentence ("this world runs inside the game") reads as an
-        // invitation to join a server and find mods there. The half
-        // that loads them is not in the package at all.
-        let none = Extensions::Known(primitive_shared::protocol::ExtensionList {
-            native_api: None,
-            scripts_supported: false,
-            items: Vec::new(),
-        });
-        assert_eq!(
-            empty_extensions_line(&none, true),
-            Msg::ExtensionsNoLoader,
-            "a desktop stopped explaining its own singleplayer world",
-        );
-        assert_eq!(
-            empty_extensions_line(&none, false),
-            Msg::ExtensionsNoLoaderPhone,
-            "a phone was told the world was at fault",
-        );
-        // ...and a server that *can* run them and does not is still a
-        // different sentence, on both.
-        let idle = Extensions::Known(primitive_shared::protocol::ExtensionList {
-            native_api: Some((2, 1)),
-            scripts_supported: true,
-            items: Vec::new(),
-        });
-        for loads in [true, false] {
-            assert_eq!(empty_extensions_line(&idle, loads), Msg::ExtensionsNone);
-        }
-        assert_eq!(empty_extensions_line(&Extensions::Waiting, false), Msg::ExtensionsAsking);
-    }
-
-    /// The list arriving is visible to the key that decides whether to
-    /// redraw.
-    ///
-    /// It arrives several frames after the screen was opened and moves
-    /// nothing else -- no cursor, no selection, no screen change. Left
-    /// out of the key, the answer would land in the menu's state and
-    /// never reach the glass.
-    #[test]
-    fn the_list_arriving_changes_the_key_that_decides_to_redraw() {
-        let fixture = Fixture::new();
-        let mut menu = Menu::new(ServerList::default());
-        menu.screen = Screen::Extensions;
-        let asking = menu.ui_key(&fixture.ctx());
-        menu.set_extensions(some_extensions(3));
-        assert_ne!(
-            asking,
-            menu.ui_key(&fixture.ctx()),
-            "the list arrived and the screen was never rebuilt",
-        );
-    }
-
-    /// Leaving a world throws the list away.
-    ///
-    /// Kept, it would be shown on the next server -- correct-looking and
-    /// about somewhere else -- until that server's own answer happened
-    /// to arrive.
-    #[test]
-    fn leaving_a_server_forgets_what_was_extending_it() {
-        let mut menu = Menu::new(ServerList::default());
-        menu.set_extensions(some_extensions(3));
-        assert_eq!(menu.extensions.items().len(), 3);
-        menu.forget_extensions();
-        assert!(menu.extensions.items().is_empty());
-        // ...and asking again is a fresh question rather than a repeat.
-        menu.apply(Action::OpenExtensions);
-        assert!(menu.extensions_awaited());
-    }
-
-    /// The pause menu is the way in, and Back from it returns to the
-    /// paused world rather than to the main menu.
-    ///
-    /// Landing on the main menu after closing a screen reads exactly
-    /// like having been disconnected, which is the report the settings
-    /// screen's own `came_from` was added for.
-    #[test]
-    fn the_extensions_screen_goes_back_to_the_world_it_was_opened_from() {
-        let mut menu = Menu::new(ServerList::default());
-        menu.screen = Screen::Paused;
-        menu.apply(Action::OpenExtensions);
-        assert_eq!(menu.screen, Screen::Extensions);
-        menu.apply(Action::Back);
-        assert_eq!(menu.screen, Screen::Paused);
-    }
-
-    /// The caret keys reach every field on every screen that has one.
-    ///
-    /// **The settings screen is the one this is really about.** Its name
-    /// row carried its own tiny copy of the editing rules -- a `pop()`
-    /// for Backspace and nothing else -- so the caret keys worked on the
-    /// two form screens and not on the row every player types their name
-    /// into. Both go through `Menu::edit` now, and this is what says so.
-    #[test]
-    fn every_screen_with_a_field_edits_it_the_same_way() {
-        for screen in [Screen::Editing(None), Screen::CreatingWorld, Screen::Settings] {
-            let mut menu = Menu::new(ServerList::default());
-            menu.screen = screen.clone();
-            if matches!(screen, Screen::Settings) {
-                menu.begin_username_edit(String::new());
-            }
-            menu.focus = Field::Name;
-            for c in "borya".chars() {
-                menu.type_char(c);
-            }
-            menu.key(Key::Home { extend: false });
-            menu.type_char('X');
-            assert_eq!(
-                menu.name_input.text(),
-                "Xborya",
-                "{screen:?} would not type at the start of its own field",
-            );
-            menu.key(Key::Delete { word: false });
-            assert_eq!(menu.name_input.text(), "Xorya", "{screen:?} has no Delete");
-            menu.key(Key::End { extend: false });
-            menu.key(Key::Backspace { word: false });
-            assert_eq!(menu.name_input.text(), "Xory", "{screen:?} has no Backspace");
-            menu.key(Key::SelectAll);
-            menu.type_char('q');
-            assert_eq!(
-                menu.name_input.text(),
-                "q",
-                "{screen:?} would not let a field be selected and replaced",
-            );
-        }
-    }
-
-    /// Select-all and type works on a field that is already full.
-    ///
-    /// The cap is on what a field may *hold*, and typing over a
-    /// selection does not add to it. Checked because the obvious
-    /// implementation refuses the keystroke and leaves the player
-    /// holding a full field they cannot replace.
-    #[test]
-    fn a_full_field_can_still_be_selected_and_rewritten() {
-        let mut menu = Menu::new(ServerList::default());
-        menu.screen = Screen::Editing(None);
-        menu.focus = Field::Name;
-        for _ in 0..MAX_NAME {
-            menu.type_char('x');
-        }
-        assert_eq!(menu.name_input.chars(), MAX_NAME);
-        menu.key(Key::SelectAll);
-        menu.type_char('a');
-        assert_eq!(menu.name_input.text(), "a");
-    }
-
-    /// A seed field still takes digits only, from every door into it.
-    ///
-    /// The filter lives in `type_char` and the caret keys go somewhere
-    /// else entirely, so the two could drift apart without anything
-    /// saying so.
-    #[test]
-    fn a_caret_does_not_let_a_letter_into_the_seed() {
-        let mut menu = Menu::new(ServerList::default());
-        menu.screen = Screen::CreatingWorld;
-        menu.focus = Field::Seed;
-        for c in "12x34".chars() {
-            menu.type_char(c);
-        }
-        assert_eq!(menu.seed_input.text(), "1234");
-        menu.key(Key::Home { extend: false });
-        menu.type_char('a');
-        assert_eq!(menu.seed_input.text(), "1234", "a letter got in at the start");
-        menu.type_char('9');
-        assert_eq!(menu.seed_input.text(), "91234");
-    }
-
-    /// An input method's line arrives with the caret at its end.
-    ///
-    /// The phone owns the caret while it owns the text -- see
-    /// `ui::field` -- and a caret this side left in the middle of the
-    /// old value would put the next committed character somewhere
-    /// nobody pointed at.
-    #[test]
-    fn a_line_from_an_input_method_leaves_the_caret_at_the_end() {
-        let mut menu = Menu::new(ServerList::default());
-        menu.screen = Screen::Editing(None);
-        menu.focus = Field::Name;
-        for c in "old".chars() {
-            menu.type_char(c);
-        }
-        menu.key(Key::Home { extend: false });
-        menu.set_focused_text("совсем другое");
-        assert_eq!(menu.focused_text(), "совсем другое");
-        assert_eq!(
-            menu.name_input.caret(),
-            menu.name_input.text().len(),
-            "the mirror left the caret in the middle of what it replaced",
-        );
-    }
-
-    /// A click in a field puts the caret under the pointer.
-    ///
-    /// **The rule in CLAUDE.md, at the one place it has to hold to a
-    /// single character.** Everywhere else a hit-test has to land on
-    /// the right rectangle; here it has to land between the right two
-    /// letters, and the only way that can be true is for the click to
-    /// walk the same string, at the same size, through the same window
-    /// as the drawing. Both sides go through `widgets::field_metrics`;
-    /// this points at the middle of every character in turn and asks
-    /// for it back.
-    #[test]
-    fn a_click_in_a_field_puts_the_caret_where_it_was_aimed() {
-        for aspect in [4.0f32 / 3.0, 16.0 / 9.0, PHONE] {
-            for step in 0..=4 {
-                let scale = 0.6 + step as f32 * 0.2;
-                let fixture = Fixture::new();
-                let mut menu = Menu::new(ServerList::default());
-                menu.screen = Screen::Editing(None);
-                menu.focus = Field::Name;
-                for c in "привет мир".chars() {
-                    menu.type_char(c);
-                }
-                let ctx = MenuContext {
-                    layout: widgets::Layout::for_screen(aspect, scale),
-                    ..fixture.ctx()
-                };
-                let mut out = Vec::new();
-                menu.build_into(&ctx, &mut out);
-
-                let (rect, _) = *menu
-                    .field_boxes
-                    .iter()
-                    .find(|(_, which)| *which == Field::Name)
-                    .expect("the name field was drawn");
-                let text = menu.name_input.text().to_string();
-                let content = ctx.layout.content();
-                let metrics =
-                    widgets::field_metrics(rect, content, &text, menu.name_input.caret());
-                let left = rect.x0 + metrics.pad;
-
-                // The middle of each character on screen: a click there
-                // has to come back as the boundary on one side of it,
-                // and pressing on the left half has to give the near
-                // side rather than the far one.
-                let mut previous = metrics.from;
-                for (index, c) in text[metrics.from..metrics.to].char_indices() {
-                    let start = metrics.from + index;
-                    let end = start + c.len_utf8();
-                    let x0 = left + widgets::measure(&text[metrics.from..start], metrics.scale);
-                    let x1 = left + widgets::measure(&text[metrics.from..end], metrics.scale);
-                    menu.cursor = Some((x0 + (x1 - x0) * 0.2, rect.centre_y()));
-                    menu.apply(Action::Focus(Field::Name));
-                    assert_eq!(
-                        menu.name_input.caret(),
-                        start,
-                        "at {aspect}/{scale} a click on the left of {c:?} \
-                         landed at {} rather than {start}",
-                        menu.name_input.caret(),
-                    );
-                    menu.cursor = Some((x0 + (x1 - x0) * 0.8, rect.centre_y()));
-                    menu.apply(Action::Focus(Field::Name));
-                    assert_eq!(
-                        menu.name_input.caret(),
-                        end,
-                        "at {aspect}/{scale} a click on the right of {c:?} \
-                         landed at {} rather than {end}",
-                        menu.name_input.caret(),
-                    );
-                    previous = end;
-                }
-                assert_eq!(previous, metrics.to, "the walk missed the end of the line");
-            }
-        }
-    }
-
-    /// Focusing a field for any reason other than a click leaves the
-    /// caret alone.
-    ///
-    /// A form that fails validation returns `Action::Focus` to put the
-    /// player in the field that is wrong -- and the mouse is wherever
-    /// it was left, which is nowhere anybody aimed.
-    #[test]
-    fn a_field_focused_without_a_click_keeps_the_caret_it_had() {
-        let fixture = Fixture::new();
-        let mut menu = Menu::new(ServerList::default());
-        menu.screen = Screen::Editing(None);
-        menu.focus = Field::Name;
-        for c in "borya".chars() {
-            menu.type_char(c);
-        }
-        menu.key(Key::Home { extend: false });
-        let mut out = Vec::new();
-        menu.build_into(&fixture.ctx(), &mut out);
-
-        // The pointer somewhere else entirely.
-        menu.cursor = Some((-3.0, 0.9));
-        menu.apply(Action::Focus(Field::Name));
-        assert_eq!(menu.name_input.caret(), 0, "a stray pointer moved the caret");
-
-        // ...and with no pointer at all, which is a keyboard.
-        menu.cursor = None;
-        menu.apply(Action::Focus(Field::Name));
-        assert_eq!(menu.name_input.caret(), 0);
-    }
-
-    /// A phone's own editor keeps its caret.
-    ///
-    /// While an input method holds the field it holds the caret too,
-    /// and every edit arrives as a whole new line through the mirror.
-    /// A caret dropped by a tap would be drawn in the middle of a value
-    /// whose next character is going on the end -- a lie that looks
-    /// like a feature.
-    #[test]
-    fn a_tap_does_not_move_a_caret_the_input_method_owns() {
-        let fixture = Fixture::new();
-        let mut menu = Menu::new(ServerList::default());
-        menu.screen = Screen::Editing(None);
-        menu.focus = Field::Name;
-        for c in "borya".chars() {
-            menu.type_char(c);
-        }
-        let mut out = Vec::new();
-        menu.build_into(&fixture.ctx(), &mut out);
-        let (rect, _) = *menu
-            .field_boxes
-            .iter()
-            .find(|(_, which)| *which == Field::Name)
-            .expect("the name field was drawn");
-
-        menu.set_ime_owns_text(true);
-        menu.cursor = Some((rect.x0 + 0.02, rect.centre_y()));
-        menu.apply(Action::Focus(Field::Name));
-        assert_eq!(
-            menu.name_input.caret(),
-            menu.name_input.text().len(),
-            "a tap moved a caret the input method owns",
-        );
-
-        // ...and the same tap on a desktop does move it.
-        menu.set_ime_owns_text(false);
-        menu.apply(Action::Focus(Field::Name));
-        assert!(menu.name_input.caret() < menu.name_input.text().len());
-    }
-
-    /// Both arrows on a stepped row of the world form answer the way they
-    /// point, where they are drawn, on a desktop and on a phone.
-    ///
-    /// **The bug this pins.** The row's own "step forward" target was
-    /// pushed before the `<` inside it, and a click answers the first
-    /// target containing it -- so `<` stepped forward and nothing on the
-    /// form could step back with a mouse. Asked of `hovered`, which is
-    /// what `click` asks, rather than of the list of rectangles, which
-    /// said all along that `<` was there.
-    #[test]
-    fn a_choice_on_the_world_form_steps_the_way_its_arrow_points() {
-        for layout in [widgets::Layout::desktop(), widgets::Layout::for_screen(PHONE, 1.5)] {
-            let fixture = Fixture::new();
-            let mut menu = Menu::new(ServerList::default());
-            menu.apply(Action::NewWorld);
-            let ctx = MenuContext { layout, ..fixture.ctx() };
-            let _ = menu.build(&ctx);
-            for (back, forward) in [
-                (Action::StepPreset(-1), Action::StepPreset(1)),
-                (Action::StepZone(-1), Action::StepZone(1)),
-            ] {
-                let left = hot_rect(&menu, &back).expect("a way back");
-                // The right-most target that steps forward is the arrow;
-                // the other is the word between the two.
-                let right = menu
-                    .hot
-                    .iter()
-                    .filter(|(_, action)| *action == forward)
-                    .map(|(rect, _)| *rect)
-                    .max_by(|a, b| a.x0.total_cmp(&b.x0))
-                    .expect("a way forward");
-                assert!(left.x1 <= right.x0, "{back:?} at {left:?} is not left of {forward:?} at {right:?}");
-                for (rect, wanted) in [(left, back.clone()), (right, forward.clone())] {
-                    menu.set_cursor(Some((rect.centre_x(), rect.centre_y())));
-                    let answered = menu.hovered().cloned();
-                    assert_eq!(
-                        answered,
-                        Some(wanted.clone()),
-                        "a click on the arrow for {wanted:?} at {rect:?} answered {answered:?}",
-                    );
-                }
-            }
-        }
-    }
-
-    /// **The roll button rolls, where it is drawn, and the seed box beside it
-    /// still takes the finger.** On a desktop and on a phone: the button is a
-    /// target of its own at the right of the seed row, clicking its middle
-    /// answers the roll and puts a number in the box, a second roll is
-    /// another number, and the middle of the box still focuses the box.
-    #[test]
-    fn the_seed_row_rolls_a_seed_where_its_button_is_drawn() {
-        for layout in [widgets::Layout::desktop(), widgets::Layout::for_screen(PHONE, 1.5)] {
-            let fixture = Fixture::new();
-            let mut menu = Menu::new(ServerList::default());
-            menu.apply(Action::NewWorld);
-            let ctx = MenuContext { layout, ..fixture.ctx() };
-            let _ = menu.build(&ctx);
-            let roll = hot_rect(&menu, &Action::RollSeed).expect("a roll button on the seed row");
-            let field = hot_rect(&menu, &Action::Focus(Field::Seed)).expect("the seed box");
-            assert!(field.x1 <= roll.x0, "the seed box {field:?} runs under the roll button {roll:?}");
-            for (rect, wanted) in [(roll, Action::RollSeed), (field, Action::Focus(Field::Seed))] {
-                menu.set_cursor(Some((rect.centre_x(), rect.centre_y())));
-                assert_eq!(menu.hovered().cloned(), Some(wanted.clone()), "the middle of {rect:?} is not {wanted:?}");
-            }
-            menu.apply(Action::RollSeed);
-            let first = menu.seed_input.text().to_string();
-            assert!(first.parse::<u32>().is_ok() && first.len() <= MAX_SEED_DIGITS, "rolled {first:?}");
-            menu.apply(Action::RollSeed);
-            assert_ne!(menu.seed_input.text(), first, "two rolls gave one seed");
-        }
-    }
-
-    #[test]
-    fn a_blank_seed_is_a_new_seed_each_time() {
-        let rolls: std::collections::HashSet<u32> = (0..16).map(|_| random_seed()).collect();
-        assert!(rolls.len() >= 15, "sixteen rolls gave {} seeds", rolls.len());
-    }
-
-    #[test]
-    fn not_one_vertex_of_the_desktop_menu_moved() {
-        // **The guarantee, for every screen at once.** Ten of these
-        // were rewritten from boxes of literals into layouts that ask
-        // `ctx.layout` for their sizes, so that a phone could be handed
-        // a different one. The machine they were designed on must not
-        // be able to tell.
-        //
-        // A fingerprint rather than the numbers written out, because
-        // writing out four hundred rectangles is not a test anybody
-        // maintains -- and because what has to hold here is not "the
-        // buttons are roughly right", it is *nothing moved*. These were
-        // taken from the build before the conversion.
-        //
-        // If one of these fails and the change was deliberate, run the
-        // `print_goldens` tool above and read the new numbers -- but
-        // read the *screen* first, because a desktop layout changing is
-        // the thing this is here to stop.
-        // The four *colour* fingerprints below moved together, and
-        // nothing else did: every count and every shape is byte for
-        // byte what it was. `Theme::DARK.row` went two per cent darker
-        // so that the amber written on a row clears 4.5:1 -- see
-        // `small_text_is_readable_against_everything_it_is_drawn_on`,
-        // which holds `accent` to a floor now -- and these are the four
-        // screens that draw a row. Nothing moved; one surface is a
-        // shade deeper.
-        const GOLDEN: &[(&str, usize, u64, u64)] = &[
-        ("main", 552, 13211915381958015075, 9438617344697449539),
-        // Five rows since the extensions screen got a way in, and a
-        // key to the gauges under the title since a player asked what
-        // the bar under the temperature was. See `Menu::gauge_legend`.
-        // The pause screen prints the gauge legend, and the legend
-        // grew a row: tiredness is the seventh meter (see
-        // `hud::GAUGE_LEGEND`). Eighty-four vertices is one more
-        // mark and one more line of text, which is what a row of
-        // that legend costs -- the rest of the screen is untouched.
-        // Same count, new shape: the title went up from 0.52 to the main
-        // menu's 0.62 so the legend under it has a band of its own (see
-        // `Menu::PAUSE_TITLE_TOP`).
-        // ...and the colour hash alone after that, with the count and
-        // every position untouched: the seven marks in the legend are
-        // drawn in their own meters' inks instead of one pale grey, so
-        // the key is now a colour key as well as a list of names. See
-        // `gauge_legend`, and `hud::GAUGE_LEGEND` for the table both
-        // halves read.
-        ("paused", 1152, 13024866501460846824, 16641318740995359347),
-        // Shape only: the three buttons and BACK stand on columns cut from
-        // the panel (see `columns`) instead of widths of their own.
-        // 744 since the list grew up: RENAME and COPY fill the two
-        // columns that were empty beside BACK, every row says the day,
-        // the season, the size and the date it was played on instead of
-        // a seed and an age, the panel is as tall as the worlds in it
-        // (rule 2 in `widgets`) with the title following it down, and an
-        // unchosen world's name is written in the bright ink.
-        ("worlds", 744, 7660126314126665684, 13926778572275578147),
-        // Two placeholders where there were none, and the seed row no
-        // longer writing its fallback into the field as if it were a
-        // value: the vertex count is the writing that is now there and
-        // the shape hash is the writing that moved out of the well.
-        // Then CLIMATE, a fourth row, and a `>` beside every `<` (see
-        // `Menu::stepper`) -- 1344 vertices -- and CREATE and CANCEL on
-        // the panel's two halves (see `columns`). 1374 since that row was
-        // renamed: one seed is one planet now, and the row picks where on
-        // it you wake rather than what the world is made of, so it says
-        // "ГДЕ ПРОСНЁТЕСЬ" and the longer word is thirty more vertices.
-        // 1440 since the seed row rolls: a ROLL button at the end of the
-        // box, which is the box a button's width shorter, and the
-        // placeholder saying "random" where it said the settings' number.
-        // 1680 since HOW BIG THE WORLD IS: a fifth row, its two arrows
-        // and its word. That was a constant in `Worlds::create_in` --
-        // every world the newest generator, and no way to ask for the
-        // archipelago -- and it is the one choice on this form with no
-        // better answer, so it is a row. `FormRows` closed the pitch to
-        // hold it; nothing came off the bottom of the glass.
-        ("world_form", 1680, 12592738192208125090, 12594601485374661331),
-        // The rename form: the new-world form with four rows taken out,
-        // laid out by the same `FormRows` so its box dodges a phone's
-        // keyboard the same way. New, so there is nothing for it to
-        // have moved from.
-        ("rename_world", 786, 8079040803799444616, 13161572920153024867),
-        // Shape only, as the world list.
-        ("servers", 726, 10814275185546909310, 5468121121085479251),
-        // Shape only: SAVE and CANCEL on the panel's two halves.
-        ("server_form", 990, 2817167687195368495, 5300249442363723651),
-        // Twenty rows since the detail-distance row was added (see
-        // `Setting::LodDistance`), and once again the only thing that
-        // moved is the scrollbar thumb: the same vertex count, because
-        // the panel shows a fixed window of rows, the same colours,
-        // and a slider one twentieth shorter.
-        // One more row (the LOD quality step, `Setting::LodQuality`),
-        // and the panel shows a fixed window of rows -- so the count is
-        // unchanged and only the shapes move: a shorter scrollbar thumb
-        // over the same list. Same reason the row before it moved these
-        // numbers when it was added.
-        // ...and the shadows switch (`Setting::Shadows`), twenty-two
-        // rows: the count and the colour hash are exactly what they
-        // were, and the shape hash is the thumb shortening again. The
-        // row itself is below the first panel's worth and draws nothing
-        // on this screen.
-        // Same count again; the thumb shortened for the rows added since,
-        // and it is drawn in the quiet ink rather than the amber every
-        // reading on this screen is written in (see `Painter::scrollbar`).
-        // ...and the shadow distance under the shadows switch
-        // (`Setting::ShadowDistance`), twenty-three rows: the thumb again.
-        // ...and the stones' thickness distance (`Setting::ReliefDistance`),
-        // twenty-four: the thumb again. The see-through leaves row turning
-        // from a switch into a stepped row is below the first panel's worth
-        // and draws nothing here.
-        // ...and which plants cast (`Setting::PlantShadows`), twenty-five:
-        // the same count and colours, and the thumb shorter again. The row
-        // is under the shadow distance, below the first panel's worth.
-        // ...and twelve vertices fewer, because the field-of-view row
-        // reads "70°" where it read "70 deg": three glyphs instead of
-        // six, and a glyph is four vertices. The sign is the same in all
-        // four languages, which is the point of it -- the word was a stub
-        // in English, wrong after 1, 2, 3 and 4 in Polish, and also the
-        // Russian for hail.
-        // ...and RESOLUTION (`Setting::Resolution`), twenty-six -- the
-        // first row added to this screen that is *not* below the fold.
-        // It sits under vsync, tenth of twenty-six, and the panel holds
-        // twelve: so it arrives inside the panel and pushes AMBIENT
-        // OCCLUSION out of the bottom of it. "RESOLUTION 100%" is
-        // fourteen letters where "AMBIENT OCCLUSION 45%" was nineteen,
-        // and a letter is a quad, which is the whole of the thirty
-        // vertices that went. Every row under vsync moved down one, so
-        // the shape and the colour hashes moved with them.
-        // ...and ANTI-ALIASING (`Setting::Msaa`), twenty-seven. It sits
-        // under the anisotropy row, fourteenth of twenty-seven, which is
-        // below the eleven the panel holds -- so nothing on the screen
-        // moved and not a vertex was added or removed. The *shape* hash
-        // alone moved, and only because the scrollbar's thumb is a share
-        // of a list that is one row longer: eleven rows of twenty-seven
-        // rather than of twenty-six. The colour hash is byte for byte
-        // what it was, which is the check that nothing else did.
-        // ...and the graphics preset (`Setting::Preset`) with the fires'
-        // shadows (`Setting::FireShadows`) under the plants', twenty-nine
-        // rows -- and this time the screen really did change, which is why
-        // all three numbers moved. The preset row is ninth, inside the
-        // eleven the panel holds, and the render distance moved down from
-        // third place to under it: so the rows between them each shifted
-        // one place and one new row arrived on screen. Ninety-six more
-        // vertices is the preset's own row (a name, a reading and two
-        // arrows) less the letters the reshuffle saved. The fires' row is
-        // twenty-second of twenty-nine, below the fold, and draws nothing
-        // here.
-        // ...and the meadow's two rows (`Setting::GrassDensity`,
-        // `Setting::WindSway`), thirty-one: both under the stones' distance,
-        // below the fold, so the count and the colours are what they were
-        // and only the thumb shortened again.
-        ("settings", 2526, 15673960332135541035, 3645066025292734355),
-        // More actions to bind than when this was taken, so more rows.
-        // The last of them is GIVE (`keybinds::Action::Give`), which is
-        // ninety more vertices -- a row's well, its word and its key --
-        // and it shortens every row above it by a hair, which is what
-        // moves the shape and the colour hashes as well.
-        // ...and HIDE INTERFACE (`keybinds::Action::ToggleHud`, Tab), one
-        // more row of the same ninety-odd vertices.
-        // ...and WALK / GET OFF (`keybinds::Action::Rein`, C), the horse's
-        // key, one more row again.
-        // ...and then the screen stopped drawing all eighteen at once.
-        // It is a window onto the list now, exactly as the settings
-        // screen is (`ListRows`), so what it draws is the twelve rows
-        // that fit at a readable height plus a scrollbar -- eight
-        // hundred vertices fewer, and every one of the twelve a
-        // full-height row rather than the strip the squeeze left. The
-        // shape and the colour move with them.
-        ("controls", 1884, 14124537724609837711, 8649509288934718163),
-        // Shape only: BACK is the middle third of the panel (`columns`).
-        ("credits", 648, 4653236891393317696, 3024564837030182243),
-        // Shape only, as the credits.
-        ("extensions", 378, 11642442880375712349, 15804250689672981859),
-        // Colour only, here and on `failed`: `widgets::TEXT_BAD` is a
-        // coral now, because the old red measured 1.7:1 on a menu panel.
-        ("confirm", 450, 15266355557631834072, 14706216186102587939),
-        ("connecting", 156, 3188982485829401401, 4459260551965797891),
-        ("failed", 324, 9000926687394646930, 126400074752713907),
-        ];
-
-        for (name, screen) in golden_screens() {
-            let (count, shape, colour) = fingerprint(screen);
-            let (_, want_count, want_shape, want_colour) = GOLDEN
-                .iter()
-                .find(|(golden, _, _, _)| *golden == name)
-                .unwrap_or_else(|| panic!("{name} has no golden"));
-            assert_eq!(
-                count, *want_count,
-                "the {name} screen draws {count} vertices where it drew {want_count}",
-            );
-            assert_eq!(
-                shape, *want_shape,
-                "the {name} screen still draws {count} vertices, but not in the same places",
-            );
-            assert_eq!(
-                colour, *want_colour,
-                "the {name} screen is laid out as it was, but drawn in different colours",
-            );
-        }
-    }
-
-    #[test]
-    fn the_desktop_settings_screen_is_laid_out_exactly_where_it_always_was() {
-        // **The hard constraint on the whole layout pass.** This screen
-        // was rewritten from a box of constants into something that asks
-        // a `Layout` for every number, so that a phone could be given a
-        // different one. The machine it was designed on must not have
-        // noticed: what follows is the old constants, written out, and
-        // it fails the moment an `at(..)` is put round something that
-        // should have stayed a literal.
-        let menu = settings_on(widgets::Layout::desktop());
-
-        // The two buttons under the panel: `Rect::new(-0.62, -0.83,
-        // -0.02, -0.73)` and its mirror.
-        let done = hot_rect(&menu, &Action::Back).expect("a DONE button");
-        assert!(near(done, Rect::new(0.02, -0.83, 0.62, -0.73)), "DONE at {done:?}");
-        let controls = hot_rect(&menu, &Action::OpenControls).expect("a CONTROLS button");
-        assert!(
-            near(controls, Rect::new(-0.62, -0.83, -0.02, -0.73)),
-            "CONTROLS at {controls:?}",
-        );
-
-        // The first stepper on the screen, which pins the panel's top
-        // and right edges, the row height, the gap, the gutter and the
-        // button column all at once: the row runs from `panel.y1 - 0.03
-        // - 0.105`, and its buttons from `row.x1 - 0.28`.
-        let minus = hot_rect(&menu, &Action::Tweak(Setting::Language, -1)).expect("a minus");
-        assert!(
-            near(minus, Rect::new(0.818, 0.637, 0.938, 0.718)),
-            "the first minus button moved to {minus:?}",
-        );
-
-        // ...and the name field, which pins the second row and the one
-        // widget on this screen that is not a button.
-        let field = hot_rect(&menu, &Action::EditUsername).expect("a name field");
-        // Written as the sum it is rather than as `0.318`, which clippy
-        // reads as somebody's misspelling of one over pi.
-        assert!(
-            near(field, Rect::new(1.098 - 0.78, 0.518, 1.098 - 0.02, 0.599)),
-            "the name field moved to {field:?}",
-        );
-
-        // Eleven rows fit the panel, and that has to stay true: it is
-        // what the scrollbar's size and the wheel's step are both
-        // measured against.
-        assert_eq!(menu.settings_visible, 11);
-    }
-
-    #[test]
-    fn a_bigger_interface_setting_makes_the_settings_rows_bigger() {
-        // The user-visible bug all of this was for: the reading climbed
-        // and nothing on the screen changed. What has to hold is that
-        // every step of the setting is a step of the row you press --
-        // on the phone's shape, which is the one it failed on.
-        let phone = 2712.0 / 1220.0;
-        let mut previous = 0.0;
-        for requested in [1.0f32, 1.5, 2.0, 3.0] {
-            let menu = settings_on(widgets::Layout::for_screen(phone, requested));
-            let minus = hot_rect(&menu, &Action::Tweak(Setting::Language, -1))
-                .expect("a minus button");
-            assert!(
-                minus.height() > previous * 1.15,
-                "at {requested} the button is {} tall, barely past {previous}",
-                minus.height(),
-            );
-            previous = minus.height();
-        }
-    }
-
-    #[test]
-    fn every_settings_row_stays_inside_its_panel_at_every_size() {
-        // The failure the old fixed box produced on a phone: the
-        // reading and the buttons past the right-hand edge, and the
-        // confirm buttons past the bottom. Nothing this screen offers
-        // to be pressed may sit off the glass, at any shape or size.
-        for aspect in [16.0f32 / 9.0, 2712.0 / 1220.0, 4.0 / 3.0, 1.0] {
-            for requested in [1.0f32, 1.5, 2.0, 4.0] {
-                let layout = widgets::Layout::for_screen(aspect, requested);
-                let menu = settings_on(layout);
-                for (rect, action) in &menu.hot {
-                    assert!(
-                        rect.x0 >= -aspect - 1e-3 && rect.x1 <= aspect + 1e-3,
-                        "at {aspect:.2}x{requested}, {action:?} is off the side at {rect:?}",
-                    );
-                    assert!(
-                        rect.y0 >= -1.0 - 1e-3 && rect.y1 <= 1.0 + 1e-3,
-                        "at {aspect:.2}x{requested}, {action:?} is off the top or bottom at {rect:?}",
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn the_settings_screen_shows_fewer_rows_rather_than_smaller_ones() {
-        // What gives when the rows grow and the screen does not: the
-        // count. The alternative -- which is what the screen did -- is
-        // rows that stay put and text that grows into them.
-        let phone = 2712.0 / 1220.0;
-        let small = settings_on(widgets::Layout::for_screen(phone, 1.0)).settings_visible;
-        let large = settings_on(widgets::Layout::for_screen(phone, 2.0)).settings_visible;
-        assert!(large < small, "{large} rows at 2.0 against {small} at 1.0");
-        assert!(large >= 1, "a settings screen with no settings on it");
-    }
-
-    #[test]
-    fn the_key_holds_still_when_the_menu_does() {
-        // The whole point of the key: two frames of an untouched menu
-        // must compare equal, or the change-driven rebuild degenerates
-        // into the every-frame one it replaced.
-        let fixture = Fixture::new();
-        let menu = menu_with(3);
-        assert_eq!(menu.ui_key(&fixture.ctx()), menu.ui_key(&fixture.ctx()));
-    }
-
-    #[test]
-    fn what_the_player_does_to_the_menu_changes_the_key() {
-        let fixture = Fixture::new();
-        let mut menu = menu_with(3);
-        let untouched = menu.ui_key(&fixture.ctx());
-
-        menu.move_selection(1);
-        let moved = menu.ui_key(&fixture.ctx());
-        assert_ne!(untouched, moved, "moving the selection was invisible");
-
-        menu.open(Screen::Settings);
-        assert_ne!(moved, menu.ui_key(&fixture.ctx()), "changing screens was invisible");
-    }
-
-    #[test]
-    fn a_changed_setting_changes_the_key() {
-        // The settings rows draw their values, so a stepped setting with
-        // an equal key would be a row showing the old number until
-        // something else happened to move.
-        let mut fixture = Fixture::new();
-        let mut menu = menu_with(1);
-        menu.open(Screen::Settings);
-        let before = menu.ui_key(&fixture.ctx());
-        fixture.settings.fov_degrees += 5.0;
-        assert_ne!(before, menu.ui_key(&fixture.ctx()));
-    }
-
-    #[test]
-    fn the_cursor_is_part_of_the_key() {
-        // Hover highlights follow the cursor, so a moved mouse is a
-        // changed menu.
-        let fixture = Fixture::new();
-        let mut menu = menu_with(2);
-        let nowhere = menu.ui_key(&fixture.ctx());
-        menu.set_cursor(Some((0.0, 0.0)));
-        assert_ne!(nowhere, menu.ui_key(&fixture.ctx()));
-    }
-
-    fn menu_with(count: usize) -> Menu {
-        let mut menu = Menu::new(ServerList {
-            servers: (0..count)
-                .map(|i| ServerEntry {
-                    name: format!("Server {i}"),
-                    address: format!("10.0.0.{i}:7878"),
-                })
-                .collect(),
-        });
-        menu.screen = Screen::Servers;
-        menu
-    }
-
-    /// Places the cursor over a widget by building the screen and
-    /// looking up where that widget landed -- the same table clicks use.
-    fn point_at(menu: &mut Menu, action: &Action) -> bool {
-        build(menu);
-        if let Some((rect, _)) = menu.hot.iter().find(|(_, a)| a == action) {
-            menu.cursor = Some((rect.centre_x(), rect.centre_y()));
-            true
-        } else {
-            false
-        }
-    }
-
-    #[test]
-    fn selection_wraps_in_both_directions() {
-        let mut menu = menu_with(3);
-        menu.move_selection(-1);
-        assert_eq!(menu.selected, 2, "up from the top wraps to the bottom");
-        menu.move_selection(1);
-        assert_eq!(menu.selected, 0);
-    }
-
-    #[test]
-    fn an_empty_list_does_not_panic() {
-        let mut menu = menu_with(0);
-        menu.move_selection(1);
-        assert!(menu.selected_entry().is_none());
-        assert_eq!(menu.key(Key::Enter), None, "there is nothing to connect to");
-        build(&mut menu);
-    }
-
-    #[test]
-    fn the_main_menu_offers_singleplayer_multiplayer_and_quit() {
-        let mut menu = Menu::new(ServerList::default());
-        build(&mut menu);
-        let actions: Vec<Action> = menu.hot.iter().map(|(_, a)| a.clone()).collect();
-        assert!(actions.contains(&Action::OpenWorlds));
-        assert!(actions.contains(&Action::OpenServers));
-        assert!(actions.contains(&Action::Quit));
-    }
-
-    #[test]
-    fn clicking_a_button_returns_its_action() {
-        let mut menu = Menu::new(ServerList::default());
-        assert!(point_at(&mut menu, &Action::OpenWorlds));
-        assert_eq!(menu.click(), Some(Action::OpenWorlds));
-    }
-
-    #[test]
-    fn clicking_outside_every_widget_does_nothing() {
-        let mut menu = Menu::new(ServerList::default());
-        build(&mut menu);
-        menu.cursor = Some((5.0, -0.99));
-        assert_eq!(menu.click(), None);
-    }
-
-    #[test]
-    fn adding_a_server_stores_it_and_returns_to_the_list() {
-        let mut menu = menu_with(1);
-        menu.apply(Action::Add);
-        assert_eq!(menu.screen, Screen::Editing(None));
-
-        for c in "Friends".chars() {
-            menu.type_char(c);
-        }
-        menu.focus = Field::Address;
-        for c in "play.example.com:7878".chars() {
-            menu.type_char(c);
-        }
-        menu.apply(Action::Save);
-
-        assert_eq!(menu.screen, Screen::Servers);
-        assert_eq!(menu.servers.servers.len(), 2);
-        assert_eq!(menu.servers.servers[1].name, "Friends");
-        assert_eq!(menu.servers.servers[1].address, "play.example.com:7878");
-        assert_eq!(menu.selected, 1, "the new server should be selected");
-    }
-
-    #[test]
-    fn a_bare_host_gets_the_default_port_rather_than_being_rejected() {
-        let mut menu = menu_with(0);
-        menu.apply(Action::Add);
-        menu.focus = Field::Address;
-        for c in "example.com".chars() {
-            menu.type_char(c);
-        }
-        menu.apply(Action::Save);
-        assert_eq!(menu.servers.servers[0].address, "example.com:7878");
-    }
-
-    #[test]
-    fn a_server_with_no_name_is_labelled_with_its_address() {
-        let mut menu = menu_with(0);
-        menu.apply(Action::Add);
-        menu.focus = Field::Address;
-        for c in "1.2.3.4:9999".chars() {
-            menu.type_char(c);
-        }
-        menu.apply(Action::Save);
-        assert_eq!(menu.servers.servers[0].name, "1.2.3.4:9999");
-    }
-
-    #[test]
-    fn an_empty_address_is_refused_and_focuses_the_field_that_is_wrong() {
-        let mut menu = menu_with(0);
-        menu.apply(Action::Add);
-        for c in "No address".chars() {
-            menu.type_char(c);
-        }
-        let result = menu.apply(Action::Save);
-
-        assert_eq!(result, Action::Focus(Field::Address));
-        assert_eq!(menu.screen, Screen::Editing(None), "the form should stay open");
-        assert!(menu.servers.servers.is_empty());
-        assert_eq!(menu.focus, Field::Address);
-        assert!(menu.notice.as_ref().is_some_and(|(_, good)| !good));
-    }
-
-    #[test]
-    fn editing_replaces_an_entry_instead_of_adding_one() {
-        let mut menu = menu_with(3);
-        menu.apply(Action::Edit(1));
-        assert_eq!(menu.screen, Screen::Editing(Some(1)));
-        assert_eq!(menu.name_input.text(), "Server 1", "the form should be pre-filled");
-
-        menu.name_input.set_text("Renamed");
-        menu.apply(Action::Save);
-
-        assert_eq!(menu.servers.servers.len(), 3, "editing must not append");
-        assert_eq!(menu.servers.servers[1].name, "Renamed");
-        assert_eq!(menu.servers.servers[1].address, "10.0.0.1:7878");
-    }
-
-    #[test]
-    fn deleting_keeps_the_selection_on_something_that_exists() {
-        // Deleting the last row used to leave `selected` past the end.
-        let mut menu = menu_with(3);
-        menu.selected = 2;
-        menu.apply(Action::Delete(2));
-        assert_eq!(menu.servers.servers.len(), 2);
-        assert!(menu.selected < menu.servers.servers.len());
-        assert!(menu.selected_entry().is_some());
-    }
-
-    #[test]
-    fn deleting_the_only_server_leaves_a_usable_screen() {
-        let mut menu = menu_with(1);
-        menu.apply(Action::Delete(0));
-        assert!(menu.servers.servers.is_empty());
-        assert!(menu.selected_entry().is_none());
-        build(&mut menu);
-    }
-
-
-    /// **A world's row says what happened in it, not what its file is.**
-    ///
-    /// The row used to be a seed and "3 d ago", which answers neither of
-    /// the questions this screen is opened with: which of these was I
-    /// last in, and which is the one I got through the first winter in.
-    #[test]
-    fn a_worlds_row_says_the_day_the_season_the_size_and_when_it_was_played() {
-        let world = worlds::World {
-            name: "Дом".to_string(),
-            seed: Some(4242),
-            preset: Preset::Normal,
-            zone: Zone::Temperate,
-            scale: Scale::Landforms,
-            world_time: Some(93.5),
-            bytes: 3_300_000,
-            directory: std::path::PathBuf::from("saves/dom"),
-            // Two days before the `now` below.
-            last_played: 1_735_689_600,
-        };
-        let line = world_detail(&world, 1_735_689_600 + 2 * 86_400, Language::Russian);
-        // Day 94 of a world's own calendar is not day 94 of a year:
-        // the calendar starts partway in (`season::WORLD_OPENS_ON_DAY`),
-        // which is why the season is asked for rather than counted.
-        let season = Language::Russian.text(season_name(primitive_shared::season::Season::at(93.5)));
-        for want in ["дн. назад", "01.01.2025", "день 94", season, "3.1 MB", "сид 4242"] {
-            assert!(line.contains(want), "the row does not say {want:?}: {line}");
-        }
-        // ...and the seed is last, because it is the first thing a
-        // narrow row is allowed to lose.
-        assert!(
-            line.rfind("сид").unwrap() > line.rfind("3.1 MB").unwrap(),
-            "the seed is not the last thing in the row: {line}"
-        );
-    }
-
-    #[test]
-    fn a_world_nobody_has_opened_says_so_and_stops() {
-        // Rather than "day 1, spring, 4 kB", which is four facts and no
-        // information about a folder that has never been entered.
-        let world = worlds::World {
-            name: "Fresh".to_string(),
-            seed: None,
-            preset: Preset::Normal,
-            zone: Zone::Temperate,
-            scale: Scale::Landforms,
-            world_time: None,
-            bytes: 0,
-            directory: std::path::PathBuf::new(),
-            last_played: 0,
-        };
-        assert_eq!(world_detail(&world, 9_999_999, Language::English), "never played");
-    }
-
-    /// **RENAME and COPY are pressed where they are drawn**, and the six
-    /// buttons stand in the two rows the screen already had.
-    #[test]
-    fn the_world_list_offers_six_buttons_in_the_two_rows_it_always_had() {
-        let mut menu = Menu::new(ServerList::default());
-        menu.screen = Screen::Worlds;
-        build_over_worlds(&mut menu, 2);
-        let mut rows: Vec<f32> = Vec::new();
-        for wanted in [
-            Action::PlayWorld(0),
-            Action::NewWorld,
-            Action::AskDeleteWorld(0),
-            Action::RenameWorld(0),
-            Action::CopyWorld(0),
-            Action::Back,
-        ] {
-            // **The last target, not the first.** The selected row of
-            // the list is itself a `PlayWorld` -- click to choose, click
-            // again to play -- so asking for the first one finds the row
-            // rather than the button under the panel.
-            let rect = menu
-                .hot
-                .iter()
-                .rev()
-                .find(|(_, action)| *action == wanted)
-                .map(|(rect, _)| *rect)
-                .unwrap_or_else(|| panic!("{wanted:?} is not on the worlds screen"));
-            if !rows.iter().any(|y| (y - rect.y0).abs() < 1e-4) {
-                rows.push(rect.y0);
-            }
-        }
-        assert_eq!(rows.len(), 2, "the six buttons are not in two rows: {rows:?}");
-    }
-
-    #[test]
-    fn nothing_that_acts_on_a_world_is_offered_when_there_are_none() {
-        // The screen a fresh install opens on offers exactly the one
-        // thing there is to do, and BACK.
-        let mut menu = Menu::new(ServerList::default());
-        menu.screen = Screen::Worlds;
-        build_over_worlds(&mut menu, 0);
-        for wanted in [
-            Action::PlayWorld(0),
-            Action::AskDeleteWorld(0),
-            Action::RenameWorld(0),
-            Action::CopyWorld(0),
-        ] {
-            assert!(hot_rect(&menu, &wanted).is_none(), "{wanted:?} is pressable with no worlds");
-        }
-        assert!(hot_rect(&menu, &Action::NewWorld).is_some());
-        assert!(hot_rect(&menu, &Action::Back).is_some());
-    }
-
-    #[test]
-    fn renaming_opens_a_form_that_can_be_typed_into_and_left() {
-        let mut menu = Menu::new(ServerList::default());
-        menu.screen = Screen::Worlds;
-        menu.apply(Action::RenameWorld(0));
-        assert_eq!(menu.screen, Screen::RenamingWorld(0));
-        assert!(menu.accepts_text(), "the rename form refuses letters");
-        for c in "Дом".chars() {
-            menu.type_char(c);
-        }
-        assert_eq!(menu.name_input.text(), "Дом");
-        build(&mut menu);
-        assert!(hot_rect(&menu, &Action::CommitRename(0)).is_some());
-        // Escape is the way out of every form on this menu, and it goes
-        // back to the list rather than to the main menu.
-        menu.key(Key::Escape);
-        assert_eq!(menu.screen, Screen::Worlds);
-    }
-
-    #[test]
-    fn an_empty_rename_cannot_be_pressed() {
-        // The button is dark rather than the form refusing afterwards:
-        // a control that is never right to press should not be pressable.
-        let mut menu = Menu::new(ServerList::default());
-        menu.screen = Screen::Worlds;
-        menu.apply(Action::RenameWorld(0));
-        build(&mut menu);
-        assert!(hot_rect(&menu, &Action::CommitRename(0)).is_none());
-        menu.type_char('A');
-        build(&mut menu);
-        assert!(hot_rect(&menu, &Action::CommitRename(0)).is_some());
-    }
-
-    /// **The line under the new-world form explains the row the player
-    /// is on**, including the two that are typed into.
-    ///
-    /// Before this, tapping NAME or SEED left the help explaining a
-    /// world type nobody was looking at, and the sentence saying what a
-    /// seed *is* could only be reached by stepping a different row.
-    #[test]
-    fn the_help_under_the_new_world_form_follows_the_row_being_touched() {
-        let mut menu = Menu::new(ServerList::default());
-        menu.apply(Action::NewWorld);
-        assert_eq!(menu.explaining, FormRow::Preset);
-        menu.apply(Action::Focus(Field::Seed));
-        assert_eq!(menu.explaining, FormRow::Seed);
-        menu.apply(Action::StepZone(1));
-        assert_eq!(menu.explaining, FormRow::Zone);
-        menu.apply(Action::StepScale(1));
-        assert_eq!(menu.explaining, FormRow::Scale);
-        menu.apply(Action::Focus(Field::Name));
-        assert_eq!(menu.explaining, FormRow::Name);
-    }
-
-    #[test]
-    fn the_scale_row_steps_the_way_its_arrow_points_and_comes_back() {
-        // Newest first: one press forward from the default is the
-        // generator before it, not two versions of the world back.
-        let mut menu = Menu::new(ServerList::default());
-        menu.apply(Action::NewWorld);
-        assert_eq!(menu.world_scale, Scale::default());
-        menu.apply(Action::StepScale(1));
-        assert_eq!(menu.world_scale, Scale::Earth);
-        menu.apply(Action::StepScale(1));
-        assert_eq!(menu.world_scale, Scale::Regional);
-        menu.apply(Action::StepScale(1));
-        assert_eq!(menu.world_scale, Scale::default(), "the list does not wrap");
-        menu.apply(Action::StepScale(-1));
-        assert_eq!(menu.world_scale, Scale::Regional, "back is not the inverse of forward");
-    }
-
-    #[test]
-    fn a_new_form_forgets_the_last_worlds_choices() {
-        // A player who once made an archipelago in the tropics should
-        // not make every world after it out of tropical islands without
-        // having chosen to.
-        let mut menu = Menu::new(ServerList::default());
-        menu.apply(Action::NewWorld);
-        menu.apply(Action::StepScale(1));
-        menu.apply(Action::StepZone(1));
-        menu.apply(Action::Cancel);
-        menu.apply(Action::NewWorld);
-        assert_eq!(menu.world_scale, Scale::default());
-        assert_eq!(menu.world_zone, Zone::Temperate);
-    }
-
-    #[test]
-    fn every_key_the_world_lists_help_line_names_actually_does_something() {
-        // The line under the list is the only place these are written
-        // down, so a key named there and not bound is a lie printed on
-        // the screen.
-        let mut menu = Menu::new(ServerList::default());
-        menu.screen = Screen::Worlds;
-        menu.set_world_count(2);
-        for (key, wanted) in [
-            (Key::Char('n'), Action::NewWorld),
-            (Key::Char('r'), Action::RenameWorld(0)),
-            (Key::Char('c'), Action::CopyWorld(0)),
-        ] {
-            menu.screen = Screen::Worlds;
-            menu.world_selected = 0;
-            assert_eq!(menu.key(key), Some(wanted.clone()), "{key:?} does not do {wanted:?}");
-        }
-        menu.screen = Screen::Worlds;
-        menu.world_selected = 1;
-        assert_eq!(
-            menu.key(Key::Delete { word: false }),
-            Some(Action::AskDeleteWorld(1)),
-        );
-    }
-
-    #[test]
-    fn typing_is_limited_to_characters_the_font_can_draw() {
-        let mut menu = menu_with(0);
-        menu.apply(Action::Add);
-        menu.type_char('A');
-        menu.type_char('\u{2603}'); // a snowman
-        menu.type_char('\n');
-        menu.type_char('B');
-        assert_eq!(menu.name_input.text(), "AB");
-    }
-
-    #[test]
-    fn the_fields_accept_every_alphabet_the_font_speaks() {
-        // The filter is "has a glyph", not "is ASCII": an interface
-        // that says РУССКИЙ must let a world be named in it.
-        let mut menu = menu_with(0);
-        menu.apply(Action::Add);
-        for c in "Дом ćma".chars() {
-            menu.type_char(c);
-        }
-        assert_eq!(menu.name_input.text(), "Дом ćma");
-    }
-
-    #[test]
-    fn a_field_cannot_grow_without_bound() {
-        let mut menu = menu_with(0);
-        menu.apply(Action::Add);
-        for _ in 0..500 {
-            menu.type_char('x');
-        }
-        assert_eq!(menu.name_input.chars(), MAX_NAME);
-    }
-
-    #[test]
-    fn tab_moves_between_the_two_fields() {
-        let mut menu = menu_with(0);
-        menu.apply(Action::Add);
-        assert_eq!(menu.focus, Field::Name);
-        menu.key(Key::Tab);
-        assert_eq!(menu.focus, Field::Address);
-        menu.key(Key::Tab);
-        assert_eq!(menu.focus, Field::Name);
-    }
-
-    #[test]
-    fn backspace_deletes_from_the_focused_field_only() {
-        let mut menu = menu_with(0);
-        menu.apply(Action::Add);
-        menu.name_input.set_text("abc");
-        menu.address_input.set_text("xyz");
-        menu.key(Key::Backspace { word: false });
-        assert_eq!(menu.name_input.text(), "ab");
-        assert_eq!(menu.address_input.text(), "xyz");
-    }
-
-    #[test]
-    fn text_handed_in_by_an_input_method_obeys_the_rules_typing_does() {
-        // The whole point of `set_focused_text` going through
-        // `type_char`. An Android input method holds its own copy of
-        // the field and hands the game the lot; if that arrived as a
-        // plain assignment, every rule about what a field may contain
-        // would apply to a desktop and not to a phone -- and the phone
-        // is where an emoji keyboard is one tap away.
-        let mut menu = menu_with(0);
-        menu.apply(Action::Add);
-        menu.set_focused_text("миру мир 🙂");
-        assert_eq!(menu.name_input.text(), "миру мир ");
-    }
-
-    #[test]
-    fn what_the_input_method_offered_and_what_the_field_kept_are_comparable() {
-        // How the frame loop knows to push the field back at the input
-        // method: it offered something, the field kept less, and the
-        // two now disagree. Without this being observable the editor
-        // would keep an emoji the game had thrown away, and the next
-        // backspace would delete a character the player could not see.
-        let mut menu = menu_with(0);
-        menu.apply(Action::Add);
-        let offered = "hi 🙂";
-        menu.set_focused_text(offered);
-        assert_ne!(menu.focused_text(), offered);
-
-        // ...and agree when nothing was rejected, so the loop is not
-        // pushing text back sixty times a second for no reason.
-        let plain = "hi";
-        menu.set_focused_text(plain);
-        assert_eq!(menu.focused_text(), plain);
-    }
-
-    #[test]
-    fn a_seed_field_still_takes_digits_only_from_an_input_method() {
-        // The seed is parsed as a number when the world is made, so a
-        // field that could hold letters would be a form that looks
-        // filled in and is refused on submit. `type_char` is where that
-        // rule lives, which is why the input method's text goes through
-        // it too.
-        let mut menu = menu_with(0);
-        menu.screen = Screen::CreatingWorld;
-        menu.focus = Field::Seed;
-        menu.set_focused_text("12a34");
-        assert_eq!(menu.seed_input.text(), "1234");
-    }
-
-    #[test]
-    fn a_screen_with_no_field_reports_no_text_to_an_input_method() {
-        // `focused_text` is asked once a frame, on every screen, and
-        // the server list has a `name_input` left over from the last
-        // form it showed. Reporting that would put a stale name into
-        // the input method's buffer for a screen with nothing to type
-        // into.
-        let mut menu = menu_with(1);
-        menu.name_input.set_text("left over");
-        assert!(!menu.accepts_text());
-        assert_eq!(menu.focused_text(), "");
-    }
-
-    #[test]
-    fn typing_outside_the_form_is_ignored() {
-        // Otherwise 'a' on the server list -- which is the "add" shortcut
-        // -- would also end up in a field nobody is looking at.
-        let mut menu = menu_with(1);
-        menu.type_char('z');
-        assert!(menu.name_input.is_empty());
-    }
-
-    #[test]
-    fn a_second_click_on_the_selected_row_connects() {
-        let mut menu = menu_with(3);
-        menu.selected = 0;
-        assert!(point_at(&mut menu, &Action::Select(2)));
-        assert_eq!(menu.click(), Some(Action::Select(2)));
-        assert_eq!(menu.selected, 2);
-        // Now that it is selected, the same row is the play button.
-        assert!(point_at(&mut menu, &Action::Connect(2)));
-        assert_eq!(menu.click(), Some(Action::Connect(2)));
-    }
-
-    #[test]
-    fn a_failure_shows_the_reason_and_offers_a_retry() {
-        let mut menu = menu_with(2);
-        menu.begin_connecting("Server 0".to_string());
-        menu.fail("connection refused by 10.0.0.0:7878".to_string());
-        match &menu.screen {
-            Screen::Failed { label, reason } => {
-                assert_eq!(label, "Server 0");
-                assert!(reason.contains("refused"));
-            }
-            other => panic!("unexpected screen {other:?}"),
-        }
-        build(&mut menu);
-        let actions: Vec<Action> = menu.hot.iter().map(|(_, a)| a.clone()).collect();
-        assert!(actions.contains(&Action::Retry));
-        assert!(actions.contains(&Action::Back));
-        assert_eq!(menu.key(Key::Enter), Some(Action::Retry));
-    }
-
-    #[test]
-    fn the_pause_screen_does_not_hide_the_world_completely() {
-        // It is a pause, not a disconnect: the scrim has to be partly
-        // transparent or the player loses their bearings.
-        let mut menu = menu_with(1);
-        menu.screen = Screen::Paused;
-        let vertices = build(&mut menu);
-        assert!(vertices[0].tint[3] < 0.9, "the pause scrim is opaque");
-        assert!(vertices[0].tint[3] > 0.2, "the pause scrim is invisible");
-    }
-
-    #[test]
-    fn escape_resumes_from_the_pause_screen() {
-        let mut menu = menu_with(1);
-        menu.screen = Screen::Paused;
-        assert_eq!(menu.key(Key::Escape), Some(Action::Resume));
-        let actions: Vec<Action> = {
-            build(&mut menu);
-            menu.hot.iter().map(|(_, a)| a.clone()).collect()
-        };
-        assert!(actions.contains(&Action::LeaveWorld));
-    }
-
-    #[test]
-    fn every_screen_produces_geometry_and_a_way_out() {
-        // A screen with no exit is a hang the player can only fix with
-        // the window's close button.
-        let screens = [
-            Screen::Main,
-            Screen::Worlds,
-            Screen::CreatingWorld,
-            Screen::Servers,
-            Screen::Editing(None),
-            Screen::Settings,
-            Screen::Credits,
-            Screen::Confirm {
-                question: Msg::DeleteThisWorld,
-                detail: "Home".into(),
-                confirm_label: Msg::Delete,
-                action: Box::new(Action::ConfirmedDeleteWorld(0)),
-            },
-            Screen::Connecting { label: "x".into() },
-            Screen::Failed { label: "x".into(), reason: "y".into() },
-            Screen::Paused,
-        ];
-        for screen in screens {
-            let mut menu = menu_with(2);
-            menu.screen = screen.clone();
-            let vertices = build(&mut menu);
-            assert!(!vertices.is_empty(), "{screen:?} drew nothing");
-            assert!(
-                !menu.hot.is_empty(),
-                "{screen:?} has no clickable way out"
-            );
-        }
-    }
-
-    #[test]
-    fn every_screen_survives_an_empty_and_an_awkward_state() {
-        // Layout code indexes into lists and slices strings; the states
-        // that break it are the empty list and the over-long value, and
-        // neither is reachable from the happy path a person tests by
-        // hand.
-        let fixture = WorldFixture::new(&[]);
-        let long = "W".repeat(200);
-        let screens = [
-            Screen::Worlds,
-            Screen::CreatingWorld,
-            Screen::Servers,
-            Screen::Settings,
-            Screen::Confirm {
-                question: Msg::DeleteThisWorld,
-                detail: long.clone(),
-                confirm_label: Msg::Delete,
-                action: Box::new(Action::Cancel),
-            },
-            Screen::Failed {
-                label: long.clone(),
-                reason: long.clone(),
-            },
-        ];
-        for screen in screens {
-            let mut menu = Menu::new(ServerList::default());
-            menu.screen = screen.clone();
-            menu.name_input.set_text(long.clone());
-            menu.address_input.set_text(long.clone());
-            menu.seed_input.set_text("9".repeat(10));
-            menu.editing_username = true;
-            // Selections deliberately past the end of both lists.
-            menu.selected = 99;
-            menu.world_selected = 99;
-            assert!(
-                !menu.build(&fixture.ctx()).is_empty(),
-                "{screen:?} drew nothing"
-            );
-        }
-    }
-
-    #[test]
-    fn the_server_file_round_trips() {
-        let list = ServerList {
-            servers: vec![ServerEntry {
-                name: "Local server".to_string(),
-                address: "127.0.0.1:7878".to_string(),
-            }],
-        };
-        let text = toml::to_string_pretty(&list).unwrap();
-        let parsed: ServerList = toml::from_str(&text).unwrap();
-        assert_eq!(parsed.servers.len(), 1);
-        assert_eq!(parsed.servers[0].address, list.servers[0].address);
-    }
-
-    #[test]
-    fn an_empty_server_file_is_valid_rather_than_an_error() {
-        // Deleting every server in the UI writes exactly this, and it
-        // has to be readable next time.
-        let parsed: ServerList = toml::from_str("servers = []").unwrap();
-        assert!(parsed.servers.is_empty());
-    }
-
-    #[test]
-    fn arrow_keys_walk_the_main_menu_and_enter_presses() {
-        let mut menu = Menu::new(ServerList::default());
-        assert_eq!(menu.key(Key::Enter), None, "nothing is focused yet");
-        menu.key(Key::Down);
-        assert_eq!(menu.key(Key::Enter), Some(Action::OpenWorlds));
-    }
-
-    #[test]
-    fn moving_the_mouse_takes_the_highlight_from_the_keyboard() {
-        // Two highlights at once leaves the player unsure which one
-        // Enter would press.
-        let mut menu = Menu::new(ServerList::default());
-        menu.key(Key::Down);
-        assert!(menu.button_focus.is_some());
-        menu.set_cursor(Some((0.0, 0.0)));
-        assert!(menu.button_focus.is_none());
-    }
-
-    #[test]
-    fn changing_screen_clears_the_keyboard_highlight() {
-        // Regression: the pause screen used to open with its third
-        // button lit because the main menu had been left on index 2.
-        let mut menu = Menu::new(ServerList::default());
-        // Derived, not written down: a hardcoded index here breaks
-        // every time a menu entry is added, which says nothing about
-        // the behaviour the test is actually for.
-        let last = menu.focus_actions().len() - 1;
-        menu.key(Key::Up); // wraps to the last entry
-        assert_eq!(menu.button_focus, Some(last));
-        menu.apply(Action::OpenServers);
-        assert_eq!(menu.button_focus, None);
-    }
-
-    // --- worlds ---
-
-    /// A fixture with real worlds in a temp folder, since the world
-    /// screens are about a list that exists on disk.
-    struct WorldFixture {
-        settings: ClientSettings,
-        worlds: Worlds,
-        root: std::path::PathBuf,
-    }
-
-    impl WorldFixture {
-        fn new(names: &[&str]) -> Self {
-            let root = std::env::temp_dir().join(format!(
-                "primitive-menu-worlds-{}-{:?}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-            std::fs::create_dir_all(&root).unwrap();
-            let mut worlds = Worlds::load(&root);
-            for (i, name) in names.iter().enumerate() {
-                worlds.create(name, 100 + i as u32, Preset::Normal).unwrap();
-            }
-            Self {
-                settings: ClientSettings::default(),
-                worlds,
-                root,
-            }
-        }
-
-        fn ctx(&self) -> MenuContext<'_> {
-            MenuContext {
-                version: "test",
-                font: crate::engine::texture::FontAtlas::for_test(),
-                settings: &self.settings,
-                worlds: &self.worlds,
-                background: Backdrop::Bare,
-                layout: widgets::Layout::desktop(),
-            }
-        }
-    }
-
-    impl Drop for WorldFixture {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.root);
-        }
-    }
-
-    #[test]
-    fn singleplayer_opens_the_world_list_rather_than_a_world() {
-        // There is more than one world now, so the main menu cannot go
-        // straight into one.
-        let mut menu = Menu::new(ServerList::default());
-        assert!(point_at(&mut menu, &Action::OpenWorlds));
-        assert_eq!(menu.click(), Some(Action::OpenWorlds));
-        assert_eq!(menu.screen, Screen::Worlds);
-    }
-
-    /// Names enough to overflow whatever the panel has room for.
-    fn many_names(count: usize) -> Vec<String> {
-        (0..count).map(|i| format!("World {i}")).collect()
-    }
-
-    /// Builds the world screen once and reports how many rows fit.
-    fn open_worlds(menu: &mut Menu, fixture: &WorldFixture) -> usize {
-        menu.screen = Screen::Worlds;
-        menu.build(&fixture.ctx());
-        menu.world_visible
-    }
-
-    #[test]
-    fn a_list_longer_than_the_panel_scrolls_with_the_wheel() {
-        // The wheel used to do nothing at all on a menu -- the handler
-        // returned before it looked at what was on screen -- so the only
-        // way down a long list was the arrow keys.
-        let names = many_names(40);
-        let fixture = WorldFixture::new(&names.iter().map(String::as_str).collect::<Vec<_>>());
-        let mut menu = Menu::new(ServerList::default());
-        let visible = open_worlds(&mut menu, &fixture);
-        assert!(visible < 40, "the fixture has to overflow the panel");
-        assert_eq!(menu.world_scroll, 0);
-
-        menu.scroll(3);
-        assert_eq!(menu.world_scroll, 3, "the wheel did not move the list");
-        // ...and it did not drag the selection along with it. Scrolling
-        // past the world you meant to open and then pressing Enter must
-        // not load a different one.
-        assert_eq!(menu.world_selected, 0);
-
-        menu.scroll(-10);
-        assert_eq!(menu.world_scroll, 0, "it scrolled off the top");
-    }
-
-    #[test]
-    fn the_list_cannot_be_scrolled_past_its_own_end() {
-        // A page of blank rows below the last world is how a player
-        // concludes that the one they are looking for failed to load.
-        let names = many_names(12);
-        let fixture = WorldFixture::new(&names.iter().map(String::as_str).collect::<Vec<_>>());
-        let mut menu = Menu::new(ServerList::default());
-        let visible = open_worlds(&mut menu, &fixture);
-
-        menu.scroll(1000);
-        assert_eq!(menu.world_scroll, 12 - visible, "overscrolled past the end");
-        menu.build(&fixture.ctx());
-        assert_eq!(menu.world_scroll, 12 - visible, "the rebuild moved it");
-    }
-
-    #[test]
-    fn a_short_list_does_not_scroll_at_all() {
-        let fixture = WorldFixture::new(&["Alpha", "Beta"]);
-        let mut menu = Menu::new(ServerList::default());
-        open_worlds(&mut menu, &fixture);
-        menu.scroll(5);
-        assert_eq!(menu.world_scroll, 0, "two worlds should not scroll");
-    }
-
-    #[test]
-    fn the_selection_stays_on_screen_without_dragging_the_list_about() {
-        // The old rule was `first = selected - (visible - 1)`, which
-        // pins the highlighted row to the bottom line: the list moved on
-        // *every* press and the rows slid under a stationary highlight.
-        // Only a selection that has left the window may move it, and
-        // only by enough to bring it back.
-        let names = many_names(30);
-        let fixture = WorldFixture::new(&names.iter().map(String::as_str).collect::<Vec<_>>());
-        let mut menu = Menu::new(ServerList::default());
-        let visible = open_worlds(&mut menu, &fixture);
-
-        // Down the window: the highlight moves, the list does not.
-        for _ in 1..visible {
-            menu.move_world_selection(1);
-            assert_eq!(menu.world_scroll, 0, "the list moved while there was room");
-        }
-        // One more, and it follows by exactly one row.
-        menu.move_world_selection(1);
-        assert_eq!(menu.world_scroll, 1);
-
-        // Wrapping round to the end brings the end into view.
-        menu.world_selected = 0;
-        menu.move_world_selection(-1);
-        assert_eq!(menu.world_selected, 29);
-        assert!(
-            menu.world_scroll + visible > 29,
-            "the last row is off screen at scroll {}",
-            menu.world_scroll
-        );
-    }
-
-    #[test]
-    fn deleting_a_world_does_not_leave_the_list_below_its_end() {
-        let names = many_names(20);
-        let fixture = WorldFixture::new(&names.iter().map(String::as_str).collect::<Vec<_>>());
-        let mut menu = Menu::new(ServerList::default());
-        open_worlds(&mut menu, &fixture);
-        menu.scroll(1000);
-        let scrolled = menu.world_scroll;
-        assert!(scrolled > 0);
-
-        // The list is suddenly short. Nothing here deletes worlds from
-        // disk; what matters is that the count the screen is told about
-        // is the one the scroll is clamped against.
-        menu.set_world_count(3);
-        assert_eq!(menu.world_scroll, 0);
-    }
-
-    #[test]
-    fn every_world_gets_a_row_and_the_selected_one_plays() {
-        let fixture = WorldFixture::new(&["Alpha", "Beta"]);
-        let mut menu = Menu::new(ServerList::default());
-        menu.screen = Screen::Worlds;
-        menu.build(&fixture.ctx());
-
-        let actions: Vec<Action> = menu.hot.iter().map(|(_, a)| a.clone()).collect();
-        assert!(actions.contains(&Action::NewWorld));
-        // The selected row is the play button; the other is a select.
-        assert!(actions.contains(&Action::PlayWorld(0)));
-        assert!(actions.contains(&Action::SelectWorld(1)));
-    }
-
-    #[test]
-    fn the_new_world_form_takes_a_name_and_a_numeric_seed() {
-        let mut menu = Menu::new(ServerList::default());
-        menu.apply(Action::NewWorld);
-        assert_eq!(menu.screen, Screen::CreatingWorld);
-
-        for c in "Home".chars() {
-            menu.type_char(c);
-        }
-        menu.key(Key::Tab);
-        assert_eq!(menu.focus, Field::Seed);
-        // Letters must not reach a field that has to parse as a number.
-        for c in "12a3".chars() {
-            menu.type_char(c);
-        }
-        assert_eq!(menu.name_input.text(), "Home");
-        assert_eq!(menu.seed_input.text(), "123");
-    }
-
-    #[test]
-    fn the_form_offers_a_world_type_and_steps_through_it() {
-        // The row has to be reachable with the mouse and it has to come
-        // back to where it started: every preset once and a step of one,
-        // so a player who clicks round is where they were rather than one
-        // world type further on for ever. Two again: the branching trees
-        // were a third stop until they became the ordinary world.
-        let mut menu = Menu::new(ServerList::default());
-        menu.apply(Action::NewWorld);
-        assert_eq!(menu.world_preset, Preset::Normal);
-
-        let fixture = Fixture::new();
-        menu.build(&fixture.ctx());
-        assert!(
-            menu.hot.iter().any(|(_, a)| *a == Action::StepPreset(1)),
-            "the form has no control for the world type"
-        );
-
-        menu.apply(Action::StepPreset(1));
-        assert_eq!(menu.world_preset, Preset::Test);
-        menu.apply(Action::StepPreset(1));
-        assert_eq!(menu.world_preset, Preset::Normal);
-        menu.apply(Action::StepPreset(-1));
-        assert_eq!(menu.world_preset, Preset::Test);
-    }
-
-    #[test]
-    fn the_form_lays_a_new_world_in_the_temperate_zone_unless_told_otherwise() {
-        // The zone is the one choice a player cannot take back by walking,
-        // so the default is the world the game was built in, the control
-        // is on the form where the player can see it, it steps round every
-        // zone and back, and opening the form again forgets the last one.
-        let mut menu = Menu::new(ServerList::default());
-        menu.apply(Action::NewWorld);
-        assert_eq!(menu.world_zone, Zone::Temperate);
-
-        let fixture = Fixture::new();
-        menu.build(&fixture.ctx());
-        assert!(
-            menu.hot.iter().any(|(_, a)| *a == Action::StepZone(1)),
-            "the form has no control for where the world is laid"
-        );
-
-        for _ in 0..Zone::ALL.len() {
-            menu.apply(Action::StepZone(1));
-        }
-        assert_eq!(menu.world_zone, Zone::Temperate, "stepping round every zone did not come back");
-        menu.apply(Action::StepZone(-1));
-        assert_eq!(menu.world_zone, Zone::DryBelt);
-        menu.apply(Action::Cancel);
-        menu.apply(Action::NewWorld);
-        assert_eq!(menu.world_zone, Zone::Temperate);
-    }
-
-    #[test]
-    fn opening_the_form_forgets_the_last_world_type() {
-        // Everything else on this form is cleared when it opens -- the
-        // name and the seed -- and the type has to go with them, or a
-        // player who once made a test world quietly makes another one
-        // every time afterwards.
-        let mut menu = Menu::new(ServerList::default());
-        menu.apply(Action::NewWorld);
-        menu.apply(Action::StepPreset(1));
-        assert_eq!(menu.world_preset, Preset::Test);
-        menu.apply(Action::Cancel);
-        menu.apply(Action::NewWorld);
-        assert_eq!(menu.world_preset, Preset::Normal);
-    }
-
-    #[test]
-    fn a_seed_cannot_be_longer_than_a_u32() {
-        let mut menu = Menu::new(ServerList::default());
-        menu.apply(Action::NewWorld);
-        menu.focus = Field::Seed;
-        for _ in 0..40 {
-            menu.type_char('9');
-        }
-        assert!(menu.seed_input.text().parse::<u64>().unwrap() > 0);
-        assert!(menu.seed_input.chars() <= MAX_SEED_DIGITS);
-    }
-
-    #[test]
-    fn deleting_a_world_goes_through_a_confirmation_first() {
-        // Deleting a world removes a folder tree. One misclick must not
-        // be enough.
-        let mut menu = Menu::new(ServerList::default());
-        menu.screen = Screen::Worlds;
-        let action = menu.apply(Action::AskDeleteWorld(0));
-
-        assert_eq!(action, Action::AskDeleteWorld(0));
-        match &menu.screen {
-            Screen::Confirm { action, .. } => {
-                assert_eq!(**action, Action::ConfirmedDeleteWorld(0));
-            }
-            other => panic!("expected a confirmation, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn the_confirmation_screen_does_not_bind_enter_to_the_destructive_answer() {
-        // Enter is what a player presses without reading. It must not
-        // be what deletes their world.
-        let mut menu = Menu::new(ServerList::default());
-        menu.apply(Action::AskDeleteWorld(0));
-        assert_eq!(menu.key(Key::Enter), None);
-        assert!(matches!(menu.screen, Screen::Confirm { .. }), "it acted anyway");
-
-        assert_eq!(menu.key(Key::Escape), Some(Action::Cancel));
-        assert_eq!(menu.screen, Screen::Worlds);
-    }
-
-    #[test]
-    fn the_confirmation_screen_names_what_it_will_delete() {
-        let mut menu = Menu::new(ServerList::default());
-        menu.apply(Action::AskDeleteWorld(3));
-        menu.set_confirm_detail("Doomed".to_string());
-        match &menu.screen {
-            Screen::Confirm { detail, .. } => assert_eq!(detail, "Doomed"),
-            other => panic!("unexpected screen {other:?}"),
-        }
-    }
-
-    #[test]
-    fn confirming_returns_the_action_that_was_asked_about() {
-        let mut menu = Menu::new(ServerList::default());
-        menu.apply(Action::AskDeleteWorld(2));
-        // Not index 0: the gate must carry the index it was opened with.
-        assert_eq!(menu.key(Key::Char('y')), Some(Action::ConfirmedDeleteWorld(2)));
-        assert_eq!(menu.screen, Screen::Worlds);
-    }
-
-    // --- settings ---
-
-    #[test]
-    fn every_setting_is_reachable_by_scrolling() {
-        // The screen is a window onto the list now, so no single frame
-        // shows every row -- but every row must be shown by *some*
-        // scroll position, and the scroll must be able to reach it.
-        let mut menu = Menu::new(ServerList::default());
-        menu.screen = Screen::Settings;
-        let mut fixture = Fixture::new();
-        // With the wallpaper off its block choice is deliberately
-        // inert, so turn it on to see every control.
-        fixture.settings.menu_background = true;
-
-        let mut reachable = Vec::new();
-        loop {
-            menu.build(&fixture.ctx());
-            for setting in Setting::ALL {
-                let has_control = menu.hot.iter().any(|(_, a)| match a {
-                    Action::Tweak(s, _) => *s == setting,
-                    Action::EditUsername | Action::CommitUsername => setting.is_text(),
-                    _ => false,
-                });
-                if has_control && !reachable.contains(&setting) {
-                    reachable.push(setting);
-                }
-            }
-            let before = menu.settings_scroll;
-            menu.scroll_settings(1);
-            if menu.settings_scroll == before {
-                break;
-            }
-        }
-        for setting in Setting::ALL {
-            assert!(
-                reachable.contains(&setting),
-                "{:?} has no way to change it at any scroll position",
-                setting
-            );
-        }
-    }
-
-    #[test]
-    fn the_settings_list_scrolls_and_stops_at_both_ends() {
-        let mut menu = Menu::new(ServerList::default());
-        menu.screen = Screen::Settings;
-        let fixture = Fixture::new();
-        menu.build(&fixture.ctx());
-
-        // Something must be off screen: the screen exists because the
-        // list outgrew one panel.
-        assert!(
-            menu.settings_visible < Setting::ALL.len(),
-            "every row fits; the scrollbar has nothing to do"
-        );
-
-        menu.scroll_settings(-5);
-        assert_eq!(menu.settings_scroll, 0, "scrolled above the first row");
-        menu.scroll_settings(1000);
-        assert_eq!(
-            menu.settings_scroll,
-            Setting::ALL.len() - menu.settings_visible,
-            "scrolled past the last row"
-        );
-    }
-
-    #[test]
-    fn opening_the_settings_starts_at_the_top_of_the_list() {
-        let mut menu = Menu::new(ServerList::default());
-        menu.screen = Screen::Settings;
-        let fixture = Fixture::new();
-        menu.build(&fixture.ctx());
-        menu.scroll_settings(1000);
-        assert_ne!(menu.settings_scroll, 0);
-        menu.apply(Action::Back);
-        menu.apply(Action::OpenSettings);
-        assert_eq!(menu.settings_scroll, 0);
-    }
-
-    #[test]
-    fn the_resolution_row_walks_from_automatic_up_to_every_pixel_and_back() {
-        let mut settings = ClientSettings::default();
-        // Wherever the platform starts it, held left it arrives at the
-        // game's own choice and stays there: AUTO is the bottom of the
-        // row, not a state you can only leave.
-        for _ in 0..50 {
-            Setting::Resolution.step(&mut settings, -1);
-        }
-        assert_eq!(settings.resolution_scale, None);
-        assert_eq!(
-            Setting::Resolution.value(&settings),
-            settings.language.text(Msg::Auto),
-        );
-
-        // One step right off AUTO is the lowest share, not a jump back
-        // to full size -- a player stepping away from the automatic
-        // choice is looking for the neighbouring step.
-        Setting::Resolution.step(&mut settings, 1);
-        assert_eq!(settings.resolution_scale, Some(0.6));
-
-        for _ in 0..50 {
-            Setting::Resolution.step(&mut settings, 1);
-        }
-        assert_eq!(settings.resolution_scale, Some(1.0));
-        assert_eq!(Setting::Resolution.value(&settings), "100%");
-    }
-
-    #[test]
-    fn a_hand_edited_resolution_steps_to_the_share_beside_it_rather_than_to_an_end() {
-        // A file saying 0.73 is between two steps. The row has to treat
-        // it as the nearer one, or a single press throws away a value
-        // the player typed on purpose.
-        let hand_edited = || ClientSettings {
-            resolution_scale: Some(0.73),
-            ..ClientSettings::default()
-        };
-        let mut settings = hand_edited();
-        Setting::Resolution.step(&mut settings, 1);
-        assert_eq!(settings.resolution_scale, Some(0.8));
-        let mut settings = hand_edited();
-        Setting::Resolution.step(&mut settings, -1);
-        assert_eq!(settings.resolution_scale, Some(0.7));
-    }
-
-    #[test]
-    fn stepping_a_setting_changes_it_and_stays_within_its_limits() {
-        let mut settings = ClientSettings::default();
-        let before = settings.render_distance_chunks;
-        Setting::RenderDistance.step(&mut settings, 1);
-        assert_eq!(settings.render_distance_chunks, before + 1);
-
-        // Held down at the edge, it stops rather than going nonsensical.
-        for _ in 0..200 {
-            Setting::RenderDistance.step(&mut settings, 1);
-        }
-        assert!(settings.render_distance_chunks <= 24);
-        for _ in 0..500 {
-            Setting::RenderDistance.step(&mut settings, -1);
-        }
-        assert!(settings.render_distance_chunks >= 1);
-    }
-
-    /// A name typed into the settings survives leaving the screen.
-    ///
-    /// **Pressing Enter used to be the only way it ever reached the
-    /// settings**, and Enter is a key -- so on a phone, where the
-    /// keyboard is dismissed by tapping away or by the back gesture,
-    /// the name was typed, the screen was left the ordinary way, and
-    /// nothing was saved. Reported from a device as "the username is
-    /// not saved".
-    #[test]
-    fn a_name_typed_into_the_settings_survives_leaving_the_screen() {
-        let mut menu = Menu::new(ServerList::default());
-        menu.apply(Action::OpenSettings);
-        menu.editing_username = true;
-        menu.name_input.set_text("borya");
-
-        // Left the ordinary way -- no Enter anywhere.
-        menu.apply(Action::Back);
-        assert_eq!(
-            menu.take_typed_username().as_deref(),
-            Some("borya"),
-            "the name typed into the field did not survive leaving the screen",
-        );
-        // Drained, not merely read: a second save must not re-apply a
-        // name the player has since changed by other means.
-        assert_eq!(menu.take_typed_username(), None, "the name was handed over twice");
-    }
-
-    /// ...and the two ways of saying "never mind" still mean it.
-    #[test]
-    fn cancelling_a_name_edit_throws_the_typing_away() {
-        for abandon in [Action::Cancel, Action::OpenSettings] {
-            let mut menu = Menu::new(ServerList::default());
-            menu.apply(Action::OpenSettings);
-            menu.editing_username = true;
-            menu.name_input.set_text("typed and regretted");
-            menu.apply(abandon.clone());
-            assert_eq!(
-                menu.take_typed_username(),
-                None,
-                "{abandon:?} kept a name the player abandoned",
-            );
-        }
-
-        // Escape, inside the field itself.
-        let mut menu = Menu::new(ServerList::default());
-        menu.apply(Action::OpenSettings);
-        menu.editing_username = true;
-        menu.name_input.set_text("typed and regretted");
-        menu.key(Key::Escape);
-        assert!(!menu.editing_username, "escape did not leave the field");
-        assert_eq!(menu.take_typed_username(), None, "escape kept the typing");
-    }
-
-    #[test]
-    fn toggles_flip_regardless_of_which_button_was_pressed() {
-        // A switch has no "less" and "more", so both directions have to
-        // mean the same thing -- otherwise one of them looks broken.
-        let mut settings = ClientSettings::default();
-        let before = settings.vsync;
-        Setting::Vsync.step(&mut settings, 1);
-        assert_ne!(settings.vsync, before);
-        Setting::Vsync.step(&mut settings, -1);
-        assert_eq!(settings.vsync, before);
-    }
-
-    #[test]
-    fn the_leaf_and_stone_distance_rows_are_pressed_where_they_are_drawn_and_walk_their_stops() {
-        // Both rows were added below the first panel's worth, so each is
-        // scrolled to, and pressed through `click` -- the hit test a
-        // player's finger goes through -- rather than by calling `step`,
-        // which would pass however far the button had drifted from its
-        // picture.
-        let fixture = Fixture::new();
-        for (row, plus) in [(Setting::TransparentLeaves, true), (Setting::ReliefDistance, true), (Setting::TransparentLeaves, false)] {
-            let mut menu = Menu::new(ServerList::default());
-            menu.screen = Screen::Settings;
-            let wanted = Action::Tweak(row, if plus { 1 } else { -1 });
-            let rect = loop {
-                menu.build(&fixture.ctx());
-                if let Some(rect) = hot_rect(&menu, &wanted) {
-                    break rect;
-                }
-                let before = menu.settings_scroll;
-                menu.scroll_settings(1);
-                assert_ne!(menu.settings_scroll, before, "no scroll position shows the {row:?} row");
-            };
-            menu.cursor = Some((rect.centre_x(), rect.centre_y()));
-            assert_eq!(menu.click(), Some(wanted), "pressing the middle of {row:?}'s button pressed something else");
-        }
-
-        // The leaves walk from solid everywhere to see-through everywhere
-        // and stop at both ends, showing words at the ends and chunks
-        // between.
-        let mut settings = fixture.settings.clone();
-        settings.transparent_leaves_chunks = 0;
-        assert_eq!(Setting::TransparentLeaves.value(&settings), settings.language.text(Msg::Off));
-        Setting::TransparentLeaves.step(&mut settings, -1);
-        assert_eq!(settings.transparent_leaves_chunks, 0, "stepped below solid everywhere");
-        let mut shown = Vec::new();
-        for _ in 0..crate::settings::TRANSPARENT_LEAVES_STOPS.len() + 2 {
-            Setting::TransparentLeaves.step(&mut settings, 1);
-            shown.push(settings.transparent_leaves_chunks);
-        }
-        assert_eq!(settings.transparent_leaves_chunks, crate::engine::lod::LEAVES_SEE_THROUGH_EVERYWHERE);
-        assert_eq!(Setting::TransparentLeaves.value(&settings), settings.language.text(Msg::Everywhere));
-        assert!(shown.windows(2).all(|w| w[0] <= w[1]), "the row went backwards: {shown:?}");
-        settings.transparent_leaves_chunks = 6;
-        assert_eq!(Setting::TransparentLeaves.value(&settings), format!("6 {}", settings.language.text(Msg::Chunks)));
-
-        // The stones reach "off", which is flat everywhere.
-        settings.relief_chunks = crate::engine::lod::RELIEF_CHUNKS;
-        for _ in 0..crate::settings::RELIEF_STOPS.len() {
-            Setting::ReliefDistance.step(&mut settings, -1);
-        }
-        assert_eq!(settings.relief_chunks, 0);
-        assert_eq!(Setting::ReliefDistance.value(&settings), settings.language.text(Msg::Off));
-    }
-
-    #[test]
-    fn the_shadows_row_is_pressed_where_it_is_drawn_and_turns_them_on() {
-        // The row is below the first panel's worth, so it has to be
-        // scrolled to -- and a control that is recorded somewhere other
-        // than where its row is drawn is exactly the fault a click at
-        // its own centre would miss, so the click goes through `click`,
-        // the same hit test a player's finger does.
-        let mut menu = Menu::new(ServerList::default());
-        menu.screen = Screen::Settings;
-        let fixture = Fixture::new();
-        let mut settings = fixture.settings.clone();
-        assert!(!settings.shadows.is_on(), "the fixture starts with shadows on");
-        let rect = loop {
-            menu.build(&fixture.ctx());
-            let found = menu
-                .hot
-                .iter()
-                .find(|(_, action)| matches!(action, Action::Tweak(Setting::Shadows, _)))
-                .map(|(rect, _)| *rect);
-            if let Some(rect) = found {
-                break rect;
-            }
-            let before = menu.settings_scroll;
-            menu.scroll_settings(1);
-            assert_ne!(menu.settings_scroll, before, "no scroll position shows the shadows row");
-        };
-        menu.cursor = Some((rect.centre_x(), rect.centre_y()));
-        let Some(Action::Tweak(Setting::Shadows, delta)) = menu.click() else {
-            panic!("pressing the middle of the shadows switch did not press it");
-        };
-        Setting::Shadows.step(&mut settings, delta);
-        assert_eq!(settings.shadows, crate::engine::shadow::Mode::Hard, "pressing the switch did not turn hard shadows on");
-        assert_eq!(Setting::Shadows.value(&settings), settings.language.text(Msg::ShadowsHard));
-        // Round the three steps and back, not stuck at the last one.
-        Setting::Shadows.step(&mut settings, delta);
-        assert_eq!(settings.shadows, crate::engine::shadow::Mode::Soft);
-        Setting::Shadows.step(&mut settings, delta);
-        assert!(!settings.shadows.is_on(), "the third press did not turn shadows off again");
-    }
-
-    /// The row `setting`'s `+` button, scrolled to, and the rect it was
-    /// recorded at. Panics if no scroll position shows the row, which is
-    /// the other half of what these tests are checking.
-    fn plus_of(menu: &mut Menu, fixture: &Fixture, setting: Setting) -> Rect {
-        loop {
-            menu.build(&fixture.ctx());
-            let found = menu
-                .hot
-                .iter()
-                .filter(|(_, action)| matches!(action, Action::Tweak(row, 1) if *row == setting))
-                .map(|(rect, _)| *rect)
-                .next_back();
-            if let Some(rect) = found {
-                return rect;
-            }
-            let before = menu.settings_scroll;
-            menu.scroll_settings(1);
-            assert_ne!(menu.settings_scroll, before, "no scroll position shows the {setting:?} row");
-        }
-    }
-
-    #[test]
-    fn the_fire_row_is_pressed_where_it_is_drawn_and_walks_its_hearths() {
-        use crate::engine::lamp_shadow::FireShadows;
-        let mut menu = Menu::new(ServerList::default());
-        menu.screen = Screen::Settings;
-        let fixture = Fixture::new();
-        let mut settings = fixture.settings.clone();
-        // The row only has anything to say with the shadows on: see
-        // `Setting::FireShadows`.
-        settings.shadows = crate::engine::shadow::Mode::Hard;
-        let rect = plus_of(&mut menu, &fixture, Setting::FireShadows);
-        menu.cursor = Some((rect.centre_x(), rect.centre_y()));
-        let Some(Action::Tweak(Setting::FireShadows, delta)) = menu.click() else {
-            panic!("pressing the middle of the fire row's `+` did not press it");
-        };
-        assert_eq!(delta, 1, "the right-hand button asks for fewer fires");
-        // It starts at ALL -- the game before the row -- so the way to
-        // watch it move is down.
-        assert_eq!(settings.fire_shadows, FireShadows::All);
-        for wanted in [FireShadows::Few, FireShadows::One, FireShadows::Off, FireShadows::Off] {
-            Setting::FireShadows.step(&mut settings, -delta);
-            assert_eq!(settings.fire_shadows, wanted, "the row did not walk down to {wanted:?}");
-        }
-        Setting::FireShadows.step(&mut settings, delta);
-        assert_eq!(settings.fire_shadows, FireShadows::One, "the row would not come back up");
-        assert_eq!(Setting::FireShadows.value(&settings), settings.language.text(Msg::FireShadowsOne));
-        // ...and with the shadows off it says OFF whatever it holds,
-        // because there is no shadowed pipeline for a fire to draw through.
-        settings.fire_shadows = FireShadows::All;
-        settings.shadows = crate::engine::shadow::Mode::Off;
-        assert_eq!(Setting::FireShadows.value(&settings), settings.language.text(Msg::Off), "the row promised shadows with the shadows off");
-    }
-
-    #[test]
-    fn the_preset_row_is_pressed_where_it_is_drawn_and_sets_the_whole_screen() {
-        use crate::settings::Preset;
-        let mut menu = Menu::new(ServerList::default());
-        menu.screen = Screen::Settings;
-        let fixture = Fixture::new();
-        let mut settings = fixture.settings.clone();
-        let rect = plus_of(&mut menu, &fixture, Setting::Preset);
-        menu.cursor = Some((rect.centre_x(), rect.centre_y()));
-        let Some(Action::Tweak(Setting::Preset, delta)) = menu.click() else {
-            panic!("pressing the middle of the preset row's `+` did not press it");
-        };
-        assert_eq!(delta, 1);
-        // Walked to the top and back to the bottom, and at every step the
-        // whole screen is the step's table -- not a field of it.
-        let mut seen = vec![Preset::of(&settings)];
-        for _ in 0..8 {
-            Setting::Preset.step(&mut settings, delta);
-            let now = Preset::of(&settings);
-            assert_eq!(settings.graphics(), now.graphics(), "the row moved and the screen did not follow it");
-            seen.push(now);
-        }
-        assert_eq!(*seen.last().expect("a step"), Preset::Ultra, "the row does not reach the top");
-        for _ in 0..8 {
-            Setting::Preset.step(&mut settings, -delta);
-        }
-        assert_eq!(Preset::of(&settings), Preset::Potato, "the row does not reach the bottom");
-        assert_eq!(settings.graphics(), Preset::Potato.graphics());
-    }
-
-    #[test]
-    fn stepping_a_row_the_set_owns_turns_the_set_to_your_own_and_nothing_else_does() {
-        // **The row must not be able to lie**, which is the whole reason
-        // the set is worked out from the settings rather than remembered:
-        // a screen reading ВЫСОКИЙ while the settings are something else
-        // is the failure this was asked to prevent.
-        //
-        // Written without a list of "the rows the set owns" on purpose.
-        // The question is asked of the settings themselves -- did this
-        // step change anything `settings::Graphics` holds? -- so a row
-        // added to the screen later is covered the day it is added, and a
-        // field added to `Graphics` and forgotten in `set_graphics` fails
-        // here rather than in a player's menu.
-        use crate::settings::Preset;
-        for preset in Preset::CHOOSABLE {
-            for setting in Setting::ALL {
-                if setting == Setting::Preset {
-                    continue;
-                }
-                for delta in [-1, 1] {
-                    let mut settings = ClientSettings::default();
-                    settings.set_graphics(preset.graphics());
-                    settings.sanitize();
-                    let before = settings.graphics();
-                    setting.step(&mut settings, delta);
-                    let now = Preset::of(&settings);
-                    if settings.graphics() == before {
-                        assert_eq!(now, preset, "{preset:?}: {setting:?} {delta:+} changed nothing the set owns and moved the set to {now:?}");
-                    } else {
-                        assert_eq!(now, Preset::Custom, "{preset:?}: {setting:?} {delta:+} changed the picture and the set still reads {now:?}");
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn the_preset_row_steps_out_of_your_own_onto_the_set_this_machine_ships() {
-        // СВОЙ is not on the ring -- there is no table to apply -- so the
-        // first press has to land somewhere, and the one place that is not
-        // a surprise is where this machine started. A naive "step from the
-        // position before the first" would land on POTATO and take a
-        // player who nudged one row down to four chunks.
-        use crate::settings::Preset;
-        let mut settings = ClientSettings::default();
-        Setting::RenderDistance.step(&mut settings, 1);
-        assert_eq!(Preset::of(&settings), Preset::Custom, "one row stepped and the set did not notice");
-        for delta in [-1, 1] {
-            let mut trial = settings.clone();
-            Setting::Preset.step(&mut trial, delta);
-            assert_eq!(Preset::of(&trial), Preset::shipped(), "pressing {delta:+} from СВОЙ landed somewhere else");
-            assert_eq!(trial.graphics(), ClientSettings::default().graphics(), "...and did not put the screen back where it shipped");
-        }
-    }
-
-    #[test]
-    fn the_two_new_rows_ask_for_no_more_room_than_the_screen_already_gives() {
-        // **A row's label and its reading are fitted, not clipped** -- see
-        // `widgets::setting_row` -- and `fitted_scale` only shrinks to
-        // seven tenths before it draws the text at that size whatever the
-        // room is. So "does it fit" is a question about the *widest* text
-        // on the screen rather than about one row, and the answer for
-        // every panel width at once is that nothing new is the widest.
-        // The same argument as
-        // `the_anti_aliasing_label_asks_for_no_more_room_than_the_row_above_it_in_any_language`,
-        // asked of the readings as well, because both new rows read words.
-        let new_rows = [Setting::Preset, Setting::FireShadows];
-        for language in Language::ALL.iter().copied() {
-            let (widest_name, name_room) = Setting::ALL
-                .iter()
-                .filter(|setting| !new_rows.contains(setting))
-                .map(|setting| {
-                    let label = language.text(setting.msg());
-                    (label, widgets::measure(label, 1.0))
-                })
-                .max_by(|(_, a), (_, b)| a.total_cmp(b))
-                .expect("the settings screen has rows on it");
-            // Every reading every old row can show, walked rather than
-            // guessed at: a row's widest word is not always its default.
-            let settings = ClientSettings { language, ..ClientSettings::default() };
-            let mut reading_room: f32 = 0.0;
-            let mut widest_reading = String::new();
-            for setting in Setting::ALL.iter().copied().filter(|setting| !new_rows.contains(setting)) {
-                for delta in [-1, 1] {
-                    let mut walked = settings.clone();
-                    for _ in 0..16 {
-                        let reading = setting.value(&walked);
-                        let width = widgets::measure(&reading, 1.0);
-                        if width > reading_room {
-                            reading_room = width;
-                            widest_reading = reading;
-                        }
-                        setting.step(&mut walked, delta);
-                    }
-                }
-            }
-            for setting in new_rows {
-                let label = language.text(setting.msg());
-                assert!(
-                    widgets::measure(label, 1.0) <= name_room,
-                    "in {language:?} the {setting:?} row is called {label:?}, which is wider than {widest_name:?} -- the longest name the screen already carries",
-                );
-                let mut walked = settings.clone();
-                // With the shadows on, so the fire row shows its words
-                // rather than the OFF it says while they are off.
-                walked.shadows = crate::engine::shadow::Mode::Soft;
-                for _ in 0..8 {
-                    let reading = setting.value(&walked);
-                    assert!(
-                        widgets::measure(&reading, 1.0) <= reading_room,
-                        "in {language:?} the {setting:?} row reads {reading:?}, which is wider than {widest_reading:?} -- the longest reading the screen already carries",
-                    );
-                    setting.step(&mut walked, 1);
-                }
-            }
-        }
-    }
-
-    /// The anti-aliasing row, scrolled to on whichever kind of pointer
-    /// is asked for, and the rect its `+` was recorded at.
-    fn anti_aliasing_plus(menu: &mut Menu, fixture: &Fixture) -> Rect {
-        loop {
-            menu.build(&fixture.ctx());
-            // The `+` is the right-hand of the pair, which is the one a
-            // player reaches for to ask for more samples.
-            let found = menu
-                .hot
-                .iter()
-                .filter(|(_, action)| matches!(action, Action::Tweak(Setting::Msaa, 1)))
-                .map(|(rect, _)| *rect)
-                .next_back();
-            if let Some(rect) = found {
-                return rect;
-            }
-            let before = menu.settings_scroll;
-            menu.scroll_settings(1);
-            assert_ne!(
-                menu.settings_scroll, before,
-                "no scroll position shows the anti-aliasing row"
-            );
-        }
-    }
-
-    #[test]
-    fn the_anti_aliasing_row_walks_the_counts_a_pipeline_can_be_built_for_and_stops() {
-        // One, two, four and eight are the only sample counts wgpu has
-        // a state for; anything else is a validation error before the
-        // first frame (see `ClientSettings::sanitize`). The row must
-        // therefore *walk* them rather than add to the number, and must
-        // stop at both ends rather than wrap -- a player who overshot
-        // the top should step back down, not round through OFF.
-        let mut settings = ClientSettings { msaa: 4, ..ClientSettings::default() };
-        let off = settings.language.text(Msg::Off).to_string();
-
-        Setting::Msaa.step(&mut settings, -1);
-        assert_eq!(settings.msaa, 2);
-        assert_eq!(Setting::Msaa.value(&settings), "2x");
-        Setting::Msaa.step(&mut settings, -1);
-        assert_eq!(settings.msaa, 1);
-        // One sample is not a count the player chose, it is the feature
-        // switched off, and the row says so in words.
-        assert_eq!(Setting::Msaa.value(&settings), off);
-        Setting::Msaa.step(&mut settings, -1);
-        assert_eq!(settings.msaa, 1, "stepping below OFF went somewhere");
-
-        for expected in [2, 4, 8] {
-            Setting::Msaa.step(&mut settings, 1);
-            assert_eq!(settings.msaa, expected);
-        }
-        Setting::Msaa.step(&mut settings, 1);
-        assert_eq!(settings.msaa, 8, "stepping past the top wrapped round");
-        assert_eq!(Setting::Msaa.value(&settings), "8x");
-    }
-
-    #[test]
-    fn what_the_anti_aliasing_row_is_set_to_is_what_the_file_comes_back_with() {
-        // The row writes `ClientSettings::msaa`, which is the field the
-        // file stores -- so a value stepped on the screen has to survive
-        // being written out and read back, or the setting resets itself
-        // every time the player restarts.
-        let mut settings = ClientSettings { msaa: 8, ..ClientSettings::default() };
-        Setting::Msaa.step(&mut settings, -1);
-        assert_eq!(settings.msaa, 4);
-
-        let text = toml::to_string_pretty(&settings).expect("settings should serialise");
-        let mut parsed: ClientSettings =
-            toml::from_str(&text).expect("settings should parse back");
-        // The same pass a hand-edited file goes through on load, so a
-        // value the row can reach is one the clamp agrees with.
-        parsed.sanitize();
-        assert_eq!(parsed.msaa, 4, "the sample count did not survive the file");
-        assert_eq!(Setting::Msaa.value(&parsed), Setting::Msaa.value(&settings));
-    }
-
-    #[test]
-    fn the_anti_aliasing_row_is_pressed_where_it_is_drawn_by_a_mouse_and_by_a_finger() {
-        // A control recorded somewhere other than where its row is
-        // drawn is the fault a click at its own centre would miss, so
-        // the press goes through `click`, the same hit test a player's
-        // finger does -- on both kinds of pointer, because a phone lays
-        // this screen out for a finger and a desktop does not (see
-        // `widgets::Layout`).
-        for touch in [false, true] {
-            widgets::with_touch(touch, || {
-                let mut menu = Menu::new(ServerList::default());
-                menu.screen = Screen::Settings;
-                let fixture = Fixture::new();
-                let mut settings = fixture.settings.clone();
-                settings.msaa = 2;
-                let rect = anti_aliasing_plus(&mut menu, &fixture);
-                menu.cursor = Some((rect.centre_x(), rect.centre_y()));
-                let Some(Action::Tweak(Setting::Msaa, delta)) = menu.click() else {
-                    panic!("pressing the middle of the anti-aliasing + did not press it (touch {touch})");
-                };
-                assert_eq!(delta, 1, "the right-hand button asked for fewer samples");
-                Setting::Msaa.step(&mut settings, delta);
-                assert_eq!(settings.msaa, 4, "touch {touch}");
-            });
-        }
-    }
-
-    #[test]
-    fn the_anti_aliasing_row_reads_what_the_card_gave_and_not_what_was_asked_for() {
-        // **The one row on this screen whose setting is a request.** A
-        // sample count a card has no flag for is cut down by
-        // `renderer::choose_sample_count` -- a GTX 1050 Ti took the game
-        // down at `msaa = 2` before that existed -- and the row is
-        // drawn from what came out, so a player who asks for eight on a
-        // card that gives four sees four. The alternative is a number
-        // that climbs while the picture stands still, which teaches the
-        // player that the row does nothing.
-        let language = Language::English;
-        assert_eq!(samples_reading(4, language), "4x");
-        assert_eq!(samples_reading(8, language), "8x");
-        // Asked for eight and given four, the row is drawn from the
-        // four -- which is a different reading from the one the setting
-        // on its own would have produced.
-        let (asked, in_force) = (8, 4);
-        assert_eq!(samples_reading(in_force, language), "4x");
-        assert_ne!(
-            samples_reading(in_force, language),
-            samples_reading(asked, language),
-            "the row would read the same either way, and would prove nothing",
-        );
-        // And off is a word, in every language, rather than "1x".
-        for language in Language::ALL.iter().copied() {
-            assert_eq!(samples_reading(1, language), language.text(Msg::Off));
-            assert_eq!(samples_reading(0, language), language.text(Msg::Off));
-        }
-    }
-
-    #[test]
-    fn the_anti_aliasing_label_asks_for_no_more_room_than_the_row_above_it_in_any_language() {
-        // **A row's label is fitted, not clipped** -- see
-        // `widgets::setting_row` -- and `fitted_scale` only shrinks to
-        // seven tenths before it gives up and draws the name at that
-        // size whatever the room is. So "does it fit" is not a question
-        // about this row alone: it is a question about the *longest*
-        // name on the screen, and the answer for every width of panel
-        // at once is that the new name is not it.
-        //
-        // ANISOTROPIC FILTERING is the incumbent, in English and in
-        // Polish both, and this row is drawn directly under it. If a
-        // translation of the anti-aliasing row ever grows past that, it
-        // is the row that has to be renamed, because the one above it
-        // has been shipping at that width since the setting existed.
-        for language in Language::ALL.iter().copied() {
-            let mine = language.text(Msg::AntiAliasing);
-            let (widest, width) = Setting::ALL
-                .iter()
-                .filter(|setting| **setting != Setting::Msaa)
-                .map(|setting| {
-                    let label = language.text(setting.msg());
-                    (label, widgets::measure(label, 1.0))
-                })
-                .max_by(|(_, a), (_, b)| a.total_cmp(b))
-                .expect("the settings screen has rows on it");
-            assert!(
-                widgets::measure(mine, 1.0) <= width,
-                "in {language:?} the anti-aliasing row is called {mine:?}, \
-                 which is wider than {widest:?} -- the longest name the screen already carries",
-            );
-        }
-    }
-
-    #[test]
-    fn every_setting_shows_a_value_a_person_can_read() {
-        // **Every language, and the font's own list.** This asked
-        // `is_ascii_graphic`, which was the right question while the font
-        // was ASCII and has been the wrong one ever since it learned
-        // Cyrillic, Polish and the punctuation a Russian keyboard types
-        // (`font::ORDER`) -- it would have called `ДАЛЬНОСТЬ` undrawable
-        // and it did call the degree sign undrawable, which the font has
-        // had for as long as the chat has been able to print `№`. And it
-        // only ever looked at the default settings, which are English:
-        // the rows whose reading is a word are exactly the rows a
-        // translation can break.
-        let mut settings = ClientSettings::default();
-        for language in Language::ALL.iter().copied() {
-            settings.language = language;
-            for setting in Setting::ALL {
-                let value = setting.value(&settings);
-                assert!(!value.is_empty(), "{setting:?} shows nothing in {language:?}");
-                assert!(
-                    value.chars().all(|c| crate::engine::texture::GLYPHS.contains(c)),
-                    "{setting:?} shows {value:?} in {language:?}, which the font cannot draw"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn sensitivity_is_shown_at_a_scale_where_a_step_is_visible() {
-        // Stored around 0.0025; a row reading "0.003" would not change
-        // when stepped.
-        let mut settings = ClientSettings::default();
-        let before = Setting::Sensitivity.value(&settings);
-        Setting::Sensitivity.step(&mut settings, 1);
-        assert_ne!(before, Setting::Sensitivity.value(&settings));
-    }
-
-    #[test]
-    fn typing_a_name_only_reaches_the_field_while_it_is_being_edited() {
-        let mut menu = Menu::new(ServerList::default());
-        menu.screen = Screen::Settings;
-        menu.type_char('x');
-        assert!(menu.name_input.is_empty(), "typed into a field nobody opened");
-
-        menu.begin_username_edit("player".to_string());
-        menu.type_char('!');
-        assert_eq!(menu.name_input.text(), "player!");
-        assert_eq!(menu.key(Key::Enter), Some(Action::CommitUsername));
-        assert!(!menu.editing_username);
-    }
-
-    #[test]
-    fn abandoning_a_name_edit_does_not_commit_it() {
-        let mut menu = Menu::new(ServerList::default());
-        menu.screen = Screen::Settings;
-        menu.begin_username_edit("player".to_string());
-        menu.type_char('z');
-        assert_eq!(menu.key(Key::Escape), None, "escape must not commit");
-        assert!(!menu.editing_username);
-    }
-
-    #[test]
-    fn settings_are_reachable_from_the_main_menu_and_from_the_pause_screen() {
-        for screen in [Screen::Main, Screen::Paused] {
-            let mut menu = Menu::new(ServerList::default());
-            menu.screen = screen.clone();
-            build(&mut menu);
-            let actions: Vec<Action> = menu.hot.iter().map(|(_, a)| a.clone()).collect();
-            assert!(
-                actions.contains(&Action::OpenSettings),
-                "{screen:?} has no way into the settings"
-            );
-        }
-    }
-
-    #[test]
-    fn leaving_the_settings_returns_to_where_they_were_opened_from() {
-        // Opened from the pause screen, DONE has to go back to the pause
-        // screen -- dropping the player on the main menu would look like
-        // they had been disconnected.
-        let mut menu = Menu::new(ServerList::default());
-        menu.screen = Screen::Paused;
-        menu.apply(Action::OpenSettings);
-        assert_eq!(menu.screen, Screen::Settings);
-        menu.apply(Action::Back);
-        assert_eq!(menu.screen, Screen::Paused);
-    }
-
-    #[test]
-    fn up_on_a_fresh_menu_selects_the_last_entry_and_down_the_first() {
-        // Regression: "nothing selected" was encoded as index -1 and run
-        // through the wrapping arithmetic, which put Up one short of the
-        // end.
-        let mut menu = Menu::new(ServerList::default());
-        let last = menu.focus_actions().len() - 1;
-        menu.key(Key::Up);
-        assert_eq!(menu.button_focus, Some(last), "Up should reach the last entry");
-
-        let mut menu = Menu::new(ServerList::default());
-        menu.key(Key::Down);
-        assert_eq!(menu.button_focus, Some(0));
-    }
-
-    #[test]
-    fn the_main_menu_has_a_way_into_the_credits() {
-        let mut menu = Menu::new(ServerList::default());
-        assert!(point_at(&mut menu, &Action::OpenCredits));
-        assert_eq!(menu.click(), Some(Action::OpenCredits));
-        assert_eq!(menu.screen, Screen::Credits);
-    }
-
-    #[test]
-    fn the_credits_screen_names_everyone_and_says_what_they_did() {
-        let mut menu = Menu::new(ServerList::default());
-        menu.screen = Screen::Credits;
-        let vertices = build(&mut menu);
-        assert!(!vertices.is_empty());
-        // A role with no name, or a name with no role, is not a credit.
-        for (role, who) in CREDITS {
-            for language in Language::ALL {
-                assert!(!language.text(*role).is_empty());
-            }
-            assert!(!who.is_empty());
-            assert!(
-                who.chars().all(|c| c.is_ascii_graphic() || c == ' '),
-                "{who:?} contains characters the font cannot draw"
-            );
-        }
-    }
-
-    #[test]
-    fn the_credits_screen_can_be_left() {
-        for key in [Key::Escape, Key::Enter] {
-            let mut menu = Menu::new(ServerList::default());
-            menu.screen = Screen::Credits;
-            assert_eq!(menu.key(key), Some(Action::Back));
-            assert_eq!(menu.screen, Screen::Main);
-        }
-    }
-
-    #[test]
-    fn opening_a_screen_directly_drops_the_previous_hit_targets() {
-        // Regression: the table is rebuilt by `build`, so between
-        // changing screen and the next frame it described the screen
-        // just left. Opening the pause menu and immediately clicking
-        // could fire whatever used to be under the cursor.
-        let mut menu = menu_with(3);
-        menu.screen = Screen::Servers;
-        assert!(point_at(&mut menu, &Action::Add));
-        menu.open(Screen::Paused);
-        assert_eq!(menu.click(), None, "a stale target survived the switch");
-    }
-
-    /// Everything the menus draw straight onto the backdrop, rather
-    /// than onto a panel or a button of their own.
-    ///
-    /// A panel is 96% opaque and a button is solid, so writing on
-    /// either is measured against the surface it sits on and is already
-    /// covered by `small_text_is_readable_against_everything_it_is_drawn_on`.
-    /// These are the ones with nothing under them but the veil, and
-    /// they are why the veil has a floor.
-    const OVER_THE_BACKDROP: [(&str, [f32; 4], f32); 4] = [
-        // The title: three times the body size, so it takes the
-        // large-text threshold. Everything else here is small.
-        ("the title", Menu::TITLE_GOLD, 3.0),
-        ("the subtitle", widgets::TEXT_DIM, 4.5),
-        ("the version line", widgets::TEXT_DIM, 4.5),
-        ("a screen's help line", widgets::TEXT_DIM, 4.5),
-    ];
-
-    /// What the two veils are answering, and what they are answering it
-    /// about. Measured -- see `SCENE_HIGHLIGHT_OUTDOORS`.
-    const VEILED_SCENES: [(&str, f32, [f32; 4]); 2] = [
-        ("a shore, a wood or a meadow", SCENE_HIGHLIGHT_OUTDOORS, VEIL_OUTDOORS),
-        ("a cave", SCENE_HIGHLIGHT_UNDERGROUND, VEIL_UNDERGROUND),
-    ];
-
-    #[test]
-    fn every_word_over_the_menu_scene_is_readable_at_its_worst() {
-        // **The worst case is a measurement, not an assumption.** What
-        // is under any one letter of a rendered world is unknowable;
-        // how bright that world gets is not, and that is what
-        // `SCENE_HIGHLIGHT_OUTDOORS` holds. This is the arithmetic that
-        // turns it into a veil.
-        for (scene, highlight, veil) in VEILED_SCENES {
-            let brightest = [highlight, highlight, highlight, 1.0];
-            let veiled = widgets::over(veil, brightest);
-            for (what, ink, floor) in OVER_THE_BACKDROP {
-                let ratio = widgets::contrast(ink, veiled);
-                assert!(
-                    ratio >= floor,
-                    "over {scene} at its brightest, {what} is {ratio:.2}:1, below {floor}:1"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn the_veil_over_a_shore_is_no_heavier_than_the_measurement_asks_for() {
-        // The other half, and the half that stops this being solved by
-        // painting the screen black. A scene nobody can see is the
-        // tiled wallpaper this replaced with extra steps, so the
-        // outdoor alpha is held to within a hundredth of the lightest
-        // one that still carries small text.
-        let brightest = [
-            SCENE_HIGHLIGHT_OUTDOORS,
-            SCENE_HIGHLIGHT_OUTDOORS,
-            SCENE_HIGHLIGHT_OUTDOORS,
-            1.0,
-        ];
-        let lighter = [
-            VEIL_OUTDOORS[0],
-            VEIL_OUTDOORS[1],
-            VEIL_OUTDOORS[2],
-            VEIL_OUTDOORS[3] - 0.02,
-        ];
-        assert!(
-            widgets::contrast(widgets::TEXT_DIM, widgets::over(lighter, brightest)) < 4.5,
-            "two hundredths lighter would still read: the veil is heavier than it has to be"
-        );
-    }
-
-    #[test]
-    fn a_cave_is_veiled_more_lightly_than_a_sunset() {
-        // Not a rounding detail: the whole reason there are two veils.
-        // A cave measures at a hundredth of a shore's brightness, and
-        // veiling the two the same is choosing between a menu nobody
-        // can read and a backdrop nobody can see.
-        const { assert!(VEIL_UNDERGROUND[3] < VEIL_OUTDOORS[3]) };
-        assert_eq!(veil_for(Place::Cave), VEIL_UNDERGROUND);
-        for place in [Place::Shore, Place::Forest, Place::Plains] {
-            assert_eq!(veil_for(place), VEIL_OUTDOORS);
-        }
-    }
-
-    #[test]
-    fn the_scene_choice_is_inert_while_the_backdrop_is_off() {
-        // Shown, so the option is discoverable; not clickable, so it
-        // cannot be changed to no effect.
-        let mut fixture = Fixture::new();
-        fixture.settings.menu_background = false;
-        let mut menu = Menu::new(ServerList::default());
-        menu.screen = Screen::Settings;
-
-        // The scene row lives at the bottom of the list, below the
-        // window; scroll it into view first.
-        menu.build(&fixture.ctx());
-        menu.scroll_settings(Setting::ALL.len() as i32);
-        menu.build(&fixture.ctx());
-        let has_control = |m: &Menu| {
-            m.hot.iter().any(|(_, a)| {
-                matches!(a, Action::Tweak(Setting::MenuBackgroundScene, _))
-            })
-        };
-        assert!(!has_control(&menu), "changing it would do nothing");
-
-        fixture.settings.menu_background = true;
-        menu.build(&fixture.ctx());
-        assert!(has_control(&menu));
-    }
-
-    #[test]
-    fn the_background_scene_cycles_through_every_place_and_back_to_random() {
-        let mut settings = ClientSettings::default();
-        assert_eq!(settings.menu_background_place(), None, "random comes first");
-        let mut seen = Vec::new();
-        for _ in 0..Place::ALL.len() {
-            Setting::MenuBackgroundScene.step(&mut settings, 1);
-            seen.push(settings.menu_background_place());
-        }
-        assert_eq!(
-            seen,
-            Place::ALL.map(Some).to_vec(),
-            "stepping should reach every place, in order"
-        );
-
-        // And it wraps rather than dead-ending -- back to "any of them".
-        Setting::MenuBackgroundScene.step(&mut settings, 1);
-        assert_eq!(settings.menu_background_place(), None);
-
-        // Backwards from the head is the tail, which is what makes the
-        // row usable with the left arrow rather than only the right.
-        Setting::MenuBackgroundScene.step(&mut settings, -1);
-        assert_eq!(settings.menu_background_place(), Some(Place::Cave));
-    }
-
-    #[test]
-    fn the_caret_blinks() {
-        let mut menu = menu_with(0);
-        menu.apply(Action::Add);
-        let first = menu.caret_visible();
-        menu.tick(0.7);
-        assert_ne!(first, menu.caret_visible(), "the caret never blinked");
-    }
-}
+#[path = "menu_tests.rs"]
+mod tests;
 
 /// The settings screen has to hold however many settings there are.
 #[cfg(test)]
@@ -9604,7 +7946,9 @@ mod settings_layout_tests {
     use super::*;
 
     /// The panel the rows are laid out in; must match `build_settings`.
-    const PANEL: (f32, f32) = (-0.62, 0.76);
+    /// Its top is under the strip of pages since there were pages:
+    /// `0.76 - Menu::SETTINGS_TAB_HEIGHT`.
+    const PANEL: (f32, f32) = (-0.62, 0.675);
 
     #[test]
     fn the_window_shows_rows_a_person_can_read() {
@@ -9652,292 +7996,8 @@ mod settings_layout_tests {
 /// The key-bindings screen is a scrolling list, and has to behave like
 /// one.
 #[cfg(test)]
-mod controls_list_tests {
-    use super::*;
-    use crate::ui::keybinds::Action as Bind;
-
-    /// Every shape this screen is drawn on that has ever been argued
-    /// about, and both ends of the interface size a player is likely to
-    /// pick.
-    ///
-    /// The square and the tall window are in here because a desktop
-    /// window can be dragged to any shape at all, and this list used to
-    /// answer a short panel by making its rows shorter -- so the shapes
-    /// with the least vertical room are exactly the ones it got wrong.
-    fn every_shape() -> Vec<(f32, f32, widgets::Layout)> {
-        let mut out = Vec::new();
-        for aspect in [16.0f32 / 9.0, 4.0 / 3.0, 2712.0 / 1220.0, 1.0, 0.75] {
-            for scale in [1.0f32, 1.5] {
-                out.push((aspect, scale, widgets::Layout::for_screen(aspect, scale)));
-            }
-        }
-        out
-    }
-
-    fn controls_on(layout: widgets::Layout, scroll: usize) -> Menu {
-        let settings = ClientSettings::default();
-        let worlds = Worlds::load(
-            std::env::temp_dir().join("primitive-controls-tests-no-such-folder"),
-        );
-        let mut menu = Menu::new(ServerList::default());
-        menu.screen = Screen::Controls;
-        menu.controls_scroll = scroll;
-        let ctx = MenuContext {
-            version: "test",
-            font: crate::engine::texture::FontAtlas::for_test(),
-            settings: &settings,
-            worlds: &worlds,
-            background: Backdrop::Bare,
-            layout,
-        };
-        let _ = menu.build(&ctx);
-        menu
-    }
-
-    /// Which binding the hit-test table answers for a point -- the
-    /// table a real click goes through, read the way `hovered` reads it.
-    fn pressed_at(menu: &Menu, at: (f32, f32)) -> Option<Action> {
-        menu.hot
-            .iter()
-            .find(|(rect, _)| rect.contains(at.0, at.1))
-            .map(|(_, action)| action.clone())
-    }
-
-    #[test]
-    fn every_binding_row_is_pressed_where_it_is_drawn_at_every_scroll_position() {
-        // **The failure this catches is silent.** A list that scrolls
-        // its drawing and not its hit-test table looks perfectly
-        // ordinary and rebinds the wrong action -- and the player finds
-        // out later, in the middle of something, with their jump key
-        // gone. So: at every shape, at every scroll position the list
-        // can reach, the button for a binding answers for that binding
-        // at its own middle and at all four of its corners.
-        for (aspect, scale, layout) in every_shape() {
-            let mut scroll = 0;
-            loop {
-                let menu = controls_on(layout, scroll);
-                let visible = menu.controls_visible;
-                let on_screen: Vec<Bind> =
-                    Bind::ALL.iter().copied().skip(scroll).take(visible).collect();
-                assert!(!on_screen.is_empty(), "{aspect}:1 at {scale} shows no bindings");
-
-                // Exactly the window, and nothing else. A hot rect left
-                // behind for a row that has been scrolled away is a
-                // click that lands on a binding nobody can see.
-                let offered: Vec<Bind> = menu
-                    .hot
-                    .iter()
-                    .filter_map(|(_, action)| match action {
-                        Action::RebindKey(bind) => Some(*bind),
-                        _ => None,
-                    })
-                    .collect();
-                assert_eq!(
-                    offered, on_screen,
-                    "{aspect}:1 at {scale}, scrolled to {scroll}: the rows offered to be \
-                     pressed are not the rows on screen",
-                );
-
-                for bind in &on_screen {
-                    let wanted = Action::RebindKey(*bind);
-                    let (rect, _) = menu
-                        .hot
-                        .iter()
-                        .find(|(_, action)| *action == wanted)
-                        .unwrap_or_else(|| panic!("{bind:?} has no button"));
-                    // A hair inside each corner: a rectangle's own edge
-                    // is a boundary case, not the thing being checked.
-                    let in_by = (rect.width().min(rect.height()) * 0.1).min(0.002);
-                    for at in [
-                        (rect.centre_x(), rect.centre_y()),
-                        (rect.x0 + in_by, rect.y0 + in_by),
-                        (rect.x1 - in_by, rect.y0 + in_by),
-                        (rect.x0 + in_by, rect.y1 - in_by),
-                        (rect.x1 - in_by, rect.y1 - in_by),
-                    ] {
-                        assert_eq!(
-                            pressed_at(&menu, at),
-                            Some(wanted.clone()),
-                            "{aspect}:1 at {scale}, scrolled to {scroll}: {bind:?} is drawn \
-                             at {rect:?} and {at:?} presses something else",
-                        );
-                    }
-                }
-
-                let mut moved = controls_on(layout, scroll);
-                moved.scroll_controls(1);
-                if moved.controls_scroll == scroll {
-                    break;
-                }
-                scroll = moved.controls_scroll;
-            }
-            // ...and the walk above really did reach the end of the
-            // list, rather than stopping at the first screenful.
-            assert_eq!(
-                scroll,
-                Bind::ALL.len() - controls_on(layout, 0).controls_visible,
-                "{aspect}:1 at {scale}: the list stopped short of its last row",
-            );
-        }
-    }
-
-    #[test]
-    fn no_binding_row_is_drawn_outside_the_panel_at_any_interface_size() {
-        // The squeeze this replaced had the opposite failure mode: the
-        // rows always fitted, by being however thin they had to be. Now
-        // that they are a fixed height the thing that has to hold is
-        // that the window onto them is honest -- nothing drawn under
-        // the footer buttons, nothing off the side of the glass, and no
-        // two rows on top of each other.
-        for (aspect, scale, layout) in every_shape() {
-            let menu = controls_on(layout, 0);
-            let footer = menu
-                .hot
-                .iter()
-                .find(|(_, action)| matches!(action, Action::Back))
-                .map(|(rect, _)| *rect)
-                .expect("a DONE button");
-            let reset = menu
-                .hot
-                .iter()
-                .find(|(_, action)| matches!(action, Action::ResetKeys))
-                .map(|(rect, _)| *rect)
-                .expect("a RESET TO DEFAULTS button");
-            assert!(
-                (footer.y1 - reset.y1).abs() < 1e-5,
-                "{aspect}:1 at {scale}: the two footer buttons are at different heights",
-            );
-
-            let mut rows: Vec<Rect> = menu
-                .hot
-                .iter()
-                .filter(|(_, action)| matches!(action, Action::RebindKey(_)))
-                .map(|(rect, _)| *rect)
-                .collect();
-            assert_eq!(
-                rows.len(),
-                menu.controls_visible,
-                "{aspect}:1 at {scale}: more rows are offered than fit",
-            );
-            for rect in &rows {
-                assert!(
-                    rect.y0 > footer.y1,
-                    "{aspect}:1 at {scale}: a binding at {rect:?} reaches the footer at \
-                     {}",
-                    footer.y1,
-                );
-                assert!(rect.y1 < 1.0, "{aspect}:1 at {scale}: {rect:?} is off the top");
-                assert!(
-                    rect.x0 > -layout.edge() && rect.x1 < layout.edge(),
-                    "{aspect}:1 at {scale}: {rect:?} runs off the side",
-                );
-                // Tall enough to read, and -- where there is a finger
-                // rather than a pointer -- tall enough to hit.
-                assert!(
-                    rect.height() >= layout.finger() - 1e-5,
-                    "{aspect}:1 at {scale}: a row {} tall is under the finger",
-                    rect.height(),
-                );
-            }
-            rows.sort_by(|a, b| b.y0.partial_cmp(&a.y0).expect("no NaN rows"));
-            for pair in rows.windows(2) {
-                assert!(
-                    pair[0].y0 >= pair[1].y1,
-                    "{aspect}:1 at {scale}: {:?} and {:?} overlap",
-                    pair[0],
-                    pair[1],
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn the_bindings_list_scrolls_with_the_wheel_and_stops_at_both_ends() {
-        let mut menu = controls_on(widgets::Layout::desktop(), 0);
-        assert!(
-            menu.controls_visible < Bind::ALL.len(),
-            "every binding fits; this screen has nothing to scroll",
-        );
-        // Through `Menu::scroll`, which is where the wheel arrives --
-        // and where a thumb drag arrives too, the backend having turned
-        // it into a wheel. The screen used to be missing from that
-        // match, so the list could not be moved at all.
-        menu.scroll(2);
-        assert_eq!(menu.controls_scroll, 2, "the wheel did not move the list");
-        menu.scroll(-10);
-        assert_eq!(menu.controls_scroll, 0, "it scrolled off the top");
-        menu.scroll(1000);
-        assert_eq!(
-            menu.controls_scroll,
-            Bind::ALL.len() - menu.controls_visible,
-            "it scrolled past the last binding",
-        );
-    }
-
-    #[test]
-    fn an_arrow_key_moves_the_list_and_never_steals_a_binding() {
-        // Up and down scroll here, as they do on the settings screen.
-        // What must not happen is this arm taking a key the screen was
-        // listening for: `lib.rs` asks `awaiting_key` first, so while a
-        // rebind is in flight `key` is never called at all -- and the
-        // day that changes, this is the test that says what broke.
-        let mut menu = controls_on(widgets::Layout::desktop(), 0);
-        assert_eq!(menu.key(Key::Down), None);
-        assert_eq!(menu.controls_scroll, 1, "Down did not move the list");
-        assert_eq!(menu.key(Key::Up), None);
-        assert_eq!(menu.controls_scroll, 0, "Up did not move it back");
-
-        menu.apply(Action::RebindKey(Bind::Jump));
-        assert_eq!(
-            menu.awaiting_key(),
-            Some(Bind::Jump),
-            "the screen stopped listening for the new key",
-        );
-    }
-
-    #[test]
-    fn opening_the_bindings_starts_at_the_top_of_the_list() {
-        let mut menu = controls_on(widgets::Layout::desktop(), 0);
-        menu.scroll_controls(1000);
-        assert_ne!(menu.controls_scroll, 0);
-        menu.apply(Action::Back);
-        menu.apply(Action::OpenControls);
-        assert_eq!(menu.controls_scroll, 0);
-    }
-
-    #[test]
-    fn every_binding_can_be_reached_by_scrolling() {
-        // The whole point of the window: a binding below the fold is
-        // still a binding a player can get to. Under the old squeeze
-        // the eighteenth row was on screen and too thin to aim at;
-        // under a window that never scrolled it would be unreachable.
-        let layout = widgets::Layout::desktop();
-        let mut reachable: Vec<Bind> = Vec::new();
-        let mut scroll = 0;
-        loop {
-            let menu = controls_on(layout, scroll);
-            for (_, action) in &menu.hot {
-                if let Action::RebindKey(bind) = action {
-                    if !reachable.contains(bind) {
-                        reachable.push(*bind);
-                    }
-                }
-            }
-            let mut moved = controls_on(layout, scroll);
-            moved.scroll_controls(1);
-            if moved.controls_scroll == scroll {
-                break;
-            }
-            scroll = moved.controls_scroll;
-        }
-        for bind in Bind::ALL {
-            assert!(
-                reachable.contains(&bind),
-                "{bind:?} cannot be rebound at any scroll position",
-            );
-        }
-    }
-}
+#[path = "menu_controls_list_tests.rs"]
+mod controls_list_tests;
 
 /// Pictures of the key-bindings screen, for a person to look at.
 ///
@@ -9960,171 +8020,28 @@ mod controls_list_tests {
 ///     cargo test -p primitive_client --lib keybind_shots -- --ignored --nocapture
 /// ```
 #[cfg(test)]
-mod controls_shots {
-    use super::*;
-    use crate::engine::font::{glyph, GLYPH_HEIGHT, GLYPH_WIDTH};
-    use crate::engine::texture::{FontAtlas, GLYPHS};
-    use crate::ui::hotbar::{HotbarVertex, UNTEXTURED};
+#[path = "menu_controls_shots_tests.rs"]
+mod controls_shots;
 
-    /// The window a picture is taken through.
-    #[derive(Clone, Copy)]
-    struct Shot {
-        width: u32,
-        height: u32,
-        scale: f32,
-    }
+/// The style sheet's name for a menu screen: its variant, spelled the
+/// way an element id is (`Screen::CreatingWorld` is `creating_world`).
+///
+/// The variant only -- never its fields -- because a field is a world's
+/// index or a server's address, and an override keyed by one would apply
+/// to one world and not the next.
+fn screen_scope(screen: &Screen) -> String {
+    let debug = format!("{screen:?}");
+    let variant: String = debug.chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+    crate::ui::style::slug(&variant)
+}
 
-    impl Shot {
-        fn aspect(&self) -> f32 {
-            self.width as f32 / self.height as f32
-        }
-    }
-
-    /// UVs come back through a float; a rounded key compares them safely.
-    fn uv_key(v: f32) -> i32 {
-        (v * 10_000.0).round() as i32
-    }
-
-    /// Fills one rectangle in interface coordinates, blended by its alpha.
-    fn fill(pixels: &mut [[u8; 4]], shot: Shot, r: (f32, f32, f32, f32), tint: [f32; 4]) {
-        let (w, h) = (shot.width as i32, shot.height as i32);
-        let to_x = |x: f32| ((x / shot.aspect() + 1.0) * 0.5 * shot.width as f32).round() as i32;
-        // Y is up in interface coordinates and down in an image.
-        let to_y = |y: f32| ((1.0 - (y + 1.0) * 0.5) * shot.height as f32).round() as i32;
-        let (px0, px1) = (to_x(r.0).max(0), to_x(r.2).min(w));
-        let (py0, py1) = (to_y(r.3).max(0), to_y(r.1).min(h));
-        let alpha = tint[3].clamp(0.0, 1.0);
-        for y in py0..py1 {
-            for x in px0..px1 {
-                let at = (y * w + x) as usize;
-                let under = pixels[at];
-                for channel in 0..3 {
-                    let over = tint[channel].clamp(0.0, 1.0) * 255.0;
-                    pixels[at][channel] =
-                        (under[channel] as f32 * (1.0 - alpha) + over * alpha).round() as u8;
-                }
-            }
-        }
-    }
-
-    /// Stamps one letter off the same bitmap font the game draws with,
-    /// because most layout mistakes are text mistakes.
-    fn draw_glyph(
-        pixels: &mut [[u8; 4]],
-        shot: Shot,
-        c: char,
-        r: (f32, f32, f32, f32),
-        tint: [f32; 4],
-    ) {
-        let (w, h) = (r.2 - r.0, r.3 - r.1);
-        for (row, bits) in glyph(c).iter().enumerate() {
-            for column in 0..GLYPH_WIDTH {
-                if bits & (1 << (GLYPH_WIDTH - 1 - column)) == 0 {
-                    continue;
-                }
-                let px0 = r.0 + w * column as f32 / GLYPH_WIDTH as f32;
-                let py1 = r.3 - h * row as f32 / GLYPH_HEIGHT as f32;
-                fill(
-                    pixels,
-                    shot,
-                    (px0, py1 - h / GLYPH_HEIGHT as f32, px0 + w / GLYPH_WIDTH as f32, py1),
-                    tint,
-                );
-            }
-        }
-    }
-
-    fn write(path: &str, shot: Shot, vertices: &[HotbarVertex], font: FontAtlas) {
-        let glyphs: std::collections::HashMap<(u32, i32, i32), char> = GLYPHS
-            .chars()
-            .map(|c| {
-                let (layer, u, v) = font.place(c);
-                ((layer, uv_key(u), uv_key(v)), c)
-            })
-            .collect();
-        // A mid-grey ground, so a panel nearly the colour of the
-        // background shows up as the problem it is.
-        let mut pixels = vec![[70u8, 78, 92, 255]; (shot.width * shot.height) as usize];
-        for quad in vertices.chunks_exact(6) {
-            let xs = quad.iter().map(|v| v.position[0]);
-            let ys = quad.iter().map(|v| v.position[1]);
-            let r = (
-                xs.clone().fold(f32::MAX, f32::min),
-                ys.clone().fold(f32::MAX, f32::min),
-                xs.fold(f32::MIN, f32::max),
-                ys.fold(f32::MIN, f32::max),
-            );
-            let tint = quad[0].tint;
-            match quad[0].tex_layer {
-                UNTEXTURED => fill(&mut pixels, shot, r, tint),
-                // A glyph quad's corner is its *smallest* uv, whichever
-                // corner happens to come first in the run.
-                layer => {
-                    let at = (
-                        layer,
-                        uv_key(quad.iter().map(|v| v.uv[0]).fold(f32::MAX, f32::min)),
-                        uv_key(quad.iter().map(|v| v.uv[1]).fold(f32::MAX, f32::min)),
-                    );
-                    if let Some(&c) = glyphs.get(&at) {
-                        draw_glyph(&mut pixels, shot, c, r, tint);
-                    }
-                }
-            }
-        }
-        let mut flat = Vec::with_capacity(pixels.len() * 4);
-        for pixel in &pixels {
-            flat.extend_from_slice(pixel);
-        }
-        let image: image::RgbaImage = image::ImageBuffer::from_raw(shot.width, shot.height, flat)
-            .expect("the buffer is the right size");
-        image.save(path).expect("write png");
-        println!("wrote {path}");
-    }
-
-    #[test]
-    #[ignore = "a tool: writes PNGs of the key-bindings screen for a person to look at"]
-    fn keybind_shots() {
-        let out = std::env::var("KEYBIND_SHOT_DIR").unwrap_or_else(|_| ".".to_string());
-        std::fs::create_dir_all(&out).expect("output directory");
-        // The same resolution the game packs the font at, so the text in
-        // the picture is the text the game would draw.
-        let font = FontAtlas::for_size(32, 1_000);
-        let worlds =
-            Worlds::load(std::env::temp_dir().join("primitive-keybind-shots-no-such-folder"));
-        let mut settings = ClientSettings::default();
-        // A phone is a different layout, not a different size, so it is
-        // named in the file rather than left to be guessed at.
-        let touch = if crate::ui::lang::touch_primary() { "_touch" } else { "" };
-
-        for shot in [
-            Shot { width: 1280, height: 720, scale: 1.0 },
-            Shot { width: 1920, height: 1080, scale: 1.0 },
-            // The phone this pass was for, and the same interface size
-            // on a window with half the pixels: the shape that runs out
-            // of room first.
-            Shot { width: 2712, height: 1220, scale: 1.5 },
-            Shot { width: 1280, height: 720, scale: 1.5 },
-        ] {
-            for (language, tag) in [(Language::English, "en"), (Language::Russian, "ru")] {
-                settings.language = language;
-                let mut menu = Menu::new(ServerList::default());
-                menu.screen = Screen::Controls;
-                let ctx = MenuContext {
-                    version: "test",
-                    font,
-                    settings: &settings,
-                    worlds: &worlds,
-                    background: Backdrop::Bare,
-                    layout: widgets::Layout::for_screen(shot.aspect(), shot.scale),
-                };
-                let mut vertices = Vec::new();
-                menu.build_into(&ctx, &mut vertices);
-                let name = format!(
-                    "{out}/keybinds_{}x{}_s{}{touch}_{tag}.png",
-                    shot.width, shot.height, shot.scale
-                );
-                write(&name, shot, &vertices, font);
-            }
-        }
-    }
+/// The style sheet's name for a button: what it does.
+///
+/// Its action *is* its identity -- see `ui::style::slug` -- with any text
+/// it carries cut off, because a typed name or an address is not a
+/// stable thing to key a layout by.
+fn element_of(action: &Action) -> String {
+    let debug = format!("{action:?}");
+    let cut = debug.find('"').map_or(debug.as_str(), |at| &debug[..at]);
+    crate::ui::style::slug(cut)
 }

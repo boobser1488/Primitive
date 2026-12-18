@@ -44,6 +44,12 @@
 
 use glam::Vec3;
 
+// **The row is Bad Engine's** since step 8b-2d-ii-b
+// (`bad_engine_render::reflection::Reflections`), with the passes that draw
+// each of its steps; the water's own colour, its murk and its lid stay here.
+pub use bad_engine_render::reflection::Reflections;
+
+
 /// The middle of `terrain/water.png`, in linear light.
 ///
 /// The picture is 16x16 of one blue, dithered by a few values either way;
@@ -159,7 +165,37 @@ const MURK_LEVEL: f32 = 0.137;
 /// that came off everything, which washes the hue out. Without this a
 /// swimmer in a marsh sat inside a saturated orange, which reads as a
 /// bug rather than as peat.
-const MURK_GREY: f32 = 0.25;
+///
+/// **Three tenths of the way, and it was a quarter** -- "под водой рендер
+/// слишком синий, сделай реалистичнее". A quarter left open water a
+/// saturated royal blue to swim in, a colour no lake is from inside: what
+/// a diver sees is a pale, greyed teal, because the light in the water has
+/// been scattered off silt and plankton and every other thing in it.
+const MURK_GREY: f32 = 0.3;
+/// **The green a clear water is from inside**, as a hue at the murk's own
+/// level: what is left of daylight after a few metres of water has taken
+/// the red out of it and plankton has added its own. Clear water's murk is
+/// pulled toward it by `MURK_TEAL`; peat and rock flour keep their own
+/// colour, which is the whole of what tells a bog from a glacier lake.
+///
+/// Rejected: changing the surface palette (`WATER_DEEP_*`). A lake seen
+/// from the shore *is* blue -- it reflects the sky and the eye looks down a
+/// long column -- and the shader's `water_body` is held to those numbers by
+/// a test for a reason. Inside the water there is no sky to reflect.
+const MURK_TEAL_HUE: Vec3 = Vec3::new(0.30, 1.0, 0.85);
+/// How far clear water's murk is pulled toward [`MURK_TEAL_HUE`].
+const MURK_TEAL: f32 = 0.65;
+/// How far a swimmer sees in the clearest water, as a share of
+/// `settings::underwater_fog_distance`, and in the murkiest (`clarity`).
+const CLEAR_SIGHT: f32 = 1.2;
+const MURKY_SIGHT: f32 = 0.5;
+/// How much of the light one cell of water over the eye takes away, as an
+/// e-fold rate, and the least that is left however deep. Twenty cells down
+/// the water is half as bright as at the surface, and the floor keeps a
+/// trench from becoming a cave: there is no lamp down there, but there is
+/// still the light coming down through the water.
+const DARKER_PER_CELL: f32 = 0.035;
+const DEEPEST_LIGHT: f32 = 0.3;
 
 /// Rec. 709 luminance, the same weights the shader's air perspective uses.
 const LUMA: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
@@ -344,12 +380,137 @@ impl WaterTint {
     /// than looking *at* it, and it is the medium's own scattered light
     /// rather than its albedo, so the hue is the water's and the
     /// brightness is fixed (`MURK_LEVEL`).
+    ///
+    /// **Clear water is teal from inside**, pulled toward
+    /// [`MURK_TEAL_HUE`] by as much of it as is clear (neither peat nor
+    /// flour): a bog stays brown and a glacier lake milky. Every colour
+    /// mixed here is at `MURK_LEVEL`, so the brightness is exactly what it
+    /// was and only the hue and its saturation moved.
     pub fn murk(&self) -> Vec3 {
-        let body = self.body();
-        let luma = body.dot(LUMA).max(1e-5);
-        let hue = body * (MURK_LEVEL / luma);
-        hue.lerp(Vec3::splat(MURK_LEVEL), MURK_GREY)
+        let level = |c: Vec3| c * (MURK_LEVEL / c.dot(LUMA).max(1e-5));
+        if murk_as_before() {
+            return level(self.body()).lerp(Vec3::splat(MURK_LEVEL), 0.25);
+        }
+        let hue = level(self.body());
+        let teal = hue.lerp(level(MURK_TEAL_HUE), MURK_TEAL * self.clear_share());
+        teal.lerp(Vec3::splat(MURK_LEVEL), MURK_GREY)
     }
+
+    /// How much of this water carries nothing: one in open water, nought
+    /// in a marsh's peat or a glacier's flour -- the same two half-ranges
+    /// `body` mixes, and the same shallow-only rule for the peat.
+    fn clear_share(&self) -> f32 {
+        let silt = self.silt.clamp(0.0, 1.0);
+        let flour = (silt * 2.0 - 1.0).clamp(0.0, 1.0);
+        let peat = (1.0 - silt * 2.0).clamp(0.0, 1.0) * (1.0 - ramp(WATER_PEAT_SHALLOW, WATER_PEAT_DEEP, self.depth));
+        (1.0 - flour) * (1.0 - peat)
+    }
+
+    /// **How far a swimmer sees in this water**, as a share of the setting
+    /// (`settings::underwater_fog_distance`): further in a clear sea, a
+    /// few paces in a bog or a river thick with flour. It was one distance
+    /// for every water, so a peat pool was as clear as a reef.
+    pub fn clarity(&self) -> f32 {
+        if murk_as_before() {
+            return 1.0;
+        }
+        MURKY_SIGHT + (CLEAR_SIGHT - MURKY_SIGHT) * self.clear_share()
+    }
+
+    /// **How much of the day reaches `overhead` cells under the surface**:
+    /// the murk a swimmer is in darkens as they go down, which it did not
+    /// -- the bottom of a lake was as bright to swim in as the top.
+    pub fn light_at_depth(overhead: f32) -> f32 {
+        if murk_as_before() {
+            return 1.0;
+        }
+        (-DARKER_PER_CELL * overhead.max(0.0)).exp().max(DEEPEST_LIGHT)
+    }
+
+    /// Cells of water over the eye, counted up from it to the surface and
+    /// capped as `around_the_eye` caps the column under it.
+    pub fn over_the_eye(
+        block_at: impl Fn(i32, i32, i32) -> Option<primitive_shared::types::BlockId>,
+        eye: glam::Vec3,
+    ) -> f32 {
+        let (gx, gy, gz) = (eye.x.floor() as i32, eye.y.floor() as i32, eye.z.floor() as i32);
+        let mut over = 0u32;
+        while over < crate::engine::mesh::MAX_WATER_DEPTH
+            && block_at(gx, gy + 1 + over as i32, gz).is_some_and(primitive_shared::types::is_liquid)
+        {
+            over += 1;
+        }
+        over as f32 + (1.0 - eye.y.fract())
+    }
+}
+
+/// Water's reflectance at normal incidence. Must match `WATER_F0` in
+/// shader.wgsl, as the three below match theirs: see `Lid`.
+const LID_F0: f32 = 0.02;
+/// The ceiling on Fresnel for a surface with waves (`WATER_MIRROR`).
+const LID_MIRROR: f32 = 0.8;
+/// Light lost per block of the path through the column (`WATER_EXTINCTION`).
+const LID_EXTINCTION: f32 = 0.75;
+/// The flattest a ray through the lid is taken to be (`WATER_GRAZE`).
+const LID_GRAZE: f32 = 0.05;
+
+/// **What a water lid seen from the air is made of**, as three shares of
+/// what the eye gets back from one point of it: the sky it mirrors, the bed
+/// it lets through, and the water's own colour in between. They sum to one.
+///
+/// The water lid in the shader's `shade_lit_sky` composes the pixel from these
+/// shares -- `mirror` of the sky, `water` of the lit body colour, and the
+/// rest (`bed`) left to the blend as the terrain under it -- and
+/// `the_shader_composes_the_lid_from_the_numbers_this_file_reads` holds the
+/// four constants to the shader's text. Written down here because "darker
+/// the deeper" and "a mirror toward the horizon" are properties of these
+/// shares, and a property can be tested where a picture cannot.
+///
+/// The CPU never draws water: nothing at run time reads this, the tests do.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(dead_code)]
+pub struct Lid {
+    pub mirror: f32,
+    pub bed: f32,
+    pub water: f32,
+}
+
+impl Lid {
+    /// The lid seen at `steep` -- the sine of the angle the eye's ray makes
+    /// with the surface, one straight down -- over `depth` cells of water.
+    #[allow(dead_code)]
+    pub fn seen(steep: f32, depth: f32) -> Lid {
+        let steep = steep.clamp(0.0, 1.0);
+        let grazing = 1.0 - steep;
+        let mirror_curve = LID_F0 + (1.0 - LID_F0) * grazing.powi(4);
+        let mirror = LID_MIRROR * mirror_curve;
+        let through = (-LID_EXTINCTION * depth.max(1.0) / steep.max(LID_GRAZE)).exp();
+        Lid { mirror, bed: (1.0 - mirror) * through, water: (1.0 - mirror) * (1.0 - through) }
+    }
+
+    /// The colour of the lid over a bed of `bed` under a sky of `sky`, in
+    /// linear light: what the blend leaves on the screen.
+    #[allow(dead_code)]
+    pub fn over(&self, sky: Vec3, body: Vec3, bed: Vec3) -> Vec3 {
+        sky * self.mirror + body * self.water + bed * self.bed
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Set by a tool to draw the murk as it was before it was greyed, turned
+    /// teal, made to darken with depth and to close in in murky water -- the
+    /// "before" of `part_block_repro`, in the same binary.
+    pub(crate) static MURK_AS_BEFORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[inline]
+fn murk_as_before() -> bool {
+    #[cfg(test)]
+    let before = MURK_AS_BEFORE.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    let before = false;
+    before
 }
 
 /// The same Hermite ramp `worldgen::water_climate_of` and WGSL's
@@ -360,275 +521,5 @@ fn ramp(edge0: f32, edge1: f32, x: f32) -> f32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A colour, near enough that nobody could see the difference.
-    fn close(a: Vec3, b: Vec3, what: &str) {
-        assert!(
-            (a - b).abs().max_element() < 1e-4,
-            "{what}: {a:?} against {b:?}"
-        );
-    }
-
-    /// **The shader mixes the water out of the same eight colours this
-    /// file does**, and out of the same three curves.
-    ///
-    /// Written because the two copies are on different processors and
-    /// nothing links them: the surface is painted in WGSL and the murk
-    /// a swimmer sees at distance is painted from here, and when they
-    /// disagreed the last time the far bed stood out of the water in
-    /// flat bright bands (see `fog::UNDERWATER`). This parses the
-    /// shader's own text for every constant the palette is made of and
-    /// fails the build when one of them moves alone.
-    #[test]
-    fn the_shader_paints_the_water_this_file_mixes() {
-        let source = include_str!("shader.wgsl");
-        let vector = |name: &str| -> Vec3 {
-            let head = format!("const {name}: vec3<f32> = vec3<f32>(");
-            let at = source
-                .find(&head)
-                .unwrap_or_else(|| panic!("shader.wgsl has no {name}"))
-                + head.len();
-            let body = &source[at..];
-            let body = &body[..body.find(')').expect("a vec3 that is never closed")];
-            let parts: Vec<f32> = body
-                .split(',')
-                .map(|n| n.trim().parse().expect("a vec3 component that is not a number"))
-                .collect();
-            assert_eq!(parts.len(), 3, "{name} is not three numbers");
-            Vec3::new(parts[0], parts[1], parts[2])
-        };
-        let scalar = |name: &str| -> f32 {
-            let head = format!("const {name}: f32 = ");
-            let at = source
-                .find(&head)
-                .unwrap_or_else(|| panic!("shader.wgsl has no {name}"))
-                + head.len();
-            let body = &source[at..];
-            body[..body.find(';').expect("a constant that is never ended")]
-                .trim()
-                .parse()
-                .expect("a constant that is not a number")
-        };
-        close(vector("WATER_MEDIAN"), WATER_MEDIAN, "WATER_MEDIAN");
-        close(vector("WATER_DEEP_COLD"), WATER_DEEP_COLD, "WATER_DEEP_COLD");
-        close(vector("WATER_DEEP_WARM"), WATER_DEEP_WARM, "WATER_DEEP_WARM");
-        close(vector("WATER_SHOAL"), WATER_SHOAL, "WATER_SHOAL");
-        close(vector("WATER_SHOAL_TROPIC"), WATER_SHOAL_TROPIC, "WATER_SHOAL_TROPIC");
-        close(vector("WATER_PEAT_WARM"), WATER_PEAT_WARM, "WATER_PEAT_WARM");
-        close(vector("WATER_PEAT_COLD"), WATER_PEAT_COLD, "WATER_PEAT_COLD");
-        close(vector("WATER_FLOUR_WARM"), WATER_FLOUR_WARM, "WATER_FLOUR_WARM");
-        close(vector("WATER_FLOUR_COLD"), WATER_FLOUR_COLD, "WATER_FLOUR_COLD");
-        for (name, ours) in [
-            ("WATER_SHOAL_CELLS", WATER_SHOAL_CELLS),
-            ("WATER_TROPIC_FROM", WATER_TROPIC_FROM),
-            ("WATER_TROPIC_FULL", WATER_TROPIC_FULL),
-            ("WATER_PEAT_SHALLOW", WATER_PEAT_SHALLOW),
-            ("WATER_PEAT_DEEP", WATER_PEAT_DEEP),
-        ] {
-            assert!((scalar(name) - ours).abs() < 1e-5, "{name} differs from the shader's");
-        }
-    }
-
-    /// **Water is water in every climate**: blue where nothing is
-    /// suspended in it, brown in a marsh, turquoise off a glacier -- and
-    /// never a colour that is none of those.
-    ///
-    /// Stated as the relations between the channels rather than as
-    /// numbers, because the numbers are a palette somebody will tune and
-    /// the relations are what makes each of them the thing it is named
-    /// after. A marsh whose blue channel crept over its red is not a
-    /// marsh any more, however good it looks beside the last one.
-    #[test]
-    fn every_water_in_the_palette_is_the_water_it_is_named_after() {
-        let sea = WaterTint { chill: 0.4, silt: 0.5, depth: 20.0 }.body();
-        assert!(sea.z > sea.y * 3.0 && sea.y > sea.x, "the open sea is not deep blue: {sea:?}");
-        let north = WaterTint { chill: 0.95, silt: 0.5, depth: 20.0 }.body();
-        assert!(north.length() < sea.length(), "northern water is not darker: {north:?}");
-        assert!(
-            north.z / north.y < sea.z / sea.y,
-            "northern water is not greyer than the warm sea: {north:?} against {sea:?}"
-        );
-        let marsh = WaterTint { chill: 0.35, silt: 0.0, depth: 1.0 }.body();
-        assert!(marsh.x > marsh.y && marsh.y > marsh.z, "a marsh is not brown: {marsh:?}");
-        let bog = WaterTint { chill: 0.85, silt: 0.0, depth: 1.0 }.body();
-        assert!(bog.x > bog.z && bog.length() < marsh.length(), "a bog is not dark peat: {bog:?}");
-        let glacier = WaterTint { chill: 0.85, silt: 1.0, depth: 6.0 }.body();
-        assert!(
-            glacier.y > glacier.z * 0.6 && glacier.y > sea.y,
-            "glacier melt is not the milky turquoise it should be: {glacier:?}"
-        );
-        let lagoon = WaterTint { chill: 0.05, silt: 0.5, depth: 1.0 }.body();
-        assert!(
-            lagoon.y > lagoon.z * 0.4 && lagoon.y > sea.y * 2.0,
-            "tropical shallows are not turquoise: {lagoon:?}"
-        );
-    }
-
-    /// **Water that carries nothing gets darker the deeper it stands**,
-    /// at every climate, and never the other way round.
-    ///
-    /// The depth is the term a player reads first -- a sea is dark
-    /// because there is twenty blocks of it -- and a palette that only
-    /// moved with the climate would draw a bay and the creek feeding it
-    /// as one colour.
-    ///
-    /// **Why the peat half is not in here.** Peat fades out with the
-    /// column (`WATER_PEAT_SHALLOW`), because that is what tells a marsh
-    /// from the bay it drains into; so a creek deepening into a channel
-    /// changes *water* as it goes, from a dark brown to an open blue that
-    /// is genuinely brighter. Demanding a monotone luminance across that
-    /// would be demanding that the sea be darker than a bog, which it is
-    /// not. What is asserted about that half is in
-    /// `a_marsh_is_brown_where_it_is_shallow_and_blue_where_it_is_a_bay`.
-    #[test]
-    fn a_column_of_clear_water_darkens_the_deeper_it_stands() {
-        for chill in [0.0f32, 0.3, 0.6, 0.9] {
-            for silt in [0.5f32, 0.75, 1.0] {
-                let luma = |depth: f32| WaterTint { chill, silt, depth }.body().dot(LUMA);
-                let mut last = f32::INFINITY;
-                for cells in 1..=24 {
-                    let now = luma(cells as f32);
-                    assert!(
-                        now <= last + 1e-6,
-                        "water at ({chill}, {silt}) got brighter from {} to {cells} cells",
-                        cells - 1
-                    );
-                    last = now;
-                }
-                assert!(
-                    luma(1.0) > luma(20.0) * 1.3,
-                    "a puddle at ({chill}, {silt}) is no lighter than twenty blocks of sea"
-                );
-            }
-        }
-    }
-
-    /// **A marsh is brown where it is shallow and the bay it drains into
-    /// is blue**, and there is no line between them.
-    ///
-    /// This is the other half of the depth term, and the whole of how the
-    /// palette tells a creek from the sea without asking the continent
-    /// spline -- see `worldgen::water_climate_of`.
-    #[test]
-    fn a_marsh_is_brown_where_it_is_shallow_and_blue_where_it_is_a_bay() {
-        let marsh = WaterTint { chill: 0.35, silt: 0.0, depth: 1.0 };
-        assert!(marsh.body().x > marsh.body().z, "the shallow end is not brown");
-        let bay = WaterTint { depth: 20.0, ..marsh };
-        let open = WaterTint { silt: 0.5, ..bay };
-        assert!(
-            (bay.body() - open.body()).abs().max_element() < 1e-4,
-            "twenty cells of the same climate is still peaty: {:?}",
-            bay.body()
-        );
-    }
-
-    /// **No step anywhere in the palette**: one bucket of climate, or one
-    /// cell of depth, never moves the colour by more than the dither
-    /// already in the picture.
-    ///
-    /// This is the seam test. The fields underneath are smooth
-    /// (`worldgen::water_climate_of`), so the only way a line can appear
-    /// on a lake is a palette with a jump in it -- a threshold somebody
-    /// wrote as an `if`, a corner whose neighbours are a long way apart,
-    /// or an axis given too few steps to say what it has to say. All
-    /// three would pass every other test in this file, and the third is
-    /// what took the climate out of the tint byte (`WaterTint::code`).
-    ///
-    /// **Measured in sRGB and not in linear light**, because that is what
-    /// the eye is handed and because the peat end of the palette lives
-    /// where the transfer curve is steepest: a linear step of a hundredth
-    /// is nothing in a bright blue and a visible band in a dark brown.
-    /// The bar is 0.015, which is under four values out of 255 -- less
-    /// than the +-6 `terrain/water.png` already dithers its own blue by,
-    /// and the reason the whole climate moved out of the tint byte, where
-    /// the worst step was 0.073 and drew visible bands across a marsh.
-    #[test]
-    fn crossing_a_climate_boundary_never_steps_the_colour_of_the_water() {
-        // The transfer curve the atlas is sampled through, in the
-        // direction the eye sees.
-        let shown = |c: Vec3| -> Vec3 {
-            Vec3::new(c.x, c.y, c.z).powf(1.0 / 2.2)
-        };
-        let step_of = |here: &WaterTint, there: &WaterTint| {
-            (shown(here.body()) - shown(there.body())).abs().max_element()
-        };
-        for depth in [1.0f32, 2.0, 5.0, 12.0, 24.0] {
-            // Every bucket of the packing, against its neighbour along
-            // each axis -- which is the pair of columns either side of a
-            // boundary in the world.
-            for code in 0..CHILL_STEPS * SILT_STEPS {
-                let here = WaterTint::from_code(code, depth);
-                for step in [1, SILT_STEPS] {
-                    if (code % SILT_STEPS == SILT_STEPS - 1 && step == 1)
-                        || code + step >= CHILL_STEPS * SILT_STEPS
-                    {
-                        continue;
-                    }
-                    let there = WaterTint::from_code(code + step, depth);
-                    let jump = step_of(&here, &there);
-                    assert!(
-                        jump < 0.015,
-                        "one climate step at depth {depth} moves the water by {jump}: \
-                         {:?} against {:?}",
-                        here.body(),
-                        there.body()
-                    );
-                }
-            }
-        }
-        // ...and one cell of column, which is the other boundary: the
-        // shelf a bay shallows over.
-        //
-        // **A looser bar, on purpose.** A climate bucket is a slice of a
-        // smooth field and a step in it has no business being visible; a
-        // cell of water is a whole block, and the bed under it steps by a
-        // whole block at the same place. The colour is *supposed* to move
-        // there -- that is the depth the player is being shown -- so what
-        // is asserted is only that it moves by a shade and not by a
-        // palette entry.
-        for silt in [0.0f32, 0.5, 1.0] {
-            for cells in 1..24 {
-                let jump = step_of(
-                    &WaterTint { chill: 0.5, silt, depth: cells as f32 },
-                    &WaterTint { chill: 0.5, silt, depth: cells as f32 + 1.0 },
-                );
-                assert!(jump < 0.08, "the shelf at {cells} cells steps the colour by {jump}");
-            }
-        }
-    }
-
-    /// **A swimmer can see, and what they see is the water they dived
-    /// into.**
-    ///
-    /// Two failures, both of which have happened to this game: a murk
-    /// bright enough to be a glowing box under a dark surface, and one so
-    /// dark that being under water is being in a cave. The luminance is
-    /// pinned, so every water in the palette is exactly as much to swim
-    /// in as the old flat teal was, and only the colour moves.
-    #[test]
-    fn under_every_water_in_the_world_a_swimmer_can_still_see() {
-        for chill in [0.0f32, 0.5, 1.0] {
-            for silt in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
-                for depth in [1.0f32, 6.0, 24.0] {
-                    let murk = WaterTint { chill, silt, depth }.murk();
-                    let luma = murk.dot(LUMA);
-                    assert!(
-                        (luma - MURK_LEVEL).abs() < 1e-3,
-                        "({chill}, {silt}, {depth}) is {luma} bright to swim in"
-                    );
-                    assert!(
-                        murk.min_element() > 0.0,
-                        "({chill}, {silt}, {depth}) has a dead channel: {murk:?}"
-                    );
-                }
-            }
-        }
-        // ...and the murk is the water's own colour and not one colour for
-        // everything, which is what it used to be.
-        let marsh = WaterTint { chill: 0.35, silt: 0.0, depth: 1.0 }.murk();
-        let sea = WaterTint { chill: 0.35, silt: 0.5, depth: 20.0 }.murk();
-        assert!(marsh.x > sea.x * 2.0, "a marsh and the sea are the same murk");
-    }
-}
+#[path = "water_tests.rs"]
+mod tests;

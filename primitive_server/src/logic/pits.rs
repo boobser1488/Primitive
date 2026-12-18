@@ -2,7 +2,7 @@
 //! pile, how long each has left to burn, and what puts them out.
 //!
 //! The rules both sides agree on -- the stages, what a pit is, what counts
-//! as cover, how long the hour is and why -- are in `primitive_shared::pit`,
+//! as cover, how long a burn is and why -- are in `primitive_shared::pit`,
 //! with TerraFirmaCraft's versions of all three structures. This is the
 //! part only the authority has: the clock, the contents and the gestures.
 //!
@@ -30,8 +30,8 @@
 //! **Dirty for as long as anything burns.** The fires let their fuel burn
 //! down without marking the map, because a fire that comes back after a
 //! crash with a few more minutes of wood is a fire nobody notices. A kiln
-//! that came back with its whole hour is a kiln whose player was robbed of
-//! the hour they already waited, so while anything is burning the autosave
+//! that came back with its whole burn is a kiln whose player was robbed of
+//! the minutes they already waited, so while anything is burning the autosave
 //! writes the file -- a few dozen bytes a kiln.
 
 use std::collections::HashMap;
@@ -214,7 +214,7 @@ impl Pits {
     }
 
     /// Puts pottery into a kiln from outside the gestures: the test world's
-    /// stock. Refuses what is not pottery and anything past four.
+    /// stock. Refuses what is not pottery and anything past `POTTERY_MAX`.
     pub fn stock_kiln(&mut self, at: PitPos, pottery: &[BlockId]) {
         let kiln = self.kilns.entry(at).or_default();
         for &piece in pottery {
@@ -286,7 +286,7 @@ impl Pits {
                     }
                     let kiln = self.kilns.entry(at).or_default();
                     if kiln.pottery.len() >= POTTERY_MAX as usize {
-                        return Outcome::say(Notice::PitHoldsFour);
+                        return Outcome::say(Notice::PitHoldsEight);
                     }
                     kiln.pottery.push(piece);
                     let count = kiln.pottery.len() as u8;
@@ -639,8 +639,8 @@ impl Pits {
     /// rain or a broken wall reaches, and finishes what has burnt through.
     ///
     /// `dt` is seconds the server has been running since the last call --
-    /// the definition of the hour, see `pit::PIT_KILN_SECONDS` -- and it
-    /// may be any size: a test hands it an hour at once.
+    /// the definition of the burn, see `pit::PIT_KILN_SECONDS` -- and it
+    /// may be any size: a test hands it a whole burn at once.
     pub fn step(&mut self, world: &dyn BlockWorld, dt: f64, budget: usize) -> Stepped {
         let mut stepped = Stepped::default();
         let look = |x, y, z| world.block(x, y, z);
@@ -686,7 +686,7 @@ impl Pits {
             };
             burning = true;
             let Some(block) = world.block(at.0, at.1, at.2) else {
-                // Nobody has the chunk: the hour goes on, and the ending
+                // Nobody has the chunk: the burn goes on, and the ending
                 // waits for somebody to come and see it.
                 burn.left = (burn.left - dt).max(0.0);
                 continue;
@@ -728,7 +728,7 @@ impl Pits {
             kiln.burn = None;
             // **Green wood never gets the pit hot enough**, the hearth's
             // rule (`hearth::GREEN_HEAT`) for the fire in the ground: more
-            // than half the logs green and the hour was a smoky one that
+            // than half the logs green and the burn was a smoky one that
             // fired nothing. Half and not any, so one green log in eight is
             // a mistake the rest of the wood covers -- "on its own" is the
             // rule, not "in any amount".
@@ -874,9 +874,7 @@ impl Pits {
         })
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         let final_path = Self::save_path(dir);
-        let tmp_path = final_path.with_extension("bin.tmp");
-        std::fs::write(&tmp_path, &bytes)?;
-        std::fs::rename(&tmp_path, &final_path)?;
+        crate::stores::put(&final_path, &bytes)?;
         self.dirty = false;
         Ok(count)
     }
@@ -901,9 +899,22 @@ impl Pits {
                 format!("pits.bin is version {}, this build reads {SAVE_FORMAT_VERSION}", save.version),
             ));
         }
-        // Off a disk an operator can edit: an hour that is not a number
+        // Off a disk an operator can edit: a time that is not a number
         // would burn for ever, and a fifth pot is a pot out of nothing.
-        let sane = |left: f64| if left.is_finite() { left.clamp(0.0, PIT_KILN_SECONDS.max(CHARCOAL_SECONDS)) } else { 0.0 };
+        //
+        // **No more than a whole burn left, each by its own length.** That
+        // is also what carries a save from when both burnt an hour: the
+        // seconds left are what was saved, so a kiln a quarter of an hour
+        // from done is a quarter of an hour from done, and one lit five
+        // minutes before the save -- fifty-five to go under the hour --
+        // comes back with a whole burn of today's fifteen and not with
+        // fifty-five. Rejected: **scaling the time left by the new length
+        // over the old** (55 of 60 becoming 13.75 of 15). It needs to know
+        // which rule wrote the file, which the file does not say, and it
+        // would shorten a burn that was already shorter than today's whole
+        // one -- the kiln a player had nearly waited out, waited out again
+        // in a smaller unit.
+        let sane = |left: f64, whole: f64| if left.is_finite() { left.clamp(0.0, whole) } else { 0.0 };
         self.kilns = save
             .kilns
             .into_iter()
@@ -913,7 +924,7 @@ impl Pits {
                 kiln.logs.retain(|&log| pit::is_log(log));
                 kiln.logs.truncate(LOGS_NEEDED as usize);
                 if let Some(burn) = kiln.burn.as_mut() {
-                    burn.left = sane(burn.left);
+                    burn.left = sane(burn.left, PIT_KILN_SECONDS);
                     burn.wet = if burn.wet.is_finite() { burn.wet.max(0.0) } else { 0.0 };
                 }
                 (at, kiln)
@@ -926,7 +937,7 @@ impl Pits {
                 pile.logs.retain(|&log| pit::is_log(log));
                 pile.logs.truncate(PILE_LOGS_MAX as usize);
                 if let Some(burn) = pile.burn.as_mut() {
-                    burn.left = sane(burn.left);
+                    burn.left = sane(burn.left, CHARCOAL_SECONDS);
                     burn.open = if burn.open.is_finite() { burn.open.max(0.0) } else { 0.0 };
                 }
                 (at, pile)
@@ -966,346 +977,5 @@ fn is_fired(block: BlockId) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::logic::falling::tests::TestWorld;
-    use primitive_shared::types::{
-        BLOCK_BIRCH_LOG, BLOCK_COAL, BLOCK_DIRT, BLOCK_FLINT, BLOCK_JUG, BLOCK_JUG_RAW, BLOCK_STONE, BLOCK_VESSEL,
-        BLOCK_VESSEL_RAW,
-    };
-
-    const AT: PitPos = (3, 20, -4);
-
-    /// A piece laid out until it is bone-dry: what fires whole.
-    fn dry(raw: BlockId) -> BlockId {
-        primitive_shared::clay::with_dryness(raw, primitive_shared::clay::Dryness::BoneDry)
-    }
-
-    /// A field of dirt with a one-deep hole at `AT`.
-    fn pit_world() -> TestWorld {
-        let world = TestWorld::default();
-        for x in AT.0 - 3..=AT.0 + 3 {
-            for z in AT.2 - 3..=AT.2 + 3 {
-                world.put(x, AT.1 - 1, z, BLOCK_DIRT);
-                if (x, z) != (AT.0, AT.2) {
-                    world.put(x, AT.1, z, BLOCK_DIRT);
-                }
-            }
-        }
-        world
-    }
-
-    /// Builds a kiln the way a player does: every right click, in order.
-    fn build(pits: &mut Pits, world: &TestWorld, pottery: &[BlockId], fibre: u8, logs: u8) {
-        for &piece in pottery {
-            let outcome = pits.use_kiln(world, AT, Some(piece));
-            assert_eq!(outcome.spent, Some(piece), "the pottery was refused: {:?}", outcome.said);
-        }
-        for _ in 0..fibre {
-            let outcome = pits.use_kiln(world, AT, Some(BLOCK_FIBER));
-            assert_eq!(outcome.spent, Some(BLOCK_FIBER), "fibre was refused: {:?}", outcome.said);
-        }
-        for _ in 0..logs {
-            let outcome = pits.use_kiln(world, AT, Some(BLOCK_LOG));
-            assert_eq!(outcome.spent, Some(BLOCK_LOG), "a log was refused: {:?}", outcome.said);
-        }
-    }
-
-    #[test]
-    fn a_pit_kiln_with_pottery_eight_hay_and_eight_logs_fires_its_pottery_after_an_hour_and_not_a_minute_before() {
-        let world = pit_world();
-        let mut pits = Pits::new();
-        build(&mut pits, &world, &[dry(BLOCK_VESSEL_RAW), dry(BLOCK_JUG_RAW)], 8, 8);
-        assert_eq!(Stage::of(world.get(AT.0, AT.1, AT.2)), Some(Stage::Logs(8)));
-
-        let lit = pits.use_kiln(&world, AT, Some(BLOCK_FLINT));
-        assert_eq!(lit.spent, Some(BLOCK_FLINT), "a strike that lit the kiln did not spend the nodule");
-        assert_eq!(Stage::of(world.get(AT.0, AT.1, AT.2)), Some(Stage::Burning), "{:?}", lit.said);
-
-        // Fifty-nine minutes, in the ticks a server takes and then all at
-        // once: neither may fire anything.
-        for _ in 0..600 {
-            pits.step(&world, 0.05, 64);
-        }
-        pits.step(&world, PIT_KILN_SECONDS - 60.0 - 30.0, 64);
-        assert_eq!(Stage::of(world.get(AT.0, AT.1, AT.2)), Some(Stage::Burning), "it finished a minute early");
-        assert_eq!(pits.pottery(AT), [dry(BLOCK_VESSEL_RAW), dry(BLOCK_JUG_RAW)]);
-
-        let stepped = pits.step(&world, 60.0, 64);
-        assert_eq!(
-            Stage::of(world.get(AT.0, AT.1, AT.2)),
-            Some(Stage::Pottery { pieces: 2, fired: true }),
-            "an hour went by and nothing was fired"
-        );
-        assert_eq!(stepped.changes.len(), 1, "the fired kiln was not announced");
-        assert_eq!(pits.pottery(AT), [BLOCK_VESSEL, BLOCK_JUG]);
-
-        // The fibre and the logs are gone, and the pots come out by hand.
-        let first = pits.use_kiln(&world, AT, None);
-        assert_eq!(first.returned, Some(BLOCK_JUG));
-        let second = pits.use_kiln(&world, AT, None);
-        assert_eq!(second.returned, Some(BLOCK_VESSEL));
-        assert_eq!(world.get(AT.0, AT.1, AT.2), BLOCK_AIR, "the empty pit is not a hole again");
-    }
-
-    /// Builds a full kiln of `pottery` and `logs`, lights it and lets it
-    /// burn its hour; answers the news it ended with.
-    fn fire(pits: &mut Pits, world: &TestWorld, pottery: &[BlockId], logs: BlockId) -> &'static str {
-        for &piece in pottery {
-            pits.use_kiln(world, AT, Some(piece));
-        }
-        for _ in 0..FIBRE_NEEDED {
-            pits.use_kiln(world, AT, Some(BLOCK_FIBER));
-        }
-        for _ in 0..LOGS_NEEDED {
-            let laid = pits.use_kiln(world, AT, Some(logs));
-            assert_eq!(laid.spent, Some(logs), "{:?}", laid.said);
-        }
-        pits.use_kiln(world, AT, Some(BLOCK_FLINT));
-        let stepped = pits.step(world, PIT_KILN_SECONDS + 1.0, 64);
-        stepped.news.last().map(|&(_, news)| news).expect("the kiln said nothing when it finished")
-    }
-
-    #[test]
-    fn four_wet_pots_in_a_pit_kiln_come_out_with_some_cracked_and_four_dry_ones_all_whole() {
-        // The player's words: fire it wet and "some of it" cracks -- not
-        // none and not all. The rolls are a hash of the pit, so this pit
-        // always answers the same, and the count is checked against what
-        // the same rolls say of each piece.
-        let world = pit_world();
-        let mut pits = Pits::new();
-        let wet = [BLOCK_VESSEL_RAW; 4];
-        let news = fire(&mut pits, &world, &wet, BLOCK_LOG);
-        let whole = (1..=4).filter(|&i| !primitive_shared::clay::cracks(BLOCK_VESSEL_RAW, pit_roll(AT, i))).count();
-        assert!(whole > 0 && whole < 4, "this pit's dice crack {} of 4: pick another AT for the test", 4 - whole);
-        assert_eq!(pits.pottery(AT), vec![BLOCK_VESSEL; whole].as_slice(), "the cracked pots were not the ones the dice said");
-        assert!(news.contains("cracked"), "nobody was told the pots cracked: {news}");
-
-        let world = pit_world();
-        let mut pits = Pits::new();
-        let news = fire(&mut pits, &world, &[dry(BLOCK_VESSEL_RAW); 4], BLOCK_LOG);
-        assert_eq!(pits.pottery(AT), [BLOCK_VESSEL; 4], "a bone-dry pot cracked");
-        assert!(!news.contains("cracked"), "{news}");
-    }
-
-    #[test]
-    fn a_pit_kiln_laid_with_green_logs_burns_its_hour_and_fires_nothing() {
-        let world = pit_world();
-        let mut pits = Pits::new();
-        let green = primitive_shared::wood::green(BLOCK_LOG);
-        let news = fire(&mut pits, &world, &[dry(BLOCK_VESSEL_RAW)], green);
-        assert_eq!(pits.pottery(AT), [dry(BLOCK_VESSEL_RAW)], "green wood fired a pot");
-        assert_eq!(Stage::of(world.get(AT.0, AT.1, AT.2)), Some(Stage::Pottery { pieces: 1, fired: false }));
-        assert!(news.contains("green"), "the player was not told why: {news}");
-    }
-
-    #[test]
-    fn green_logs_in_a_pile_season_in_dry_weather_and_wait_in_the_rain() {
-        let mut pits = Pits::new();
-        let at = (0, 20, 0);
-        let green = primitive_shared::wood::green(BLOCK_LOG);
-        pits.piles.insert(at, Pile { logs: vec![green, green], burn: None });
-        assert_eq!(pits.green_piles(), vec![at]);
-        let every = u64::from(primitive_shared::wood::SEASONS_EVERY_IN_A_PILE);
-        // Raining: the caller leaves it out of `dry`, and nothing moves.
-        for step in 1..=every * 4 {
-            pits.season_piles(step, &[]);
-        }
-        assert_eq!(pits.piles[&at].logs, vec![green, green], "the rain seasoned the pile");
-        // Dry: a stage on each step the clock says, three to seasoned.
-        for step in 1..=every * u64::from(primitive_shared::wood::GREENEST) {
-            pits.season_piles(step, &[at]);
-        }
-        assert_eq!(pits.piles[&at].logs, vec![BLOCK_LOG, BLOCK_LOG], "three days in a pile did not season it");
-        assert!(pits.green_piles().is_empty());
-        // ...and what the pile gives back is the seasoned wood.
-        assert_eq!(pits.broken(at, log_pile(2)), vec![(BLOCK_LOG, 1), (BLOCK_LOG, 1)]);
-    }
-
-    #[test]
-    fn a_pit_kiln_cannot_be_lit_with_seven_logs() {
-        let world = pit_world();
-        let mut pits = Pits::new();
-        build(&mut pits, &world, &[BLOCK_VESSEL_RAW], 8, 7);
-        let struck = pits.use_kiln(&world, AT, Some(BLOCK_FLINT));
-        assert_eq!(Stage::of(world.get(AT.0, AT.1, AT.2)), Some(Stage::Logs(7)), "seven logs caught");
-        assert!(struck.said.is_some_and(|said| said.numbers.contains(&7)), "the refusal did not say how many");
-        // ...and fibre short is the same refusal one step earlier: logs do
-        // not go onto seven fibre at all.
-        let world = pit_world();
-        let mut pits = Pits::new();
-        build(&mut pits, &world, &[BLOCK_VESSEL_RAW], 7, 0);
-        assert_eq!(pits.use_kiln(&world, AT, Some(BLOCK_LOG)).spent, None, "a log went onto seven fibre");
-    }
-
-    #[test]
-    fn a_kiln_whose_pit_is_not_enclosed_cannot_be_lit() {
-        let world = pit_world();
-        let mut pits = Pits::new();
-        build(&mut pits, &world, &[BLOCK_VESSEL_RAW], 8, 8);
-        // A wall dug away after the logs went on.
-        world.put(AT.0 + 1, AT.1, AT.2, BLOCK_AIR);
-        let struck = pits.use_kiln(&world, AT, Some(BLOCK_FLINT));
-        assert_eq!(Stage::of(world.get(AT.0, AT.1, AT.2)), Some(Stage::Logs(8)), "an open pit caught");
-        assert_eq!(struck.said.map(|said| said.what), Some(pit::Breach::Wall.says()));
-
-        // And pottery never goes into a hole with a side open to begin with.
-        let open = pit_world();
-        open.put(AT.0, AT.1, AT.2 + 1, BLOCK_AIR);
-        let mut pits = Pits::new();
-        assert_eq!(pits.use_kiln(&open, AT, Some(BLOCK_VESSEL_RAW)).spent, None);
-    }
-
-    #[test]
-    fn rain_puts_out_an_open_pit_kiln_and_a_roof_two_up_keeps_it_burning() {
-        let world = pit_world();
-        let mut pits = Pits::new();
-        build(&mut pits, &world, &[BLOCK_VESSEL_RAW], 8, 8);
-        pits.use_kiln(&world, AT, Some(BLOCK_FLINT));
-        pits.set_weather(Weather::Rain);
-        let mut news = Vec::new();
-        for _ in 0..30 {
-            news.extend(pits.step(&world, 1.0, 64).news);
-        }
-        assert_eq!(
-            Stage::of(world.get(AT.0, AT.1, AT.2)),
-            Some(Stage::Pottery { pieces: 1, fired: false }),
-            "the rain did not put it out, or fired the pottery"
-        );
-        assert!(news.iter().any(|(_, said)| said.contains("rain")), "nobody was told why");
-        assert_eq!(pits.pottery(AT), [BLOCK_VESSEL_RAW], "the pottery was lost with the fire");
-
-        let roofed = pit_world();
-        roofed.put(AT.0, AT.1 + 2, AT.2, BLOCK_STONE);
-        let mut pits = Pits::new();
-        build(&mut pits, &roofed, &[BLOCK_VESSEL_RAW], 8, 8);
-        pits.use_kiln(&roofed, AT, Some(BLOCK_FLINT));
-        pits.set_weather(Weather::Storm);
-        for _ in 0..60 {
-            pits.step(&roofed, 1.0, 64);
-        }
-        assert_eq!(Stage::of(roofed.get(AT.0, AT.1, AT.2)), Some(Stage::Burning), "a roof kept no rain off");
-    }
-
-    #[test]
-    fn taking_a_wall_away_from_a_burning_kiln_puts_it_out() {
-        let world = pit_world();
-        let mut pits = Pits::new();
-        build(&mut pits, &world, &[BLOCK_VESSEL_RAW], 8, 8);
-        pits.use_kiln(&world, AT, Some(BLOCK_FLINT));
-        pits.step(&world, 100.0, 64);
-        world.put(AT.0, AT.1 - 1, AT.2, BLOCK_AIR);
-        let stepped = pits.step(&world, 0.05, 64);
-        assert_eq!(Stage::of(world.get(AT.0, AT.1, AT.2)), Some(Stage::Pottery { pieces: 1, fired: false }));
-        assert!(!stepped.news.is_empty(), "it went out without a word");
-    }
-
-    #[test]
-    fn a_burning_pit_kiln_survives_a_save_with_its_remaining_time() {
-        let dir = std::env::temp_dir().join(format!("primitive-pits-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let world = pit_world();
-        let mut pits = Pits::new();
-        build(&mut pits, &world, &[dry(BLOCK_VESSEL_RAW), dry(BLOCK_JUG_RAW)], 8, 8);
-        pits.use_kiln(&world, AT, Some(BLOCK_FLINT));
-        pits.step(&world, 1234.5, 64);
-        let left = pits.kiln_seconds_left(AT).expect("burning");
-        assert!(pits.is_dirty(), "a burning kiln would not be written");
-        assert_eq!(pits.save(&dir).expect("save"), 1);
-
-        let mut restored = Pits::new();
-        assert_eq!(restored.load(&dir).expect("load"), 1);
-        assert_eq!(restored.kiln_seconds_left(AT), Some(left), "the kiln came back with another hour");
-        assert_eq!(restored.pottery(AT), [dry(BLOCK_VESSEL_RAW), dry(BLOCK_JUG_RAW)], "the pottery forgot how dry it was");
-        restored.step(&world, left + 0.1, 64);
-        assert_eq!(restored.pottery(AT), [BLOCK_VESSEL, BLOCK_JUG], "the restored kiln never finished");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_kiln_broken_before_it_is_lit_gives_back_everything_that_went_in() {
-        let world = pit_world();
-        let mut pits = Pits::new();
-        build(&mut pits, &world, &[BLOCK_VESSEL_RAW], 8, 0);
-        pits.use_kiln(&world, AT, Some(BLOCK_BIRCH_LOG));
-        pits.use_kiln(&world, AT, Some(BLOCK_LOG));
-        let mut spilled = pits.broken(AT, world.get(AT.0, AT.1, AT.2));
-        spilled.sort();
-        let mut wanted = vec![(BLOCK_VESSEL_RAW, 1), (BLOCK_FIBER, 8), (BLOCK_BIRCH_LOG, 1), (BLOCK_LOG, 1)];
-        wanted.sort();
-        assert_eq!(spilled, wanted);
-        assert!(pits.pottery(AT).is_empty());
-    }
-
-    /// A field of dirt with a hole `width` long at `AT`, piled with logs.
-    fn pile_world(width: i32, logs: u8) -> TestWorld {
-        let world = pit_world();
-        for dx in 0..width {
-            world.put(AT.0 + dx, AT.1, AT.2, log_pile(logs));
-        }
-        world
-    }
-
-    #[test]
-    fn a_covered_log_pile_becomes_charcoal_and_an_uncovered_one_burns_to_ash() {
-        let covered = pile_world(1, 8);
-        let mut pits = Pits::new();
-        pits.use_pile(&covered, AT, Some(BLOCK_FLINT));
-        assert_eq!(covered.get(AT.0, AT.1, AT.2), log_pile_lit(8));
-        // Struck on its open top, then covered well inside the grace.
-        pits.step(&covered, 5.0, 64);
-        covered.put(AT.0, AT.1 + 1, AT.2, BLOCK_DIRT);
-        pits.step(&covered, CHARCOAL_SECONDS - 60.0, 64);
-        assert_eq!(covered.get(AT.0, AT.1, AT.2), log_pile_lit(8), "it finished early");
-        pits.step(&covered, 60.0, 64);
-        assert_eq!(pit::charcoal_in(covered.get(AT.0, AT.1, AT.2)), Some(4), "eight logs made the wrong charcoal");
-        assert_eq!(primitive_shared::types::block_drop(covered.get(AT.0, AT.1, AT.2)), Some(BLOCK_COAL));
-        assert_eq!(primitive_shared::types::block_drop_count(covered.get(AT.0, AT.1, AT.2)), 4);
-
-        let open = pile_world(1, 8);
-        let mut pits = Pits::new();
-        pits.use_pile(&open, AT, Some(BLOCK_FLINT));
-        let mut news = Vec::new();
-        for _ in 0..(OPEN_PILE_SECONDS as i32 + 2) {
-            news.extend(pits.step(&open, 1.0, 64).news);
-        }
-        assert_eq!(open.get(AT.0, AT.1, AT.2), BLOCK_ASH, "an open pile made charcoal");
-        assert!(news.iter().any(|(_, said)| said.contains("ash")), "nobody was told why");
-    }
-
-    #[test]
-    fn lighting_one_pile_lights_the_piles_it_touches() {
-        let world = pile_world(3, 4);
-        let mut pits = Pits::new();
-        let outcome = pits.use_pile(&world, AT, Some(BLOCK_FLINT));
-        assert_eq!(outcome.wrote.len(), 3, "the strike did not spread through the pit");
-        for dx in 0..3 {
-            assert_eq!(world.get(AT.0 + dx, AT.1, AT.2), log_pile_lit(4));
-        }
-    }
-
-    #[test]
-    fn a_pile_takes_logs_up_to_eight_and_gives_back_the_kinds_that_went_in() {
-        let world = pit_world();
-        let mut pits = Pits::new();
-        assert_eq!(pits.lay_pile(&world, AT, Some(BLOCK_BIRCH_LOG)).spent, Some(BLOCK_BIRCH_LOG));
-        for _ in 1..PILE_LOGS_MAX {
-            assert_eq!(pits.use_pile(&world, AT, Some(BLOCK_LOG)).spent, Some(BLOCK_LOG));
-        }
-        assert_eq!(pits.use_pile(&world, AT, Some(BLOCK_LOG)).spent, None, "a ninth log went in");
-        let spilled = pits.broken(AT, world.get(AT.0, AT.1, AT.2));
-        assert_eq!(spilled.len(), 8);
-        assert_eq!(spilled[0], (BLOCK_BIRCH_LOG, 1));
-    }
-
-    #[test]
-    fn a_burning_kiln_the_world_was_born_with_is_timed_rather_than_ignored() {
-        let world = pit_world();
-        world.put(AT.0, AT.1, AT.2, Stage::Burning.block());
-        let mut pits = Pits::new();
-        pits.stock_kiln(AT, &[BLOCK_VESSEL_RAW]);
-        pits.on_block_changed(AT.0, AT.1, AT.2);
-        pits.step(&world, 1.0, 64);
-        assert!(pits.kiln_seconds_left(AT).is_some_and(|left| left < PIT_KILN_SECONDS));
-    }
-}
+#[path = "pits_tests.rs"]
+mod tests;

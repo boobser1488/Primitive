@@ -17,8 +17,8 @@
 //!   a map is a completely different number.
 
 use std::collections::{HashMap, HashSet};
-use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
@@ -60,6 +60,14 @@ pub enum Outgoing {
     Raw(Arc<[u8]>),
 }
 
+/// What the outgoing queue did with one entry. Not a `Result`: a full queue
+/// hands the entry back, and an entry is a whole message.
+enum Queued {
+    Taken,
+    Full(Outgoing),
+    Closed,
+}
+
 /// A broadcastable message as ready-to-send bytes, shared by `Arc`.
 ///
 /// `None` only if serialisation failed, which for our own protocol types
@@ -70,6 +78,85 @@ pub fn frame(msg: &ServerMessage) -> Option<Arc<[u8]>> {
     primitive_shared::net::frame_message(msg)
         .ok()
         .map(Arc::from)
+}
+
+/// **A cached chunk as the bytes of its `ChunkData` message, written
+/// straight from the packed sections** -- the same bytes, byte for byte,
+/// as framing the flat chunk (`frame_chunk_unpacked`), which a test holds
+/// it to over real terrain and player edits.
+///
+/// Framing the flat chunk was three passes over a chunk's 98,304 cells and
+/// a 196 KB array nobody kept: unpacking it, then the run-length encoder
+/// (`chunk::rle_blocks`) twice -- once for `bincode`'s size pass and once
+/// to write -- each building its own list of runs, and then the payload
+/// copied into the frame. Measured on the 169 chunks round the benchmark
+/// world's spawn, one thread (`tests/chunk_send_cost.rs`): 0.416 ms a
+/// chunk, which is a fifth of a second of a server's time for the 450
+/// chunks of a player arriving at render distance twelve. Here each
+/// section is decoded into one 8 KB buffer on the stack and run-length
+/// encoded once, into a frame allocated at its final size: **0.34 ms a
+/// chunk against 0.71** for the plain way in the same run (medians of seven
+/// interleaved rounds each, spreads 0.32-0.38 and 0.69-0.78, with a dozen
+/// other compilers on the machine) -- half the server's time a chunk sent,
+/// and not a byte different.
+///
+/// The message's head -- the variant, the position, and nothing about the
+/// blocks -- is still `bincode`'s own, taken from the same message with no
+/// blocks in it, so a variant added before `ChunkData` cannot leave this
+/// writing an old number. Only the runs are written by hand, in the one
+/// layout `bincode` 1 gives a `Vec<(u32, u16)>`: a little-endian `u64`
+/// length, then each pair little-endian.
+///
+/// Rejected: a `PackedChunk::runs` in the engine core that skips a uniform
+/// section without decoding it. Faster again on the sky, but it moves the
+/// wire's layout into the storage crate, and the buffer here already takes
+/// a section of sky in one fill and one comparison loop.
+pub fn frame_chunk(chunk: &primitive_shared::packed::PackedChunk) -> Option<Arc<[u8]>> {
+    use primitive_shared::packed::{SECTIONS, SECTION_CELLS};
+    use primitive_shared::types::{BlockId, Chunk};
+    if opt_unpacked_chunk_frame() {
+        return frame_chunk_unpacked(chunk);
+    }
+    let mut runs: Vec<(u32, BlockId)> = Vec::with_capacity(2048);
+    let mut cells = [0 as BlockId; SECTION_CELLS];
+    for section in 0..SECTIONS {
+        chunk.copy_run(section * SECTION_CELLS, &mut cells);
+        for &block in &cells {
+            match runs.last_mut() {
+                Some((count, last)) if *last == block => *count += 1,
+                _ => runs.push((1, block)),
+            }
+        }
+    }
+    let head = bincode::serialize(&ServerMessage::ChunkData(Arc::new(Chunk { pos: chunk.pos, blocks: Vec::new() }))).ok()?;
+    // An empty block list is the head and a `u64` nought.
+    let head = head.get(..head.len().checked_sub(8)?)?;
+    const RUN_BYTES: usize = 4 + std::mem::size_of::<BlockId>();
+    let payload = head.len() + 8 + runs.len() * RUN_BYTES;
+    let mut frame = Vec::with_capacity(4 + payload);
+    frame.extend_from_slice(&u32::try_from(payload).ok()?.to_be_bytes());
+    frame.extend_from_slice(head);
+    frame.extend_from_slice(&(runs.len() as u64).to_le_bytes());
+    for (count, block) in runs {
+        frame.extend_from_slice(&count.to_le_bytes());
+        frame.extend_from_slice(&block.to_le_bytes());
+    }
+    Some(Arc::from(frame))
+}
+
+/// The chunk framed the plain way: unpacked to the flat array the protocol
+/// type holds, and handed to `bincode`. What `frame_chunk` must equal.
+pub fn frame_chunk_unpacked(chunk: &primitive_shared::packed::PackedChunk) -> Option<Arc<[u8]>> {
+    frame(&ServerMessage::ChunkData(Arc::new(chunk.unpack())))
+}
+
+/// `PRIMITIVE_OPT_UNPACKED_CHUNK_FRAME=1`: chunks framed the plain way
+/// again (`frame_chunk_unpacked`), so a before and an after of the server's
+/// chunk sending come from one binary, in the manner of the client's
+/// `engine::opt` switches.
+fn opt_unpacked_chunk_frame() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("PRIMITIVE_OPT_UNPACKED_CHUNK_FRAME").is_ok_and(|v| v.trim() == "1"))
 }
 
 /// Mutable per-player state. Guarded by a short-lived std mutex; nothing
@@ -110,6 +197,10 @@ pub struct PlayerRuntime {
     /// timings are checked against (`minigame`, rule 4). A clock a client
     /// could name would be a clock a client could stop.
     pub station: Option<crate::StationSeat>,
+    /// The piece of handwork this player is at -- a knife at a hide frame --
+    /// and the moment it opened, for the station's reason: the clock the
+    /// strokes are replayed against lives here (`handwork`).
+    pub work: Option<crate::WorkSeat>,
     /// The last air reading this player was sent.
     ///
     /// Kept so the meter can be told when it goes *back to full*. It was
@@ -233,6 +324,14 @@ pub struct PlayerRuntime {
     /// What was last said about that, so the message is sent on change
     /// only -- the same contract as `body_reported`.
     pub asleep_reported: bool,
+    /// **The python's hold on this player, as it was last told them**
+    /// (`ServerMessage::Held`): where they are held, how much of the way out
+    /// they were, and how long ago it was said. `hold_the_held` sends the
+    /// hold when it changes and once a second while it lasts, and the
+    /// `Struggle` the client sends back is counted only from a body at the
+    /// rim of this point.
+    pub held: Option<((f64, f64, f64), f32)>,
+    pub held_told_ago: f32,
     /// The stool this player sat down on, if they are still on it.
     ///
     /// **Sitting is not a lock and never became one.** It is a claim
@@ -286,20 +385,111 @@ pub struct PlayerRuntime {
     pub riding: Option<primitive_shared::protocol::EntityId>,
     /// When the rider was last told their horse's wind (`ServerMessage::Mounted`).
     pub mount_told: Option<Instant>,
+    /// The saddle a rider was just stood down from, and when: transforms
+    /// still coming from it are dropped for a moment (`horses::STALE_SADDLE`).
+    pub left_saddle: Option<((f64, f64, f64), Instant)>,
     /// The horse whose saddlebags this player has open, if any: the chest's
     /// `open_chest`, for a container that walks (`horses::with_open_bags`).
     pub open_bags: Option<primitive_shared::protocol::EntityId>,
     /// In water past the waist, as the server's world has it this tick. Only
     /// for everybody else's picture of this player: see `Posture::Swimming`.
     pub swimming: bool,
+    /// Crouched, as the client last said (`ClientMessage::Crouch`). Drawn
+    /// only while nothing else is: see `Posture::Crouching`.
+    pub crouching: bool,
+    /// When this player last whistled, for the cooldown
+    /// (`whistle::COOLDOWN_SECONDS`). `None` until the first.
+    pub whistled_at: Option<Instant>,
     /// What this player's hands last did that happens once, and how many
     /// times, for the snapshot (`protocol::Gesture`). Its `digging` is not
     /// kept here: that is `digging_until`, read when a snapshot is taken.
     pub gesture: primitive_shared::protocol::Gesture,
+    /// A shield held up, a blow wound up, a bow drawn, a head that is
+    /// ringing: the fighting half of the body, over seconds and never
+    /// saved. See `logic::fight`.
+    pub fight: crate::logic::fight::Fighter,
     /// Until when this player is swinging at a block, as their client last
     /// said. A moment rather than a flag, so it lapses on its own -- see
     /// `DIGGING_LAPSES_AFTER`.
     pub digging_until: Option<Instant>,
+    /// The cell this player began digging up whole, and when
+    /// (`ClientMessage::Uproot`). The finish is refused before
+    /// `garden::uproot_seconds` has passed since this, which is the whole of
+    /// what a careful dig costs -- see `logic::garden::uproot`.
+    pub uprooting: Option<((i32, i32, i32), Instant)>,
+    /// When the place the server holds for them was true, for everybody
+    /// else's playback of their walk. See [`Moved`].
+    pub moved: Moved,
+    /// Which skin they wear: `protocol::default_skin` on joining, or what
+    /// a plugin gave them (`set_skin`). Not saved -- the default comes out
+    /// the same on every join, and a plugin that dresses players on
+    /// purpose dresses them again when they come in.
+    pub skin: u8,
+    /// Looking about without turning the body, as their client last said
+    /// (`ClientMessage::FreeLook`): passed on to everybody else's figure of
+    /// them, and nothing more -- the server aims nothing by it.
+    pub free_look: bool,
+}
+
+/// Milliseconds on this server's own clock, from when the process first asked.
+///
+/// A `u32` on the wire (`PlayerState::moved_at`), which wraps after
+/// forty-nine days of uptime; the client reads every stamp against the last
+/// with wrapping arithmetic, so a wrap is one more step and not a jump back.
+pub fn server_ms() -> u32 {
+    static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    EPOCH.get_or_init(Instant::now).elapsed().as_millis() as u32
+}
+
+/// **When a player's place was true**, for the snapshot that carries it
+/// (`PlayerState::moved_at`).
+///
+/// A transform carries the sender's own clock (`UpdateTransform::sequence`).
+/// That clock is a stranger's, so it is brought onto this one by the
+/// smallest gap ever seen between when a transform was taken and when it
+/// arrived: the fastest the network has ever been is the nearest thing to
+/// "no delay", and a stamp mapped by it is never later than its arrival.
+/// The gap is let creep up by a millisecond a second, so two clocks running
+/// at slightly different rates are followed rather than fought.
+///
+/// **A place the server put them in itself** -- a seat, a raft, a horse, a
+/// correction -- was not taken by anybody's client, and is stamped with the
+/// moment it is sent, which is what the tick-by-tick playback always assumed.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Moved {
+    /// This server's clock less the sender's, at the fastest the network has
+    /// carried a transform, in milliseconds; and when that was last updated.
+    offset: Option<(i64, u32)>,
+    /// The last transform taken: where, and when on this server's clock.
+    heard: Option<((f64, f64, f64), u32)>,
+}
+
+impl Moved {
+    /// A transform from the client, taken at `sent` on its clock, arrived
+    /// now (`now`, this server's clock) and put the player at `at`.
+    pub fn heard(&mut self, sent: u32, at: (f64, f64, f64), now: u32) {
+        let gap = i64::from(now) - i64::from(sent);
+        let offset = match self.offset {
+            Some((offset, since)) => {
+                // Creeping up, never down past what was seen.
+                let crept = offset + i64::from(now.wrapping_sub(since)) / 1000;
+                crept.min(gap)
+            }
+            None => gap,
+        };
+        self.offset = Some((offset, now));
+        let when = (i64::from(sent) + offset).clamp(0, i64::from(u32::MAX)) as u32;
+        self.heard = Some((at, when));
+    }
+
+    /// When `position` was theirs: the transform's moment if that is where
+    /// the transform put them, or `now` if anything has moved them since.
+    pub fn stamp(&self, position: (f64, f64, f64), now: u32) -> u32 {
+        match self.heard {
+            Some((at, when)) if at == position => when,
+            _ => now,
+        }
+    }
 }
 
 /// How long a `ClientMessage::Digging` holds without being said again.
@@ -320,8 +510,24 @@ pub struct PlayerHandle {
     /// on every join and reused once it is free; this is the identity
     /// their pack and their place of exit are filed under.
     pub uuid: Option<crate::logic::profiles::Uuid>,
+    /// **Whether this session proved it is who it says**: it came in
+    /// through a password typed at the door or a device key a password
+    /// login handed out. False for anybody who walked through an open
+    /// door, which on a server without a login plugin is everybody.
+    ///
+    /// An operator's rights are filed under a *name* (`Profiles::is_operator`
+    /// by `Uuid::of_name`), and a name is only what a client typed. Without
+    /// this, an operator whose name had no password was an operator for
+    /// whoever typed it first -- the whole server handed over for a guess
+    /// at a name that `/list` printed. See `crate::profile_says_operator`.
+    pub proven: bool,
     pub addr: SocketAddr,
     pub joined_at: Instant,
+    /// The last keepalive's round trip, in milliseconds; `u32::MAX` until
+    /// one has been answered. Measured against `admin::Admin::pinged`, and
+    /// read by nothing in the game -- it is for whoever is watching the
+    /// server, through `admin::players`.
+    pub rtt_ms: std::sync::atomic::AtomicU32,
 
     tx: mpsc::Sender<Outgoing>,
     /// Chunk requests waiting to be served by this player's own chunk
@@ -334,9 +540,22 @@ pub struct PlayerHandle {
     sent: AtomicU64,
     dropped: AtomicU64,
     drop_threshold: u64,
+    /// **A test's door to a client that has fallen behind**
+    /// (`Server::fall_behind_named`): while set, every send is refused
+    /// exactly as a full queue refuses it. A full queue cannot be made on
+    /// demand -- the writer drains it on another thread while a test is
+    /// still filling it -- and what has to be tested is what the game does
+    /// with a refusal, which this is, to the byte.
+    behind: AtomicBool,
+    /// **What a full queue refused that the client is still owed**: see
+    /// `net::owed`. Taken by every send, around the queue and nothing else.
+    owed: Mutex<crate::net::owed::Owed>,
 
     kick: Notify,
     kick_reason: Mutex<Option<DisconnectReason>>,
+
+    /// The server's window this player has open, if any. See `net::gate`.
+    pub form: Mutex<crate::net::gate::FormSlot>,
 }
 
 impl PlayerHandle {
@@ -355,8 +574,10 @@ impl PlayerHandle {
             id,
             username,
             uuid: None,
+            proven: false,
             addr,
             joined_at: Instant::now(),
+            rtt_ms: std::sync::atomic::AtomicU32::new(u32::MAX),
             tx,
             chunk_tx,
             state: Mutex::new(PlayerRuntime {
@@ -373,6 +594,7 @@ impl PlayerHandle {
                 inventory_dirty: true,
                 open_chest: None,
                 station: None,
+                work: None,
                 breath_reported: 1.0,
                 smoke_reported: 0.0,
                 shelter_reported: None,
@@ -413,6 +635,8 @@ impl PlayerHandle {
                 sleeping_in: None,
                 asleep_since: None,
                 asleep_reported: false,
+                held: None,
+                held_told_ago: 0.0,
                 sitting_on: None,
                 seat_facing: None,
                 discovered: primitive_shared::discovery::Discovered::new(),
@@ -426,16 +650,27 @@ impl PlayerHandle {
                 rowing: None,
                 riding: None,
                 mount_told: None,
+                left_saddle: None,
                 open_bags: None,
                 swimming: false,
+                crouching: false,
+                whistled_at: None,
                 gesture: primitive_shared::protocol::Gesture::default(),
                 digging_until: None,
+                uprooting: None,
+                moved: Moved::default(),
+                skin: 0,
+                free_look: false,
+                fight: crate::logic::fight::Fighter::default(),
             }),
             sent: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
             drop_threshold,
+            behind: AtomicBool::new(false),
+            owed: Mutex::new(crate::net::owed::Owed::default()),
             kick: Notify::new(),
             kick_reason: Mutex::new(None),
+            form: Mutex::new(crate::net::gate::FormSlot::default()),
         }
     }
 
@@ -444,24 +679,92 @@ impl PlayerHandle {
     /// Deliberately never `.await`s: this is called from the tick loop
     /// and from other players' request handlers, and one unresponsive
     /// socket must not be able to stall either.
+    ///
+    /// **A refusal is not the end of a state.** What the queue refuses is
+    /// noted as owed (`net::owed`) and sent again once there is room
+    /// (`resend_owed`), so a caller that ignores the answer -- nearly all of
+    /// them, and rightly -- loses nothing the client keeps a picture of.
     pub fn send(&self, msg: ServerMessage) -> bool {
-        self.enqueue(Outgoing::Message(msg))
+        self.enqueue(Outgoing::Message(msg), None)
     }
 
     /// Queues bytes that were serialised once for many recipients. Same
     /// contract as `send`, including the drop accounting -- a slow client
     /// is a slow client whichever shape its messages take.
+    ///
+    /// **Owes nothing when refused**: the bytes cannot be read back. For a
+    /// chunk, the keepalive and the clock, which come round again by
+    /// themselves; anything else goes through `send_frame`.
     pub fn send_raw(&self, frame: Arc<[u8]>) -> bool {
-        self.enqueue(Outgoing::Raw(frame))
+        self.enqueue(Outgoing::Raw(frame), None)
     }
 
-    fn enqueue(&self, out: Outgoing) -> bool {
+    /// `send_raw`, for bytes made from `msg`: a refusal owes what `send`'s
+    /// would have.
+    pub fn send_frame(&self, frame: Arc<[u8]>, msg: &ServerMessage) -> bool {
+        self.enqueue(Outgoing::Raw(frame), Some(msg))
+    }
+
+    /// How many more messages the outgoing queue takes before it refuses
+    /// one. What the chunk pump leaves alone (`connection::PLAY_HEADROOM`).
+    pub fn room(&self) -> usize {
+        if self.behind.load(Ordering::Relaxed) {
+            return 0;
+        }
+        self.tx.capacity()
+    }
+
+    /// Sets the test door [`PlayerHandle::behind`] describes.
+    pub fn fall_behind(&self, behind: bool) {
+        self.behind.store(behind, Ordering::Relaxed);
+    }
+
+    fn try_queue(&self, out: Outgoing) -> Queued {
+        if self.behind.load(Ordering::Relaxed) {
+            return Queued::Full(out);
+        }
         match self.tx.try_send(out) {
-            Ok(()) => {
+            Ok(()) => Queued::Taken,
+            Err(mpsc::error::TrySendError::Full(out)) => Queued::Full(out),
+            Err(mpsc::error::TrySendError::Closed(_)) => Queued::Closed,
+        }
+    }
+
+    fn enqueue(&self, out: Outgoing, framed_from: Option<&ServerMessage>) -> bool {
+        // **The ledger is held across the queue**, so a state sent again
+        // (`resend_kept`) and a newer one sent from another thread cannot
+        // pass each other between the two: whichever takes this first is
+        // queued first.
+        let mut owed = self.owed.lock().unwrap_or_else(|e| e.into_inner());
+        // What a success would pay, read before the message goes. Cloned
+        // only while something is owed, which is only while a client is
+        // catching up.
+        let paying = if owed.is_empty() {
+            None
+        } else {
+            match &out {
+                Outgoing::Message(msg) => Some(msg.clone()),
+                Outgoing::Raw(_) => framed_from.cloned(),
+            }
+        };
+        match self.try_queue(out) {
+            Queued::Taken => {
                 self.sent.fetch_add(1, Ordering::Relaxed);
+                if let Some(msg) = paying {
+                    owed.sent(&msg);
+                }
                 true
             }
-            Err(mpsc::error::TrySendError::Full(_)) => {
+            Queued::Full(out) => {
+                match out {
+                    Outgoing::Message(msg) => owed.refused(msg),
+                    Outgoing::Raw(_) => {
+                        if let Some(msg) = framed_from {
+                            owed.refused(msg.clone());
+                        }
+                    }
+                }
+                drop(owed);
                 let dropped = self.dropped.fetch_add(1, Ordering::Relaxed) + 1;
                 if dropped >= self.drop_threshold {
                     self.request_kick(DisconnectReason::Other(
@@ -470,7 +773,63 @@ impl PlayerHandle {
                 }
                 false
             }
-            Err(mpsc::error::TrySendError::Closed(_)) => false,
+            Queued::Closed => false,
+        }
+    }
+
+    /// Whether anything is owed at all.
+    pub fn owes(&self) -> bool {
+        !self.owed.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+    }
+
+    /// Whether any kept state is owed (`owed::Slot`).
+    pub fn owes_kept(&self) -> bool {
+        self.owed.lock().unwrap_or_else(|e| e.into_inner()).has_kept()
+    }
+
+    /// The cells whose block messages were refused, taken: the caller reads
+    /// the world and sends them again (`resend_owed`).
+    pub fn take_owed_cells(&self) -> Vec<crate::net::owed::Cell> {
+        self.owed.lock().unwrap_or_else(|e| e.into_inner()).take_cells()
+    }
+
+    /// Notes `message` as owed without trying the queue, as a refusal of it
+    /// would have: for what a caller took out of the ledger and did not get
+    /// round to sending (`send_owed_cells`).
+    pub fn owe_again(&self, message: ServerMessage) {
+        self.owed.lock().unwrap_or_else(|e| e.into_inner()).refused(message);
+    }
+
+    /// The reason of a refused correction, taken.
+    pub fn take_owed_correction(&self) -> Option<String> {
+        self.owed.lock().unwrap_or_else(|e| e.into_inner()).take_correction()
+    }
+
+    /// **Every kept state owed, sent again** in `Slot` order, for as long as
+    /// the queue takes them; what it refuses stays owed. `keep` says which
+    /// are still worth saying (a station screen for a player no longer at
+    /// the station is not).
+    ///
+    /// A refusal here is not counted against the player: it is this trying
+    /// again, not a new message lost, and a client already behind would be
+    /// pushed toward the kick by the thing that is trying to help it.
+    pub fn resend_kept(&self, keep: impl Fn(crate::net::owed::Slot) -> bool) {
+        let mut owed = self.owed.lock().unwrap_or_else(|e| e.into_inner());
+        let mut kept: std::collections::VecDeque<_> = owed.take_kept().into();
+        while let Some((slot, msg)) = kept.pop_front() {
+            if !keep(slot) {
+                continue;
+            }
+            match self.try_queue(Outgoing::Message(msg)) {
+                Queued::Taken => {
+                    self.sent.fetch_add(1, Ordering::Relaxed);
+                }
+                Queued::Full(Outgoing::Message(msg)) => {
+                    owed.put_back(std::iter::once((slot, msg)).chain(kept));
+                    return;
+                }
+                Queued::Full(Outgoing::Raw(_)) | Queued::Closed => return,
+            }
         }
     }
 
@@ -554,6 +913,10 @@ impl PlayerHandle {
                 primitive_shared::protocol::Posture::Sitting
             } else if state.swimming {
                 primitive_shared::protocol::Posture::Swimming
+            } else if state.crouching {
+                // Last of the postures: a bent back is drawn only on a body
+                // nothing else has laid out. See `Posture::Crouching`.
+                primitive_shared::protocol::Posture::Crouching
             } else {
                 primitive_shared::protocol::Posture::Standing
             },
@@ -568,6 +931,15 @@ impl PlayerHandle {
             limp: (state.vitals.limp().clamp(0.0, 1.0) * 255.0) as u8,
             // ...and which leg, so the figure favours the one that is broken.
             limp_left: state.vitals.limp_left(),
+            arms: state.fight.arms_byte(
+                std::time::Instant::now(),
+                crate::logic::fight::shield_in_belt(&state.inventory).map(|(_, shield)| shield),
+            ),
+            // When this place was theirs, on this server's clock: see
+            // `Moved`.
+            moved_at: state.moved.stamp(state.position, server_ms()),
+            skin: state.skin,
+            free_look: state.free_look,
         }
     }
 
@@ -594,6 +966,12 @@ impl PlayerHandle {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .last_activity = Instant::now();
+    }
+
+    /// When anything was last heard from this player, or the pause forgiven
+    /// (`forgive_pause`): what a hand-paced server counts its ticks from.
+    pub fn last_heard(&self) -> Instant {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).last_activity
     }
 
     pub fn idle_for(&self) -> std::time::Duration {
@@ -626,8 +1004,8 @@ fn outfit_of(state: &PlayerRuntime) -> primitive_shared::protocol::Outfit {
     let mut outfit = primitive_shared::protocol::Outfit::BARE;
     for (index, slot) in state.equipment.slots().iter().enumerate() {
         // Guarded rather than trusted: `Equipment::sanitize` keeps the
-        // set four long, and a set restored from an older profile has
-        // been through it -- but the wire's array is a fixed four and
+        // set `POSITIONS` long, and a set restored from an older profile has
+        // been through it -- but the wire's array is a fixed size and
         // writing past it would be a panic in the tick loop.
         let Some(out) = outfit.worn.get_mut(index) else {
             break;
@@ -643,20 +1021,20 @@ fn outfit_of(state: &PlayerRuntime) -> primitive_shared::protocol::Outfit {
     outfit
 }
 
-#[derive(Debug)]
-pub enum AdmissionError {
-    ServerFull,
-    TooManyConnectionsFromIp,
-}
+// **Who may knock, and who has which chunk**: Bad Engine's since step 10b-ii
+// (`bad_engine_server::admission`), with the reasons -- the half-open flood,
+// the /64 that is one subscriber, the door counted as a whole, the reverse
+// index that made a broadcast O(players who can see it). The registry below
+// holds one of each beside the players, who are this game's.
+pub use bad_engine_server::admission::{admission_key, AdmissionError};
 
 pub struct Registry {
     players: RwLock<HashMap<PlayerId, Arc<PlayerHandle>>>,
     /// chunk -> everyone who currently has it loaded.
-    subscriptions: RwLock<HashMap<ChunkPos, HashSet<PlayerId>>>,
-    ip_counts: Mutex<HashMap<IpAddr, u32>>,
+    subscriptions: bad_engine_server::admission::Subscriptions<PlayerId>,
+    /// Connections let in to knock, per address and at the door.
+    admission: bad_engine_server::admission::Admission,
     next_id: AtomicU64,
-    max_players: usize,
-    max_per_ip: u32,
     peak_players: AtomicU64,
 }
 
@@ -664,13 +1042,16 @@ impl Registry {
     pub fn new(max_players: usize, max_per_ip: u32) -> Self {
         Self {
             players: RwLock::new(HashMap::new()),
-            subscriptions: RwLock::new(HashMap::new()),
-            ip_counts: Mutex::new(HashMap::new()),
+            subscriptions: Default::default(),
+            admission: bad_engine_server::admission::Admission::new(max_players, max_per_ip),
             next_id: AtomicU64::new(1),
-            max_players,
-            max_per_ip,
             peak_players: AtomicU64::new(0),
         }
+    }
+
+    /// The same, with a cap on connections waiting to become players.
+    pub fn with_max_pending(self, max_pending: usize) -> Self {
+        Self { admission: self.admission.with_max_pending(max_pending), ..self }
     }
 
     pub fn allocate_id(&self) -> PlayerId {
@@ -680,26 +1061,11 @@ impl Registry {
     /// Reserves a connection slot *before* the handshake, so a flood of
     /// half-open connections from one address can't fill the server.
     pub fn admit(&self, addr: SocketAddr) -> Result<(), AdmissionError> {
-        if self.len() >= self.max_players {
-            return Err(AdmissionError::ServerFull);
-        }
-        let mut counts = self.ip_counts.lock().unwrap_or_else(|e| e.into_inner());
-        let entry = counts.entry(addr.ip()).or_insert(0);
-        if *entry >= self.max_per_ip {
-            return Err(AdmissionError::TooManyConnectionsFromIp);
-        }
-        *entry += 1;
-        Ok(())
+        self.admission.admit(addr, || self.len())
     }
 
     pub fn release(&self, addr: SocketAddr) {
-        let mut counts = self.ip_counts.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(entry) = counts.get_mut(&addr.ip()) {
-            *entry = entry.saturating_sub(1);
-            if *entry == 0 {
-                counts.remove(&addr.ip());
-            }
-        }
+        self.admission.release(addr);
     }
 
     /// Puts a handle in, unless whoever it belongs to is already here.
@@ -760,6 +1126,17 @@ impl Registry {
         true
     }
 
+    /// Whether somebody of this name is in the world now. Case-blind, as
+    /// identity is (`profiles::Uuid::of_name`).
+    pub fn name_online(&self, name: &str) -> bool {
+        let uuid = crate::logic::profiles::Uuid::of_name(name);
+        self.players
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .any(|other| other.uuid == Some(uuid))
+    }
+
     pub fn remove(&self, id: PlayerId) -> Option<Arc<PlayerHandle>> {
         let handle = {
             let mut players = self.players.write().unwrap_or_else(|e| e.into_inner());
@@ -770,15 +1147,7 @@ impl Registry {
                 let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
                 state.loaded_chunks.iter().copied().collect()
             };
-            let mut subs = self.subscriptions.write().unwrap_or_else(|e| e.into_inner());
-            for pos in loaded {
-                if let Some(set) = subs.get_mut(&pos) {
-                    set.remove(&id);
-                    if set.is_empty() {
-                        subs.remove(&pos);
-                    }
-                }
-            }
+            self.subscriptions.unsubscribe_all(id, loaded);
         }
         handle
     }
@@ -819,29 +1188,19 @@ impl Registry {
     }
 
     pub fn subscribe(&self, id: PlayerId, pos: ChunkPos) {
-        let mut subs = self.subscriptions.write().unwrap_or_else(|e| e.into_inner());
-        subs.entry(pos).or_default().insert(id);
+        self.subscriptions.subscribe(id, pos);
     }
 
     pub fn unsubscribe(&self, id: PlayerId, pos: ChunkPos) {
-        let mut subs = self.subscriptions.write().unwrap_or_else(|e| e.into_inner());
-        if let Some(set) = subs.get_mut(&pos) {
-            set.remove(&id);
-            if set.is_empty() {
-                subs.remove(&pos);
-            }
-        }
+        self.subscriptions.unsubscribe(id, pos);
     }
 
     /// Everyone who should hear about a change in this chunk.
     pub fn subscribers(&self, pos: ChunkPos) -> Vec<Arc<PlayerHandle>> {
-        let ids: Vec<PlayerId> = {
-            let subs = self.subscriptions.read().unwrap_or_else(|e| e.into_inner());
-            match subs.get(&pos) {
-                Some(set) => set.iter().copied().collect(),
-                None => return Vec::new(),
-            }
-        };
+        let ids = self.subscriptions.ids(pos);
+        if ids.is_empty() {
+            return Vec::new();
+        }
         let players = self.players.read().unwrap_or_else(|e| e.into_inner());
         ids.iter().filter_map(|id| players.get(id).cloned()).collect()
     }
@@ -876,7 +1235,7 @@ impl Registry {
     pub fn broadcast(&self, msg: ServerMessage) {
         let Some(frame) = frame(&msg) else { return };
         for handle in self.handles() {
-            handle.send_raw(Arc::clone(&frame));
+            handle.send_frame(Arc::clone(&frame), &msg);
         }
     }
 
@@ -884,16 +1243,13 @@ impl Registry {
         let Some(frame) = frame(&msg) else { return };
         for handle in self.handles() {
             if handle.id != except {
-                handle.send_raw(Arc::clone(&frame));
+                handle.send_frame(Arc::clone(&frame), &msg);
             }
         }
     }
 
     pub fn subscription_count(&self) -> usize {
-        self.subscriptions
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .len()
+        self.subscriptions.count()
     }
 }
 
@@ -921,75 +1277,41 @@ pub fn nearby_states(
     out
 }
 
+/// The difference first, in `f64`, and only then narrowed: see
+/// `PROTOCOL_VERSION`'s fifty-seven. The engine's, which the grids measure
+/// with too, so the scan and the grid agree to the bit.
 #[inline]
 fn distance_sq(state: &PlayerState, origin: (f64, f64, f64)) -> f32 {
-    // The difference first, in `f64`, and only then narrowed: see
-    // `PROTOCOL_VERSION`'s fifty-seven.
-    let dx = (state.x - origin.0) as f32;
-    let dy = (state.y - origin.1) as f32;
-    let dz = (state.z - origin.2) as f32;
-    dx * dx + dy * dy + dz * dz
+    bad_engine_server::interest::distance_sq((state.x, state.y, state.z), origin)
 }
 
-/// A uniform grid over one tick's player positions.
+/// One tick's player positions, bucketed: who is near whom.
 ///
-/// ## Why
-///
-/// Building snapshots was the one thing in the server that grew with the
-/// square of the player count: every player was compared against every
-/// other, every tick. The distance check is three subtractions and a dot
-/// product, so it stayed cheap for a while and then stopped -- at 256
-/// players that is 65,000 comparisons twenty times a second, and all but
-/// a handful of them are between players who are nowhere near each other.
-///
-/// The grid buckets by x/z at the interest radius, so a query reads the
-/// 3x3 block of cells around the asker and nothing else. Cost becomes
-/// proportional to how many players are actually nearby, which is what
-/// the interest radius was always meant to buy.
-///
-/// ## What it deliberately doesn't do
-///
-/// It doesn't bucket by y. The world is 64 blocks tall and the interest
-/// radius is 160, so a vertical axis would put every player in one layer
-/// and cost a dimension of bookkeeping for nothing. The distance test is
-/// still fully 3D -- the grid only decides which players are worth
-/// testing.
-///
-/// It is rebuilt from scratch every tick rather than maintained
-/// incrementally. Players move constantly, so an incremental version
-/// would be doing the same work in a harder-to-follow way.
-pub struct InterestGrid {
-    states: Vec<(PlayerId, PlayerState)>,
-    cells: HashMap<(i32, i32), Vec<u32>>,
-    cell_size: f32,
-}
+/// **Bad Engine's grid** (`bad_engine_server::interest::Grid`, step 10b-ii),
+/// where the argument is -- the snapshots that grew with the square of the
+/// player count, why no y axis, why rebuilt every tick, the copies of the
+/// origin a planet's date line needs. What is this game's is the item (a
+/// player's id and the state a snapshot carries) and the one thing a query
+/// does here that the engine's does not: it leaves the asker out of their
+/// own snapshot.
+pub struct InterestGrid(bad_engine_server::interest::Grid<(PlayerId, PlayerState)>);
 
 impl InterestGrid {
     pub fn build(states: Vec<(PlayerId, PlayerState)>, radius: f32) -> Self {
-        // One cell per interest radius: a query then covers 3x3 cells,
-        // which is the smallest grid that can answer without either
-        // scanning more cells or missing a player at the edge.
-        let cell_size = radius.max(1.0);
-        let mut cells: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
-        for (index, (_, state)) in states.iter().enumerate() {
-            cells
-                .entry(cell_of(state.x, state.z, cell_size))
-                .or_default()
-                .push(index as u32);
-        }
-        Self {
-            states,
-            cells,
-            cell_size,
-        }
+        Self(bad_engine_server::interest::Grid::build(states, radius, |(_, state)| (state.x, state.y, state.z)))
+    }
+
+    /// The same grid over a world that closes round a lap.
+    pub fn with_wrap(self, wrap: primitive_shared::wrap::Wrap) -> Self {
+        Self(self.0.with_wrap(wrap))
     }
 
     pub fn len(&self) -> usize {
-        self.states.len()
+        self.0.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.states.is_empty()
+        self.0.is_empty()
     }
 
     /// Everyone within `radius` of `origin`, excluding one id.
@@ -1005,262 +1327,45 @@ impl InterestGrid {
         out: &mut Vec<PlayerState>,
     ) {
         out.clear();
-        let radius_sq = radius * radius;
-        let (cx, cz) = cell_of(origin.0, origin.2, self.cell_size);
-        // 3x3 is exact as long as the cell is at least the radius: a
-        // player further than one cell away is further than the radius.
-        for dz in -1..=1 {
-            for dx in -1..=1 {
-                let Some(bucket) = self.cells.get(&(cx + dx, cz + dz)) else {
-                    continue;
-                };
-                for index in bucket {
-                    let (id, state) = &self.states[*index as usize];
-                    if *id == exclude {
-                        continue;
-                    }
-                    if distance_sq(state, origin) <= radius_sq {
-                        out.push(*state);
-                    }
-                }
+        self.0.each_near(origin, radius, |(id, state)| {
+            if *id != exclude {
+                out.push(*state);
             }
-        }
+        });
     }
 }
 
-/// `InterestGrid`'s shape, over entities instead of players.
-///
-/// Falling blocks and dropped items go through the same interest
-/// filtering as players, and they had the same problem: every entity was
-/// distance-tested against every player, every tick, which is O(players
-/// x entities) for a test that nearly always says no. Same cure -- bucket
-/// by x/z at the interest radius, rebuilt each tick, query the 3x3
-/// neighbourhood -- and the same deliberate omissions: no y axis in the
-/// grid (the world is far shorter than the radius) while the distance
-/// test itself stays fully 3D.
-///
-/// A separate type rather than a generic one because the two differ in
-/// exactly one way that matters: entities have no id to exclude, so the
-/// query is simpler, not parameterised.
-pub struct EntityGrid {
-    states: Vec<EntityState>,
-    cells: HashMap<(i32, i32), Vec<u32>>,
-    cell_size: f32,
-}
+/// `InterestGrid`, over entities instead of players: falling blocks and
+/// dropped items go through the same interest filtering, and had the same
+/// problem -- every entity tested against every player, every tick. The
+/// engine's grid again, with nobody to leave out.
+pub struct EntityGrid(bad_engine_server::interest::Grid<EntityState>);
 
 impl EntityGrid {
     pub fn build(states: Vec<EntityState>, radius: f32) -> Self {
-        let cell_size = radius.max(1.0);
-        let mut cells: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
-        for (index, state) in states.iter().enumerate() {
-            cells
-                .entry(cell_of(state.x, state.z, cell_size))
-                .or_default()
-                .push(index as u32);
-        }
-        Self {
-            states,
-            cells,
-            cell_size,
-        }
+        Self(bad_engine_server::interest::Grid::build(states, radius, |state| (state.x, state.y, state.z)))
+    }
+
+    /// The same grid over a world that closes round a lap.
+    pub fn with_wrap(self, wrap: primitive_shared::wrap::Wrap) -> Self {
+        Self(self.0.with_wrap(wrap))
     }
 
     pub fn is_empty(&self) -> bool {
-        self.states.is_empty()
+        self.0.is_empty()
     }
 
     /// Every entity within `radius` of `origin`, into a reused buffer --
     /// same allocation-free contract as `InterestGrid::nearby`.
     pub fn nearby(&self, origin: (f64, f64, f64), radius: f32, out: &mut Vec<EntityState>) {
         out.clear();
-        let radius_sq = radius * radius;
-        let (cx, cz) = cell_of(origin.0, origin.2, self.cell_size);
-        for dz in -1..=1 {
-            for dx in -1..=1 {
-                let Some(bucket) = self.cells.get(&(cx + dx, cz + dz)) else {
-                    continue;
-                };
-                for index in bucket {
-                    let state = &self.states[*index as usize];
-                    let (dx, dy, dz) = (
-                        (state.x - origin.0) as f32,
-                        (state.y - origin.1) as f32,
-                        (state.z - origin.2) as f32,
-                    );
-                    if dx * dx + dy * dy + dz * dz <= radius_sq {
-                        out.push(*state);
-                    }
-                }
-            }
-        }
+        self.0.each_near(origin, radius, |state| out.push(*state));
     }
-}
-
-#[inline]
-fn cell_of(x: f64, z: f64, cell_size: f32) -> (i32, i32) {
-    (
-        (x / f64::from(cell_size)).floor() as i32,
-        (z / f64::from(cell_size)).floor() as i32,
-    )
 }
 
 #[cfg(test)]
-mod interest_grid_tests {
-    use super::*;
-
-    fn at(id: PlayerId, x: f32, z: f32) -> (PlayerId, PlayerState) {
-        (
-            id,
-            PlayerState {
-                id,
-                x: f64::from(x),
-                y: 30.0,
-                z: f64::from(z),
-                yaw: 0.0,
-                pitch: 0.0,
-                on_ground: true,
-                outfit: primitive_shared::protocol::Outfit::BARE,
-                posture: primitive_shared::protocol::Posture::Standing,
-                gesture: primitive_shared::protocol::Gesture::default(),
-                limp: 0,
-                limp_left: false,
-            },
-        )
-    }
-
-    /// The grid must answer exactly what the flat scan answered. This is
-    /// the property that matters: it is an optimisation, so any
-    /// disagreement is a bug in the optimisation.
-    fn agrees(states: &[(PlayerId, PlayerState)], origin: (f64, f64, f64), radius: f32, exclude: PlayerId) {
-        let expected = nearby_states(states, origin, radius, exclude);
-        let grid = InterestGrid::build(states.to_vec(), radius);
-        let mut got = Vec::new();
-        grid.nearby(origin, radius, exclude, &mut got);
-
-        let mut expected_ids: Vec<_> = expected.iter().map(|s| s.id).collect();
-        let mut got_ids: Vec<_> = got.iter().map(|s| s.id).collect();
-        expected_ids.sort();
-        got_ids.sort();
-        assert_eq!(got_ids, expected_ids, "grid disagreed with the flat scan");
-    }
-
-    #[test]
-    fn the_grid_agrees_with_the_scan_it_replaced() {
-        let states = vec![
-            at(1, 0.0, 0.0),
-            at(2, 10.0, 10.0),
-            at(3, 200.0, 0.0),
-            at(4, -200.0, -200.0),
-            at(5, 159.0, 0.0),
-            at(6, 161.0, 0.0),
-        ];
-        agrees(&states, (0.0, 30.0, 0.0), 160.0, 1);
-    }
-
-    #[test]
-    fn it_agrees_across_negative_coordinates_and_cell_seams() {
-        // Cell indices come from a floor division, which is where an
-        // off-by-one on negative coordinates would hide.
-        let mut states = Vec::new();
-        let mut id = 0;
-        for x in [-330.0f32, -161.0, -160.0, -1.0, 0.0, 1.0, 159.0, 160.0, 330.0] {
-            for z in [-330.0f32, -160.0, 0.0, 160.0, 330.0] {
-                id += 1;
-                states.push(at(id, x, z));
-            }
-        }
-        for origin in [
-            (0.0, 30.0, 0.0),
-            (-160.0, 30.0, -160.0),
-            (159.9, 30.0, -0.1),
-            (-0.001, 30.0, 0.001),
-        ] {
-            agrees(&states, origin, 160.0, 0);
-        }
-    }
-
-    #[test]
-    fn a_player_just_inside_the_radius_is_still_seen() {
-        // The 3x3 query window is only exact because a cell is at least
-        // one radius across. If that ever changes, this catches it.
-        let states = vec![at(1, 0.0, 0.0), at(2, 0.0, 159.9)];
-        let grid = InterestGrid::build(states, 160.0);
-        let mut got = Vec::new();
-        grid.nearby((0.0, 30.0, 0.0), 160.0, 1, &mut got);
-        assert_eq!(got.len(), 1, "a player inside the radius was missed");
-    }
-
-    #[test]
-    fn distance_is_measured_in_three_dimensions_though_the_grid_is_flat() {
-        // The grid buckets by x/z only; height still has to count, or a
-        // player far above would be reported as nearby.
-        let mut high = at(2, 0.0, 0.0);
-        high.1.y = 30.0 + 200.0;
-        let grid = InterestGrid::build(vec![at(1, 0.0, 0.0), high], 160.0);
-        let mut got = Vec::new();
-        grid.nearby((0.0, 30.0, 0.0), 160.0, 1, &mut got);
-        assert!(got.is_empty(), "height was ignored");
-    }
-
-    #[test]
-    fn the_asker_is_never_in_their_own_snapshot() {
-        let grid = InterestGrid::build(vec![at(1, 0.0, 0.0), at(2, 5.0, 5.0)], 160.0);
-        let mut got = Vec::new();
-        grid.nearby((0.0, 30.0, 0.0), 160.0, 1, &mut got);
-        assert_eq!(got.len(), 1);
-        assert_eq!(got[0].id, 2);
-    }
-
-    #[test]
-    fn the_buffer_is_reused_rather_than_appended_to() {
-        // It is passed in to avoid an allocation per player per tick, so
-        // it has to be cleared or every snapshot would carry the last
-        // player's too.
-        let grid = InterestGrid::build(vec![at(1, 0.0, 0.0), at(2, 5.0, 5.0)], 160.0);
-        let mut got = vec![at(9, 0.0, 0.0).1];
-        grid.nearby((0.0, 30.0, 0.0), 160.0, 1, &mut got);
-        assert_eq!(got.len(), 1, "stale entries survived");
-    }
-
-    #[test]
-    fn an_empty_server_produces_an_empty_grid() {
-        let grid = InterestGrid::build(Vec::new(), 160.0);
-        assert!(grid.is_empty());
-        let mut got = Vec::new();
-        grid.nearby((0.0, 0.0, 0.0), 160.0, 1, &mut got);
-        assert!(got.is_empty());
-    }
-
-    #[test]
-    fn a_crowd_in_one_place_is_still_answered_in_full() {
-        // The grid is a filter, not a cap: everyone standing on spawn
-        // must still see everyone else.
-        let states: Vec<_> = (1..=64).map(|i| at(i, 1.0, 1.0)).collect();
-        let grid = InterestGrid::build(states, 160.0);
-        let mut got = Vec::new();
-        grid.nearby((1.0, 30.0, 1.0), 160.0, 1, &mut got);
-        assert_eq!(got.len(), 63);
-    }
-
-    #[test]
-    fn a_scattered_server_reads_far_fewer_players_than_it_holds() {
-        // The point of the whole exercise. Spread players a long way
-        // apart and check the query touches a handful, not all of them.
-        let mut states = Vec::new();
-        let mut id = 0;
-        for x in 0..16 {
-            for z in 0..16 {
-                id += 1;
-                states.push(at(id, x as f32 * 500.0, z as f32 * 500.0));
-            }
-        }
-        assert_eq!(states.len(), 256);
-        let grid = InterestGrid::build(states, 160.0);
-        let mut got = Vec::new();
-        grid.nearby((0.0, 30.0, 0.0), 160.0, 1, &mut got);
-        assert!(got.is_empty(), "nobody is within 160 blocks");
-    }
-}
+#[path = "players_interest_grid_tests.rs"]
+mod interest_grid_tests;
 
 #[cfg(test)]
 mod entity_grid_tests {
@@ -1340,244 +1445,9 @@ mod entity_grid_tests {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+#[path = "players_tests.rs"]
+mod tests;
 
-    fn state(id: PlayerId, x: f32, z: f32) -> (PlayerId, PlayerState) {
-        (
-            id,
-            PlayerState {
-                id,
-                x: f64::from(x),
-                y: 30.0,
-                z: f64::from(z),
-                yaw: 0.0,
-                pitch: 0.0,
-                on_ground: true,
-                outfit: primitive_shared::protocol::Outfit::BARE,
-                posture: primitive_shared::protocol::Posture::Standing,
-                gesture: primitive_shared::protocol::Gesture::default(),
-                limp: 0,
-                limp_left: false,
-            },
-        )
-    }
-
-    #[test]
-    fn interest_filtering_drops_distant_players_and_yourself() {
-        let all = vec![
-            state(1, 0.0, 0.0),
-            state(2, 10.0, 0.0),
-            state(3, 500.0, 0.0),
-        ];
-        let near = nearby_states(&all, (0.0, 30.0, 0.0), 100.0, 1);
-        let ids: Vec<PlayerId> = near.iter().map(|s| s.id).collect();
-        assert_eq!(ids, vec![2], "expected only the nearby other player");
-    }
-
-    #[test]
-    fn per_ip_connection_cap_is_enforced() {
-        let registry = Registry::new(100, 2);
-        let addr: SocketAddr = "10.0.0.5:1234".parse().unwrap();
-        assert!(registry.admit(addr).is_ok());
-        assert!(registry.admit(addr).is_ok());
-        assert!(
-            matches!(registry.admit(addr), Err(AdmissionError::TooManyConnectionsFromIp)),
-            "third connection from one IP should be refused"
-        );
-        registry.release(addr);
-        assert!(registry.admit(addr).is_ok(), "slot should free on disconnect");
-    }
-
-    #[test]
-    fn ids_are_unique() {
-        let registry = Registry::new(10, 10);
-        let a = registry.allocate_id();
-        let b = registry.allocate_id();
-        assert_ne!(a, b);
-    }
-
-    #[tokio::test]
-    async fn a_full_queue_drops_messages_and_eventually_kicks() {
-        let (tx, _rx) = mpsc::channel::<Outgoing>(2);
-        let (chunk_tx, _chunk_rx) = mpsc::channel::<ChunkPos>(2);
-        let handle = PlayerHandle::new(
-            1,
-            "slowpoke".to_string(),
-            "127.0.0.1:1".parse().unwrap(),
-            tx,
-            chunk_tx,
-            4,
-            (0.0, 0.0, 0.0),
-            AntiCheat::new(
-                crate::settings::AntiCheatSettings::default(),
-                8,
-                (0.0, 0.0, 0.0),
-            ),
-        );
-
-        // The receiver never reads, so the queue fills immediately.
-        for _ in 0..10 {
-            handle.send(ServerMessage::Ping { nonce: 1 });
-        }
-        let (_sent, dropped) = handle.stats();
-        assert!(dropped > 0, "messages should have been dropped, not buffered");
-
-        // ... and the client that caused it gets disconnected rather than
-        // being allowed to grow the server's memory forever.
-        let reason = handle.kicked().await;
-        assert!(matches!(reason, DisconnectReason::Other(_)));
-    }
-
-    /// A connected player with an empty pack, nothing on, and a queue
-    /// nobody reads -- everything the outfit tests below need and
-    /// nothing else.
-    fn dressed_up() -> Arc<PlayerHandle> {
-        let (tx, _rx) = mpsc::channel::<Outgoing>(64);
-        let (chunk_tx, _crx) = mpsc::channel::<ChunkPos>(64);
-        Arc::new(PlayerHandle::new(
-            1,
-            "wearer".to_string(),
-            "127.0.0.1:1".parse().unwrap(),
-            tx,
-            chunk_tx,
-            1000,
-            (0.0, 40.0, 0.0),
-            AntiCheat::new(
-                crate::settings::AntiCheatSettings::default(),
-                8,
-                (0.0, 40.0, 0.0),
-            ),
-        ))
-    }
-
-    #[test]
-    fn a_helmet_is_in_the_very_next_snapshot_the_wearer_appears_in() {
-        // **The property the whole feature rests on.** Everything else
-        // the server owns about a body is sent on change; this is read
-        // fresh out of the authoritative state every time a snapshot is
-        // sampled, so there is no "dirty" flag to forget and no window
-        // in which somebody is wearing something nobody can see. See
-        // `protocol::Outfit` for why that is worth ten bytes a tick.
-        use primitive_shared::equipment::Slot;
-        use primitive_shared::inventory::Stack;
-        use primitive_shared::types::{BLOCK_AIR, BLOCK_IRON_HELM, BLOCK_STONE_PICKAXE};
-
-        let handle = dressed_up();
-        assert!(handle.player_state().outfit.is_bare());
-
-        {
-            let mut state = handle.state.lock().unwrap();
-            state.equipment.wear(Stack::new(BLOCK_IRON_HELM, 1));
-            state.inventory.put_in_slot(0, Stack::new(BLOCK_STONE_PICKAXE, 1));
-            state.selected_slot = 0;
-        }
-        let outfit = handle.player_state().outfit;
-        assert_eq!(outfit.worn_in(Slot::Head), BLOCK_IRON_HELM);
-        assert_eq!(outfit.holding, BLOCK_STONE_PICKAXE);
-        // ...and the slots nobody filled stay empty rather than
-        // repeating the helmet down the body.
-        assert_eq!(outfit.worn_in(Slot::Chest), BLOCK_AIR);
-        assert_eq!(outfit.worn_in(Slot::Legs), BLOCK_AIR);
-        assert_eq!(outfit.worn_in(Slot::Feet), BLOCK_AIR);
-
-        // Taking it off is seen just as promptly. A snapshot that only
-        // ever *added* garments would leave a player who unequipped in
-        // a fight visibly armoured to everyone but themselves.
-        {
-            let mut state = handle.state.lock().unwrap();
-            state.equipment.take(Slot::Head);
-        }
-        let outfit = handle.player_state().outfit;
-        assert_eq!(outfit.worn_in(Slot::Head), BLOCK_AIR);
-        assert_eq!(outfit.holding, BLOCK_STONE_PICKAXE, "the hand emptied too");
-    }
-
-    /// **A dead player is seen lying down until they come back**, and on
-    /// their feet again the moment they do. Nothing in the snapshot used to
-    /// say so, and the figure stood over its own body on every other screen.
-    /// Dead outranks the bed and the seat, which a death does not always
-    /// clear before the next snapshot is sampled.
-    #[test]
-    fn a_dead_player_is_seen_fallen_and_a_respawned_one_standing() {
-        use primitive_shared::protocol::Posture;
-        let handle = dressed_up();
-        assert_eq!(handle.player_state().posture, Posture::Standing);
-        {
-            let mut state = handle.state.lock().unwrap();
-            state.sleeping_in = Some((0, 0, 0));
-            state.vitals.hurt(1.0e6, "a test");
-        }
-        assert_eq!(handle.player_state().posture, Posture::Fallen);
-        {
-            let mut state = handle.state.lock().unwrap();
-            state.sleeping_in = None;
-            state.vitals.set_health(50.0);
-        }
-        assert_eq!(handle.player_state().posture, Posture::Standing);
-    }
-
-    #[test]
-    fn what_a_player_is_holding_follows_the_hotbar_slot_they_selected() {
-        // The held block is the *selected* slot rather than slot zero,
-        // and it is the same slot a placement spends and mining asks
-        // about -- so a player who switches from a pick to a torch is
-        // seen to switch. Reading a fixed slot would have been a model
-        // that quietly holds whatever is first in the pack.
-        use primitive_shared::inventory::Stack;
-        use primitive_shared::types::{BLOCK_AIR, BLOCK_STONE_PICKAXE, BLOCK_TORCH};
-
-        let handle = dressed_up();
-        {
-            let mut state = handle.state.lock().unwrap();
-            state.inventory.put_in_slot(0, Stack::new(BLOCK_STONE_PICKAXE, 1));
-            state.inventory.put_in_slot(1, Stack::new(BLOCK_TORCH, 4));
-            state.selected_slot = 1;
-        }
-        assert_eq!(handle.player_state().outfit.holding, BLOCK_TORCH);
-        {
-            handle.state.lock().unwrap().selected_slot = 0;
-        }
-        assert_eq!(handle.player_state().outfit.holding, BLOCK_STONE_PICKAXE);
-        // An empty slot is an empty hand, not the last thing held.
-        {
-            handle.state.lock().unwrap().selected_slot = 5;
-        }
-        assert_eq!(handle.player_state().outfit.holding, BLOCK_AIR);
-    }
-
-    #[test]
-    fn subscriptions_are_cleaned_up_on_disconnect() {
-        let registry = Registry::new(10, 10);
-        let (tx, _rx) = mpsc::channel::<Outgoing>(8);
-        let (chunk_tx, _crx) = mpsc::channel::<ChunkPos>(8);
-        let handle = Arc::new(PlayerHandle::new(
-            1,
-            "a".to_string(),
-            "127.0.0.1:1".parse().unwrap(),
-            tx,
-            chunk_tx,
-            100,
-            (0.0, 0.0, 0.0),
-            AntiCheat::new(
-                crate::settings::AntiCheatSettings::default(),
-                8,
-                (0.0, 0.0, 0.0),
-            ),
-        ));
-        let pos = ChunkPos::new(4, 4);
-        handle
-            .state
-            .lock()
-            .unwrap()
-            .loaded_chunks
-            .insert(pos);
-        assert!(registry.insert_unique(Arc::clone(&handle)));
-        registry.subscribe(1, pos);
-        assert_eq!(registry.subscribers(pos).len(), 1);
-
-        registry.remove(1);
-        assert_eq!(registry.subscribers(pos).len(), 0);
-        assert_eq!(registry.subscription_count(), 0, "index must not leak entries");
-    }
-}
+#[cfg(test)]
+#[path = "players_owed_tests.rs"]
+mod owed_tests;

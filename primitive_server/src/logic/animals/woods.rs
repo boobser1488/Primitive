@@ -74,6 +74,13 @@ pub enum Edit {
     Forage((i32, i32, i32)),
     /// A fox ate into a carcass lying in this cell: one cut's worth goes.
     Gnaw((i32, i32, i32)),
+    /// A squirrel buried nuts in this cell of the forest floor (`hoard`).
+    Cache((i32, i32, i32)),
+    /// ...and dug a cache up again, in winter, and ate it.
+    Dig((i32, i32, i32)),
+    /// A flock of ostriches scraped a nest here and laid this many eggs in it
+    /// (`ostrich`).
+    Nest((i32, i32, i32), u8),
 }
 
 /// What a fox has in its jaws.
@@ -222,6 +229,13 @@ pub(super) fn swim_pace(species: Species) -> f32 {
         Species::Beaver => 1.35,
         Species::Frog => 0.8,
         Species::Elk => 0.55,
+        // **A turtle is quick in the water** and nowhere else: its own walk is
+        // a third of a block a second, and the water is where it goes when it
+        // has the chance. A grass snake swims with its head up at its walk,
+        // and a python as well as it moves anywhere.
+        Species::Turtle => 2.5,
+        Species::GrassSnake => 1.0,
+        Species::Python => 1.5,
         _ => WADE_SPEED,
     }
 }
@@ -247,6 +261,8 @@ pub(super) fn provoke_range(animal: &Animal) -> f32 {
     match animal.species {
         Species::Elk if animal.young.is_some() => DEFEND_RANGE,
         Species::Bear if animal.guard_for > 0.0 => GUARD_RANGE,
+        // ...and an ostrich on its watch at the nest: see `ostrich`.
+        Species::Ostrich if super::ostrich::guarding(animal) => super::ostrich::NEST_GUARD,
         species => species.provoke_range(),
     }
 }
@@ -591,8 +607,29 @@ fn fox(
             Mind::Wander
         };
         animal.attitude = Attitude::Stalking;
-        animal.wants_yaw = dz.atan2(dx);
-        animal.next_thought = rng.range(0.25, 0.5);
+        // **Through the door, not at the wall beside it.** Straight at the
+        // bird is right in the open and wrong at a hen house: a fox that came
+        // up a stride to one side of the door aimed through the jamb and
+        // stood pressed into the stone for the rest of the minute, while the
+        // grouse wandered out past it and away -- "a fox at the open door of
+        // a coop with a grouse in it came away with nothing", one run of the
+        // scenarios in three, the runs being the ones whose fox set off on a
+        // first heading that put it north of the doorway. Where the
+        // straight line is walled, the first step of the shortest way over
+        // the floor to the bird's cell (`way_to`) -- the search the carrying
+        // fox already makes for the way *out* (`way_to_the_sky`).
+        let distance = dx.hypot(dz);
+        let straight = dz.atan2(dx);
+        // ...and walled too where the line is clear and the *head* is not: a
+        // fox standing in the doorway a hand off its middle, aimed at a bird
+        // in the far corner, has the line through the room and its muzzle in
+        // the jamb (`nose_in_a_wall`), and stood pushing at it for the rest
+        // of the minute. It came up the doorway on that line once the turn
+        // was eased (`motion::turn`) where it used to swing in square.
+        let walled = clear_run(world, animal, straight, distance.floor()) + 1.0 < distance.floor()
+            || nose_in_a_wall_at(world, animal, straight);
+        animal.wants_yaw = if walled { way_to(world, animal, prey_at).unwrap_or(straight) } else { straight };
+        animal.next_thought = if walled { rng.range(0.15, 0.3) } else { rng.range(0.25, 0.5) };
         return true;
     }
     animal.quarry = None;
@@ -685,6 +722,26 @@ fn way_out(world: &dyn BlockWorld, animal: &Animal, away: f32) -> f32 {
 /// own cell a line to that point stays inside the two cells, so it never
 /// crosses the jamb of the door it is going through.
 fn way_to_the_sky(world: &dyn BlockWorld, animal: &Animal) -> Option<f32> {
+    first_step(world, animal, |_, centre, stands| !roofed(world, (centre.0, stands, centre.2)))
+}
+
+/// **The first step over the floor toward `target`'s cell**: the same search
+/// as `way_to_the_sky`, ending at the cell the quarry stands in rather than
+/// at open sky. What takes a hunting fox through the door of a hen house
+/// instead of into the wall beside it; `None` if the cell is not within
+/// `SKY_SEARCH` cells of floor, which leaves the straight line.
+fn way_to(world: &dyn BlockWorld, animal: &Animal, target: (f32, f32, f32)) -> Option<f32> {
+    let goal = (target.0.floor() as i32, target.2.floor() as i32);
+    first_step(world, animal, |cell, _, _| cell == goal)
+}
+
+/// The heading at the centre of the first cell on the shortest way over the
+/// floor, a cell at a time by `footing`, to a cell `arrived` says yes to.
+fn first_step(
+    world: &dyn BlockWorld,
+    animal: &Animal,
+    arrived: impl Fn((i32, i32), (f32, f32, f32), f32) -> bool,
+) -> Option<f32> {
     let start = animal.at();
     let origin = (start.0.floor() as i32, start.2.floor() as i32);
     let mut seen = std::collections::HashSet::from([origin]);
@@ -700,7 +757,7 @@ fn way_to_the_sky(world: &dyn BlockWorld, animal: &Animal) -> Option<f32> {
                 continue;
             };
             let first = first.unwrap_or(next);
-            if !roofed(world, (centre.0, stands, centre.2)) {
+            if arrived(next, centre, stands) {
                 let (tx, tz) = (first.0 as f32 + 0.5, first.1 as f32 + 0.5);
                 return Some((tz - start.2).atan2(tx - start.0));
             }
@@ -920,6 +977,41 @@ pub(super) const FROG_HUSHES_FOR: f32 = 12.0;
 /// at six, a walking one at ten, a running one at sixteen.
 const HUSH_REACH: (f32, f32) = (4.0, 6.0);
 
+/// Does a frog hear this person, this far off? See `HUSH_REACH`.
+fn frog_hears(figure: &Figure, distance: f32) -> bool {
+    distance <= HUSH_REACH.0 + HUSH_REACH.1 * figure.loudness
+}
+
+/// **Would a frog that is still singing go quiet for somebody, if it thought
+/// now?** Asked by `think`'s listen between thoughts, twice a second, which
+/// brings the next thought forward when it says yes.
+///
+/// **The frog's own reach, not the shared ears'.** The listen used to be
+/// `notice` and nothing else, which hears a walker at `Species::hearing` --
+/// seven blocks for a frog -- while the frog goes quiet at ten and bolts
+/// inside five (`awareness`). At ease a frog thinks every two to five
+/// seconds, so a frog went quiet at ten only if one of those thoughts
+/// happened to fall in the second and a bit the walk spends between ten and
+/// five. Otherwise the listen was its only other chance, and that left it two
+/// blocks, seven to five, while a walker covers two and a bit between
+/// listens: mostly the frog went quiet with the player a few strides off,
+/// and now and then the listen stepped clean over the two blocks and the
+/// frog bolted for the water without going quiet first. The marsh scenario
+/// went red so in one or two runs of sixteen with four copies of it running
+/// at once. The dice it lost on come from the clock (`Animals::new`), so a
+/// player walking up to a pond drew the same lottery. With the listen
+/// reaching as far as the hush, a walker is heard between ten and eight
+/// blocks off, still more than half a second short of the bolt.
+///
+/// Only for people: an animal that means harm (`FROG_HUSHES_FOR`) is still
+/// noticed at the thought, which is the only tick the neighbour scan is paid
+/// for.
+pub(super) fn frog_would_hush(animal: &Animal, figures: &[Figure]) -> bool {
+    animal.species == Species::Frog
+        && animal.wary_for <= 0.0
+        && figures.iter().any(|f| frog_hears(f, (f.at.0 - animal.at().0).hypot(f.at.2 - animal.at().2)))
+}
+
 /// **The frog**: goes quiet when anything comes near, and keeps to its water.
 ///
 /// The quiet is `Attitude::Alert` held for `HUSH_SECONDS` -- the client's
@@ -930,8 +1022,8 @@ const HUSH_REACH: (f32, f32) = (4.0, 6.0);
 fn frog(animal: &mut Animal, figures: &[Figure], seen: &Neighbours, world: &dyn BlockWorld, rng: &mut Rng) -> bool {
     let heard = figures
         .iter()
-        .map(|f| (f.at, (f.at.0 - animal.at().0).hypot(f.at.2 - animal.at().2), f.loudness))
-        .find(|&(_, d, loud)| d <= HUSH_REACH.0 + HUSH_REACH.1 * loud)
+        .map(|f| (f.at, (f.at.0 - animal.at().0).hypot(f.at.2 - animal.at().2), f))
+        .find(|&(_, d, f)| frog_hears(f, d))
         .map(|(at, d, _)| (at, d))
         .or_else(|| seen.threat.map(|at| (at, (at.0 - animal.at().0).hypot(at.2 - animal.at().2))));
     if let Some((at, distance)) = heard {
@@ -1166,464 +1258,5 @@ fn bank_beside(world: &dyn BlockWorld, water: (f32, f32, f32)) -> Option<(f32, f
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::logic::falling::tests::TestWorld;
-    use primitive_shared::types::{BLOCK_AIR, BLOCK_STONE, BLOCK_WATER};
-
-    const NOON: f32 = 0.5;
-
-    /// A flat world of grass at y = 20, air above, out to `span` either side.
-    fn meadow(span: i32) -> TestWorld {
-        let world = TestWorld::default();
-        for z in -span..=span {
-            for x in -span..=span {
-                world.put(x, 19, z, BLOCK_STONE);
-                world.put(x, 20, z, BLOCK_GRASS);
-                for y in 21..32 {
-                    world.put(x, y, z, BLOCK_AIR);
-                }
-            }
-        }
-        world
-    }
-
-    /// The meadow with a pond two deep filling everything from `x = edge`
-    /// eastward: its surface (y = 21) level with the ground beside it.
-    fn meadow_with_a_pond(span: i32, edge: i32) -> TestWorld {
-        let world = meadow(span);
-        for z in -span..=span {
-            for x in edge..=span {
-                world.put(x, 20, z, BLOCK_WATER);
-                world.put(x, 21, z, BLOCK_WATER);
-            }
-        }
-        world
-    }
-
-    /// Somebody standing far off in a corner of the fixture: an animal with
-    /// no player anywhere is forgotten (`forget_the_distant`), and one with a
-    /// player too near is only ever running from them.
-    fn far_off() -> Vec<(PlayerId, (f32, f32, f32))> {
-        vec![(1, (-22.0, 21.0, -22.0))]
-    }
-
-    fn figure(at: (f32, f32, f32), loudness: f32) -> Figure {
-        Figure { who: 1, at, loudness, visibility: 1.0, facing: None, wounded: false, asleep: false, held: None, reek: 0.0 }
-    }
-
-    /// The living animal `id`, to change or to hand to a function.
-    fn the(animals: &mut Animals, id: EntityId) -> &mut Animal {
-        animals.find_mut_for_test(id).expect("alive")
-    }
-
-    fn quiet() -> Neighbours {
-        Neighbours {
-            centre: None,
-            company: 0,
-            alarm: None,
-            quarry: None,
-            threat: None,
-            packmate: None,
-            leader: None,
-            straggler: None,
-        }
-    }
-
-    #[test]
-    fn a_grazing_deer_freezes_at_a_distant_fright_and_then_does_not_freeze_again() {
-        let mut animals = Animals::seeded(3);
-        let id = animals.spawn(Species::Deer, (0.5, 21.0, 0.5)).expect("deer");
-        let mut rng = Rng::seeded(3);
-        let deer = animals.find_mut_for_test(id).expect("deer");
-        deer.mind = Mind::Idle;
-        assert!(freeze(deer, (10.5, 21.0, 0.5), 10.0, &mut rng), "a grazing deer bolted without a look");
-        assert_eq!(deer.mind, Mind::Watch);
-        assert_eq!(deer.attitude, Attitude::Startled, "the freeze does not show");
-        assert!(deer.wants_yaw.abs() < 0.01, "it froze looking away from what it heard");
-        // The next thought: still there, and this time it goes.
-        deer.mind = Mind::Idle;
-        assert!(!freeze(deer, (10.5, 21.0, 0.5), 10.0, &mut rng), "it froze twice at one fright");
-        // ...and close up there is no freeze at all.
-        let other = animals.spawn(Species::Deer, (0.5, 21.0, 4.5)).expect("deer");
-        let near = animals.find_mut_for_test(other).expect("deer");
-        near.mind = Mind::Idle;
-        assert!(!freeze(near, (3.5, 21.0, 4.5), 3.0, &mut rng), "a deer froze with a person three strides off");
-    }
-
-    #[test]
-    fn a_lying_deer_gets_up_before_it_can_run() {
-        let world = meadow(20);
-        let mut animals = Animals::seeded(4);
-        let id = animals.spawn(Species::Deer, (0.5, 21.0, 0.5)).expect("deer");
-        let start = {
-            let deer = animals.find_mut_for_test(id).expect("deer");
-            deer.attitude = Attitude::Resting;
-            bolt(deer, &world, 0.0, &quiet());
-            assert_eq!(deer.attitude, Attitude::Startled, "a lying deer ran without getting up");
-            assert!(deer.rising_for > 0.0);
-            deer.at()
-        };
-        // Half the getting up: not a step taken.
-        for _ in 0..6 {
-            walk(animals.find_mut_for_test(id).expect("deer"), &world, 0.05);
-        }
-        let risen = animals.find_mut_for_test(id).expect("deer").at();
-        assert!((risen.0 - start.0).abs() < 0.05, "it moved {:.2} while still getting up", risen.0 - start.0);
-    }
-
-    #[test]
-    fn a_cow_elk_with_her_calf_fights_and_one_without_does_not() {
-        let mut animals = Animals::seeded(9);
-        let cow = animals.spawn(Species::Elk, (0.5, 21.0, 0.5)).expect("cow");
-        let calf = animals.spawn(Species::Elk, (2.5, 21.0, 0.5)).expect("calf");
-        assert!(!animals.find(cow).expect("cow").fights(), "an elk on its own fights");
-        animals.find_mut_for_test(cow).expect("cow").young = Some(calf);
-        let mother = animals.find(cow).expect("cow");
-        assert!(mother.fights(), "a cow with her calf does not fight");
-        assert_eq!(provoke_range(mother), DEFEND_RANGE);
-        assert!(Species::Elk.damage() > Species::Wolf.damage(), "an elk's kick is lighter than a wolf's bite");
-    }
-
-    #[test]
-    fn a_denned_bear_sleeps_through_a_creeper_and_wakes_to_a_walker() {
-        let mut animals = Animals::seeded(11);
-        let id = animals.spawn(Species::Bear, (0.5, 21.0, 0.5)).expect("bear");
-        let (mut edits, mut taken) = (Vec::new(), Vec::new());
-        let mut wild = Wild { season: Season::Winter, meat: &[], running: &[], edits: &mut edits, taken: &mut taken };
-        let bear = animals.find_mut_for_test(id).expect("bear");
-        bear.denned = true;
-        assert!(!bear.fights(), "a sleeping bear fights");
-        // Creeping past two blocks off: nothing.
-        assert!(hibernate(bear, &[figure((2.5, 21.0, 0.5), 0.3)], &wild));
-        assert!(bear.denned, "a creeper at arm's length woke a bear");
-        assert_eq!(bear.attitude, Attitude::Resting, "a sleeping bear is not lying down");
-        // Walking up to look at it from four blocks: awake, slow, then angry.
-        hibernate(bear, &[figure((4.5, 21.0, 0.5), 1.0)], &wild);
-        assert!(!bear.denned, "a walker four blocks off did not wake it");
-        assert!(bear.groggy_for > 0.0 && pace(bear) < 0.5, "a woken bear is on its feet at once");
-        assert!(bear.angry_for > Species::Bear.grudge_seconds(), "a woken bear is no angrier than a struck one");
-        // And the spring gets it up on its own.
-        bear.denned = true;
-        wild.season = Season::Spring;
-        assert!(!hibernate(bear, &[], &wild));
-        assert!(!bear.denned, "a bear slept into the spring");
-    }
-
-    #[test]
-    fn a_bear_in_autumn_eats_at_a_berry_bush_and_minds_it() {
-        use primitive_shared::types::BLOCK_BERRY_BUSH;
-        let world = meadow(20);
-        world.put(3, 21, 0, BLOCK_BERRY_BUSH);
-        let mut animals = Animals::seeded(12);
-        let id = animals.spawn(Species::Bear, (0.5, 21.0, 0.5)).expect("bear");
-        let (mut edits, mut taken) = (Vec::new(), Vec::new());
-        let mut wild = Wild { season: Season::Autumn, meat: &[], running: &[], edits: &mut edits, taken: &mut taken };
-        let mut rng = Rng::seeded(12);
-        let bear = animals.find_mut_for_test(id).expect("bear");
-        // The scan clock is `think`'s to run down; here it has.
-        bear.next_home_scan = 0.0;
-        let summer_temper = provoke_range(bear);
-        for _ in 0..40 {
-            forage(bear, &[], &world, &mut rng, &mut wild);
-            walk(bear, &world, 0.1);
-            tick(bear, 0.1);
-            if !wild.edits.is_empty() {
-                break;
-            }
-        }
-        assert!(wild.edits.contains(&Edit::Forage((3, 21, 0))), "the bear never ate at the bush: {:?}", wild.edits);
-        assert_eq!(bear.attitude, Attitude::Feeding);
-        assert!(provoke_range(bear) > summer_temper, "a bear at its food is no quicker to anger than one walking by");
-        // In summer it walks past.
-        let other = animals.spawn(Species::Bear, (0.5, 21.0, 4.5)).expect("bear");
-        wild.season = Season::Summer;
-        assert!(!forage(animals.find_mut_for_test(other).expect("bear"), &[], &world, &mut rng, &mut wild));
-    }
-
-    #[test]
-    fn a_frog_goes_quiet_when_somebody_walks_up_and_sings_again_when_they_have_gone() {
-        let world = meadow(20);
-        let mut animals = Animals::seeded(13);
-        let id = animals.spawn(Species::Frog, (0.5, 21.0, 0.5)).expect("frog");
-        let mut rng = Rng::seeded(13);
-        let singing = frog(the(&mut animals, id), &[], &quiet(), &world, &mut rng);
-        assert!(singing);
-        assert_eq!(the(&mut animals, id).attitude, Attitude::Easy, "a frog alone is not singing");
-        // A walker nine blocks off: quiet, and still sitting.
-        frog(the(&mut animals, id), &[figure((9.5, 21.0, 0.5), 1.0)], &quiet(), &world, &mut rng);
-        assert_eq!(the(&mut animals, id).attitude, Attitude::Alert, "the chorus did not stop for a walker");
-        assert_eq!(the(&mut animals, id).mind, Mind::Idle, "a hushed frog ran from somebody nine blocks off");
-        // ...a creeper at nine is not heard...
-        let other = animals.spawn(Species::Frog, (0.5, 21.0, 4.5)).expect("frog");
-        let creeper = figure((9.5, 21.0, 4.5), 0.3);
-        frog(animals.find_mut_for_test(other).expect("frog"), &[creeper], &quiet(), &world, &mut rng);
-        assert_eq!(animals.find(other).expect("frog").attitude, Attitude::Easy, "a frog heard a creeper at nine blocks");
-        // ...and the quiet ends when the hush does. (`think` runs `wary_for`
-        // down a tick at a time; here it has simply run out.)
-        assert!(the(&mut animals, id).wary_for >= HUSH_SECONDS - 0.01, "the hush is shorter than a silence");
-        the(&mut animals, id).wary_for = 0.0;
-        frog(the(&mut animals, id), &[], &quiet(), &world, &mut rng);
-        assert_eq!(the(&mut animals, id).attitude, Attitude::Easy, "the frog never sang again");
-    }
-
-    #[test]
-    fn a_frog_goes_quiet_for_a_wolf_passing_the_marsh_that_would_never_eat_it() {
-        let world = meadow_with_a_pond(30, 4);
-        let mut animals = Animals::seeded(22);
-        let frog_id = animals.spawn(Species::Frog, (2.5, 21.0, 0.5)).expect("frog");
-        animals.spawn(Species::Wolf, (2.5, 21.0, 10.5)).expect("wolf");
-        for _ in 0..40 {
-            animals.step(&world, &far_off(), 0.05, 0.0);
-        }
-        let frog = animals.find(frog_id).expect("frog");
-        let EntityKind::Animal { attitude, .. } = frog.state().kind else {
-            panic!("a frog that is not an animal");
-        };
-        assert_eq!(attitude, Attitude::Alert, "the chorus sang on with a wolf ten blocks along the bank");
-        assert!(!Species::Wolf.hunts(Species::Frog), "the wolf is a frog's hunter now, and this says nothing");
-    }
-
-    #[test]
-    fn a_beaver_goes_to_moving_water_and_lays_a_stick_in_it() {
-        let world = meadow_with_a_pond(24, 6);
-        let mut animals = Animals::seeded(14);
-        let id = animals.spawn(Species::Beaver, (0.5, 21.0, 0.5)).expect("beaver");
-        let moving = (8, 21, 0);
-        animals.hear_running_water([moving]);
-        let mut laid = Vec::new();
-        for _ in 0..600 {
-            animals.step(&world, &far_off(), 0.05, NOON);
-            laid.extend(animals.take_edits());
-            if !laid.is_empty() {
-                break;
-            }
-            // The water keeps moving until something stops it.
-            animals.hear_running_water([moving]);
-        }
-        assert_eq!(laid, [Edit::Dam(moving)], "the beaver did nothing about the moving water");
-        let beaver = animals.find(id).expect("beaver");
-        assert!(beaver.afloat || beaver.at().0 > 5.0, "the beaver built from the dry bank");
-    }
-
-    #[test]
-    fn a_beaver_on_the_water_dives_when_frightened_and_on_the_bank_runs_for_the_water() {
-        let world = meadow_with_a_pond(24, 6);
-        let mut animals = Animals::seeded(15);
-        let swimming = animals.spawn(Species::Beaver, (9.5, 20.5, 0.5)).expect("beaver");
-        for _ in 0..20 {
-            animals.step(&world, &far_off(), 0.05, NOON);
-        }
-        let beaver = animals.find_mut_for_test(swimming).expect("beaver");
-        assert!(beaver.afloat, "a beaver in the pond is not swimming");
-        assert!(plunge(beaver, &world, 0.0));
-        assert!(beaver.under_for > 0.0, "a frightened beaver in the water stayed on top");
-        let surface = beaver.at().1;
-        for _ in 0..30 {
-            walk(animals.find_mut_for_test(swimming).expect("beaver"), &world, 0.05);
-        }
-        assert!(animals.find(swimming).expect("beaver").at().1 < surface - 0.3, "the dive did not go down");
-        // On the bank, the bolt is toward the water, not away from the fright.
-        let banked = animals.spawn(Species::Beaver, (3.5, 21.0, 0.5)).expect("beaver");
-        let beaver = animals.find_mut_for_test(banked).expect("beaver");
-        // Frightened from the water side: away would be west, the water is east.
-        assert!(plunge(beaver, &world, std::f32::consts::PI));
-        assert!(beaver.wants_yaw.cos() > 0.5, "a beaver on the bank ran away from the water");
-    }
-
-    #[test]
-    fn a_beaver_frightened_at_the_top_of_its_bob_still_goes_under() {
-        // A floating beaver's middle crosses the surface as it bobs, so on
-        // some ticks nothing asked at its middle says it is in the water.
-        // The fright that lands on one of those used to send it paddling
-        // across its own pond "to the water".
-        let world = meadow_with_a_pond(24, 6);
-        let mut animals = Animals::seeded(15);
-        let id = animals.spawn(Species::Beaver, (9.5, 20.5, 0.5)).expect("beaver");
-        let mut up = false;
-        for _ in 0..200 {
-            animals.step(&world, &far_off(), 0.05, NOON);
-            let beaver = animals.find(id).expect("beaver");
-            if !beaver.afloat && !in_liquid(&world, beaver.position, Species::Beaver) {
-                up = true;
-                break;
-            }
-        }
-        assert!(up, "the beaver never bobbed out of the water, so this says nothing");
-        let beaver = animals.find_mut_for_test(id).expect("beaver");
-        assert!(plunge(beaver, &world, 0.0));
-        assert!(beaver.under_for > 0.0, "a beaver at the top of its bob swam for the water it was in");
-    }
-
-    #[test]
-    fn a_duck_on_its_pond_floats_on_it_and_dabbles() {
-        let world = meadow_with_a_pond(24, 4);
-        let mut animals = Animals::seeded(16);
-        let id = animals.spawn(Species::Duck, (10.5, 21.6, 0.5)).expect("duck");
-        animals.find_mut_for_test(id).expect("duck").home = Some((10.5, 0.5));
-        let mut dabbled = false;
-        for _ in 0..800 {
-            animals.step(&world, &far_off(), 0.05, NOON);
-            let duck = animals.find(id).expect("duck");
-            if let EntityKind::Animal { attitude, .. } = duck.state().kind {
-                dabbled |= attitude == Attitude::Feeding && duck.afloat;
-            }
-        }
-        let duck = animals.find(id).expect("duck");
-        assert!(duck.afloat, "the duck is not on the water");
-        assert!(duck.at().0 > 4.0, "the duck walked out of its pond");
-        let middle = duck.at().1 + Species::Duck.height() * 0.5;
-        assert!((20.8..22.4).contains(&middle), "the duck floats at {middle:.2}, not at the surface");
-        assert!(dabbled, "the duck never put its head under");
-    }
-
-    #[test]
-    fn a_fox_that_kills_a_grouse_carries_it_off_and_drops_it_when_struck() {
-        use primitive_shared::horse::TACK_CARRYING;
-        let world = meadow(24);
-        let mut animals = Animals::seeded(17);
-        let grouse = animals.spawn(Species::Fowl, (1.6, 21.0, 0.5)).expect("grouse");
-        let fox = animals.spawn(Species::Fox, (0.5, 21.0, 0.5)).expect("fox");
-        {
-            // The fox thinking now and the grouse not yet: the bite is settled
-            // on the tick the fox first looks, before the grouse has seen it.
-            let fox = animals.find_mut_for_test(fox).expect("fox");
-            fox.yaw = 0.0;
-            fox.quarry = Some(grouse);
-            fox.next_thought = 0.0;
-            fox.fed_for = 0.0;
-            animals.find_mut_for_test(grouse).expect("grouse").next_thought = 5.0;
-        }
-        for _ in 0..20 {
-            animals.step(&world, &far_off(), 0.05, NOON);
-            if animals.find(grouse).is_none() {
-                break;
-            }
-        }
-        assert!(animals.find(grouse).is_none(), "the fox never caught the grouse beside it");
-        let carrying = animals.find(fox).expect("fox").carrying;
-        assert_eq!(carrying, Some(Carried::Kill(Species::Fowl)), "the fox ate the grouse where it fell");
-        let EntityKind::Animal { tack, .. } = animals.find(fox).expect("fox").state().kind else {
-            panic!("a fox that is not an animal");
-        };
-        assert!(tack & TACK_CARRYING != 0, "nobody watching can see the grouse in its jaws");
-        // Hit on the way: the grouse goes down where the fox was.
-        let at = animals.find(fox).expect("fox").at();
-        let _ = animals.take_fallen();
-        animals.strike(fox, (at.0 - 1.0, at.1 + 1.0, at.2), 3.0, 0.5);
-        let dropped: Vec<Species> = animals.take_fallen().into_iter().map(|d| d.species).collect();
-        assert_eq!(dropped, [Species::Fowl], "the fox kept the grouse when it was hit");
-        assert_eq!(animals.find(fox).expect("fox").carrying, None);
-    }
-
-    #[test]
-    fn a_fox_with_a_kill_in_the_back_corner_of_a_hen_house_finds_the_door() {
-        // Stone walls round a three-by-three floor, a roof on top, and one
-        // door a cell wide in the middle of the west wall: the coop of the
-        // scenario, where a fox making for its last open spot in a straight
-        // line slid along the wall beside the door instead of through it.
-        let world = meadow(24);
-        for x in 0..5 {
-            for z in 0..5 {
-                let edge = x == 0 || x == 4 || z == 0 || z == 4;
-                for y in 21..=22 {
-                    if edge && !(x == 0 && z == 2) {
-                        world.put(x, y, z, BLOCK_STONE);
-                    }
-                }
-                world.put(x, 23, z, BLOCK_STONE);
-            }
-        }
-        for corner in [(3.4, 1.4), (3.4, 3.6), (1.3, 1.3), (1.3, 3.7)] {
-            let mut animals = Animals::seeded(5);
-            let fox = animals.spawn(Species::Fox, (corner.0, 21.0, corner.1)).expect("fox");
-            {
-                let fox = animals.find_mut_for_test(fox).expect("fox");
-                fox.carrying = Some(Carried::Kill(Species::Fowl));
-                fox.fed_for = Species::Fox.fed_seconds();
-                fox.next_thought = 0.0;
-            }
-            let mut out = false;
-            for _ in 0..160 {
-                animals.step(&world, &far_off(), 0.05, NOON);
-                let at = animals.find(fox).expect("fox").at();
-                if !(-0.3..5.3).contains(&at.0) || !(-0.3..5.3).contains(&at.2) {
-                    out = true;
-                    break;
-                }
-            }
-            let at = animals.find(fox).expect("fox").at();
-            assert!(out, "a fox with a grouse at {corner:?} in a hen house was still inside eight seconds later, at {at:?}");
-        }
-    }
-
-    #[test]
-    fn a_fox_takes_meat_left_out_and_leaves_meat_by_a_fire_or_under_a_nose() {
-        let world = meadow(24);
-        let mut animals = Animals::seeded(18);
-        let id = animals.spawn(Species::Fox, (0.5, 21.0, 0.5)).expect("fox");
-        let mut rng = Rng::seeded(18);
-        let meat = [(1.0, 21.1, 0.5)];
-        let (mut edits, mut taken) = (Vec::new(), Vec::new());
-        let mut wild = Wild { season: Season::Summer, meat: &meat, running: &[], edits: &mut edits, taken: &mut taken };
-        // Somebody standing beside it by day: left alone.
-        fox(the(&mut animals, id), &[figure((3.0, 21.0, 0.5), 0.0)], &quiet(), &world, &mut rng, NOON, &mut wild);
-        assert!(wild.taken.is_empty(), "a fox took meat from under a person's nose at noon");
-        // Nobody near: taken.
-        fox(the(&mut animals, id), &[], &quiet(), &world, &mut rng, NOON, &mut wild);
-        assert_eq!(wild.taken.as_slice(), [(id, meat[0])], "a fox left meat nobody was minding");
-        // The tick loop found it there: the fox is carrying it.
-        animals.fox_took(id, Some(primitive_shared::types::BLOCK_RAW_MEAT));
-        assert!(matches!(animals.find(id).expect("fox").carrying, Some(Carried::Meat(_))));
-    }
-
-    #[test]
-    fn a_winter_bear_is_found_only_asleep_under_a_roof() {
-        let world = meadow(80);
-        let mut animals = Animals::seeded(19);
-        animals.season = Season::Winter;
-        // Only bears: every other species' weight is nothing, which is what a
-        // spawner asked for a bear and nothing else would see. Done by hand:
-        // the meadow has no roof, so a bear drawn here is not put down.
-        for _ in 0..400 {
-            animals.populate(&world, &[(1, (0.5, 21.0, 0.5))], false);
-        }
-        assert!(
-            animals.animals.iter().all(|a| a.species != Species::Bear || a.denned),
-            "a bear walking about in the winter"
-        );
-        assert!(
-            !animals.animals.iter().any(|a| a.species == Species::Bear),
-            "a bear denned in an open meadow"
-        );
-    }
-
-    #[test]
-    fn a_resting_herd_lies_down_and_a_bird_never_does() {
-        let mut rng = Rng::seeded(7);
-        let lying = (0..400).filter(|_| rest(Species::Deer, &mut rng) == Attitude::Resting).count();
-        assert!((160..320).contains(&lying), "a deer lay down {lying} times in 400 rests");
-        for species in [Species::Fowl, Species::Duck, Species::Gull, Species::Frog, Species::Crab] {
-            assert!((0..50).all(|_| rest(species, &mut rng) == Attitude::Dozing), "a {} lay down", species.name());
-        }
-    }
-
-    #[test]
-    fn a_bear_hears_a_creeper_at_arms_length_and_a_walker_across_the_den() {
-        // The rule `WAKES_PER_LOUDNESS` is written for, as distances.
-        let creeping = 0.3 * WAKES_PER_LOUDNESS;
-        let walking = 1.0 * WAKES_PER_LOUDNESS;
-        assert!(creeping < 1.6, "a creeping player wakes a bear at {creeping} blocks");
-        assert!(walking > 4.0, "a walking player can stand {walking} blocks from a sleeping bear");
-    }
-
-    #[test]
-    fn only_the_water_three_come_from_the_bank_and_none_of_them_in_winter() {
-        let banked: Vec<&str> = Species::ALL.iter().copied().filter(|&s| from_the_bank(s)).map(Species::name).collect();
-        assert_eq!(banked, ["beaver", "duck", "frog"]);
-        for species in Species::ALL.iter().copied().filter(|&s| from_the_bank(s)) {
-            assert!(!in_season(species, Season::Winter), "a {} in winter", species.name());
-            assert!(in_season(species, Season::Spring));
-        }
-    }
-}
+#[path = "woods_tests.rs"]
+mod tests;

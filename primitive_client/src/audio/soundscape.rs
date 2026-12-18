@@ -63,14 +63,24 @@ const STRIDE: f32 = crate::logic::player_model::STEP_BLOCKS;
 /// collision-resolution jitter.
 const WALK_THRESHOLD: f32 = 0.6;
 
-/// The quietest a footfall gets, as a share of a sprint's.
+/// The quietest a footfall gets walking slowly, as a share of a sprint's.
 ///
-/// A quarter. There is no crouch key in this game, so the only way to
-/// move quietly is to move slowly, and this is what that buys: a creep
-/// against a sprint is two full stops of difference, which is about what
-/// it is in a room. Silence was rejected -- a player who cannot hear
-/// their own feet cannot tell walking from being stuck against a wall.
+/// A quarter. Moving slowly is one way to move quietly, and this is what
+/// it buys: a creep against a sprint is two full stops of difference,
+/// which is about what it is in a room. Silence was rejected -- a player
+/// who cannot hear their own feet cannot tell walking from being stuck
+/// against a wall.
 const CREEP_EFFORT: f32 = 0.25;
+
+/// **A crouched footfall**, as a share of what the same pace walked
+/// upright would be: a third, and never more than [`CROUCHED_MOST`] of a
+/// sprint. The crouch key's whole promise is "slow but quiet"
+/// (`physics::Player::crouched`), and the foot that is felt for before the
+/// weight goes on it is the quietest step a body takes -- still heard, for
+/// the creep's reason: a player who cannot hear their own feet cannot tell
+/// a stalk from a body stuck on a stone.
+const CROUCHED_SHARE: f32 = 1.0 / 3.0;
+const CROUCHED_MOST: f32 = 0.1;
 
 /// How often a foot finds a dry stick where the canopy is closed, and
 /// how loud that is against a whole branch coming down.
@@ -83,30 +93,48 @@ const CREEP_EFFORT: f32 = 0.25;
 const TWIG_CHANCE: f32 = 0.2;
 const TWIG_GAIN: f32 = 0.22;
 
-/// Seconds between one swimming stroke and the next, least and most.
+/// **The shortest time between one swimming stroke and the next**: the
+/// figure's fastest stroke (`player_pose::swim_strokes_per_second` at a
+/// swim's top speed), which the stroke clock below keeps to.
 ///
 /// **A stroke has to finish before the next one starts.** It was 0.55 to
 /// 0.8 s, with a splash effect under half a second long: three slaps
 /// every two seconds, which reads as a machine gun rather than as arms.
 /// The strokes are recordings of a person swimming now, up to a second
-/// each, and a breaststroke or a crawl arm is about a second and a
-/// quarter -- so the gap is that, and never shorter than the longest
-/// stroke (`recorded` holds the clips to it).
-pub(super) const SWIM_GAP: (f32, f32) = (1.05, 1.45);
+/// each, and `recorded` holds the clips to this.
+///
+/// **And on the figure's own stroke, not on a clock of the sound's.** The
+/// splash used to come every 1.05 to 1.45 seconds, at random, whatever the
+/// arms did. The arms went over to a dolphin's stroke with a long glide in
+/// it -- one every 1.8 seconds at the top of a swim, four treading water --
+/// and a random splash every 1.25 was a second pair of arms nobody could
+/// see. So the sound counts strokes at the rate the figure does
+/// (`Soundscape::swim_stroke`) and splashes once a stroke, as the hands
+/// catch the water and the pull begins (`player_pose::SWIM_GLIDE`).
+/// Rejected: reading the drawn figure's own phase -- the figure of the
+/// player's own body is only there when it is drawn
+/// (`own_body::OwnBody`), and a player with it off still swims and must
+/// still hear it.
+///
+/// Asked only by the tests that hold the clips and the clock to it: the
+/// clock itself needs no floor, since it is the figure's rate.
+#[cfg(test)]
+pub(super) fn shortest_swim_gap() -> f32 {
+    1.0 / crate::logic::player_pose::swim_strokes_per_second(f32::MAX)
+}
 
 // The rhythm of a swing that is still going is the arm's own -- see
-// `Soundscape::digging`. It is deliberately not tied to the mining
-// progress: a block that takes six seconds and one that takes a quarter
-// of one are the same arm.
+// `Soundscape::digging`: the knock is the blow coming down
+// (`Frame::landed`).
 //
 // It was a constant of its own here, 0.26 against an arm at 0.28, so the
 // knock walked a fiftieth of a second further off the blow with every
 // swing and was landing on the backswing within seven -- a rhythm that
 // sounds and looks out of step without anybody being able to say which
 // is wrong. Then it was `hand::SWING_SECONDS`, which was right until a
-// blow's length started depending on what is in the hand. It is
-// `hand::dig_seconds(held)` now, which is the same number the arm is
-// actually drawn at.
+// blow's length started depending on what is in the hand, and then
+// `hand::dig_seconds(held)`, right until the blows were fitted to the
+// block being dug. Now there is no second clock to walk off the first.
 
 /// Landing softer than this makes no sound at all -- it is walking off a
 /// kerb.
@@ -115,6 +143,38 @@ const LANDING_THRESHOLD: f32 = 3.4;
 /// The speed a landing is at its loudest. Above it the sound stops
 /// getting worse and the damage takes over.
 const LANDING_FULL: f32 = 14.0;
+
+/// What a landing hard enough to hear plays, as `(sound, gain, pitch)`:
+/// `hardness` is nought at `LANDING_THRESHOLD` and one at `LANDING_FULL`.
+///
+/// **The ground is the landing, and the body is a murmur under it.** This
+/// used to be `Sfx::Land` at 0.35 to 1.0 with the ground's footstep at 0.4
+/// to 0.8 on top -- and `Sfx::Land` *is* a recording of a boot on soil
+/// (`recorded::RECORDINGS`, trimmed at 0.6 against a footstep's 0.34). Laid
+/// over each other at those numbers the soil came out between one and a
+/// half and two and a quarter times as loud as the ground actually landed
+/// on, so a jump onto bare rock, sand, snow or a plank floor all thudded
+/// into the same dirt: "замени звук приземления на звук блока".
+///
+/// Now the ground's own footstep carries it, its *set-down* -- the heavier
+/// report of the same material, a stone put down, a board dropped -- comes
+/// in with the hardness, and the soil thud is kept only as the body's
+/// weight, a quarter of a hard landing at most, so that it never outweighs
+/// the material. Rejected: dropping the body sound altogether. A fall from
+/// a height onto snow is still a person hitting the ground, and with
+/// nothing under the crunch it sounds like one more footstep.
+/// `a_landing_sounds_like_the_ground_it_lands_on` weighs every pair by the
+/// recordings' own trims, which is where the old balance went wrong.
+pub(crate) fn landing_sounds(material: Material, hardness: f32) -> [(Sfx, f32, f32); 3] {
+    let hardness = hardness.clamp(0.0, 1.0);
+    [
+        (Sfx::Material(Impact::Step, material), 0.65 + 0.35 * hardness, 1.0 - hardness * 0.1),
+        // Pitched down: weight lowers a report, and it keeps the set-down
+        // from reading as a block being put under the player's feet.
+        (Sfx::Material(Impact::Place, material), 0.8 * hardness, 0.85),
+        (Sfx::Land, 0.25 * hardness, 1.0 - hardness * 0.2),
+    ]
+}
 
 /// How far to look for something burning.
 const FIRE_RANGE: i32 = 8;
@@ -208,6 +268,13 @@ pub struct Frame<'a> {
     pub chunks: &'a ChunkManager,
     pub sky: &'a Sky,
     pub weather: Weather,
+    /// **What the sky lets fall here is snow** (`weather::Precipitation`):
+    /// a wet sky over cold country. Snow makes no sound coming down, and
+    /// what it does to everything else is take the edge off it -- so
+    /// under a snowfall there is no rain bed, no patter and no drip, only
+    /// the wind, which is the hush a player stands in. It played the rain,
+    /// whole, over a blizzard.
+    pub snowing: bool,
     /// 0..1. Drives [`Mood::Peril`] and nothing else.
     pub health_fraction: f32,
     /// False on the menus, where there is no world to make noises.
@@ -228,6 +295,9 @@ pub struct Frame<'a> {
     /// different noise from a flint one, and before this the tool was
     /// silent and only the rock was heard.
     pub held: Option<BlockId>,
+    /// Whether the arm's blow came down this frame (`hand::Hand::struck_now`):
+    /// the knock, which is the blow, and the block giving on it.
+    pub landed: bool,
 }
 
 /// The timers, and what they were last frame.
@@ -248,21 +318,36 @@ pub struct Soundscape {
     /// differ by a frame of the collision response, and the difference
     /// is most of the impact.
     fall_speed: f32,
+    /// Seconds until a plunge is heard from under the water (`body`), or
+    /// nought when there is none coming.
+    plunged: f32,
     was_submerged: bool,
     was_in_water: bool,
 
-    dig_left: f32,
-    swim_left: f32,
+    /// How far through a stroke the swimmer is, 0..1, on the figure's
+    /// clock: see [`shortest_swim_gap`].
+    swim_stroke: f32,
     bubble_left: f32,
     fire_left: f32,
     /// Seconds until the next piece of the rain bed is laid, and until the
     /// next drip under shelter.
     rain_left: f32,
     drip_left: f32,
+    /// Seconds until the next drop of the rain's own patter round the
+    /// feet. See [`patter_heard`].
+    patter_left: f32,
     /// Which bed the last piece of rain was, so walking under a roof hands
     /// over at once rather than a whole piece later.
     rain_shelter: Shelter,
+    /// Seconds until the next gust, and the wind's three beds -- see
+    /// [`Winds`].
     wind_left: f32,
+    winds: Winds,
+    /// Seconds since the weather was last wet, for the drops still coming
+    /// off the leaves after a shower (see [`after_rain`]).
+    since_rain: f32,
+    /// Seconds until the next drop off a wet cave's ceiling.
+    cave_drip_left: f32,
     thunder_left: f32,
     /// Bolts that have flashed and not yet been heard: where each one
     /// fell, and how long the noise still has to travel
@@ -283,6 +368,8 @@ pub struct Soundscape {
     /// The player pushing through leaves, and each animal doing it.
     brush: Brush,
     brushes: Vec<(EntityId, Brush)>,
+    /// Animals' rustles that may still be spent -- see `RUSTLES_PER_SECOND`.
+    rustle_budget: f32,
     /// Where the ears are and whether it is dark, as of this frame's
     /// `update` -- for `wildlife`, which is called after it.
     ear: glam::DVec3,
@@ -336,8 +423,22 @@ pub struct Soundscape {
     /// fire close enough to be sitting at. See `look_around`.
     water_share: f32,
     leaf_share: f32,
+    /// How much of the ring came back anything growing at all, from the
+    /// ground up: a crown, a bush, a tuft, a turf. What the critters sing
+    /// from -- see [`vegetation`].
+    green_share: f32,
     fire_near: bool,
     survey_left: f32,
+    /// The water the last look around found at the surface: the nearest
+    /// point of it, how much of the ring it was, and whether any of it was
+    /// running. What [`water_bed`] decides from.
+    water_near: Option<glam::DVec3>,
+    surface_share: f32,
+    running_water: bool,
+    /// The country under the player, as the critters last read it -- a
+    /// swamp's pools are still water, not a brook. See [`water_bed`].
+    biome: Option<Biome>,
+    water_left: f32,
 
     /// What the music is being asked for, and how long the *candidate*
     /// mood has held. A mood is not sent until it has been true for a
@@ -381,22 +482,27 @@ impl Soundscape {
             was_grounded: true,
             landing: None,
             fall_speed: 0.0,
+            plunged: 0.0,
             was_submerged: false,
             was_in_water: false,
-            dig_left: 0.0,
-            swim_left: 0.0,
+            swim_stroke: 0.0,
             bubble_left: 0.0,
             fire_left: 0.0,
             rain_left: 0.0,
             drip_left: 0.0,
+            patter_left: 0.0,
             rain_shelter: Shelter::Open,
             wind_left: 0.0,
+            winds: Winds::default(),
+            since_rain: AFTER_RAIN,
+            cave_drip_left: 0.0,
             thunder_left: 0.0,
             cracks: Vec::new(),
             frog_left: 0.0,
             voices: Voices::new(),
             brush: Brush::new(),
             brushes: Vec::new(),
+            rustle_budget: RUSTLE_BURST,
             ear: glam::DVec3::ZERO,
             night: false,
             bee_left: 0.0,
@@ -421,8 +527,14 @@ impl Soundscape {
             roof_left: 0.0,
             water_share: 0.0,
             leaf_share: 0.0,
+            green_share: 0.0,
             fire_near: false,
             survey_left: 0.0,
+            water_near: None,
+            surface_share: 0.0,
+            running_water: false,
+            biome: None,
+            water_left: 0.0,
             mood: Mood::Menu,
             candidate: Mood::Menu,
             candidate_held: 0.0,
@@ -472,6 +584,7 @@ impl Soundscape {
         self.body(audio, frame);
         self.digging(audio, frame);
         self.ambience(audio, frame);
+        self.water(audio, frame);
         self.push_mood(audio, mood_for(self.surroundings(frame)), frame.dt);
     }
 
@@ -487,10 +600,35 @@ impl Soundscape {
         if player.in_water && !self.was_in_water {
             // Loud in proportion to how hard the surface was hit. Wading
             // in off a beach should not sound like a dive.
+            //
+            // **...and deeper, too** -- "проработай падение в воду". The
+            // same three recordings are a plop from the bank and a burst
+            // from a cliff by their pitch as well as their loudness: a
+            // bigger body of water thrown up is a lower, longer sound, the
+            // way a stone and a boulder into a pond differ. A third higher
+            // at a step, a quarter lower from a cliff.
             let speed = self.fall_speed.max(horizontal);
             let gain = (0.25 + speed / 14.0).min(1.0);
-            audio.play_flat(Sfx::Splash, gain, self.jitter(0.08));
+            let hard = (speed / crate::engine::particles::PLUNGE_SPEED).clamp(0.0, 2.0);
+            let pitch = 1.3 - 0.27 * hard;
+            audio.play_flat(Sfx::Splash, gain, pitch * self.jitter(0.08));
+            // **A plunge is heard from under the water too**: the body going
+            // on down after the surface, a dull push of water and the air
+            // knocked out of the clothes -- the bubbles, low and many, under
+            // the muffle the head is about to be in (`set_submerged`).
+            if hard >= 1.0 {
+                self.plunged = 0.12;
+            }
             self.fall_speed = 0.0;
+        }
+        if self.plunged > 0.0 {
+            self.plunged -= frame.dt;
+            if self.plunged <= 0.0 && player.submerged {
+                audio.play_flat(Sfx::Material(Impact::Step, Material::Dirt), 0.5, 0.45 * self.jitter(0.1));
+                audio.play_flat(Sfx::Bubble, 0.85, 0.6 * self.jitter(0.1));
+                audio.play_flat(Sfx::Bubble, 0.6, 0.75 * self.jitter(0.1));
+                self.bubble_left = self.bubble_left.max(0.6);
+            }
         }
         self.was_in_water = player.in_water;
         self.was_submerged = player.submerged;
@@ -508,13 +646,11 @@ impl Soundscape {
         }
 
         if player.swimming {
-            self.swim_left -= frame.dt;
-            if self.swim_left <= 0.0 && horizontal > 0.3 {
+            if self.swim_stroke_due(frame.dt, horizontal) {
                 // Harder strokes for a swimmer going somewhere; a paddle
                 // to stay put is barely a sound.
                 let effort = (horizontal / 3.0).clamp(0.5, 1.0);
                 audio.play_flat(Sfx::Swim, 0.5 * effort, self.jitter(0.08));
-                self.swim_left = self.rng.range(SWIM_GAP.0, SWIM_GAP.1);
             }
             // A swimmer has no feet on anything.
             self.walked = 0.0;
@@ -530,7 +666,7 @@ impl Soundscape {
         let speed = player.velocity.length();
         let thickness = foliage_around(frame.chunks, feet.as_vec3(), 1.8);
         if let Some(gain) = self.brush.advance(speed * frame.dt, speed, thickness) {
-            audio.play_flat(Sfx::Rustle, 0.8 * gain, self.jitter(0.08));
+            audio.play_flat(Sfx::Rustle, RUSTLE_GAIN * gain, self.jitter(0.08));
         }
 
         // ---- jumping and falling ----
@@ -553,15 +689,10 @@ impl Soundscape {
                 // be two thresholds to keep in step -- and a fall that
                 // shook the screen without a sound under it.
                 self.landing = Some(hardness);
-                audio.play_flat(Sfx::Land, 0.35 + 0.65 * hardness, 1.0 - hardness * 0.2);
-                // The ground gets a word in as well, so landing on
-                // gravel and landing on snow are not the same event with
-                // one sound.
-                audio.play_flat(
-                    Sfx::Material(Impact::Step, material),
-                    0.4 + 0.4 * hardness,
-                    self.jitter(0.1),
-                );
+                for (sfx, gain, pitch) in landing_sounds(material, hardness) {
+                    let pitch = pitch * self.jitter(0.1);
+                    audio.play_flat(sfx, gain, pitch);
+                }
             } else if self.fall_speed > 1.0 {
                 // A hop, or a step off something low.
                 audio.play_flat(
@@ -587,16 +718,18 @@ impl Soundscape {
                 // Quieter when creeping, louder at a run: the same clip,
                 // and the difference is entirely in these two numbers.
                 //
-                // **There is no crouch key in this game** (see
-                // `physics`), so creeping *is* walking slowly, and the
-                // only way a player can be quiet is to go slowly. That
-                // makes this the whole of the mechanic rather than a
-                // detail of it: the floor was 0.4 of a sprint's loudness
-                // and it is a quarter now, measured against the sprint
-                // (`animals::NOMINAL_SPRINT_SPEED`) rather than against
-                // a 6.0 nobody could say the origin of.
-                let effort = (horizontal / primitive_shared::animals::NOMINAL_SPRINT_SPEED)
-                    .clamp(CREEP_EFFORT, 1.15);
+                // Creeping is walking slowly, and the floor of it is a
+                // quarter of a sprint's loudness, measured against the
+                // sprint (`animals::NOMINAL_SPRINT_SPEED`) rather than
+                // against a 6.0 nobody could say the origin of. **A crouch
+                // goes under that floor** (`CROUCHED_SHARE`): it was "there
+                // is no crouch key in this game" here until there was one,
+                // and the key that promises quiet has to sound it -- the
+                // animals hear it at a fifth of a walk on the server
+                // (`PlayerSign::low`), and the player's own ears are told
+                // the same.
+                let walked = (horizontal / primitive_shared::animals::NOMINAL_SPRINT_SPEED).clamp(CREEP_EFFORT, 1.15);
+                let effort = if player.crouched { (walked * CROUCHED_SHARE).min(CROUCHED_MOST) } else { walked };
                 audio.play_flat(sfx, 0.55 * effort, self.jitter(0.12));
                 self.underfoot(audio, material, effort);
             }
@@ -663,26 +796,16 @@ impl Soundscape {
     /// The rhythm of a swing that has not finished yet, whether or not
     /// it is hitting anything.
     fn digging(&mut self, audio: &Audio, frame: &Frame<'_>) {
-        // **The arm's own clock, and not a constant beside it.** A heavy
-        // head swings slower (`hand::dig_seconds`) and lands later in
-        // its own blow (`hand::impact_at`); a knock at a fixed rate
-        // would walk off the arm within a few swings of picking up an
-        // iron pick, which is the same bug the note above `SWIM_GAP`
-        // describes from the first time it happened.
-        let blow = crate::logic::hand::dig_seconds(frame.held);
-        if frame.digging.is_none() && !frame.swinging {
-            // Ready to strike when the next swing *lands*, rather than up
-            // to a quarter-second later -- and not the instant it starts,
-            // which was a knock a twelfth of a second before the blow it
-            // belongs to.
-            self.dig_left = blow * crate::logic::hand::impact_at(frame.held);
+        // **On the arm's blow itself** (`Frame::landed`), and not on a clock
+        // of its own beside it. It was the arm's rhythm counted again here
+        // (`hand::dig_seconds`), which was right while every blow at a block
+        // was that long; the blows are fitted to the block now
+        // (`hand::dig_blow_seconds`), and a knock counted at the natural
+        // rhythm walked off them within two -- the same bug the note above
+        // `shortest_swim_gap` describes from the first time it happened.
+        if (frame.digging.is_none() && !frame.swinging) || !frame.landed {
             return;
         }
-        self.dig_left -= frame.dt;
-        if self.dig_left > 0.0 {
-            return;
-        }
-        self.dig_left = blow;
 
         let Some(cell) = frame.digging else {
             // Air, or something a bare hand will never get through. The
@@ -693,21 +816,12 @@ impl Soundscape {
         let Some(block) = frame.chunks.block_at(cell.0, cell.1, cell.2) else {
             return;
         };
-        audio.play_at_block(
-            Sfx::Material(Impact::Dig, Material::of(block)),
-            cell,
-            0.8,
-            self.jitter(0.14),
-        );
-        // **...and what struck it.** A blow is two things meeting, and
-        // only one of them was ever heard: a flint axe, a copper one and
-        // a fist all made the same noise against the same log, which is
-        // the whole of what a tool is, gone. The tool's own material is
-        // played under the block's, quiet and a little lower -- see
-        // `tool_voice` for why it is a second sound rather than a
-        // different one.
-        if let Some((tool, gain, pitch)) = tool_voice(frame.held) {
-            audio.play_at_block(Sfx::Material(Impact::Dig, tool), cell, gain, pitch);
+        // The owner's hook hears the blow here, on the knock it is heard by:
+        // one clock for the arm, the sound and the rule (`game::blow_landed`).
+        crate::game::blow_landed(cell, block);
+        let jitter = self.jitter(0.14);
+        for (sfx, gain, pitch) in blow_sounds(block, frame.held).into_iter().flatten() {
+            audio.play_at_block(sfx, cell, gain, pitch * jitter);
         }
     }
 
@@ -726,8 +840,8 @@ impl Soundscape {
         // neighbour starts fading in.
         self.fire_left -= frame.dt;
         if self.fire_left <= 0.0 {
-            if let Some(cell) = nearest_fire(frame.chunks, frame.player.position.as_vec3()) {
-                audio.play_at_block(Sfx::FireCrackle, cell, 0.9, 1.0);
+            if let Some((cell, gain)) = nearest_fire(frame.chunks, frame.player.position.as_vec3()) {
+                audio.play_at_block(Sfx::FireCrackle, cell, gain, 1.0);
                 self.fire_left = (self.fire_left + bank::FIRE_SECONDS - bank::FIRE_FADE).max(0.2);
             } else {
                 self.fire_left = 1.0;
@@ -749,35 +863,32 @@ impl Soundscape {
 
         // ---- the wind itself ----
         //
-        // A gust now and then up on the surface, and only there: wind
-        // inside a mine is a different game.
-        //
-        // **In the rain as well now.** This used to sit under an early
-        // return taken whenever the weather was wet, so the one thing a
-        // squall is actually made of was the one thing that could not
-        // be heard during one.
-        //
-        // **Which of three winds is decided when it comes**, by
-        // `wind_kind`: a breeze in the leaves, a gust over open ground, a
-        // howl up high or in a storm. The one exception to "only outdoors"
-        // is the howl, which a hut in a storm hears round its walls.
+        // **A bed and gusts, where it used to be gusts alone.** Every
+        // wind was a three-and-a-half-second recording played whole every
+        // ten to forty seconds at up to 0.46 -- a burst of air at -32 dBFS
+        // over footsteps whose walking level is -48, so that the one thing
+        // a player was meant to stop noticing was the loudest thing in a
+        // meadow, and it arrived like a door opening. Now the air is three
+        // beds laid quietly end over end and eased like the crickets (the
+        // open-ground air, the leaves of a wood, the moan of a ridge or a
+        // storm), with a gust on top now and then in one of several
+        // characters. See [`Winds`] and [`wind_beds`].
+        let storm = matches!(frame.weather, Weather::Storm);
+        let height = frame.player.position.y as f32;
+        let beds = wind_beds(wind, height, self.leaf_share, storm, self.outdoors, self.shelter);
+        self.winds.hear(audio, frame.dt, beds, self.ear, &mut self.rng);
+
         self.wind_left -= frame.dt;
         if self.wind_left <= 0.0 {
-            let storm = matches!(frame.weather, Weather::Storm);
-            let height = frame.player.position.y;
-            let kind = wind_kind(wind, height as f32, self.leaf_share, storm);
             let (gap, gain) = gusting(wind);
-            let (gap, gain) = match kind {
-                // Leaves stir oftener than a gust arrives, and softer.
-                Sfx::WindBreeze => (gap * 0.6, gain * 0.8),
-                Sfx::WindHowl => (gap, gain * 1.1),
-                _ => (gap, gain),
-            };
             self.wind_left = self.rng.range(gap * 0.7, gap * 1.4);
-            if self.outdoors && height > 60.0 {
-                audio.play_flat(kind, gain, self.jitter(0.1));
-            } else if kind == Sfx::WindHowl && height > 50.0 && self.shelter == Shelter::Roofed {
-                audio.play_flat(kind, gain * 0.35, self.jitter(0.1));
+            if let Some(gust) = gust_for(beds, self.rng.unit(), self.rng.unit()) {
+                // From a side, a few steps off: a gust arrives from
+                // somewhere, and a flat one is a gust inside the head.
+                let angle = self.rng.range(0.0, std::f32::consts::TAU);
+                let at = self.ear
+                    + glam::DVec3::new(f64::from(angle.cos() * 2.5), 1.0, f64::from(angle.sin() * 2.5));
+                audio.play_at(gust.sfx, at, gain * gust.gain, gust.pitch);
             }
         }
 
@@ -810,10 +921,33 @@ impl Soundscape {
             false
         });
 
-        if !frame.weather.is_wet() {
+        // **A snowfall is quiet** (`Frame::snowing`): the rain's beds, its
+        // patter and its drips are all water landing on something, and
+        // none of it lands. What is left is the wind, the same as under a
+        // clear sky.
+        if !frame.weather.is_wet() || frame.snowing {
             self.rain_left = 0.0;
+            self.since_rain += frame.dt;
+            // ---- the leaves still dripping after a shower ----
+            let left = after_rain(self.since_rain, self.shelter);
+            if left > 0.0 {
+                self.drip_left -= frame.dt;
+                if self.drip_left <= 0.0 {
+                    self.drip_left = self.rng.range(DRIP_EVERY.0, DRIP_EVERY.1) / left;
+                    self.drip(audio, 0.35 * left);
+                }
+            }
+            // ---- a wet cave ----
+            self.cave_drip_left -= frame.dt;
+            if self.cave_drip_left <= 0.0 {
+                self.cave_drip_left = self.rng.range(CAVE_DRIP_EVERY.0, CAVE_DRIP_EVERY.1);
+                if self.shelter == Shelter::Enclosed && self.water_share > 0.0 {
+                    self.drip(audio, 0.3);
+                }
+            }
             return;
         }
+        self.since_rain = 0.0;
 
         let intensity = frame.weather.intensity();
         let rainfall = raining(intensity, wind);
@@ -846,12 +980,26 @@ impl Soundscape {
         if let Some((_, _, drips)) = heard.filter(|(_, _, drips)| *drips > 0.0) {
             self.drip_left -= frame.dt;
             if self.drip_left <= 0.0 {
-                self.drip_left = self.rng.range(0.4, 1.6) / (rainfall.drips * drips).max(0.05);
-                let angle = self.rng.range(0.0, std::f32::consts::TAU);
-                let distance = self.rng.range(1.5, 6.0);
-                let at = frame.camera.eye()
-                    + Vec3::new(angle.cos() * distance, self.rng.range(-1.5, 1.0), angle.sin() * distance).as_dvec3();
-                audio.play_at(Sfx::RainTick, at, rainfall.gain * 0.8, self.jitter(0.2));
+                // **A drop every second or two, not two a second.** Under
+                // a canopy in a storm this used to be 82 drops in 36
+                // seconds at 0.8 of the rain's own gain -- a tap left
+                // running on top of the bed that already *is* the rain.
+                self.drip_left = self.rng.range(DRIP_EVERY.0, DRIP_EVERY.1) / (rainfall.drips * drips).max(0.05);
+                self.drip(audio, rainfall.gain * 0.45);
+            }
+        }
+        // **The patter: drops landing round the feet, a few a second.**
+        // With the bed turned down and its hiss taken off, what says
+        // "rain" up close is single drops on the ground -- the owner's
+        // "quieter, less noisy, more drops". A few a second and soft, not
+        // the few dozen a second the rain once was: that many is a click
+        // at every drop, this many is drops.
+        let patter = patter_heard(self.shelter);
+        if patter > 0.0 {
+            self.patter_left -= frame.dt;
+            if self.patter_left <= 0.0 {
+                self.patter_left = self.rng.range(PATTER_EVERY.0, PATTER_EVERY.1) / (rainfall.drips * patter).max(0.05);
+                self.patter(audio, rainfall.gain * PATTER_GAIN);
             }
         }
 
@@ -947,9 +1095,14 @@ impl Soundscape {
         }
 
         // Anything within earshot pushing through leaves. Birds in the air
-        // and fish are not in a bush.
+        // and fish are not in a bush. Nearest first, against a budget --
+        // see `RUSTLES_PER_SECOND`.
+        self.rustle_budget = (self.rustle_budget + RUSTLES_PER_SECOND * dt).min(RUSTLE_BURST);
         let mut brushes = Vec::with_capacity(self.brushes.len());
-        for animal in animals {
+        let ear = self.ear;
+        let mut nearest: Vec<&Heard> = animals.iter().collect();
+        nearest.sort_by(|a, b| (a.at - ear).length_squared().total_cmp(&(b.at - ear).length_squared()));
+        for animal in nearest {
             if animal.species.swims() || (animal.species.flies() && animal.speed > crate::logic::animal_model::AIRBORNE_SPEED) {
                 continue;
             }
@@ -966,11 +1119,14 @@ impl Soundscape {
             let feet = animal.at.as_vec3() - Vec3::Y * (height * 0.5);
             let thickness = foliage_around(chunks, feet, height);
             if let Some(gain) = brush.advance(animal.speed * dt, animal.speed, thickness) {
-                // A bear through a thicket is louder than a hare through
-                // grass: the same clip, at the animal's size.
-                let size = (height / 1.5).clamp(0.4, 1.2);
-                let pitch = self.jitter(0.08) / size.sqrt();
-                audio.play_at(Sfx::Rustle, animal.at, 0.8 * gain * size, pitch);
+                if self.rustle_budget >= 1.0 {
+                    self.rustle_budget -= 1.0;
+                    // A bear through a thicket is louder than a hare through
+                    // grass: the same clip, at the animal's size.
+                    let size = (height / 1.5).clamp(0.4, 1.2);
+                    let pitch = self.jitter(0.08) / size.sqrt();
+                    audio.play_at(Sfx::Rustle, animal.at, RUSTLE_GAIN * gain * size, pitch);
+                }
             }
             brushes.push((animal.id, brush));
         }
@@ -1027,6 +1183,8 @@ impl Soundscape {
             }
         }
 
+        self.biome = air.map(|(biome, _)| biome);
+
         // ---- crickets ----
         //
         // **A bed, from somewhere in the grass.** Pieces laid end over end
@@ -1042,7 +1200,7 @@ impl Soundscape {
         self.cricket_left -= dt;
         if self.cricket_left <= 0.0 {
             self.cricket_left = (self.cricket_left + bank::BED_SECONDS - bank::BED_FADE).max(0.2);
-            let loud = air.map_or(0.0, |(biome, warmth)| {
+            let loud = vegetation(self.green_share) * air.map_or(0.0, |(biome, warmth)| {
                 cricket_chorus(&Night {
                     sun: self.sun,
                     warmth,
@@ -1124,7 +1282,7 @@ impl Soundscape {
     /// played faster *ends* earlier: laid at the crickets' spacing it
     /// would be a wall of sound with a hole in every second of it.
     fn cicadas(&mut self, audio: &Audio, dt: f32, air: &Air) {
-        let loud = self.cicada.ease(cicada_chorus(air), dt);
+        let loud = self.cicada.ease(cicada_chorus(air) * vegetation(self.green_share), dt);
         self.cicada_left -= dt;
         if self.cicada_left > 0.0 {
             return;
@@ -1161,7 +1319,7 @@ impl Soundscape {
     /// high and quiet and from a long way off, which is the difference
     /// between a hen in the yard and a thrush four gardens away.
     fn birdsong(&mut self, audio: &Audio, dt: f32, air: &Air) {
-        let loud = self.birds.ease(dawn_chorus(air), dt);
+        let loud = self.birds.ease(dawn_chorus(air) * vegetation(self.green_share), dt);
         self.bird_left -= dt;
         if self.bird_left > 0.0 {
             return;
@@ -1216,7 +1374,39 @@ impl Soundscape {
                 f64::from(self.rng.range(0.8, 2.2)),
                 f64::from(angle.sin() * distance),
             );
-        audio.play_at(Sfx::RainTick, at, 0.25 + 0.4 * loud, self.rng.range(0.85, 1.25));
+        audio.play_at(Sfx::RainTick, at, 0.18 + 0.22 * loud, self.rng.range(0.85, 1.25));
+    }
+
+    /// One drop of rain landing near the feet: low, close, and smaller
+    /// than a drop off an eave -- higher, because a drop's size is its
+    /// pitch (`recorded`, the drips).
+    fn patter(&mut self, audio: &Audio, gain: f32) {
+        let angle = self.rng.range(0.0, std::f32::consts::TAU);
+        let distance = self.rng.range(1.0, 3.5);
+        let at = self.ear
+            + glam::DVec3::new(
+                f64::from(angle.cos() * distance),
+                f64::from(self.rng.range(-1.6, -0.6)),
+                f64::from(angle.sin() * distance),
+            );
+        let pitch = self.rng.range(1.15, 1.6);
+        audio.play_at(Sfx::RainTick, at, gain, pitch);
+    }
+
+    /// One drop off something over the player's head, a step or three
+    /// away -- the rain's leaves, a wet cave's ceiling. Placed, because a
+    /// drop is a thing that happens somewhere.
+    fn drip(&mut self, audio: &Audio, gain: f32) {
+        let angle = self.rng.range(0.0, std::f32::consts::TAU);
+        let distance = self.rng.range(1.5, 5.0);
+        let at = self.ear
+            + glam::DVec3::new(
+                f64::from(angle.cos() * distance),
+                f64::from(self.rng.range(0.5, 2.0)),
+                f64::from(angle.sin() * distance),
+            );
+        let pitch = self.jitter(0.2);
+        audio.play_at(Sfx::RainTick, at, gain, pitch);
     }
 
     // ------------------------------------------------------------ mood
@@ -1256,13 +1446,49 @@ impl Soundscape {
         let at = frame.player.position;
         let mut water = 0;
         let mut leaves = 0;
+        let mut green = 0;
         let mut probes = 0;
+        let mut surface = 0;
+        let mut nearest_flow = None;
+        let coast = matches!(self.biome, Some(Biome::Ocean | Biome::Beach));
+        let mut nearest: Option<(f32, glam::DVec3)> = None;
         for step in 0..8 {
             let angle = step as f32 * std::f32::consts::TAU / 8.0;
             for distance in [3.0f32, 7.0, 12.0, 18.0] {
                 let x = (at.x + f64::from(angle.cos() * distance)).floor() as i32;
                 let z = (at.z + f64::from(angle.sin() * distance)).floor() as i32;
                 probes += 1;
+                // The water's surface, from a little above the feet to a
+                // few blocks below them: a stream down a bank or the sea
+                // under a low cliff is still heard, a lake at the foot of a
+                // mountain is not. The top liquid with no liquid over it.
+                let feet = at.y.floor() as i32;
+                for y in ((feet - 5).max(0)..=(feet + 1)).rev() {
+                    let Some(block) = frame.chunks.block_at(x, y, z) else {
+                        break;
+                    };
+                    if !types::is_liquid(block) {
+                        // Ground: whatever water is under it is a cave's,
+                        // and not heard from up here.
+                        if types::is_collidable(block) {
+                            break;
+                        }
+                        continue;
+                    }
+                    surface += 1;
+                    // Depth isn't speed: a full cell can feed a lower one,
+                    // and a shallow pond can be perfectly still.
+                    if !coast
+                        && nearest_flow.is_none_or(|(d, _)| distance < d)
+                        && audible_current((x, y, z), block, |x, y, z| frame.chunks.block_at(x, y, z))
+                    {
+                        nearest_flow = Some((distance, glam::DVec3::new(f64::from(x) + 0.5, f64::from(y) + 0.9, f64::from(z) + 0.5)));
+                    }
+                    if nearest.is_none_or(|(d, _)| distance < d) {
+                        nearest = Some((distance, glam::DVec3::new(f64::from(x) + 0.5, f64::from(y) + 0.9, f64::from(z) + 0.5)));
+                    }
+                    break;
+                }
                 // Water at the player's own level, because that is what
                 // "out on the water" means -- a lake seen from a cliff
                 // is scenery, not a crossing.
@@ -1281,16 +1507,65 @@ impl Soundscape {
                         break;
                     }
                 }
+                // Anything growing, from a few steps below the feet to the
+                // crowns: the ground a cricket or a cicada sits in.
+                let feet = at.y.floor() as i32;
+                if ((feet - 3).max(0)..(head + 6).min(CHUNK_SIZE_Y as i32 - 1))
+                    .any(|y| frame.chunks.block_at(x, y, z).is_some_and(grows))
+                {
+                    green += 1;
+                }
             }
         }
         self.water_share = water as f32 / probes as f32;
         self.leaf_share = leaves as f32 / probes as f32;
-        self.fire_near = nearest_fire(frame.chunks, at.as_vec3()).is_some_and(|(x, y, z)| {
+        self.green_share = green as f32 / probes as f32;
+        self.surface_share = surface as f32 / probes as f32;
+        self.running_water = nearest_flow.is_some();
+        // Don't play a distant brook at the edge of a quiet pond.
+        self.water_near = nearest_flow.or(nearest).map(|(_, at)| at);
+        self.fire_near = nearest_fire(frame.chunks, at.as_vec3()).is_some_and(|((x, y, z), _)| {
             let dx = x as f32 + 0.5 - at.x as f32;
             let dy = y as f32 + 0.5 - at.y as f32;
             let dz = z as f32 + 0.5 - at.z as f32;
             dx * dx + dy * dy + dz * dz <= HEARTH_RANGE * HEARTH_RANGE
         });
+    }
+
+    /// Water that is not the player's own: a stream or a shore from where
+    /// the last look around found it, or the murmur under the surface.
+    ///
+    /// **Laid like the crickets**, a piece every `BED_SECONDS - BED_FADE`,
+    /// and **placed at the water**, so the mixer's own fall-off with
+    /// distance is the whole of how loud it is: a brook three blocks off is
+    /// near, the sea eighteen off is a wash behind the meadow, and walking
+    /// away from either lets it go without a number here deciding when.
+    /// Before these the water made no sound at all unless the player was in
+    /// it -- a river was a picture.
+    fn water(&mut self, audio: &Audio, frame: &Frame<'_>) {
+        self.water_left -= frame.dt;
+        if self.water_left > 0.0 {
+            return;
+        }
+        self.water_left = (self.water_left + bank::BED_SECONDS - bank::BED_FADE).max(0.2);
+        if frame.player.submerged {
+            // In the ears and nowhere else: under water the surface beds
+            // are what is above, and the mixer already muffles them.
+            audio.play_flat(Sfx::Underwater, 0.8, self.jitter(0.03));
+            return;
+        }
+        let Some(at) = self.water_near else {
+            return;
+        };
+        if let Some(bed) = water_bed(self.surface_share, self.running_water, self.biome) {
+            let gain = if bed == Sfx::Surf {
+                // This clip already contains a whole breaker. Cross-fading
+                // the next one over its tail made every beach a constant roar.
+                self.water_left += bank::BED_FADE + self.rng.range(2.0, 5.0);
+                0.55
+            } else { 0.9 };
+            audio.play_at(bed, at, gain, self.jitter(0.03));
+        }
     }
 
     /// Sends a mood only once it has been true for a moment.
@@ -1383,7 +1658,10 @@ impl Soundscape {
     pub fn on_block_broken(&mut self, audio: &Audio, cell: (i32, i32, i32), was: BlockId) {
         let material = Material::of(was);
         audio.play_at_block(Sfx::Material(Impact::Break, material), cell, 1.0, self.jitter(0.1));
-        if let Some(crumble) = crumble_of(material) {
+        // Turf has no crumble of its own and sheds the soil under it
+        // (`bank::sod_of`): a sod lifted out of a meadow was a handful of
+        // dry leaves and no earth at all.
+        if let Some(crumble) = crumble_of(material).or_else(|| bank::sod_of(was).and_then(crumble_of)) {
             audio.play_at_block(crumble, cell, 0.45, self.jitter(0.12) + 0.1);
         }
     }
@@ -1431,6 +1709,19 @@ impl Soundscape {
         }
     }
 
+    /// The grass cut off a turf (`garden::MOWN`).
+    ///
+    /// **The sound of a tuft being pulled**, because that is what came off:
+    /// the mow takes a tuft's time (`garden::mow_seconds`) for the same
+    /// reason. It arrives as a turf turning into the same turf with one bit
+    /// set, and it went down the placement path -- so a player cutting a
+    /// meadow heard a block of turf being *set down* on every swing, which is
+    /// half of why the cut did not register at all.
+    pub fn on_mown(&mut self, audio: &Audio, cell: (i32, i32, i32)) {
+        let material = Material::of(types::BLOCK_TALL_GRASS);
+        audio.play_at_block(Sfx::Material(Impact::Break, material), cell, 1.0, self.jitter(0.1));
+    }
+
     /// A block appeared.
     pub fn on_block_placed(&mut self, audio: &Audio, cell: (i32, i32, i32), block: BlockId) {
         audio.play_at_block(
@@ -1454,6 +1745,17 @@ impl Soundscape {
         if self.hurt_due(amount, std::time::Instant::now()) {
             audio.play_flat(Sfx::Hurt, 0.8, self.jitter(0.08));
         }
+    }
+
+    /// Whether a swimming stroke's splash is due this frame: once a stroke,
+    /// as the stroke clock -- the figure's, `swim_strokes_per_second` at
+    /// this pace -- reaches the catch (`SWIM_GLIDE`), and only for a swimmer
+    /// going somewhere. See [`shortest_swim_gap`].
+    pub(super) fn swim_stroke_due(&mut self, dt: f32, horizontal: f32) -> bool {
+        use crate::logic::player_pose::{swim_strokes_per_second, SWIM_GLIDE};
+        let before = self.swim_stroke;
+        self.swim_stroke = (before + dt * swim_strokes_per_second(horizontal)).rem_euclid(1.0);
+        before < SWIM_GLIDE && self.swim_stroke >= SWIM_GLIDE && horizontal > 0.3
     }
 
     /// Whether a loss of `amount` now is heard, and the owing that goes with
@@ -1525,11 +1827,18 @@ struct Rainfall {
 /// This used to answer drops a second and a gain per drop, when the rain
 /// was drops. The bed has no drops to count, so what the squall now moves
 /// is the loudness of the band and how often the eaves drip.
+///
+/// **About half what it was.** At `0.45 + 0.4 x intensity` an open-sky
+/// shower rendered at -22.5 dBFS, a storm at -20.4 -- twenty-five dB over
+/// a footstep on grass, so that a drizzle drowned the player's own feet.
+/// The owner's word was "too loud and too noisy"; the measurement is
+/// `measure_the_rain_as_heard`, and the ceiling it is now held to is
+/// `open_rain_is_a_murmur_with_drops_in_it_and_a_roof_is_where_it_drums`.
 fn raining(intensity: f32, wind: f32) -> Rainfall {
     let wind = wind.clamp(0.0, 1.0);
     let squall = 0.65 + 0.5 * wind;
     Rainfall {
-        gain: (0.45 + 0.4 * intensity.clamp(0.0, 1.0)) * squall,
+        gain: (0.26 + 0.24 * intensity.clamp(0.0, 1.0)) * squall,
         drips: (0.6 + 1.4 * intensity.clamp(0.0, 1.0)) * squall,
     }
 }
@@ -1607,12 +1916,31 @@ fn canopy_over(chunks: &ChunkManager, position: Vec3) -> bool {
 /// says "outside". What a roof leaves is the patter on it and a dull
 /// rush, and the odd heavy drop off the edge -- which is only noticed
 /// because the bed has gone quiet enough to notice one.
+///
+/// **The rain is loudest where it lands on something over you.** Under
+/// open sky it is a murmur off a distance with drops near the feet; under
+/// leaves it is the leaves; under a roof it is the roof, at the bed's
+/// full level -- the other way round from how it was, when the open sky
+/// was the loudest place to stand and the roof three quarters of it.
+/// What a player listens to in rain is the thing they are under.
 fn rain_heard(shelter: Shelter) -> Option<(Sfx, f32, f32)> {
     match shelter {
-        Shelter::Open => Some((Sfx::Rain, 1.0, 0.0)),
-        Shelter::Canopy => Some((Sfx::Rain, 0.8, 1.0)),
-        Shelter::Roofed => Some((Sfx::RainSheltered, 0.75, 0.5)),
+        Shelter::Open => Some((Sfx::Rain, 0.85, 0.0)),
+        Shelter::Canopy => Some((Sfx::Rain, 1.0, 1.4)),
+        Shelter::Roofed => Some((Sfx::RainSheltered, 1.0, 0.5)),
         Shelter::Enclosed => None,
+    }
+}
+
+/// How much of the rain's patter round the feet a shelter hears: all of
+/// it under open sky, some under leaves (the canopy catches most of the
+/// drops and lets them fall as drips, [`rain_heard`]), none under a roof,
+/// whose bed already *is* the patter on it.
+fn patter_heard(shelter: Shelter) -> f32 {
+    match shelter {
+        Shelter::Open => 1.0,
+        Shelter::Canopy => 0.4,
+        Shelter::Roofed | Shelter::Enclosed => 0.0,
     }
 }
 
@@ -1625,25 +1953,154 @@ const HOWLING: f32 = 0.8;
 /// and becomes somewhere the wind has nothing in its way.
 const HIGH_GROUND: f32 = primitive_shared::worldgen::SEA_LEVEL as f32 + 40.0;
 
-/// Which of the three winds is heard.
+/// How loud each of the wind's three beds should be, 0..1, before
+/// [`WIND_BED_GAIN`].
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct WindBeds {
+    /// The air itself over open ground: the steady breeze.
+    pub air: f32,
+    /// The leaves of a wood, moved by it.
+    pub leaves: f32,
+    /// The moan round a ridge, or round the walls in a storm.
+    pub howl: f32,
+}
+
+/// Where each bed sits against the others, as gains on a clip already
+/// levelled by `recorded`.
 ///
-/// **The most exposed answer wins.** A storm howls wherever it is; a
-/// strong wind or a moderate one on high ground howls too. Below that,
-/// trees round the player or a wind too light to be a gust is heard as
-/// the leaves and grass it moves. What is left is a gust over open ground.
+/// **Measured against a footstep, which is the point.** Walking on bare
+/// ground is -49 dBFS over a stretch; a background has to sit under that
+/// or it is a foreground. With these, in a wind of 0.65
+/// (`scenario::ambience_tests`): the wind over a meadow averages -53 with
+/// its loudest half second at -46, where the gusts alone used to reach
+/// -38; a wood's leaves -58 with a top of -51 (was -38); a storm's wind at
+/// most -40 (was -31), under a rain bed of -24. Twice these was tried
+/// first and put the meadow's wind level with the footsteps.
+const WIND_BED_GAIN: [f32; 3] = [0.055, 0.05, 0.045];
+
+#[inline]
+fn smoothstep(low: f32, high: f32, x: f32) -> f32 {
+    let t = ((x - low) / (high - low)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The wind's three beds, from how hard it blows and where the player is.
 ///
-/// Rejected: choosing by `Mood` or by biome. The music's forest is a
-/// canopy overhead; the wind's is leaves anywhere near, and a player at
-/// the edge of a wood hears the wood. The ring of probes (`leaf_share`)
-/// already says that.
-pub fn wind_kind(strength: f32, height: f32, leaf_share: f32, storm: bool) -> Sfx {
-    let strength = strength.clamp(0.0, 1.0);
-    if storm || strength >= HOWLING || (height >= HIGH_GROUND && strength >= 0.3) {
-        Sfx::WindHowl
-    } else if leaf_share >= 0.25 || strength < 0.25 {
-        Sfx::WindBreeze
+/// **A wood is a level, not a count.** `leaf_share` is the share of a ring
+/// of probes that came back leaves, and it is put through a curve that is
+/// full by half: a dense forest and a thin one sound the same *size*, and
+/// only the thin one lets the open-ground air through as well. The leaves
+/// were once a kind of gust that a wood made come oftener (a gap times
+/// 0.6); nothing about that stopped a wood in a gale being a wall.
+///
+/// **A calm is nearly silent, not silent**: a breath of leaves in a wood,
+/// nothing at all in the open. The air comes in from a strength of about
+/// a tenth and is full by two thirds; the howl wants a storm, a gale, or
+/// a fair wind on high ground. Indoors, only a storm's howl is heard, and
+/// only under a roof with the open a few steps off.
+pub fn wind_beds(strength: f32, height: f32, leaf_share: f32, storm: bool, outdoors: bool, shelter: Shelter) -> WindBeds {
+    let strength = if strength.is_finite() { strength.clamp(0.0, 1.0) } else { 0.0 };
+    let breath = smoothstep(0.1, 0.65, strength);
+    let ridge = smoothstep(HIGH_GROUND - 12.0, HIGH_GROUND + 8.0, height);
+    let howling = if storm { 1.0 } else { smoothstep(HOWLING - 0.2, HOWLING, strength).max(ridge * smoothstep(0.3, 0.6, strength)) };
+    if !outdoors {
+        let howl = if shelter == Shelter::Roofed { 0.35 * howling * strength } else { 0.0 };
+        return WindBeds { air: 0.0, leaves: 0.0, howl };
+    }
+    let wood = smoothstep(0.1, 0.5, if leaf_share.is_finite() { leaf_share } else { 0.0 });
+    WindBeds {
+        // Trees take most of the wind off the ground under them, and
+        // where it howls the howl is what the air has become.
+        air: breath * (1.0 - 0.7 * wood) * (1.0 - 0.6 * howling),
+        leaves: wood * (0.15 + 0.85 * breath) * (1.0 - 0.4 * howling),
+        // A wood breaks a gale too: under trees the moan is overhead and
+        // a little away, not round the head.
+        howl: howling * (0.4 + 0.6 * strength) * (1.0 - 0.4 * wood),
+    }
+}
+
+/// One gust: which recording, how much of the gust's gain, at what pitch.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Gust {
+    pub sfx: Sfx,
+    pub gain: f32,
+    pub pitch: f32,
+}
+
+/// What kind of gust comes, given the beds and two random numbers.
+///
+/// **Several characters from four recordings of each**, by the cheapest
+/// variation there is -- the rate they are played at. A gust slowed to
+/// three quarters is a deep push of air through the whole valley; at
+/// speed it is a sharp short one; the howl played a fifth high is the
+/// whistle round a ridge's rocks; and in a wood the gust is the leaves
+/// surging rather than the air. Picked by where the beds are, so a gust
+/// belongs to the place it is heard in. None in a calm.
+pub fn gust_for(beds: WindBeds, roll: f32, colour: f32) -> Option<Gust> {
+    let total = beds.air + beds.leaves + beds.howl;
+    if total < 0.08 {
+        return None;
+    }
+    let pick = roll.clamp(0.0, 1.0) * total;
+    let colour = colour.clamp(0.0, 1.0);
+    Some(if pick < beds.howl {
+        if colour < 0.5 {
+            Gust { sfx: Sfx::WindHowl, gain: 0.9, pitch: 1.15 + 0.2 * colour }
+        } else {
+            Gust { sfx: Sfx::WindHowl, gain: 1.0, pitch: 0.8 + 0.2 * colour }
+        }
+    } else if pick < beds.howl + beds.leaves {
+        Gust { sfx: Sfx::WindBreeze, gain: 0.9, pitch: 0.9 + 0.2 * colour }
+    } else if colour < 0.4 {
+        Gust { sfx: Sfx::Wind, gain: 1.1, pitch: 0.72 + 0.15 * colour }
     } else {
-        Sfx::Wind
+        Gust { sfx: Sfx::Wind, gain: 1.0, pitch: 0.9 + 0.3 * (colour - 0.4) }
+    })
+}
+
+/// The wind's three beds, laid end over end, each eased like the
+/// crickets so that walking into a wood or up onto a ridge is a crossfade
+/// of three seconds and never a switch.
+///
+/// **Pieces at a pitch drawn fresh each time, from four recordings never
+/// played twice running**, at an interval drawn fresh each time: there is
+/// no period anywhere for a loop to have.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Winds {
+    levels: [Level; 3],
+    left: [f32; 3],
+}
+
+/// How long each bed's recordings run, in seconds -- `recorded` has them
+/// at 3.4 to 3.6, 3.0 and 3.5 -- less the swell each fades in and out
+/// over, so a piece starts as the last one leaves.
+const WIND_PIECE: [f32; 3] = [2.7, 2.3, 2.8];
+
+impl Winds {
+    pub fn hear(&mut self, audio: &Audio, dt: f32, beds: WindBeds, ear: glam::DVec3, rng: &mut Rng) {
+        let wanted = [beds.air, beds.leaves, beds.howl];
+        let sounds = [Sfx::Wind, Sfx::WindBreeze, Sfx::WindHowl];
+        for bed in 0..3 {
+            let level = self.levels[bed].ease(wanted[bed], dt);
+            self.left[bed] -= dt;
+            if self.left[bed] > 0.0 {
+                continue;
+            }
+            let pitch = rng.range(0.85, 1.12);
+            // A piece played faster ends sooner: the spacing follows it,
+            // or the bed has holes (see `CICADA_PITCH`).
+            self.left[bed] = WIND_PIECE[bed] / pitch * rng.range(0.85, 1.0);
+            if level <= BED_FLOOR {
+                continue;
+            }
+            // Round the player rather than in the ears, a step or two off
+            // on a side drawn fresh, so the bed moves about the head the
+            // way air does -- and within `NEAR`, so placing it costs it
+            // nothing of its level.
+            let angle = rng.range(0.0, std::f32::consts::TAU);
+            let at = ear + glam::DVec3::new(f64::from(angle.cos() * 2.0), 1.5, f64::from(angle.sin() * 2.0));
+            audio.play_at(sounds[bed], at, level * WIND_BED_GAIN[bed], pitch);
+        }
     }
 }
 
@@ -1686,10 +2143,15 @@ fn brushes(block: BlockId) -> f32 {
     // as tall. A tuft brushed by a boot is below the noise floor of the
     // footstep that is already playing over it.
     let kind = types::block_kind(block);
+    //
+    // **And the tall ones softly.** At 0.55 of a bush, a stride through
+    // elephant grass was five rustles a second ten decibels over the
+    // footsteps under them: a meadow walked through was a roar of dry
+    // leaves. Grass is soft and bends away; a bush's twigs are what crack.
     if types::is_tall_plant(block)
         || matches!(kind, types::BLOCK_ELEPHANT_GRASS | types::BLOCK_TUSSOCK_GRASS | types::BLOCK_REEDS)
     {
-        0.55
+        0.3
     } else {
         0.0
     }
@@ -1699,7 +2161,30 @@ fn brushes(block: BlockId) -> f32 {
 ///
 /// A little under a stride: a body in a thicket is in contact with it the
 /// whole time, and a rustle per footstep left gaps a bush does not have.
-pub const BRUSH_STRIDE: f32 = 0.8;
+///
+/// **It was 0.8**, which at a walk is five rustles a second against two
+/// footsteps -- the rustle, not the step, set the rhythm of walking
+/// through anything. A stride and a bit keeps a body in a thicket in
+/// contact with it and lets the step be the beat.
+pub const BRUSH_STRIDE: f32 = 1.1;
+
+/// How loud the player's own rustle is, at full thickness and speed.
+///
+/// Five-eighths of the 0.8 it was: with the stride above, a walk through
+/// tall grass now sits at about the level of the footsteps under it
+/// rather than ten decibels over them (`scenario::ambience_tests`).
+const RUSTLE_GAIN: f32 = 0.5;
+
+/// Animals' rustles a second, across everything in earshot, and how many
+/// may come at once.
+///
+/// **A budget, as the cries have** (see [`CRIES_PER_SECOND`]). Every body
+/// in a bush rustled on its own stride with nothing over them, so a herd
+/// of deer moving through a wood was a dozen rustles a second -- the same
+/// sum-without-a-cap the cries were given a budget for. The nearest are
+/// asked first, so what is spent is spent on what is close.
+const RUSTLES_PER_SECOND: f32 = 3.0;
+const RUSTLE_BURST: f32 = 3.0;
 
 /// Slower than this, pushing through leaves makes no sound: standing in a
 /// hedge, swaying.
@@ -1920,6 +2405,37 @@ fn idle_chance(species: Species, night: bool) -> f32 {
         | Species::Trout
         | Species::Pike
         | Species::Herring => 0.0,
+        // **A squirrel scolds the wood all day**, and like the monkey's chatter
+        // its calm voice and its alarm are one clip (`bank::throat_of`): a
+        // squirrel overhead going on and on is one that has seen something,
+        // and often that something is you.
+        Species::Squirrel => {
+            if night {
+                0.0
+            } else {
+                0.35
+            }
+        }
+        // **The ostrich's boom**: the cock's call across the dry grass, mostly
+        // at the ends of the day and after dark, and so like a lion's at a
+        // distance that people have mistaken one for the other for as long as
+        // both have been heard (`bank::throat_of`).
+        Species::Ostrich => {
+            if night {
+                0.12
+            } else {
+                0.05
+            }
+        }
+        // A turtle and a snake say nothing calm: what a snake has is the hiss,
+        // and the hiss is a warning (`Cry::Threat`), not a conversation.
+        Species::Turtle
+        | Species::GrassSnake
+        | Species::Adder
+        | Species::SandViper
+        | Species::Cobra
+        | Species::Python
+        | Species::RatSnake => 0.0,
     }
 }
 
@@ -1955,6 +2471,24 @@ struct Known {
     near: bool,
     /// As it was last drawn: see `Heard::attitude`.
     stalking: bool,
+    /// In its own pose when last heard -- a turtle in its shell, a cobra
+    /// reared, a python holding on: see `posing_cry`.
+    posing: bool,
+}
+
+/// **The one sound an animal makes going into its own pose**: a cobra
+/// rearing hisses and a python taking hold breathes out at whoever it has
+/// (`Cry::Threat`), and a turtle going into its shell hisses as it empties its
+/// lungs to make room (`Cry::Alarm`). The edge is the attitude arriving on
+/// the wire (`Attitude::Warning`, `Gripping`, `Hiding`), so it is heard once
+/// as the pose begins -- a cobra that went on hissing for as long as it was
+/// reared would be a kettle, not a warning.
+fn posing_cry(attitude: Attitude) -> Option<Cry> {
+    match attitude {
+        Attitude::Warning | Attitude::Gripping => Some(Cry::Threat),
+        Attitude::Hiding => Some(Cry::Alarm),
+        _ => None,
+    }
 }
 
 /// Every animal's voice, read off what was drawn.
@@ -2031,6 +2565,7 @@ impl Voices {
                 cried_until: clock,
                 near: false,
                 stalking: animal.stalking(),
+                posing: posing_cry(animal.attitude).is_some(),
             });
 
             // ---- a wound ----
@@ -2106,6 +2641,20 @@ impl Voices {
                 }
             }
             now.near = near;
+
+            // ---- into its own pose ----
+            let cry = posing_cry(animal.attitude);
+            if let (Some(cry), true) = (cry, !now.posing && before.is_some()) {
+                if (animal.at - ear).length() < f64::from(crate::audio::HEARING) && self.spend() {
+                    if let Some(sfx) = voice_of(animal.species, cry) {
+                        let pitch = bank::voice_pitch(animal.species, cry);
+                        said.push(Utterance { sfx, at: animal.at, gain: 0.8, pitch });
+                        now.cried_until = now.cried_until.max(clock + 2.5);
+                        now.quiet_until = now.quiet_until.max(clock + 2.5);
+                    }
+                }
+            }
+            now.posing = cry.is_some();
 
             now.running = running;
             now.at = animal.at;
@@ -2294,7 +2843,7 @@ pub fn cricket_chorus(night: &Night) -> f32 {
         Biome::Forest | Biome::BirchForest | Biome::DeadForest => 0.4,
         Biome::Taiga | Biome::Desert | Biome::Beach => 0.25,
         Biome::Mountains => 0.15,
-        Biome::Ocean | Biome::Tundra | Biome::SnowyPeaks => 0.0,
+        Biome::Ocean | Biome::Tundra | Biome::SnowyPeaks | Biome::IceSheet => 0.0,
     };
     if night.wet || night.at_sea {
         return 0.0;
@@ -2393,6 +2942,36 @@ pub fn thawing(world_time: f32) -> f32 {
     (std::f32::consts::TAU * phase).sin().max(0.0)
 }
 
+/// Whether a block is something growing, to the critters: a crown, a
+/// bush, a tuft, a turf, a cactus. What lies in the sea does not count --
+/// a cricket does not sing from kelp.
+pub fn grows(block: BlockId) -> bool {
+    use primitive_shared::blocks::{definition, Matter, Work};
+    let def = definition(block);
+    types::is_leafy(block)
+        || primitive_shared::ground::is_grass(block)
+        || types::block_kind(block) == types::BLOCK_GRASS
+        || types::block_kind(block) == types::BLOCK_DRY_TURF
+        || (def.work == Work::Plant && def.matter != Matter::Liquid)
+}
+
+/// How much of a critter bed the ground round the player can carry, 0..1,
+/// from the share of the survey that found anything growing.
+///
+/// **The country said how loud, and the country was a map's word for a
+/// place, not what stood in it.** A desert is cicadas at 0.8 of a steppe's
+/// and birds at dawn, so a dune sea with nothing on it for a hundred
+/// blocks sang like scrub -- a crackle out of the empty sand and a wood's
+/// birds over it: «в пустыне, где нет ничего, звук треска деревьев и
+/// леса». The biome still sets the kind of chorus; *this* says whether
+/// there is anything for it to sit in. Full by a quarter of the ring, so a
+/// meadow or a thin scrub is a whole chorus and only bare ground is
+/// silent; the wood's own beds (the leaves in the wind, a twig underfoot)
+/// already follow the leaves the survey found and are unchanged.
+pub fn vegetation(green_share: f32) -> f32 {
+    smoothstep(0.03, 0.25, if green_share.is_finite() { green_share } else { 0.0 })
+}
+
 /// Degrees over freezing before the cicadas start, and where the whole
 /// field is going.
 ///
@@ -2437,7 +3016,7 @@ pub fn cicada_chorus(air: &Air) -> f32 {
         Biome::DeadForest | Biome::Beach => 0.3,
         Biome::Swamp | Biome::Bog | Biome::River => 0.35,
         Biome::Taiga | Biome::Mountains => 0.1,
-        Biome::Ocean | Biome::Tundra | Biome::SnowyPeaks => 0.0,
+        Biome::Ocean | Biome::Tundra | Biome::SnowyPeaks | Biome::IceSheet => 0.0,
     };
     if air.wet || air.at_sea {
         return 0.0;
@@ -2489,7 +3068,7 @@ pub fn dawn_chorus(air: &Air) -> f32 {
         Biome::DeadForest => 0.25,
         Biome::Beach => 0.3,
         Biome::Desert | Biome::Mountains | Biome::Tundra => 0.15,
-        Biome::Ocean | Biome::SnowyPeaks => 0.0,
+        Biome::Ocean | Biome::SnowyPeaks | Biome::IceSheet => 0.0,
     };
     if air.at_sea {
         return 0.0;
@@ -2535,7 +3114,7 @@ pub fn eaves_drip(air: &Air) -> f32 {
     };
     // Where there was snow to begin with. A desert does not drip.
     let country = match air.biome {
-        Biome::Taiga | Biome::SnowyPeaks | Biome::Tundra | Biome::Mountains => 1.0,
+        Biome::Taiga | Biome::SnowyPeaks | Biome::IceSheet | Biome::Tundra | Biome::Mountains => 1.0,
         Biome::Forest | Biome::BirchForest | Biome::DeadForest => 0.8,
         Biome::Plains | Biome::Hills | Biome::River | Biome::Swamp | Biome::Bog => 0.7,
         Biome::Steppe => 0.5,
@@ -2544,7 +3123,12 @@ pub fn eaves_drip(air: &Air) -> f32 {
     };
     let under = match air.shelter {
         Shelter::Roofed | Shelter::Canopy => 1.0,
-        Shelter::Open => 0.55,
+        // **Nothing in the open.** This was 0.55 -- "off whatever is
+        // standing about" -- and what that came to was a drop every second
+        // or two out of a clear sky in the middle of a meadow, all spring:
+        // the drip the owner kept hearing and could not find. A drop is
+        // water leaving an edge, and in the open there is no edge.
+        Shelter::Open => 0.0,
         // Deep underground. There is no sky for the snow to have been on.
         Shelter::Enclosed => 0.0,
     };
@@ -2636,7 +3220,42 @@ const CICADA_PITCH: f32 = 1.5;
 const BIRD_GAP: (f32, f32) = (0.45, 5.0);
 
 /// ...and the same for the thaw: a drip is a drip and never a bed.
-const DRIP_GAP: (f32, f32) = (0.35, 3.5);
+///
+/// **It was 0.35 to 3.5**, which at the height of a thaw is three drops a
+/// second -- a leak, not an eave -- and it played in the open too.
+const DRIP_GAP: (f32, f32) = (1.6, 7.0);
+
+/// Seconds between drops under wet leaves, at the rain's own drip rate
+/// of one (see [`raining`]): the rain's and the shower's after it.
+const DRIP_EVERY: (f32, f32) = (1.2, 4.0);
+
+/// Seconds between drops of the patter round the feet, at a drip rate of
+/// one: about three a second in a storm with wind in it, one in a light
+/// shower. See [`Soundscape::patter`].
+const PATTER_EVERY: (f32, f32) = (0.15, 0.9);
+
+/// How loud a drop of the patter is against the rain's own gain: soft,
+/// because it is close and there are several a second.
+const PATTER_GAIN: f32 = 0.5;
+
+/// ...and off a cave's ceiling, where there is water in the cave.
+const CAVE_DRIP_EVERY: (f32, f32) = (4.0, 12.0);
+
+/// How long a canopy goes on dripping once the rain has stopped, in
+/// seconds.
+const AFTER_RAIN: f32 = 90.0;
+
+/// How much is still coming off the leaves `since` seconds after the
+/// rain stopped, 0..1: falling away over [`AFTER_RAIN`], and only under
+/// leaves -- an open meadow does not drip, and a roof's gutter has
+/// run off by the time anybody looks.
+pub fn after_rain(since: f32, shelter: Shelter) -> f32 {
+    if shelter != Shelter::Canopy || !since.is_finite() {
+        return 0.0;
+    }
+    let left = 1.0 - (since / AFTER_RAIN).clamp(0.0, 1.0);
+    left * left
+}
 
 // -------------------------------------------------------------- hooves
 
@@ -2774,7 +3393,11 @@ fn gusting(wind: f32) -> (f32, f32) {
     // Never zero in the denominator, and never faster than about one
     // every seven seconds at the top: a gust that arrives before the
     // last one has died is a loop.
-    (24.0 / (0.35 + wind), 0.12 + 0.34 * wind)
+    //
+    // **Two fifths of what it was** (0.12 + 0.34 at the top): the gust
+    // is now on top of a bed rather than the whole of the wind, and at
+    // 0.46 it stood fifteen decibels over a walk.
+    (24.0 / (0.35 + wind), 0.06 + 0.14 * wind)
 }
 
 /// Where the player is, as far as the music is concerned.
@@ -2883,11 +3506,11 @@ fn sky_visible(chunks: &ChunkManager, position: Vec3) -> bool {
 /// otherwise crackle in chorus, which sounds like a bug, and one that is
 /// clearly in the right direction is what a player is actually listening
 /// for.
-fn nearest_fire(chunks: &ChunkManager, position: Vec3) -> Option<(i32, i32, i32)> {
+fn nearest_fire(chunks: &ChunkManager, position: Vec3) -> Option<((i32, i32, i32), f32)> {
     let cx = position.x.floor() as i32;
     let cy = (position.y + 1.0).floor() as i32;
     let cz = position.z.floor() as i32;
-    let mut best: Option<((i32, i32, i32), i32)> = None;
+    let mut best = None;
     for y in (cy - FIRE_RANGE)..=(cy + FIRE_RANGE) {
         if y < 0 || y >= CHUNK_SIZE_Y as i32 {
             continue;
@@ -2904,13 +3527,19 @@ fn nearest_fire(chunks: &ChunkManager, position: Vec3) -> Option<(i32, i32, i32)
                 let dy = y - cy;
                 let dz = z - cz;
                 let distance = dx * dx + dy * dy + dz * dz;
-                if best.is_none_or(|(_, best_distance)| distance < best_distance) {
-                    best = Some(((x, y, z), distance));
+                if best.is_none_or(|(_, _, best_distance)| distance < best_distance) {
+                    best = Some(((x, y, z), block, distance));
                 }
             }
         }
     }
-    best.map(|(cell, _)| cell)
+    best.map(|(cell, block, _)| {
+        // Follow the same stage as the visible flame, including the last
+        // stick burning low. A linear gain still lets the close snaps of
+        // that small fire dominate the room. Kilns have no flame stages.
+        let heat = primitive_shared::campfire::flame_of(block).map_or(1.0, |flame| flame.heat());
+        (cell, 0.9 * heat * heat)
+    })
 }
 
 /// What one stride sounds like.
@@ -2947,7 +3576,18 @@ fn stride_sound(in_water: bool, ground: Material) -> Sfx {
 /// **Lower for a heavy head**, by up to a fifth -- which is the one
 /// thing an ear reads mass by without being told. The same reasoning as
 /// `hand::heft`, which is where the weight comes from.
-fn tool_voice(held: Option<BlockId>) -> Option<(Material, f32, f32)> {
+///
+/// **Only against something hard enough to ring it** ([`Footing::Hard`]:
+/// rock, timber, metal, glass, pottery). Soil, sand, snow, turf, gravel and
+/// cloth take the edge in and swallow it; nothing of the head is heard but
+/// the stuff it moves. It used to sound under every blow whatever was
+/// struck, so a copper shovel in a garden clinked like metal on metal, and
+/// a stone axe (`Wood` then, by the work it does) knocked like a board into
+/// the earth -- "копание земли звучит как дерево".
+fn tool_voice(held: Option<BlockId>, struck: Material) -> Option<(Material, f32, f32)> {
+    if Footing::of(struck) != Footing::Hard {
+        return None;
+    }
     let id = held?;
     // A held block is not a striking head: setting a slab of stone
     // against a rock face is not a blow with it. `heft` gives a block a
@@ -2957,1066 +3597,71 @@ fn tool_voice(held: Option<BlockId>) -> Option<(Material, f32, f32)> {
     Some((Material::of(id), 0.12 + 0.18 * heft, 1.08 - 0.2 * heft))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_stride_through_water_is_wading_and_never_a_swimming_stroke() {
-        for ground in [Material::Dirt, Material::Sand, Material::Stone, Material::Gravel] {
-            assert_eq!(stride_sound(true, ground), Sfx::Wade);
-            assert_eq!(stride_sound(false, ground), Sfx::Material(Impact::Step, ground));
-        }
-    }
-
-    #[test]
-    fn a_drain_of_crumbs_is_not_a_punch_a_tick_and_a_blow_is_heard_at_once() {
-        let mut scape = Soundscape::new();
-        let start = std::time::Instant::now();
-        // A sick player: a twentieth of a point twenty times a second, for
-        // ten seconds. Heard no more than once in each 0.7 s, and far fewer
-        // times than the 200 ticks.
-        let mut heard = 0;
-        for tick in 0..200u64 {
-            if scape.hurt_due(0.05, start + std::time::Duration::from_millis(tick * 50)) {
-                heard += 1;
-            }
-        }
-        assert!(heard <= 10, "a drain played the hurt sound {heard} times in ten seconds");
-        assert!(heard >= 1, "ten points of health went and nothing was heard");
-        // ...and a bite after a quiet second is heard straight away.
-        let later = start + std::time::Duration::from_secs(12);
-        assert!(scape.hurt_due(2.0, later), "a bite was not heard");
-        assert!(!scape.hurt_due(2.0, later + std::time::Duration::from_millis(100)), "two bites 0.1 s apart were both heard");
-    }
-    use primitive_shared::types::{ChunkPos, BLOCK_AIR, BLOCK_CAMPFIRE_LIT, BLOCK_STONE};
-
-    /// A world one chunk wide, filled to `height` with stone.
-    fn flat_world(height: usize) -> ChunkManager {
-        let mut chunks = ChunkManager::new(4);
-        let mut chunk = primitive_shared::types::Chunk::generate_flat(ChunkPos::new(0, 0));
-        for x in 0..primitive_shared::types::CHUNK_SIZE_X {
-            for z in 0..primitive_shared::types::CHUNK_SIZE_Z {
-                for y in 0..CHUNK_SIZE_Y {
-                    chunk.set(x, y, z, if y < height { BLOCK_STONE } else { BLOCK_AIR });
-                }
-            }
-        }
-        chunks.insert(chunk);
-        chunks
-    }
-
-    #[test]
-    fn open_sky_is_open_and_a_roof_is_not() {
-        let chunks = flat_world(8);
-        assert!(sky_visible(&chunks, Vec3::new(4.0, 8.0, 4.0)));
-
-        let mut roofed = flat_world(8);
-        let mut chunk = roofed.get(ChunkPos::new(0, 0)).unwrap().clone();
-        chunk.set(4, 14, 4, BLOCK_STONE);
-        roofed.insert(chunk);
-        assert!(!sky_visible(&roofed, Vec3::new(4.5, 8.0, 4.5)));
-    }
-
-    #[test]
-    fn a_fire_is_found_and_an_unlit_one_is_not() {
-        let mut chunks = flat_world(8);
-        assert_eq!(nearest_fire(&chunks, Vec3::new(4.5, 8.0, 4.5)), None);
-
-        let mut chunk = chunks.get(ChunkPos::new(0, 0)).unwrap().clone();
-        chunk.set(6, 8, 6, BLOCK_CAMPFIRE_LIT);
-        chunks.insert(chunk);
-        assert_eq!(
-            nearest_fire(&chunks, Vec3::new(4.5, 8.0, 4.5)),
-            Some((6, 8, 6))
-        );
-    }
-
-    /// The ground under the feet is the first solid thing *below* them,
-    /// not whatever shares their cell.
-    #[test]
-    fn the_ground_is_what_is_under_the_feet() {
-        let chunks = flat_world(8);
-        let scape = Soundscape::new();
-        assert_eq!(
-            scape.ground_material(&chunks, Vec3::new(4.5, 8.0, 4.5)),
-            Material::Stone
-        );
-        // Standing in mid-air over nothing: something plausible rather
-        // than a panic.
-        assert_eq!(
-            scape.ground_material(&chunks, Vec3::new(4.5, 40.0, 4.5)),
-            Material::Dirt
-        );
-    }
-
-    /// **Rain used to be one steady hiss whatever the wind did.** The
-    /// drops on the screen already thickened in a squall -- the same
-    /// `0.65 + 0.5 * strength` this uses -- and the sound of them did
-    /// not, so the window and the speaker disagreed about the weather.
-    #[test]
-    fn rain_thickens_with_the_wind_and_does_not_stop_without_it() {
-        let storm = Weather::Storm.intensity();
-        let calm = raining(storm, 0.0);
-        let squall = raining(storm, 1.0);
-        assert!(
-            squall.gain > calm.gain * 1.5,
-            "a squall is only {:.0}% louder than a dead calm",
-            100.0 * (squall.gain / calm.gain - 1.0)
-        );
-        assert!(squall.drips > calm.drips);
-        // ...and the calm end is rain, not silence. Rain with no wind in
-        // it is still rain.
-        assert!(calm.gain > squall.gain * 0.5, "a calm downpour plays at {:.2}", calm.gain);
-        // Heavier weather is heavier at either end of the wind.
-        for wind in [0.0f32, 0.5, 1.0] {
-            assert!(raining(Weather::Storm.intensity(), wind).gain > raining(Weather::Rain.intensity(), wind).gain);
-        }
-    }
-
-    /// **Under a roof the rain is duller, not merely quieter, and in a
-    /// cave it is gone.** The open bed has the hiss that says "outside";
-    /// the roof keeps the patter and adds the drip off the eaves; a canopy
-    /// is the open rain with the leaves dripping on top of it.
-    #[test]
-    fn rain_is_heard_by_how_the_player_is_sheltered_from_it() {
-        assert_eq!(shelter_from(true, false, 0), Shelter::Open);
-        assert_eq!(shelter_from(true, true, 0), Shelter::Canopy);
-        assert_eq!(shelter_from(false, false, 3), Shelter::Roofed);
-        assert_eq!(shelter_from(false, true, 1), Shelter::Roofed);
-        assert_eq!(shelter_from(false, false, 0), Shelter::Enclosed);
-
-        let (open, open_gain, open_drips) = rain_heard(Shelter::Open).unwrap();
-        let (roof, roof_gain, roof_drips) = rain_heard(Shelter::Roofed).unwrap();
-        let (canopy, _, canopy_drips) = rain_heard(Shelter::Canopy).unwrap();
-        assert_eq!(open, Sfx::Rain);
-        assert_eq!(canopy, Sfx::Rain);
-        assert_eq!(roof, Sfx::RainSheltered, "a roof plays the open-sky rain turned down");
-        assert!(roof_gain < open_gain);
-        assert_eq!(open_drips, 0.0, "the open sky drips off nothing");
-        assert!(roof_drips > 0.0 && canopy_drips > 0.0);
-        assert!(rain_heard(Shelter::Enclosed).is_none(), "rain is heard at the bottom of a mine");
-    }
-
-    #[test]
-    fn a_roof_over_the_head_with_sky_beside_it_is_shelter_and_a_cave_is_not() {
-        // Open ground.
-        let chunks = flat_world(8);
-        assert_eq!(shelter_at(&chunks, Vec3::new(8.5, 8.0, 8.5)), Shelter::Open);
-        // One slab over the head, sky all round it.
-        let mut roofed = flat_world(8);
-        let mut chunk = roofed.get(ChunkPos::new(0, 0)).unwrap().clone();
-        chunk.set(8, 12, 8, BLOCK_STONE);
-        roofed.insert(chunk);
-        assert_eq!(shelter_at(&roofed, Vec3::new(8.5, 8.0, 8.5)), Shelter::Roofed);
-        // Buried: stone to well over the head everywhere.
-        let buried = flat_world(40);
-        assert_eq!(shelter_at(&buried, Vec3::new(8.5, 8.0, 8.5)), Shelter::Enclosed);
-    }
-
-    /// **Three winds, each where it belongs**: the leaves in a light air
-    /// or among trees, a gust over open ground, a howl up high or in a
-    /// storm -- and the storm howls even in a wood.
-    #[test]
-    fn each_wind_is_heard_where_it_belongs() {
-        let meadow = 70.0;
-        assert_eq!(wind_kind(0.1, meadow, 0.0, false), Sfx::WindBreeze, "a light air in a meadow");
-        assert_eq!(wind_kind(0.5, meadow, 0.0, false), Sfx::Wind, "a fair wind over open ground");
-        assert_eq!(wind_kind(0.5, meadow, 0.6, false), Sfx::WindBreeze, "the same wind among trees");
-        assert_eq!(wind_kind(0.5, HIGH_GROUND + 10.0, 0.0, false), Sfx::WindHowl, "a fair wind on a ridge");
-        assert_eq!(wind_kind(0.1, HIGH_GROUND + 10.0, 0.0, false), Sfx::WindBreeze, "a still day on a ridge");
-        assert_eq!(wind_kind(0.9, meadow, 0.0, false), Sfx::WindHowl, "a gale anywhere");
-        assert_eq!(wind_kind(0.3, meadow, 0.8, true), Sfx::WindHowl, "a storm, even in a wood");
-    }
-
-    /// **A rustle only for moving through leaves**: nothing standing in a
-    /// bush, nothing walking in the open, and a run through a thicket both
-    /// oftener and louder than a creep.
-    #[test]
-    fn a_rustle_is_heard_only_when_something_moves_through_foliage() {
-        let dt = 1.0 / 60.0;
-        let count = |speed: f32, thickness: f32, seconds: f32| {
-            let mut brush = Brush::new();
-            let mut heard = Vec::new();
-            for _ in 0..(seconds / dt) as usize {
-                if let Some(gain) = brush.advance(speed * dt, speed, thickness) {
-                    heard.push(gain);
-                }
-            }
-            heard
-        };
-        assert!(count(0.0, 1.0, 5.0).is_empty(), "standing in a bush rustled");
-        assert!(count(4.0, 0.0, 5.0).is_empty(), "walking in the open rustled");
-        let creep = count(1.0, 1.0, 5.0);
-        let run = count(4.0, 1.0, 5.0);
-        assert!(!creep.is_empty(), "creeping through a bush was silent");
-        assert!(run.len() > creep.len() * 2, "a run ({}) is not oftener than a creep ({})", run.len(), creep.len());
-        let loudest = |v: &[f32]| v.iter().fold(0.0f32, |m, g| m.max(*g));
-        assert!(loudest(&run) > loudest(&creep));
-        // Tall stems at the feet are softer than a canopy round the body.
-        assert!(loudest(&count(4.0, 0.55, 5.0)) < loudest(&run));
-        // Stepping into a bush is heard at once, not a stride later.
-        let mut brush = Brush::new();
-        assert!(brush.advance(0.05, 2.0, 1.0).is_some(), "the first leaves touched were silent");
-    }
-
-    #[test]
-    fn leaves_and_tall_stems_brush_and_turf_and_stone_do_not() {
-        use primitive_shared::types::{BLOCK_GRASS, BLOCK_LEAVES};
-        assert_eq!(brushes(BLOCK_LEAVES), 1.0);
-        assert_eq!(brushes(BLOCK_GRASS), 0.0, "turf is walked on, not through");
-        assert_eq!(brushes(BLOCK_STONE), 0.0);
-        assert_eq!(brushes(BLOCK_AIR), 0.0);
-        // **A tuft of meadow grass is silent, a stand of reeds is not.**
-        // Every grass-material plant used to rustle, and in a meadow that
-        // is nearly every cell: the walk was one long swish that told the
-        // player nothing. See `brushes`.
-        use primitive_shared::types::{
-            BLOCK_BRACKEN, BLOCK_ELEPHANT_GRASS, BLOCK_FEATHER_GRASS, BLOCK_REEDS, BLOCK_TALL_GRASS,
-        };
-        assert_eq!(brushes(BLOCK_TALL_GRASS), 0.0, "a meadow tuft rustled");
-        assert_eq!(brushes(BLOCK_FEATHER_GRASS), 0.0, "a meadow tuft rustled");
-        assert!(brushes(BLOCK_BRACKEN) > 0.0, "a two-cell plant went quiet");
-        assert!(brushes(BLOCK_REEDS) > 0.0, "reeds went quiet");
-        assert!(brushes(BLOCK_ELEPHANT_GRASS) > 0.0, "a grass as tall as a body went quiet");
-        let mut chunks = flat_world(8);
-        let mut chunk = chunks.get(ChunkPos::new(0, 0)).unwrap().clone();
-        chunk.set(4, 9, 4, BLOCK_LEAVES);
-        chunks.insert(chunk);
-        assert_eq!(foliage_around(&chunks, Vec3::new(4.5, 8.0, 4.5), 1.8), 1.0, "a leaf at chest height");
-        assert_eq!(foliage_around(&chunks, Vec3::new(6.5, 8.0, 6.5), 1.8), 0.0);
-    }
-
-    fn animal(id: u32, species: Species, at: Vec3, speed: f32, hurt: f32) -> Heard {
-        Heard { id: id as EntityId, species, at: at.as_dvec3(), speed, hurt, attitude: Attitude::Easy }
-    }
-
-    /// Runs `frames` of listening with the same animals, and gathers what
-    /// was said.
-    fn listen(voices: &mut Voices, frames: usize, animals: &[Heard], night: bool, rng: &mut Rng) -> Vec<Utterance> {
-        (0..frames).flat_map(|_| voices.hear(1.0 / 60.0, animals, (Vec3::ZERO).as_dvec3(), night, rng)).collect()
-    }
-
-    #[test]
-    fn a_wounded_animal_cries_once_for_each_blow() {
-        let mut voices = Voices::new();
-        let mut rng = Rng::new(1);
-        let at = Vec3::new(5.0, 0.0, 0.0);
-        listen(&mut voices, 10, &[animal(1, Species::Boar, at, 0.0, 0.0)], false, &mut rng);
-        // The flash goes up and decays over several snapshots.
-        let mut cries = Vec::new();
-        for hurt in [0.8f32, 0.6, 0.4, 0.2, 0.0] {
-            cries.extend(voices.hear(1.0 / 60.0, &[animal(1, Species::Boar, at, 0.0, hurt)], (Vec3::ZERO).as_dvec3(), false, &mut rng));
-        }
-        let wounds = cries.iter().filter(|c| c.sfx == Sfx::Animal(Species::Boar, Cry::Hurt)).count();
-        assert_eq!(wounds, 1, "one blow squealed {wounds} times");
-    }
-
-    #[test]
-    fn an_animal_gone_just_after_a_blow_dies_aloud_and_one_that_wandered_off_does_not() {
-        let at = Vec3::new(6.0, 0.0, 0.0);
-        let mut rng = Rng::new(2);
-
-        let mut voices = Voices::new();
-        listen(&mut voices, 10, &[animal(7, Species::Deer, at, 0.0, 0.0)], false, &mut rng);
-        listen(&mut voices, 2, &[animal(7, Species::Deer, at, 0.0, 1.0)], false, &mut rng);
-        let after = listen(&mut voices, 3, &[], false, &mut rng);
-        assert!(
-            after.iter().any(|c| c.sfx == Sfx::Animal(Species::Deer, Cry::Death)),
-            "a deer killed in front of the player died in silence"
-        );
-
-        let mut voices = Voices::new();
-        listen(&mut voices, 120, &[animal(8, Species::Deer, at, 0.0, 0.0)], false, &mut rng);
-        let after = listen(&mut voices, 3, &[], false, &mut rng);
-        assert!(after.iter().all(|c| c.sfx != Sfx::Animal(Species::Deer, Cry::Death)), "a deer that left died");
-    }
-
-    #[test]
-    fn a_herd_that_bolts_raises_one_alarm_not_twenty() {
-        let mut voices = Voices::new();
-        let mut rng = Rng::new(3);
-        let herd: Vec<Heard> = (0..20)
-            .map(|i| animal(i, Species::Zebra, Vec3::new(10.0 + i as f32, 0.0, 0.0), 0.5, 0.0))
-            .collect();
-        // Long enough that every one of them is past its arrival hush.
-        listen(&mut voices, 300, &herd, false, &mut rng);
-        let bolting: Vec<Heard> = herd
-            .iter()
-            .map(|h| Heard { speed: Species::Zebra.run_speed(), at: h.at + glam::DVec3::X * 0.2, ..*h })
-            .collect();
-        let cries = listen(&mut voices, 1, &bolting, false, &mut rng);
-        let alarms = cries.iter().filter(|c| c.sfx == Sfx::Animal(Species::Zebra, Cry::Alarm)).count();
-        assert_eq!(alarms, 1, "twenty zebras bolting cried {alarms} alarms");
-    }
-
-    #[test]
-    fn a_boar_running_at_the_player_threatens_and_one_running_off_is_alarmed() {
-        let mut rng = Rng::new(4);
-        for (towards, expected) in [(true, Cry::Threat), (false, Cry::Alarm)] {
-            let mut voices = Voices::new();
-            let at = Vec3::new(12.0, 0.0, 0.0);
-            listen(&mut voices, 300, &[animal(1, Species::Boar, at, 0.5, 0.0)], false, &mut rng);
-            let step = if towards { -0.3 } else { 0.3 };
-            let running = animal(1, Species::Boar, at + Vec3::X * step, Species::Boar.run_speed(), 0.0);
-            let cries = listen(&mut voices, 1, &[running], false, &mut rng);
-            assert!(
-                cries.iter().any(|c| c.sfx == Sfx::Animal(Species::Boar, expected)),
-                "a boar running {} the player did not {}",
-                if towards { "at" } else { "away from" },
-                expected.key()
-            );
-        }
-    }
-
-    /// **A calm meadow is heard now and then, not in chorus**: a flock of a
-    /// dozen sheep for a minute says something, keeps within the budget, and
-    /// no one sheep bleats again within a few seconds of itself.
-    #[test]
-    fn a_calm_flock_is_heard_now_and_then_not_in_chorus() {
-        let mut voices = Voices::new();
-        let mut rng = Rng::new(5);
-        let flock: Vec<Heard> = (0..12)
-            .map(|i| animal(i, Species::Sheep, Vec3::new(4.0 + i as f32, 0.0, 3.0), 0.3, 0.0))
-            .collect();
-        let dt = 1.0 / 60.0;
-        let mut when: Vec<(Vec3, f32)> = Vec::new();
-        for frame in 0..3600 {
-            for cry in voices.hear(dt, &flock, (Vec3::ZERO).as_dvec3(), false, &mut rng) {
-                assert_eq!(cry.sfx, Sfx::Animal(Species::Sheep, Cry::Idle));
-                when.push((cry.at.as_vec3(), frame as f32 * dt));
-            }
-        }
-        assert!(when.len() >= 8, "a flock of twelve said {} things in a minute", when.len());
-        assert!(
-            when.len() as f32 <= 60.0 * CRIES_PER_SECOND + CRY_BURST,
-            "a flock of twelve said {} things in a minute",
-            when.len()
-        );
-        for (i, (at, t)) in when.iter().enumerate() {
-            for (other_at, other_t) in &when[i + 1..] {
-                if at == other_at {
-                    assert!(other_t - t >= 5.0, "one sheep bleated twice in {:.1} s", other_t - t);
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_pack_circling_in_the_dark_howls_far_oftener_than_one_at_rest() {
-        // Two wolves thirty-five blocks off -- past a calm call's reach -- and two
-        // at ten: resting, the far pair is never heard and the near pair now
-        // and then; walking the ring, both pairs are heard, and the near pair
-        // several times as often. The ring is the warning, and a warning
-        // that came once a minute would not be one.
-        let pack = |stalking: bool| -> Vec<Heard> {
-            [(0, 10.0), (1, 11.0), (2, 35.0), (3, 36.0)]
-                .iter()
-                .map(|&(i, x)| Heard {
-                    attitude: if stalking { Attitude::Stalking } else { Attitude::Easy },
-                    ..animal(i, Species::Wolf, Vec3::new(x, 0.0, i as f32), 0.3, 0.0)
-                })
-                .collect()
-        };
-        let howls = |stalking: bool| -> (usize, usize) {
-            let mut voices = Voices::new();
-            let mut rng = Rng::new(9);
-            let said = listen(&mut voices, 60 * 60, &pack(stalking), true, &mut rng);
-            let is_howl = |c: &&Utterance| c.sfx == Sfx::Animal(Species::Wolf, Cry::Idle);
-            let near = said.iter().filter(is_howl).filter(|c| c.at.x < 20.0).count();
-            let far = said.iter().filter(is_howl).filter(|c| c.at.x >= 20.0).count();
-            (near, far)
-        };
-        let (resting_near, resting_far) = howls(false);
-        let (ringing_near, ringing_far) = howls(true);
-        assert_eq!(resting_far, 0, "a resting pack thirty-five blocks off was heard");
-        assert!(ringing_far > 0, "a pack circling thirty-five blocks off was never heard");
-        assert!(
-            ringing_near >= resting_near * 3 && ringing_near >= 6,
-            "a circling pack at ten blocks howled {ringing_near} times in a minute, against {resting_near} at rest"
-        );
-    }
-
-    #[test]
-    fn a_wolf_howls_only_after_dark() {
-        let pack: Vec<Heard> = (0..4).map(|i| animal(i, Species::Wolf, Vec3::new(10.0, 0.0, i as f32), 0.3, 0.0)).collect();
-        let howls = |night: bool| {
-            let mut voices = Voices::new();
-            let mut rng = Rng::new(6);
-            listen(&mut voices, 60 * 120, &pack, night, &mut rng)
-                .iter()
-                .filter(|c| c.sfx == Sfx::Animal(Species::Wolf, Cry::Idle))
-                .count()
-        };
-        assert_eq!(howls(false), 0, "a wolf howled in daylight");
-        assert!(howls(true) > 0, "a pack was silent for two minutes of night");
-    }
-
-    fn frog(attitude: Attitude) -> Heard {
-        Heard { attitude, ..animal(1, Species::Frog, Vec3::new(6.0, 0.0, 0.0), 0.0, 0.0) }
-    }
-
-    /// **The hush is the server's, and it is heard**: a frog the server has
-    /// quietened because something moved near it (`Attitude::Alert`) is a
-    /// gap in the chorus, and the same frog at ease on a warm night sings.
-    #[test]
-    fn a_frog_the_server_has_hushed_does_not_sing_and_one_at_ease_at_night_does() {
-        let (night, warm) = (0.9, Some(15.0));
-        assert!(calls(&frog(Attitude::Easy), night, false, warm), "a frog at ease on a warm night is silent");
-        assert!(calls(&frog(Attitude::Swimming), night, false, warm), "a frog sitting in the water is silent");
-        assert!(!calls(&frog(Attitude::Alert), night, false, warm), "a hushed frog sang");
-        assert!(!calls(&frog(Attitude::Startled), night, false, warm), "a frog frozen by something near sang");
-        // Off for the water is the plop, not the song.
-        let going = Heard { speed: Species::Frog.run_speed(), ..frog(Attitude::Easy) };
-        assert!(!calls(&going, night, false, warm), "a frog sang on its way into the water");
-        // By day it is quiet unless it rains.
-        assert!(!calls(&frog(Attitude::Easy), 0.5, false, warm), "a frog sang at noon");
-        assert!(calls(&frog(Attitude::Easy), 0.5, true, warm), "a frog was silent in the rain");
-        // And nothing else sings in its place.
-        let deer = Heard { species: Species::Deer, ..frog(Attitude::Easy) };
-        assert!(!calls(&deer, night, false, warm), "a deer croaked");
-    }
-
-    /// **Below eight degrees the marsh is silent**, the night's cooling
-    /// taken off, whatever the hour -- and before there is any air to ask
-    /// about there is no chorus either.
-    #[test]
-    fn no_frog_sings_in_the_cold() {
-        for hour in [0.0, 0.8, 0.95] {
-            assert!(!calls(&frog(Attitude::Easy), hour, false, Some(CHORUS_WARMTH_C - 3.0)), "a frog sang at {hour} in a frost");
-            assert!(!calls(&frog(Attitude::Easy), hour, true, Some(2.0)), "a frog sang in a cold rain at {hour}");
-            assert!(calls(&frog(Attitude::Easy), hour, false, Some(CHORUS_WARMTH_C + 1.0)), "a frog was silent at {hour} on a mild night");
-        }
-        assert!(!calls(&frog(Attitude::Easy), 0.9, false, None), "a frog sang with no air under the player");
-    }
-
-    /// **A frog is voiced once**: its song is the chorus (`calls`), and a
-    /// night of frogs at ease says nothing through `Voices` -- no idle, no
-    /// croak on top of the croak.
-    #[test]
-    fn a_frog_at_ease_says_nothing_through_the_voices_because_the_chorus_sings_it() {
-        let frogs: Vec<Heard> = (0..4).map(|i| animal(i, Species::Frog, Vec3::new(6.0, 0.0, i as f32), 0.0, 0.0)).collect();
-        let mut voices = Voices::new();
-        let mut rng = Rng::new(9);
-        let said = listen(&mut voices, 60 * 120, &frogs, true, &mut rng);
-        assert!(said.is_empty(), "calm frogs said {:?}", said.iter().map(|c| c.sfx.file_name()).collect::<Vec<_>>());
-    }
-
-    /// **Every animal the woods and the water gained is heard at its own
-    /// size**: the cry `Voices` hands out carries the pitch `bank::voice_pitch`
-    /// gives it, so a fox's yelp is not the wolf's.
-    #[test]
-    fn a_wounded_fox_cries_higher_than_a_wounded_wolf() {
-        let cry = |species: Species| {
-            let mut voices = Voices::new();
-            let mut rng = Rng::new(4);
-            let at = Vec3::new(8.0, 0.0, 0.0);
-            listen(&mut voices, 10, &[animal(1, species, at, 0.0, 0.0)], false, &mut rng);
-            let said = listen(&mut voices, 2, &[animal(1, species, at, 0.0, 1.0)], false, &mut rng);
-            *said.iter().find(|c| c.gain > 0.8).expect("no wound cry")
-        };
-        let (fox, wolf) = (cry(Species::Fox), cry(Species::Wolf));
-        assert_eq!(fox.sfx, wolf.sfx, "a fox borrows the wolf's throat");
-        assert!(fox.pitch > wolf.pitch * 1.1, "a fox at {:.2} against a wolf at {:.2}", fox.pitch, wolf.pitch);
-    }
-
-    /// A squall is gusts that leave no room between them. Scaling only
-    /// how loud one is would be a volume knob on a wind that breathes
-    /// at one rate whatever it is doing.
-    #[test]
-    fn the_wind_is_heard_oftener_and_louder_the_harder_it_blows() {
-        let (calm_gap, calm_gain) = gusting(0.0);
-        let (blowing_gap, blowing_gain) = gusting(1.0);
-        assert!(blowing_gap < calm_gap * 0.5, "{blowing_gap:.0}s against {calm_gap:.0}s");
-        assert!(blowing_gain > calm_gain * 2.0);
-        // Never so often that one gust arrives on top of the last, and
-        // never silent: a light air is still air moving.
-        assert!(blowing_gap > 7.0, "gusts every {blowing_gap:.0} seconds run together");
-        assert!(calm_gain > 0.05, "a calm is silent at {calm_gain:.2}");
-        // Monotonic in between, which is the property that makes it a
-        // wind rather than three cases.
-        let mut last = gusting(0.0);
-        for step in 1..=10 {
-            let next = gusting(step as f32 / 10.0);
-            assert!(next.0 < last.0 && next.1 > last.1, "the wind is not monotonic at {step}");
-            last = next;
-        }
-    }
-
-    /// Somewhere ordinary, in daylight, in one piece. Every test below
-    /// changes one thing about it and says what that should sound like.
-    fn meadow() -> Surroundings {
-        Surroundings {
-            health_fraction: 1.0,
-            outdoors: true,
-            height: 70.0,
-            weather: Weather::Clear,
-            night: false,
-            fire_near: false,
-            water_share: 0.0,
-            leaf_share: 0.0,
-            afloat: false,
-        }
-    }
-
-    /// **Two states of the game that sound the same are one state as
-    /// far as the player is concerned.** Rain and a thunderstorm were
-    /// exactly that until the storm got a recipe of its own, and so
-    /// were a raft at sea, a wood and a hut with a fire in it, all
-    /// three of which were `Day`.
-    #[test]
-    fn each_place_the_music_knows_about_sounds_like_itself() {
-        assert_eq!(mood_for(meadow()), Mood::Day);
-
-        let storm = Surroundings { weather: Weather::Storm, ..meadow() };
-        assert_eq!(mood_for(storm), Mood::Storm);
-        let rain = Surroundings { weather: Weather::Rain, ..meadow() };
-        assert_eq!(mood_for(rain), Mood::Rain);
-        assert_ne!(mood_for(storm), mood_for(rain));
-
-        let sea = Surroundings { water_share: 0.9, ..meadow() };
-        assert_eq!(mood_for(sea), Mood::Sea);
-        // Swimming a channel is being at sea as well, without the ring
-        // of probes ever filling up.
-        let swimming = Surroundings { afloat: true, water_share: 0.5, ..meadow() };
-        assert_eq!(mood_for(swimming), Mood::Sea);
-        // ...and a pond in a field is not.
-        let pond = Surroundings { water_share: 0.2, ..meadow() };
-        assert_eq!(mood_for(pond), Mood::Day);
-
-        let wood = Surroundings { leaf_share: 0.8, ..meadow() };
-        assert_eq!(mood_for(wood), Mood::Forest);
-
-        let hut = Surroundings { fire_near: true, outdoors: false, height: 70.0, ..meadow() };
-        assert_eq!(mood_for(hut), Mood::Hearth);
-        // A fire out in the open is atmosphere rather than a home: the
-        // crackle is already playing and the music stays where it was.
-        let campfire = Surroundings { fire_near: true, ..meadow() };
-        assert_eq!(mood_for(campfire), Mood::Day);
-    }
-
-    /// The order the tests above take for granted, and the two lines in
-    /// it that were arguments: the sea outranks the night, and the
-    /// night outranks the forest.
-    #[test]
-    fn the_more_specific_place_is_the_one_that_plays() {
-        let dying = Surroundings {
-            health_fraction: 0.1,
-            outdoors: false,
-            height: 20.0,
-            weather: Weather::Storm,
-            fire_near: true,
-            ..meadow()
-        };
-        assert_eq!(mood_for(dying), Mood::Peril, "nearly dying beats everything");
-
-        // A fire with a roof over it beats being underground: a hearth
-        // is a place somebody made.
-        let camp_in_a_cave = Surroundings {
-            outdoors: false,
-            height: 20.0,
-            fire_near: true,
-            ..meadow()
-        };
-        assert_eq!(mood_for(camp_in_a_cave), Mood::Hearth);
-
-        // ...and a cave without one beats the weather outside it.
-        let cave = Surroundings {
-            outdoors: false,
-            height: 20.0,
-            weather: Weather::Storm,
-            ..meadow()
-        };
-        assert_eq!(mood_for(cave), Mood::Cave);
-
-        let night_crossing = Surroundings { night: true, water_share: 0.9, ..meadow() };
-        assert_eq!(mood_for(night_crossing), Mood::Sea, "a crossing is still a crossing");
-
-        let wood_at_night = Surroundings { night: true, leaf_share: 0.9, ..meadow() };
-        assert_eq!(mood_for(wood_at_night), Mood::Night, "the dark is what changed");
-    }
-
-    /// A mood must survive a few frames of being true before it is sent,
-    /// or the composer spends the whole session fading.
-    #[test]
-    fn a_mood_has_to_hold_before_it_counts() {
-        let audio = Audio::silent();
-        let mut scape = Soundscape::new();
-        scape.mood = Mood::Day;
-        scape.push_mood(&audio, Mood::Cave, 1.0);
-        assert_eq!(scape.mood, Mood::Day, "one second was enough");
-        scape.push_mood(&audio, Mood::Cave, 1.0);
-        scape.push_mood(&audio, Mood::Cave, 1.5);
-        assert_eq!(scape.mood, Mood::Cave);
-
-        // ...and a flicker resets the clock rather than accumulating.
-        scape.push_mood(&audio, Mood::Day, 2.0);
-        scape.push_mood(&audio, Mood::Night, 0.1);
-        scape.push_mood(&audio, Mood::Day, 2.0);
-        assert_eq!(scape.mood, Mood::Cave);
-    }
-
-    fn summer_night() -> Night {
-        Night { sun: -0.6, warmth: 20.0, biome: Biome::Plains, wet: false, shelter: Shelter::Open, at_sea: false }
-    }
-
-    #[test]
-    fn crickets_sing_on_a_warm_night_in_the_grass() {
-        assert!(cricket_chorus(&summer_night()) > 0.9);
-        for biome in [Biome::Steppe, Biome::Savanna] {
-            assert!(cricket_chorus(&Night { biome, ..summer_night() }) > 0.9, "{biome:?} is silent");
-        }
-    }
-
-    #[test]
-    fn crickets_are_silent_by_day_in_the_cold_in_rain_underground_and_at_sea() {
-        let night = summer_night();
-        let silent = [
-            ("noon", Night { sun: 0.9, ..night }),
-            ("a frosty night", Night { warmth: 2.0, ..night }),
-            ("a winter night", Night { warmth: -10.0, ..night }),
-            ("rain", Night { wet: true, ..night }),
-            ("a mine", Night { shelter: Shelter::Enclosed, ..night }),
-            ("the sea", Night { at_sea: true, ..night }),
-            ("the ocean", Night { biome: Biome::Ocean, ..night }),
-            ("the tundra", Night { biome: Biome::Tundra, ..night }),
-        ];
-        for (what, n) in silent {
-            assert_eq!(cricket_chorus(&n), 0.0, "crickets sang in {what}");
-        }
-    }
-
-    #[test]
-    fn a_wood_a_desert_and_a_hut_hear_fewer_crickets_than_a_meadow() {
-        let meadow = cricket_chorus(&summer_night());
-        for (what, n) in [
-            ("a forest", Night { biome: Biome::Forest, ..summer_night() }),
-            ("a desert", Night { biome: Biome::Desert, ..summer_night() }),
-            ("a hut", Night { shelter: Shelter::Roofed, ..summer_night() }),
-        ] {
-            let there = cricket_chorus(&n);
-            assert!(there > 0.0 && there < meadow * 0.6, "{what} heard {there:.2} against a meadow's {meadow:.2}");
-        }
-    }
-
-    #[test]
-    fn the_crickets_fade_in_through_dusk_rather_than_switching_on() {
-        let at = |sun: f32| cricket_chorus(&Night { sun, ..summer_night() });
-        assert_eq!(at(0.2), 0.0, "singing in the evening sun");
-        let dusk = at(0.0);
-        assert!(dusk > 0.1 && dusk < 0.9, "at sunset the chorus is {dusk:.2}, not a fade");
-        assert!(at(-0.2) > 0.99);
-        // ...and a mild night is a thinner chorus than a hot one.
-        let mild = cricket_chorus(&Night { warmth: 11.0, ..summer_night() });
-        assert!(mild > 0.0 && mild < 0.6);
-    }
-
-    #[test]
-    fn the_crickets_hush_round_a_moving_player_and_come_back_when_they_stand_still() {
-        let dt = 1.0 / 60.0;
-        let mut hush = CRICKET_NEAREST;
-        hush = cricket_hush(hush, true, dt);
-        assert!(hush >= 6.0, "walking through the grass hushed only {hush:.1} blocks");
-        for _ in 0..60 {
-            hush = cricket_hush(hush, false, dt);
-        }
-        assert!(hush > 5.0, "the crickets trusted a player who stopped a second ago");
-        for _ in 0..(60 * 10) {
-            hush = cricket_hush(hush, false, dt);
-        }
-        assert_eq!(hush, CRICKET_NEAREST, "ten seconds of standing still and the near ones are still quiet");
-    }
-
-    #[test]
-    fn each_pace_of_a_horse_plays_its_own_hoofbeat() {
-        use primitive_shared::horse::{GALLOP, TROT, WALK};
-        assert_eq!(pace_of(0.0), None);
-        assert_eq!(pace_of(0.3), None, "a horse shifting its weight is striding");
-        assert_eq!(pace_of(WALK), Some(Gait::Walk));
-        assert_eq!(pace_of(TROT), Some(Gait::Trot));
-        assert_eq!(pace_of(GALLOP), Some(Gait::Gallop));
-        assert_eq!(pace_of(GALLOP * 0.9), Some(Gait::Gallop), "a gallop slowing a little is still a gallop");
-
-        for (speed, gait) in [(WALK, Gait::Walk), (TROT, Gait::Trot), (GALLOP, Gait::Gallop)] {
-            for footing in [Footing::Soft, Footing::Hard] {
-                let mut hooves = Hoofbeats::new();
-                let horse = Hoof { id: 7, at: glam::DVec3::ZERO, speed, footing };
-                let beats = hooves.hear(1.0 / 60.0, &[horse]);
-                assert_eq!(beats.len(), 1, "a horse setting off at {speed} played {} pieces", beats.len());
-                assert_eq!(beats[0].sfx, Sfx::Hoofs(gait, footing));
-            }
-        }
-    }
-
-    #[test]
-    fn hoofbeats_follow_one_another_without_a_gap_or_a_pile_up() {
-        let dt = 1.0 / 60.0;
-        let mut hooves = Hoofbeats::new();
-        let horse = Hoof { id: 1, at: glam::DVec3::ZERO, speed: primitive_shared::horse::TROT, footing: Footing::Soft };
-        let mut starts = Vec::new();
-        for frame in 0..(60 * 6) {
-            if !hooves.hear(dt, &[horse]).is_empty() {
-                starts.push(frame as f32 * dt);
-            }
-        }
-        let piece = bank::hoof_piece_seconds(Gait::Trot);
-        for pair in starts.windows(2) {
-            let gap = pair[1] - pair[0];
-            assert!((gap - (piece - 0.03)).abs() < 0.04, "trot pieces {gap:.2} s apart and {piece} s long");
-        }
-        // Standing: nothing. Breaking into a gallop: at once.
-        assert!(hooves.hear(dt, &[Hoof { speed: 0.0, ..horse }]).is_empty());
-        let gallop = Hoof { speed: primitive_shared::horse::GALLOP, ..horse };
-        hooves.hear(dt, &[Hoof { speed: primitive_shared::horse::TROT, ..horse }]);
-        let broke = hooves.hear(dt, &[gallop]);
-        assert_eq!(broke.len(), 1, "a horse breaking into a gallop waited for the trot to finish");
-        assert_eq!(broke[0].sfx, Sfx::Hoofs(Gait::Gallop, Footing::Soft));
-    }
-
-    #[test]
-    fn stone_and_boards_ring_under_a_hoof_and_earth_does_not() {
-        assert_eq!(Footing::of(Material::Stone), Footing::Hard);
-        assert_eq!(Footing::of(Material::Wood), Footing::Hard);
-        for soft in [Material::Dirt, Material::Grass, Material::Sand, Material::Snow, Material::Gravel] {
-            assert_eq!(Footing::of(soft), Footing::Soft, "{soft:?}");
-        }
-    }
-
-    #[test]
-    fn a_horse_snorts_at_a_player_walking_up_to_it_and_not_again_at_once() {
-        let mut voices = Voices::new();
-        let mut rng = Rng::new(3);
-        let dt = 1.0 / 60.0;
-        let far = [animal(1, Species::Horse, Vec3::new(10.0, 0.0, 0.0), 0.0, 0.0)];
-        let close = [animal(1, Species::Horse, Vec3::new(2.0, 0.0, 0.0), 0.0, 0.0)];
-        // Seen from a distance first. Half a second in all, well inside the
-        // second before the first calm call is even considered, so any snort
-        // here is the approach.
-        voices.hear(dt, &far, glam::DVec3::ZERO, false, &mut rng);
-        let said = voices.hear(dt, &close, glam::DVec3::ZERO, false, &mut rng);
-        assert!(
-            said.iter().any(|u| u.sfx == Sfx::Animal(Species::Horse, Cry::Idle)),
-            "a horse walked up to said nothing"
-        );
-        // Standing beside it is not walking up to it again.
-        let after: Vec<Utterance> = (0..30).flat_map(|_| voices.hear(dt, &close, glam::DVec3::ZERO, false, &mut rng)).collect();
-        assert!(after.is_empty(), "a horse snorted {} more times at somebody standing still", after.len());
-        // A sheep walked up to says nothing for it.
-        let mut voices = Voices::new();
-        voices.hear(dt, &[animal(2, Species::Sheep, Vec3::new(10.0, 0.0, 0.0), 0.0, 0.0)], glam::DVec3::ZERO, false, &mut rng);
-        let sheep = voices.hear(dt, &[animal(2, Species::Sheep, Vec3::new(2.0, 0.0, 0.0), 0.0, 0.0)], glam::DVec3::ZERO, false, &mut rng);
-        assert!(sheep.is_empty());
-    }
-
-    // ------------------------------------------- the country's own bed
-
-    /// Noon in the middle of summer on the steppe: what the cicadas are
-    /// for.
-    fn summer_noon() -> Air {
-        Air {
-            sun: 0.9,
-            morning: false,
-            warmth: 28.0,
-            thaw: 0.0,
-            biome: Biome::Steppe,
-            wet: false,
-            shelter: Shelter::Open,
-            at_sea: false,
-        }
-    }
-
-    #[test]
-    fn the_steppe_rings_with_cicadas_at_noon_in_summer_and_is_silent_in_winter() {
-        // The season arrives as a temperature and nothing else -- so
-        // this is the same place, the same hour, and the only thing
-        // moved is what the year did to the air.
-        let summer = cicada_chorus(&summer_noon());
-        let winter = cicada_chorus(&Air { warmth: 4.0, ..summer_noon() });
-        assert!(summer > 0.9, "a summer steppe at noon heard {summer:.2}");
-        assert_eq!(winter, 0.0, "the steppe sang in the snow");
-    }
-
-    #[test]
-    fn cicadas_and_crickets_hand_over_at_dusk_rather_than_singing_together() {
-        // The two beds are mirrors of each other in the sun's height: a
-        // cicada is the heat of the day and a cricket is the evening. If
-        // both were loud at once a July night would be twice as noisy as
-        // a July afternoon, which is the wrong way round.
-        let warm = 22.0;
-        let air = |sun| Air { sun, warmth: warm, biome: Biome::Plains, ..summer_noon() };
-        let night = |sun| Night {
-            sun,
-            warmth: warm,
-            biome: Biome::Plains,
-            wet: false,
-            shelter: Shelter::Open,
-            at_sea: false,
-        };
-        assert!(cicada_chorus(&air(0.9)) > cricket_chorus(&night(0.9)), "noon belonged to the crickets");
-        assert!(cricket_chorus(&night(-0.5)) > cicada_chorus(&air(-0.5)), "midnight belonged to the cicadas");
-        // ...and at the horizon neither is at full, so the handover is a
-        // fade and not a swap.
-        assert!(cicada_chorus(&air(0.0)) < 0.2 && cricket_chorus(&night(0.0)) < 0.8);
-    }
-
-    #[test]
-    fn cicadas_are_silent_in_the_rain_underground_at_sea_and_on_the_ice() {
-        let noon = summer_noon();
-        for (what, air) in [
-            ("rain", Air { wet: true, ..noon }),
-            ("a mine", Air { shelter: Shelter::Enclosed, ..noon }),
-            ("the open sea", Air { at_sea: true, ..noon }),
-            ("the peaks", Air { biome: Biome::SnowyPeaks, ..noon }),
-            ("the tundra", Air { biome: Biome::Tundra, ..noon }),
-            ("midnight", Air { sun: -0.8, ..noon }),
-        ] {
-            assert_eq!(cicada_chorus(&air), 0.0, "cicadas sang in {what}");
-        }
-    }
-
-    #[test]
-    fn the_birds_sing_at_either_end_of_the_day_and_hardest_at_dawn() {
-        // The one thing this bed tells a player who has lost the clock
-        // underground: which end of the day they have come up into.
-        let spring = Air {
-            sun: 0.0,
-            morning: true,
-            warmth: 11.0,
-            thaw: 1.0,
-            biome: Biome::Forest,
-            wet: false,
-            shelter: Shelter::Open,
-            at_sea: false,
-        };
-        let dawn = dawn_chorus(&spring);
-        let dusk = dawn_chorus(&Air { morning: false, ..spring });
-        let noon = dawn_chorus(&Air { sun: 0.9, ..spring });
-        let midnight = dawn_chorus(&Air { sun: -0.9, ..spring });
-        assert!(dawn > 0.9, "a spring dawn in a wood heard {dawn:.2}");
-        assert!(dusk > 0.0 && dusk < dawn * 0.7, "dusk sang {dusk:.2} against dawn's {dawn:.2}");
-        assert_eq!(noon, 0.0, "the chorus was still going at noon");
-        assert_eq!(midnight, 0.0, "the chorus was going at midnight");
-    }
-
-    #[test]
-    fn a_frozen_morning_has_no_dawn_chorus() {
-        // Winter's silence, stated without the word winter: what stops
-        // the birds is the frost, which is what the season *is*.
-        let frozen = Air {
-            sun: 0.0,
-            morning: true,
-            warmth: 1.0,
-            thaw: 0.0,
-            biome: Biome::Taiga,
-            wet: false,
-            shelter: Shelter::Open,
-            at_sea: false,
-        };
-        assert_eq!(dawn_chorus(&frozen), 0.0);
-        // ...and the same morning eight degrees warmer is not silent.
-        assert!(dawn_chorus(&Air { warmth: 11.0, ..frozen }) > 0.0);
-    }
-
-    #[test]
-    fn a_thaw_drips_and_a_wet_autumn_at_the_same_temperature_does_not() {
-        // The whole reason `thawing` exists: no temperature can tell a
-        // March morning from a November one, and a drip belongs to only
-        // one of them.
-        use primitive_shared::season::{MIDSUMMER_DAY_OF_YEAR, WORLD_OPENS_ON_DAY, YEAR_DAYS};
-        let quarter = YEAR_DAYS / 4.0;
-        // Midwinter is half a year from midsummer; a quarter of a year
-        // after it is the spring equinox, and a quarter before it is the
-        // autumn one. Converted out of the year's own days into a
-        // world's, which is what the game counts.
-        let midwinter = MIDSUMMER_DAY_OF_YEAR + YEAR_DAYS / 2.0 - WORLD_OPENS_ON_DAY;
-        let spring = thawing(midwinter + quarter);
-        let autumn = thawing(midwinter - quarter);
-        assert!(spring > 0.95, "the spring equinox thawed at {spring:.2}");
-        assert_eq!(autumn, 0.0, "the year was thawing in the autumn");
-
-        let air = |thaw| Air {
-            sun: 0.4,
-            morning: true,
-            warmth: 3.0,
-            thaw,
-            biome: Biome::Taiga,
-            wet: false,
-            shelter: Shelter::Roofed,
-            at_sea: false,
-        };
-        assert!(eaves_drip(&air(spring)) > 0.5, "nothing ran off the eaves in a thaw");
-        assert_eq!(eaves_drip(&air(autumn)), 0.0, "the eaves dripped in October");
-    }
-
-    #[test]
-    fn nothing_drips_while_it_is_still_frozen_or_once_the_snow_has_gone() {
-        let thawing_taiga = Air {
-            sun: 0.4,
-            morning: true,
-            warmth: 3.0,
-            thaw: 1.0,
-            biome: Biome::Taiga,
-            wet: false,
-            shelter: Shelter::Roofed,
-            at_sea: false,
-        };
-        assert!(eaves_drip(&thawing_taiga) > 0.0);
-        for (what, air) in [
-            ("a hard frost", Air { warmth: -4.0, ..thawing_taiga }),
-            ("a warm week later", Air { warmth: 14.0, ..thawing_taiga }),
-            ("a desert", Air { biome: Biome::Desert, ..thawing_taiga }),
-            ("rain", Air { wet: true, ..thawing_taiga }),
-            ("a mine", Air { shelter: Shelter::Enclosed, ..thawing_taiga }),
-        ] {
-            assert_eq!(eaves_drip(&air), 0.0, "the eaves dripped in {what}");
-        }
-    }
-
-    #[test]
-    fn no_bed_ever_jumps_however_fast_the_world_changes() {
-        // **The test the whole `Level` type exists for.** Every one of
-        // these functions is a product of things a player can change in
-        // one step -- walk under a roof, cross a biome edge, step out of
-        // the rain -- and a gain that followed them frame for frame
-        // would click. The level is what stands between the two.
-        let dt = 1.0 / 60.0;
-        let mut level = Level::default();
-        let mut last = 0.0;
-        // Full on, full off, full on again, as abruptly as anything can
-        // ask.
-        for frame in 0..600 {
-            let wanted = if (frame / 100) % 2 == 0 { 1.0 } else { 0.0 };
-            let now = level.ease(wanted, dt);
-            assert!(
-                (now - last).abs() <= BED_SLEW * dt + 1e-6,
-                "the bed jumped from {last} to {now}"
-            );
-            last = now;
-        }
-        // ...and it actually arrives, rather than approaching for ever:
-        // a bed at a millionth of full gain is a voice the mixer has
-        // spent on silence.
-        for _ in 0..600 {
-            level.ease(0.0, dt);
-        }
-        assert_eq!(level.ease(0.0, dt), 0.0, "the bed never reached silence");
-    }
-
-    #[test]
-    fn no_bed_ever_jumps_over_a_whole_year() {
-        // The season turning must not be audible as an event. `Season`
-        // is a step function and none of these beds reads it: they read
-        // a temperature and `thawing`, both of which are sines. Walked
-        // day by day through four years, with the level easing at its
-        // own rate, the envelope has to stay continuous over every
-        // boundary -- including the one where `Season::at` changes its
-        // answer.
-        let dt = 1.0 / 60.0;
-        let mut level = Level::default();
-        let mut last = 0.0;
-        let mut worst = 0.0f32;
-        let mut seen_a_thaw = false;
-        let mut seen_a_dry_spell = false;
-        // A tenth of a day at a time, a frame of easing each: fast
-        // enough that a step in the underlying function would show as a
-        // jump of the whole step.
-        for tenth in 0..1600 {
-            let world_time = tenth as f32 * 0.1;
-            let air = Air {
-                sun: 0.4,
-                morning: true,
-                // The year's own swing, so the temperature moves the way
-                // the world moves it.
-                warmth: 8.0 + primitive_shared::season::ambient_offset_c(world_time),
-                thaw: thawing(world_time),
-                biome: Biome::Taiga,
-                wet: false,
-                shelter: Shelter::Roofed,
-                at_sea: false,
-            };
-            let wanted = eaves_drip(&air);
-            seen_a_thaw |= wanted > 0.3;
-            seen_a_dry_spell |= wanted == 0.0;
-            let now = level.ease(wanted, dt);
-            worst = worst.max((now - last).abs());
-            last = now;
-        }
-        assert!(seen_a_thaw, "four years went by without a thaw");
-        assert!(seen_a_dry_spell, "the eaves dripped all year round");
-        assert!(
-            worst <= BED_SLEW * dt + 1e-6,
-            "the year turned with a jump of {worst} in the envelope"
-        );
-    }
-
-    #[test]
-    fn a_roof_muffles_every_bed_by_the_same_amount_and_a_mine_silences_them_all() {
-        // One answer to "what is over my head", not three -- three
-        // copies is three chances to disagree about what a roof is.
-        let noon = summer_noon();
-        let open = cicada_chorus(&noon);
-        let roofed = cicada_chorus(&Air { shelter: Shelter::Roofed, ..noon });
-        assert!(roofed > 0.0 && roofed < open * 0.6);
-        assert_eq!(heard_through(Shelter::Enclosed), 0.0);
-        assert_eq!(heard_through(Shelter::Canopy), heard_through(Shelter::Open));
-    }
-
-    // ------------------------------------------------ the blow and the step
-
-    #[test]
-    fn a_heavier_tool_knocks_slower_and_lower_than_a_light_one() {
-        use crate::logic::hand::dig_seconds;
-        use primitive_shared::types::{BLOCK_FLINT_KNIFE, BLOCK_IRON_PICKAXE};
-        let flint = Some(BLOCK_FLINT_KNIFE);
-        let iron = Some(BLOCK_IRON_PICKAXE);
-        assert!(
-            dig_seconds(iron) > dig_seconds(flint),
-            "an iron pick swung at a flint knife's rate"
-        );
-        assert!(
-            dig_seconds(flint) > dig_seconds(None),
-            "a tool swung at a fist's rate"
-        );
-        let (_, flint_gain, flint_pitch) = tool_voice(flint).expect("a flint knife has a voice");
-        let (_, iron_gain, iron_pitch) = tool_voice(iron).expect("an iron pick has a voice");
-        assert!(iron_gain > flint_gain, "the heavier head was the quieter one");
-        assert!(iron_pitch < flint_pitch, "the heavier head was the higher one");
-    }
-
-    #[test]
-    fn the_blow_carries_the_tool_as_well_as_the_block() {
-        use primitive_shared::types::{BLOCK_COPPER_AXE, BLOCK_FLINT_KNIFE, BLOCK_STONE};
-        // The failure this exists to stop: a flint axe, a copper one and
-        // a fist all made the same noise against the same log, which is
-        // the whole of what a tool is, gone.
-        let flint = tool_voice(Some(BLOCK_FLINT_KNIFE)).expect("a flint knife has a voice");
-        let copper = tool_voice(Some(BLOCK_COPPER_AXE)).expect("a copper axe has a voice");
-        assert_eq!(flint.0, Material::Stone, "a knapped edge is not stone");
-        assert_eq!(copper.0, Material::Metal, "a cast head is not metal");
-        // A fist and a block in the hand are not striking heads: setting
-        // a slab of stone against a rock face is not a blow with it.
-        assert!(tool_voice(None).is_none(), "an empty hand rang");
-        assert!(tool_voice(Some(BLOCK_STONE)).is_none(), "a carried block rang");
-        // ...and the tool never drowns the block. The rock is what the
-        // player is working on; the tool is under it.
-        assert!(copper.1 < 0.4, "the tool was as loud as the block at {}", copper.1);
-    }
-
-    #[test]
-    fn a_creeping_step_is_far_quieter_than_a_sprinting_one() {
-        // There is no crouch key in this game, so going slowly *is*
-        // creeping, and this ratio is the whole of the mechanic. Stated
-        // on the numbers the footfall is played at rather than through a
-        // player and a chunk manager.
-        let effort = |speed: f32| {
-            (speed / primitive_shared::animals::NOMINAL_SPRINT_SPEED).clamp(CREEP_EFFORT, 1.15)
-        };
-        let creep = effort(0.8);
-        let sprint = effort(primitive_shared::animals::NOMINAL_SPRINT_SPEED);
-        assert_eq!(creep, CREEP_EFFORT, "a creep was not at the floor");
-        assert!(
-            sprint > creep * 3.5,
-            "a sprint is {sprint:.2} against a creep's {creep:.2}, which nobody would hear as an effort"
-        );
-    }
+/// How much of the look-around ring has to come back water for the water
+/// to be broad -- a sea, a lake -- rather than a channel: about ten of the
+/// thirty-two probes, which a river two or three blocks wide crossing the
+/// ring never reaches and a shore always does.
+pub(crate) const OPEN_WATER: f32 = 0.3;
+
+fn audible_current(at: (i32, i32, i32), water: types::BlockId, read: impl Fn(i32, i32, i32) -> Option<types::BlockId>) -> bool {
+    primitive_shared::fluid::running(at.0, at.1, at.2, &|x, y, z| {
+        if (x, y, z) == at { Some(water) } else { read(x, y, z) }
+    }) != (0.0, 0.0)
 }
+
+/// Which bed the water around the player is, if any.
+///
+/// Surface area alone cannot distinguish a brook from a still pool. Only
+/// a current or a river biome earns the stream recording; breaking waves
+/// belong to open coastal water, not a large patch of inland lake.
+pub(crate) fn water_bed(surface_share: f32, running: bool, biome: Option<Biome>) -> Option<Sfx> {
+    if surface_share <= 0.0 {
+        return None;
+    }
+    // Shore cells level out against the sand, but that little exchange
+    // should never turn a coast into a close-miked brook.
+    if matches!(biome, Some(Biome::Ocean | Biome::Beach)) {
+        return (surface_share >= OPEN_WATER).then_some(Sfx::Surf);
+    }
+    if running || biome == Some(Biome::River) {
+        return Some(Sfx::Stream);
+    }
+    None
+}
+
+/// Whether `held` is an axe: a tool whose work is timber.
+fn is_axe(held: BlockId) -> bool {
+    let def = primitive_shared::blocks::definition(types::block_kind(held));
+    def.tool.is_some() && def.work == primitive_shared::blocks::Work::Wood
+}
+
+/// Everything one blow of a dig is heard as, at gains and pitches before
+/// the blow's own jitter: the block, the soil under it if it is turf
+/// (`bank::sod_of`), and the tool if it rings (`tool_voice`).
+///
+/// **A blow is two things meeting, and only one of them was ever heard**:
+/// a flint axe, a copper one and a fist all made the same noise against
+/// the same log, which is the whole of what a tool is, gone. So the tool's
+/// own material is played under the block's, quiet and a little lower.
+/// The sod is louder than the tool and under the rustle: a spade into a
+/// meadow is mostly earth.
+///
+/// **An axe into timber is one recording, not a knock and a stone.** The
+/// pair was what the owner called the axe's strange sound: Kenney's knock
+/// on a board with a pick's clink under it. A chop is the blade biting --
+/// the head is in it -- so it plays alone.
+pub(crate) fn blow_sounds(block: BlockId, held: Option<BlockId>) -> [Option<(Sfx, f32, f32)>; 3] {
+    let struck = Material::of(block);
+    if struck == Material::Wood && held.is_some_and(is_axe) {
+        return [Some((Sfx::Chop, 0.8, 1.0)), None, None];
+    }
+    [
+        Some((Sfx::Material(Impact::Dig, struck), 0.8, 1.0)),
+        bank::sod_of(block).map(|soil| (Sfx::Material(Impact::Dig, soil), 0.6, 0.95)),
+        tool_voice(held, struck).map(|(tool, gain, pitch)| (Sfx::Material(Impact::Dig, tool), gain, pitch)),
+    ]
+}
+
+#[cfg(test)]
+#[path = "soundscape_tests.rs"]
+mod tests;

@@ -1,0 +1,35 @@
+[package]
+name = "bad_engine_net"
+# The engine's own number, not the game's -- see the same line in
+# `bad_engine_platform/Cargo.toml`.
+version = "0.1.0"
+edition.workspace = true
+license = "MIT"
+description = "Bad Engine's door: the Noise handshake over a game's own messages, sealed records after it, and the keyring a client remembers servers by -- written by AI, review before serious use"
+readme = "README.md"
+publish = false
+
+[lib]
+name = "bad_engine_net"
+path = "src/lib.rs"
+
+[dependencies]
+# The framing the handshake's four frames go in, and the error they fail
+# with (`bad_engine_core::net`).
+bad_engine_core = { path = "../bad_engine_core" }
+# The Noise handshake and the sealing after it. The workspace's spelling,
+# which leaves `ring` out -- see the root `Cargo.toml` for why.
+snow = { workspace = true }
+# A key's fingerprint, and fresh bytes for keys and salts: the same
+# BLAKE2s and the same randomness snow links already.
+blake2 = { workspace = true }
+getrandom = { workspace = true }
+# The sealed reader and writer are tokio's `AsyncRead`/`AsyncWrite`.
+tokio = { workspace = true }
+# A game's messages cross the handshake as serde types; the keyring is a
+# serde file.
+serde = { workspace = true }
+toml = { workspace = true }
+
+[build-dependencies]
+bad_engine_build = { path = "../bad_engine_build" }

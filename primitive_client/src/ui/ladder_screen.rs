@@ -166,9 +166,9 @@ pub fn strip_height() -> f32 {
     let stacked = RUNG_PAD * 2.0
         + rung_icon_side()
         + 0.008
-        + widgets::cell_height(size::CAPTION)
+        + widgets::cell_height(size::caption())
         + 0.004
-        + widgets::cell_height(size::NOTE);
+        + widgets::cell_height(size::note());
     widgets::tappable(stacked)
 }
 
@@ -218,6 +218,18 @@ fn now_pane() -> Rect {
     let body = body();
     let split = body.x0 + body.width() * 0.52;
     Rect::new(split + GAP, body.y0 + TRAY_PAD, body.x1 - TRAY_PAD, body.y1 - strip_height() - GAP - TRAY_PAD)
+}
+
+/// Where the writing in a pane goes: inside its tray by a margin.
+///
+/// **The panes are the trays' insides to the edge**, and the readouts wrote
+/// from `pane.x0` and `pane.y1` -- so every heading and line stood against
+/// the tray's frame, a pixel off it on a desktop and touching it on a phone
+/// ("в меню путь проблемы с текстом и его положением"). Nothing hit-tests
+/// on the readouts, so only the writing moves.
+fn written_in(pane: Rect) -> Rect {
+    const MARGIN: f32 = 0.014;
+    Rect::new(pane.x0 + MARGIN, pane.y0 + MARGIN * 0.5, pane.x1 - MARGIN, pane.y1 - MARGIN)
 }
 
 /// What the page is showing.
@@ -285,7 +297,7 @@ impl LadderScreen {
             let taken = rung.taken(held);
             if index == chosen {
                 p.quad(rect, CHOSEN);
-                p.border(rect, 0.003, widgets::ACCENT);
+                p.border(rect, 0.003, widgets::ink::accent());
             } else if hovered(rect) {
                 p.quad(rect, HOVER);
             }
@@ -305,12 +317,12 @@ impl LadderScreen {
             // rather than by a tick: a column of ticks and empty boxes is a
             // checklist, and a checklist is the chore this page is not.
             let name = language.text(age_name(rung.age));
-            let ink = if taken { widgets::INK } else { widgets::INK_DIM };
+            let ink = if taken { widgets::ink::text() } else { widgets::ink::faded() };
             let name_top = icon.y0 - 0.008;
             // **Fitted down rather than elided.** `ГОЛЫЕ РУКИ` is the
             // one age name too wide for a seventh of the band, and an
             // age called `ГОЛЫЕ Р..` is a label that has stopped being a
-            // name. A ceiling of `size::CAPTION` with a floor under it is
+            // name. A ceiling of `size::caption()` with a floor under it is
             // what every column on these screens does with a word that
             // will not fit -- see `widgets::fitted_scale`.
             let room = rect.width() - RUNG_PAD * 2.0;
@@ -318,7 +330,7 @@ impl LadderScreen {
                 name,
                 rect.centre_x(),
                 name_top,
-                widgets::fitted_scale(name, size::CAPTION, room, 0.62),
+                widgets::fitted_scale(name, size::caption(), room, 0.62),
                 ink,
             );
             if standing == Some(rung.age) {
@@ -327,11 +339,11 @@ impl LadderScreen {
                 // of a name in a column is a tail in the next cell.
                 let tail = language.text(Msg::LadderYouAreHere);
                 p.text_centred(
-                    &widgets::fit(tail, size::NOTE, rect.width() - RUNG_PAD * 2.0),
+                    &widgets::fit(tail, size::note(), rect.width() - RUNG_PAD * 2.0),
                     rect.centre_x(),
-                    name_top - widgets::cell_height(size::CAPTION) - 0.004,
-                    size::NOTE,
-                    widgets::ACCENT,
+                    name_top - widgets::cell_height(size::caption()) - 0.004,
+                    size::note(),
+                    widgets::ink::accent(),
                 );
             }
         }
@@ -343,8 +355,10 @@ impl LadderScreen {
 
 use crate::ui::inventory_screen::TRAY_PAD;
 
-const CHOSEN: [f32; 4] = [0.22, 0.18, 0.11, 1.0];
-const HOVER: [f32; 4] = [0.16, 0.15, 0.14, 1.0];
+// The charcoal theme's chosen and hovered faces (`Theme::CHARCOAL`):
+// linear 0.22 came out a pale khaki slab with the age's name on it.
+const CHOSEN: [f32; 4] = [0.0529, 0.0529, 0.0529, 1.0];
+const HOVER: [f32; 4] = [0.0382, 0.0382, 0.0382, 1.0];
 const GOOD: [f32; 4] = [0.35, 0.62, 0.30, 1.0];
 
 /// Greyed until it has been held: the same promise-versus-thing the recipe
@@ -367,11 +381,11 @@ fn wants_block(
     rung: &Rung,
     language: Language,
 ) -> bool {
-    let pane = wants_pane();
+    let pane = written_in(wants_pane());
     let mut top = pane.y1;
     let heading = |p: &mut Painter, top: &mut f32, msg: Msg| {
-        p.text(language.text(msg), pane.x0, *top, size::CAPTION, widgets::INK_DIM);
-        *top -= widgets::cell_height(size::CAPTION) + 0.012;
+        p.text(language.text(msg), pane.x0, *top, size::caption(), widgets::ink::faded());
+        *top -= widgets::cell_height(size::caption()) + 0.012;
     };
     // One heading, whether the rung is taken or not. It used to say
     // `вы здесь` over a taken rung, which is not a heading -- it is the
@@ -383,57 +397,120 @@ fn wants_block(
     // in the book -- because "copper ore, charcoal, a pot and a mould" to
     // somebody holding three of the four has told them nothing.
     let still: Vec<BlockId> = rung.still_to_find(held).collect();
-    let row = widgets::cell_height(size::BODY) + 0.024;
-    for &want in rung.wants {
-        if top - row < pane.y0 {
+    let row = widgets::cell_height(size::body()) + 0.024;
+    // **In two columns when one would push the how-to off the pane.** The
+    // metal rungs want four things and say the most under them, and one
+    // column of four rows left the copper line cut off at the pane's foot
+    // on a desktop, never mind a phone. Two columns halve the rows at the
+    // cost of the names' width -- fitted down, never elided to nothing --
+    // and are taken only when the line needs the room: the fire's three
+    // rows and its line fit in one, as they always did.
+    let how = how_to(rung.age).map(|msg| language.text(msg));
+    let fits = |columns: usize| {
+        let rows = rung.wants.len().div_ceil(columns) as f32;
+        how.is_none_or(|text| lines_fit(top - rows * row - 0.010, pane, text))
+    };
+    let columns = if fits(1) { 1 } else { 2 };
+    let column_width = (pane.width() - GAP * (columns as f32 - 1.0)) / columns as f32;
+    for (index, &want) in rung.wants.iter().enumerate() {
+        let (line, column) = (index / columns, index % columns);
+        let row_top = top - line as f32 * row;
+        if row_top - row < pane.y0 {
             break;
         }
+        let left = pane.x0 + column as f32 * (column_width + GAP);
         let have = still.iter().all(|&s| block_kind(s) != block_kind(want));
-        let icon = Rect::new(pane.x0, top - row + 0.010, pane.x0 + row - 0.012, top);
+        let icon = Rect::new(left, row_top - row + 0.010, left + row - 0.012, row_top);
         textured(p, icon, icon_layer(layers, want), tint(want, have));
-        let ink = if have { GOOD } else { widgets::INK };
+        let ink = if have { GOOD } else { widgets::ink::text() };
         p.text(
             &widgets::fit(
                 &crate::ui::names::block(want, language),
-                size::BODY,
-                pane.width() - row - 0.03,
+                size::body(),
+                column_width - row - 0.03,
             ),
             icon.x1 + 0.020,
-            top - 0.012,
-            size::BODY,
+            row_top - 0.012,
+            size::body(),
             ink,
         );
-        top -= row;
     }
+    top -= rung.wants.len().div_ceil(columns) as f32 * row;
 
-    // How the things are put together, for the one rung whose making is
-    // not a recipe in the book. See `how_to_lay`.
-    if let Some(msg) = how_to_lay(rung.age) {
+    // How the things are found and put together, for the rungs where the
+    // list alone left players stuck. See `how_to`.
+    if let Some(text) = how {
         top -= 0.010;
-        return wrapped(p, pane.x0, &mut top, pane, language.text(msg), widgets::INK_DIM);
+        return wrapped(p, pane.x0, &mut top, pane, text, widgets::ink::faded());
     }
     true
 }
 
-/// The line under a rung's list that says how its things become the rung.
+/// Whether `text`, wrapped to `pane` from `top` down, would be written to
+/// its last line -- the question [`wrapped`] answers by drawing, asked
+/// before anything is drawn. Built from the same wrap and the same step, so
+/// the two cannot come to disagree about where the pane's foot is.
+fn lines_fit(top: f32, pane: Rect, text: &str) -> bool {
+    let columns = ((pane.x1 - pane.x0) / widgets::measure("m", size::body())).max(8.0) as usize;
+    let step = widgets::cell_height(size::body()) + 0.008;
+    let lines = widgets::wrap(text, columns).len();
+    lines == 0 || top - (lines - 1) as f32 * step - widgets::cell_height(size::body()) >= pane.y0
+}
+
+/// The line under a rung's list that says how its things are found and
+/// how they become the rung.
 ///
-/// **Only the fire has one**, because only the fire is not made in the
-/// book: the firepit's sticks and log are dropped on the ground and struck
-/// with flint (`strike_firepit` on the server), and a player shown three
-/// icons with no recipe behind them was left to guess. Every other rung's
-/// things go into a recipe the book already explains.
-pub fn how_to_lay(age: Age) -> Option<Msg> {
-    (age == Age::Fire).then_some(Msg::LadderLayFirepit)
+/// **The fire had the only one**, on the argument that every other rung's
+/// things go into a recipe the book already explains -- and the firepit is
+/// the one rung not made in the book (sticks and a log dropped and struck
+/// with flint: `strike_firepit` on the server). That argument was true of
+/// the *making* and wrong about the *finding*, and the players who wrote in
+/// were stuck at the finding: one "stuck in the copper age", and the book
+/// cannot name tin for somebody who has never held it (`discovery`'s note
+/// on leads), let alone say it lies on river banks a long walk from home.
+///
+/// **The three metal rungs, and each line answers where it was measured to
+/// go wrong**, every clause checked against the code that makes it true:
+///
+/// * **Copper** -- what to look for, because nothing in the ground says
+///   "ore" until it is dug: the green float over a lode (`lode::float_of`,
+///   malachite) and the fired pot and mould at *any* fire (`heat.rs`,
+///   "copper ingot", a campfire will do).
+/// * **Bronze** -- where tin is and what it looks like (stream tin, dark
+///   pebbles on the banks of tin country: `worldgen::STREAM_TIN_SPACING`,
+///   never near home: `far_tin_country`), that it is smelted on its own
+///   first ("tin ingot"), and that the alloy is poured only at a kiln
+///   (`forge.rs`, "bronze ingot") -- a player with four ingots and a tin
+///   at the campfire they smelted copper on is a player told nothing by a
+///   recipe that will not appear.
+/// * **Iron** -- what breaks the ore (`Tier::Copper`, the one tier in the
+///   game that is a gate rather than a speed), the way round it that needs
+///   no mine (bog iron: rusty stones on banks and in bogs, `hands.rs`,
+///   "iron dust"), and that iron is not melted at all but won in a
+///   bloomery of fired brick (`heat.rs`, "bloomery").
+///
+/// Rejected: *a line for every rung.* Bare hands, flint and clay are the
+/// first hour and their things lie in the meadow and by the river, which
+/// the found-line (`found_text`) already says; a pane that explained the
+/// obvious would teach the player to stop reading the pane.
+pub fn how_to(age: Age) -> Option<Msg> {
+    match age {
+        Age::Fire => Some(Msg::LadderLayFirepit),
+        Age::Copper => Some(Msg::LadderHowCopper),
+        Age::Bronze => Some(Msg::LadderHowBronze),
+        Age::Iron => Some(Msg::LadderHowIron),
+        Age::BareHands | Age::Flint | Age::Clay => None,
+    }
 }
 
 /// What to do now, the two buttons nothing names, and what has turned up.
 fn now_block(p: &mut Painter, learning: Learning, rung: &Rung, language: Language) {
-    let pane = now_pane();
+    let pane = written_in(now_pane());
     let held = learning.discovered;
     let mut top = pane.y1;
     let heading = |p: &mut Painter, top: &mut f32, msg: Msg| {
-        p.text(language.text(msg), pane.x0, *top, size::CAPTION, widgets::INK_DIM);
-        *top -= widgets::cell_height(size::CAPTION) + 0.012;
+        p.text(language.text(msg), pane.x0, *top, size::caption(), widgets::ink::faded());
+        *top -= widgets::cell_height(size::caption()) + 0.012;
     };
 
     // ---- what now ----
@@ -465,7 +542,7 @@ fn now_block(p: &mut Painter, learning: Learning, rung: &Rung, language: Languag
         // is better than repeating the last one.
         _ => language.text(Msg::LadderDone).to_string(),
     };
-    let _ = wrapped(p, pane.x0, &mut top, pane, &now, widgets::INK);
+    let _ = wrapped(p, pane.x0, &mut top, pane, &now, widgets::ink::text());
     top -= 0.014;
 
     // ---- the controls that are not guessable ----
@@ -479,24 +556,24 @@ fn now_block(p: &mut Painter, learning: Learning, rung: &Rung, language: Languag
     // Walking, looking and the hotbar teach themselves in five seconds.
     heading(p, &mut top, Msg::LearnControls);
     let touch = widgets::touch_layout();
-    let row = widgets::cell_height(size::NOTE) + 0.010;
+    let row = widgets::cell_height(size::note()) + 0.010;
     // **The count is pinned to the floor, and the control rows stop
     // above it.** Written in flow order it was the last thing on the
     // page and it fell off the bottom by four thousandths -- a line that
     // is there on a desktop and gone on a phone, which is the worst kind
     // of missing. What is at the foot of a pane belongs at the foot of
     // the pane.
-    let floor = pane.y0 + widgets::cell_height(size::BODY) + 0.012;
+    let floor = pane.y0 + widgets::cell_height(size::body()) + 0.012;
     let say_row = |p: &mut Painter, top: &mut f32, text: &str| {
         if *top - row < floor {
             return;
         }
         p.text(
-            &widgets::fit(text, size::NOTE, pane.width()),
+            &widgets::fit(text, size::note(), pane.width()),
             pane.x0,
             *top,
-            size::NOTE,
-            widgets::INK_DIM,
+            size::note(),
+            widgets::ink::faded(),
         );
         *top -= row;
     };
@@ -523,24 +600,27 @@ fn now_block(p: &mut Painter, learning: Learning, rung: &Rung, language: Languag
     //
     // A count and not a list: the recipe book is the list, and what this
     // adds is the one number that says a world this big is still mostly
-    // unopened. Out of every kind there is, for the reason the diet row
+    // unopened. Out of every kind there is to carry, for the reason the diet row
     // on the health page is out of four -- a bare number has no scale.
     // On one line with its own heading, because it is one number: a
     // caption on a row of its own over a single `6 / 497` is two rows
     // spent saying one thing, and this pane is the shortest on the page.
+    // Out of what can be carried, not out of every row of the table: water
+    // and a lit kiln are rows, and a total nobody could reach was no scale
+    // (`discovery::can_be_held`).
     let word = language.text(Msg::LearnFound);
-    let count = format!("{} / {}", held.len(), primitive_shared::types::ALL_BLOCK_IDS.len());
-    let baseline = pane.y0 + widgets::cell_height(size::BODY);
-    p.text(word, pane.x0, baseline, size::CAPTION, widgets::INK_DIM);
+    let count = format!("{} / {}", held.held_of_what_can_be(), primitive_shared::discovery::kinds_to_hold());
+    let baseline = pane.y0 + widgets::cell_height(size::body());
+    p.text(word, pane.x0, baseline, size::caption(), widgets::ink::faded());
     // On the caption's baseline, not on one of its own -- see
     // `widgets::cap_height`, which is what two sizes on one row have to
     // agree about.
     p.text(
         &count,
-        pane.x0 + widgets::measure(word, size::CAPTION) + widgets::measure("m", size::CAPTION),
-        baseline - (widgets::cap_height(size::CAPTION) - widgets::cap_height(size::BODY)),
-        size::BODY,
-        widgets::ACCENT,
+        pane.x0 + widgets::measure(word, size::caption()) + widgets::measure("m", size::caption()),
+        baseline - (widgets::cap_height(size::caption()) - widgets::cap_height(size::body())),
+        size::body(),
+        widgets::ink::accent(),
     );
 }
 
@@ -552,132 +632,18 @@ fn now_block(p: &mut Painter, learning: Learning, rung: &Rung, language: Languag
 /// Whether every line fitted: `false` is a sentence cut off at the pane's
 /// foot, which the tests look for.
 fn wrapped(p: &mut Painter, left: f32, top: &mut f32, pane: Rect, text: &str, ink: [f32; 4]) -> bool {
-    let columns = ((pane.x1 - left) / widgets::measure("m", size::BODY)).max(8.0) as usize;
-    let step = widgets::cell_height(size::BODY) + 0.008;
+    let columns = ((pane.x1 - left) / widgets::measure("m", size::body())).max(8.0) as usize;
+    let step = widgets::cell_height(size::body()) + 0.008;
     for line in widgets::wrap(text, columns) {
-        if *top - widgets::cell_height(size::BODY) < pane.y0 {
+        if *top - widgets::cell_height(size::body()) < pane.y0 {
             return false;
         }
-        p.text(&line, left, *top, size::BODY, ink);
+        p.text(&line, left, *top, size::body(), ink);
         *top -= step;
     }
     true
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use primitive_shared::types::{BLOCK_COPPER_INGOT, BLOCK_IRON_INGOT, BLOCK_PEBBLE};
-
-    fn holding(kinds: &[BlockId]) -> Discovered {
-        Discovered::from_kinds(kinds.iter().copied())
-    }
-
-    #[test]
-    fn how_to_lay_a_firepit_is_read_to_the_end_in_every_language_on_both_layouts() {
-        let fire = LADDER.iter().find(|rung| rung.age == Age::Fire).unwrap();
-        assert!(how_to_lay(fire.age).is_some(), "the fire rung says nothing about laying a firepit");
-        let layers = FaceLayers::empty_for_test();
-        for touch in [false, true] {
-            widgets::with_touch(touch, || {
-                for &language in Language::ALL {
-                    let mut p = Painter::onto(crate::engine::texture::FontAtlas::for_test(), Vec::new());
-                    assert!(
-                        wants_block(&mut p, &layers, &Discovered::new(), fire, language),
-                        "the firepit's how-to is cut off in {language:?} (touch: {touch})"
-                    );
-                }
-            });
-        }
-    }
-
-    #[test]
-    fn every_rung_is_pressed_where_it_is_drawn_and_none_of_them_fall_off_the_page() {
-        for scale in [1.0, 1.5] {
-            widgets::with_touch(scale > 1.0, || {
-                let band = body();
-                for index in 0..LADDER.len() {
-                    let rect = rung_rect(index);
-                    assert_eq!(rung_at((rect.centre_x(), rect.centre_y())), Some(index));
-                    assert!(rect.x0 >= band.x0 - 1e-4, "rung {index} fell off the left");
-                    assert!(rect.x1 <= band.x1 + 1e-4, "rung {index} fell off the right");
-                    assert!(rect.y0 >= band.y0 - 1e-4, "rung {index} fell through the floor");
-                }
-            });
-        }
-    }
-
-    /// The strip and the two panes under it have to share a band that is
-    /// a third of the height the journal's page had. If the strip eats it
-    /// all there is nowhere for the rung to be read out, and the page is a
-    /// row of pictures.
-    #[test]
-    fn the_two_panes_under_the_rungs_are_still_worth_writing_in() {
-        widgets::as_a_phone(|| {
-            for pane in [wants_pane(), now_pane()] {
-                assert!(
-                    pane.height() > widgets::cell_height(size::BODY) * 3.0,
-                    "a pane with no room to say anything: {pane:?}"
-                );
-                assert!(pane.width() > 0.5, "a pane too narrow to write in: {pane:?}");
-            }
-        });
-    }
-
-    #[test]
-    fn a_phone_gets_rungs_a_finger_wide_and_a_finger_tall() {
-        widgets::as_a_phone(|| {
-            let rect = rung_rect(0);
-            assert!(rect.height() >= widgets::FINGER_SIDE - 1e-5, "a rung shorter than a finger");
-            assert!(rect.width() >= widgets::FINGER - 1e-5, "a rung narrower than a finger");
-        });
-    }
-
-    /// The page's whole job: open it and it is already reading out the
-    /// thing to do next.
-    #[test]
-    fn the_page_opens_on_the_rung_the_player_is_working_towards() {
-        let page = LadderScreen::default();
-        let copper = holding(&[BLOCK_PEBBLE, BLOCK_COPPER_INGOT]);
-        assert_eq!(LADDER[page.chosen(&copper)].age, Age::Bronze);
-        // Nothing held at all: the bottom of the ladder, which is where
-        // that player is.
-        assert_eq!(LADDER[page.chosen(&Discovered::new())].age, Age::BareHands);
-        // ...and a player who has held one of every mark is left on the
-        // top rung rather than on a page reading out nothing.
-        let everything = holding(&LADDER.iter().flat_map(|r| r.marks.iter().copied()).collect::<Vec<_>>());
-        assert_eq!(LADDER[page.chosen(&everything)].age, Age::Iron);
-    }
-
-    #[test]
-    fn pressing_a_rung_reads_that_rung_out_and_it_stays_read_out() {
-        let mut page = LadderScreen::default();
-        let held = holding(&[BLOCK_IRON_INGOT]);
-        let rect = rung_rect(0);
-        assert!(page.click((rect.centre_x(), rect.centre_y())));
-        assert_eq!(LADDER[page.chosen(&held)].age, Age::BareHands);
-        assert!(!page.click((rect.centre_x(), rect.centre_y())), "the same rung pressed twice was news");
-    }
-
-    /// Drawn for a beginner and for a smith, on a desktop and on a phone,
-    /// with nothing panicking and something on the screen.
-    #[test]
-    fn the_page_draws_for_a_beginner_and_for_a_smith_on_a_desktop_and_a_phone() {
-        for phone in [false, true] {
-            widgets::with_touch(phone, || {
-                for held in [Discovered::new(), holding(&[BLOCK_IRON_INGOT])] {
-                    let keys = Keybinds::default();
-                    let mut p = Painter::new(crate::engine::texture::FontAtlas::for_test());
-                    LadderScreen::default().paint(
-                        &mut p,
-                        &FaceLayers::empty_for_test(),
-                        Learning { discovered: &held, keys: &keys },
-                        None,
-                        Language::Russian,
-                    );
-                    assert!(!p.into_vertices().is_empty(), "the path page drew nothing");
-                }
-            });
-        }
-    }
-}
+#[path = "ladder_screen_tests.rs"]
+mod tests;

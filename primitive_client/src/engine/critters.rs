@@ -116,8 +116,82 @@ use crate::logic::chunk_manager::ChunkManager;
 /// flowers in it has at most three places to put one anyway.
 pub const MAX_BUTTERFLIES: usize = 8;
 
-/// The most fireflies. Thirty-six is a ditch lit up; each is two quads.
-pub const MAX_FIREFLIES: usize = 36;
+/// The most fireflies drawn at once: the glades nearest the player
+/// (`MAX_GLADES_LIT`, and the few the edge is easing past), each with at
+/// most `GLADE_FLIES.1`. Each is two quads.
+pub const MAX_FIREFLIES: usize = (MAX_GLADES_LIT + GLADE_EDGE_SLACK) * GLADE_FLIES.1 as usize;
+
+/// **Fireflies belong to places, not to the player.**
+///
+/// "светлячки появляются только возле игрока и это прям заметно": they used
+/// to be put down like the butterflies, a few at a time in a ring six to
+/// twenty-two blocks round wherever the player stood, and forgotten past
+/// thirty. Walking along a river at dusk, the lights walked with the walker
+/// -- a lit ring that kept its distance, empty ahead until it was nearly
+/// underfoot and empty behind as soon as it was passed; and the same bank
+/// had its fireflies in different places every time it was looked at.
+///
+/// Now the ground is cut into squares `GLADE_SIDE` across, and each square
+/// either is a glade or is not, by a hash of where it is and what is there
+/// (`survey`): a bank or a stand of reeds out of the dry belt, or a clearing
+/// in a wet wood. A glade's fireflies are a function of the glade and the
+/// clock (`glade_flies`) -- where each hangs, how it drifts, when it blinks
+/// and when in the evening it comes out -- so the same reeds light up every
+/// evening, walking past them moves none of them, and they are there from
+/// across the meadow as well as from the bank, fading in with distance
+/// (`GLADE_FULL` to `GLADE_REACH`) instead of starting at a ring.
+///
+/// Rejected: **the old spawner with a wider ring**, which moves the ring
+/// out without making a place of anything; and **fireflies as remembered
+/// critters seeded at their glade**, which would still need a mind and a
+/// pool slot each and still disperse differently on every visit, for no more
+/// than a drift that a sum of slow sines draws as well.
+const GLADE_SIDE: i32 = 8;
+/// Within this many blocks of the player a glade is surveyed and drawn, and
+/// within `GLADE_FULL` its fireflies are as bright as they will be. Between
+/// them they fade with distance: from the far side of a meadow a bank is a
+/// few faint sparks that come up as it is walked towards.
+const GLADE_REACH: f32 = 44.0;
+const GLADE_FULL: f32 = 28.0;
+/// How far the presence fades in over, in blocks, below the glade that is
+/// one too many (`MAX_GLADES_LIT`): the cap moves the edge in rather than
+/// cutting a glade off.
+const GLADE_FADE_SPAN: f32 = 12.0;
+/// The most glades drawn at once, nearest first -- give or take the few the
+/// edge is still easing past (`GLADE_EDGE_PACE`, `GLADE_EDGE_SLACK`).
+const MAX_GLADES_LIT: usize = 10;
+/// **How fast the cap's edge moves**, blocks a second, and how many glades
+/// past the cap may still be drawn while it does. The edge is where the
+/// first glade too many is; it moves no faster than a player runs, except
+/// when a square is surveyed or a glade comes out, and then it would jump --
+/// and every glade between where it was and where it went would go out on
+/// one frame. Eased, they fade.
+const GLADE_EDGE_PACE: f32 = 8.0;
+const GLADE_EDGE_SLACK: usize = 4;
+/// How long a glade takes to come up the first time it is seen, seconds:
+/// a square surveyed for the first time near the player -- arriving in a
+/// world, or the feet gone up a cliff (`GLADE_RESURVEY_CLIMB`) -- fades its
+/// fireflies in rather than lighting them on the frame it was read.
+const GLADE_FIRST_SEEN: f32 = 1.5;
+/// How many fireflies rise from a glade, at least and at most.
+const GLADE_FLIES: (u32, u32) = (3, 6);
+/// How many squares are surveyed a frame, nearest first. Sixty-four columns
+/// a square, each read from `GLADE_BAND` over the player's feet down to the
+/// first thing that is not air: a few thousand reads a frame, for about a
+/// second after arriving somewhere, and then nothing until a square comes
+/// into reach.
+const GLADE_SURVEYS_A_FRAME: usize = 2;
+/// How far above and below the player's feet a square's ground is looked
+/// for; and how far the feet go up or down before every square is surveyed
+/// again in the new band (a glade under a cliff the player has climbed is
+/// not a glade they can see).
+const GLADE_BAND: i32 = 24;
+const GLADE_RESURVEY_CLIMB: i32 = 12;
+/// The share of squares with a bank or reeds in them that are glades, and
+/// of squares of open wet wood: a pond has its lights on most evenings'
+/// walks, and a forest is not one lit carpet.
+const GLADE_BANK_CHANCE: f32 = 0.75;
+const GLADE_WOODS_CHANCE: f32 = 0.22;
 
 /// The most bees round one player, over every hive in reach.
 ///
@@ -403,6 +477,52 @@ pub struct Critters {
     bat_search_in: f32,
     /// Seconds until a cave mouth lets the next group out, at dusk.
     bat_stream_in: f32,
+    /// Every square within reach that has been surveyed, glade or not
+    /// (`survey`), and the height of the feet it was surveyed from.
+    glades: std::collections::HashMap<(i32, i32), Option<Glade>>,
+    glades_from_y: i32,
+    /// The square the player was in when every square round it had been
+    /// surveyed: nothing to look for until they leave it.
+    surveyed_round: Option<(i32, i32)>,
+    /// Seconds of the pool's life, the clock the fireflies drift and blink
+    /// by. Double, because a session is long and a sine of a large float
+    /// steps.
+    clock: f64,
+    /// How dry the evening is, eased: rain puts the fireflies out over a
+    /// second or two rather than at once.
+    firefly_air: f32,
+    /// The fireflies drawn this frame.
+    shown: Vec<Firefly>,
+    /// Where the presence of the glades reaches nothing, eased
+    /// (`GLADE_EDGE_PACE`).
+    glade_edge: f32,
+}
+
+/// **A glade**: where its fireflies rise from, the climate there, and how
+/// many. See `GLADE_SIDE`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Glade {
+    /// The middle of the top of the ground cell they rise from.
+    at: glam::DVec3,
+    /// The generator's climate there and its share of the year's swing:
+    /// how warm the glade is now is `warmth_now` of these.
+    climate: (f32, f32),
+    flies: u32,
+    /// Every firefly of it is drawn from this.
+    seed: u32,
+    /// The pool's clock when it was surveyed (`GLADE_FIRST_SEEN`).
+    seen_at: f64,
+}
+
+/// **A firefly, this frame**: which glade's and which of it, where, how much
+/// of it is there (`presence`: the evening, the weather, the warmth and the
+/// distance) and how lit it is in its blink.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Firefly {
+    id: (u32, u32),
+    position: glam::DVec3,
+    presence: f32,
+    blink: f32,
 }
 
 impl Default for Critters {
@@ -426,19 +546,27 @@ impl Critters {
             hollows: Vec::new(),
             bat_search_in: 0.0,
             bat_stream_in: 0.0,
+            glades: std::collections::HashMap::new(),
+            glades_from_y: 0,
+            surveyed_round: None,
+            clock: 0.0,
+            firefly_air: 0.0,
+            shown: Vec::with_capacity(MAX_FIREFLIES),
+            glade_edge: GLADE_REACH,
         }
     }
 
-    /// How many are alive, for the F3 panel's sort of question.
+    /// How many are alive, for the F3 panel's sort of question: the pool's,
+    /// and the fireflies drawn.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn len(&self) -> usize {
-        self.live.len()
+        self.live.len() + self.shown.len()
     }
 
     /// Beside `len` because clippy asks for the pair, and read by nothing yet.
     #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
-        self.live.is_empty()
+        self.len() == 0
     }
 
     /// The country under the player and how warm the air is there now, in
@@ -516,6 +644,10 @@ impl Critters {
         self.bat_stream_in -= dt;
         self.rouse_bats(around, hour);
 
+        self.clock += f64::from(dt);
+        self.keep_glades(around);
+        self.light_glades(around, hour, dt);
+
         let wariness = if running { RUNNING_WARINESS } else { 1.0 };
         for index in 0..self.live.len() {
             let mut critter = self.live[index];
@@ -524,7 +656,8 @@ impl Critters {
             } else {
                 match critter.kind {
                     Kind::Butterfly => self.butterfly(&mut critter, around, hour, wariness, dt),
-                    Kind::Firefly => self.firefly(&mut critter, around, hour, dt),
+                    // Never in the pool: a glade's (`light_glades`).
+                    Kind::Firefly => false,
                     Kind::Bee => self.bee(&mut critter, around, hour, dt),
                     Kind::Bat => self.bat(&mut critter, around, hour, dt),
                 }
@@ -539,10 +672,141 @@ impl Critters {
     }
 
     fn count(&self, kind: Kind) -> usize {
+        if kind == Kind::Firefly {
+            return self.shown.len();
+        }
         self.live.iter().filter(|c| c.kind == kind).count()
     }
 
-    /// One column, and whatever it will hold.
+    /// **The squares round the player, surveyed nearest first**, a few a
+    /// frame (`GLADE_SURVEYS_A_FRAME`), and those out of reach forgotten.
+    /// A square in a chunk not loaded yet is left for a later frame rather
+    /// than remembered as nothing.
+    fn keep_glades(&mut self, around: &Surroundings<'_>) {
+        let feet_y = around.player.y.floor() as i32;
+        if (feet_y - self.glades_from_y).abs() > GLADE_RESURVEY_CLIMB {
+            self.glades.clear();
+            self.glades_from_y = feet_y;
+            self.surveyed_round = None;
+        }
+        let player = around.player.as_dvec3();
+        let square = glade_square(player);
+        let out = f64::from(GLADE_REACH) + f64::from(GLADE_SIDE);
+        self.glades.retain(|&at, _| glade_square_distance(at, player) <= out);
+        if self.surveyed_round == Some(square) {
+            return;
+        }
+        let reach = (GLADE_REACH / GLADE_SIDE as f32).ceil() as i32 + 1;
+        let mut wanted: Vec<(f64, (i32, i32))> = Vec::new();
+        for dz in -reach..=reach {
+            for dx in -reach..=reach {
+                let at = (square.0 + dx, square.1 + dz);
+                let distance = glade_square_distance(at, player);
+                if distance <= out && !self.glades.contains_key(&at) {
+                    wanted.push((distance, at));
+                }
+            }
+        }
+        wanted.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // **Past the squares not loaded yet**, which are asked again next
+        // frame: the nearest unsurveyed squares of a player at the edge of
+        // what is loaded are the unloaded ones, and taken in order they held
+        // back every loaded square behind them. A square is half a chunk
+        // and never straddles two, so asking one that is not loaded costs a
+        // single chunk lookup.
+        let (mut surveyed, mut unknown) = (0, false);
+        for &(_, at) in &wanted {
+            if surveyed >= GLADE_SURVEYS_A_FRAME {
+                unknown = true;
+                break;
+            }
+            match survey(around.chunks, around.country, at, self.glades_from_y) {
+                Some(glade) => {
+                    let clock = self.clock;
+                    self.glades.insert(at, glade.map(|glade| Glade { seen_at: clock, ..glade }));
+                    surveyed += 1;
+                }
+                None => unknown = true,
+            }
+        }
+        if !unknown {
+            self.surveyed_round = Some(square);
+        }
+    }
+
+    /// **This frame's fireflies**, from the glades nearest the player: each
+    /// where its glade and the clock put it (`glade_flies`), as present as the
+    /// evening, the rain, the glade's warmth and its distance let it be.
+    fn light_glades(&mut self, around: &Surroundings<'_>, hour: f32, dt: f32) {
+        let wanted_air = if around.wet { 0.0 } else { 1.0 };
+        // Out in the rain as the old ones left (six tenths a second), back
+        // over a second.
+        let rate = if wanted_air < self.firefly_air { 0.6 } else { 1.0 };
+        self.firefly_air += (wanted_air - self.firefly_air).clamp(-rate * dt, rate * dt);
+        self.shown.clear();
+        if self.firefly_air <= 0.0 || !firefly_hour(hour) {
+            return;
+        }
+        let player = around.player.as_dvec3();
+        // The glades warm enough to have anything out, nearest first.
+        let mut lit: Vec<(f32, f32, Glade)> = self
+            .glades
+            .values()
+            .flatten()
+            .filter_map(|glade| {
+                let warm = warmth_now(glade.climate.0, around.world_time, glade.climate.1);
+                // A degree either side of the line, so a cooling night puts
+                // them out one by one rather than all on one frame.
+                let warmth = ((warm - FIREFLY_WARMTH_C + 1.0) / 2.0).clamp(0.0, 1.0);
+                let distance = (glade.at - player).with_y(0.0).length() as f32;
+                (warmth > 0.0 && distance < GLADE_REACH).then_some((distance, warmth, *glade))
+            })
+            .collect();
+        lit.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // **The cap moves the edge in, it does not cut a glade off**: with
+        // more lit glades than are drawn, the first one left out is where
+        // the presence reaches nothing, so a glade crossing the cap's line
+        // is dark on both sides of it. Eased, because the line jumps when a
+        // square is surveyed (`GLADE_EDGE_PACE`).
+        let wanted_edge = lit.get(MAX_GLADES_LIT).map_or(GLADE_REACH, |&(distance, _, _)| distance.min(GLADE_REACH));
+        self.glade_edge += (wanted_edge - self.glade_edge).clamp(-GLADE_EDGE_PACE * dt, GLADE_EDGE_PACE * dt);
+        let edge = self.glade_edge;
+        let full = GLADE_FULL.min(edge - GLADE_FADE_SPAN).max(0.0);
+        for &(distance, warmth, glade) in lit.iter().take(MAX_GLADES_LIT + GLADE_EDGE_SLACK) {
+            let near = 1.0 - smoothstep(full, edge, distance);
+            let first_seen = ((self.clock - glade.seen_at) as f32 / GLADE_FIRST_SEEN).clamp(0.0, 1.0);
+            let presence = self.firefly_air * warmth * near * first_seen;
+            if presence <= 0.0 {
+                continue;
+            }
+            for fly in glade_flies(&glade, self.clock, hour) {
+                let presence = presence * fly.presence;
+                // Not asked whether it drifted into the bank: a speck a texel
+                // into a face is hidden by the face, and one taken away for
+                // it would be a light going out for no reason a player sees.
+                if presence <= 0.0 {
+                    continue;
+                }
+                // **Parted round the player**, as the drifting ones were pushed
+                // off: as far as the player is inside the room they keep, out
+                // along the line from the chest -- a displacement, not a
+                // push, so nothing is remembered and the fly is back where its
+                // glade has it the moment the player has gone by.
+                let chest = player + glam::DVec3::Y;
+                let off = fly.position - chest;
+                let apart = off.length();
+                let position = if apart < f64::from(FIREFLY_ROOM) {
+                    fly.position + off.normalize_or(glam::DVec3::Y) * (f64::from(FIREFLY_ROOM) - apart)
+                } else {
+                    fly.position
+                };
+                self.shown.push(Firefly { position, presence, ..fly });
+            }
+        }
+    }
+
+    /// One column, and the butterfly it will hold. (Fireflies were put down
+    /// here too, in the same ring; they are a glade's now: `GLADE_SIDE`.)
     fn look(&mut self, around: &Surroundings<'_>, hour: f32) {
         let angle = self.between(0.0, std::f32::consts::TAU);
         let distance = self.between(NEAREST, FURTHEST);
@@ -551,7 +815,7 @@ impl Critters {
         let Some(spot) = look_at(around.chunks, x, z, around.player.y.floor() as i32) else {
             return;
         };
-        let (biome, temperature, swing) = (around.country)(x, spot.ground_y, z);
+        let (_, temperature, swing) = (around.country)(x, spot.ground_y, z);
         let warm = warmth_now(temperature, around.world_time, swing);
         let top = Vec3::new(x as f32 + 0.5, spot.ground_y as f32 + 1.0, z as f32 + 0.5);
 
@@ -577,59 +841,6 @@ impl Critters {
                 fade: 0.0,
                 ..self.blank(flower)
             });
-            return;
-        }
-
-        // **Fireflies want warm, wet and still**: the swamp, the wood, the
-        // river bank, or reeds wherever they stand -- **but not in dry
-        // country, whatever water is in it.**
-        //
-        // "откуда светлячки в саванне?" The water and the reeds used to
-        // count anywhere, and a savanna has both: a river crosses it and a
-        // waterhole sits in it, and its bank is asked as savanna (a bank
-        // belongs to the country it runs through, `WorldGen::biome_from`) --
-        // so every warm night in the dry belt lit a ditch up like a marsh.
-        // A firefly is a creature of damp ground and leaf litter that stays
-        // wet all summer; a hole the herds drink from in a sea of straw
-        // grass is not that, and a sea shore is salt. So the dry belt
-        // (`Zone::DryBelt`: desert and savanna) and the coast get none, a
-        // pond in a meadow still does, and the wet woods do without water.
-        // Rejected: dropping water from the rule altogether, which empties
-        // the meadow pond and the river through a plain -- the one place a
-        // player walking home at dusk actually sees them.
-        let wet_woods = matches!(
-            biome,
-            Biome::Swamp | Biome::Bog | Biome::Forest | Biome::BirchForest | Biome::River
-        );
-        let dry_or_salt = matches!(biome, Biome::Desert | Biome::Savanna | Biome::Beach | Biome::Ocean);
-        let damp = spot.water.is_some() || spot.plant.is_some_and(|p| types::block_kind(p) == BLOCK_REEDS);
-        let firefly_country = wet_woods || (damp && !dry_or_salt);
-        if firefly_country
-            && firefly_hour(hour)
-            && !around.wet
-            && warm >= FIREFLY_WARMTH_C
-            && self.count(Kind::Firefly) < MAX_FIREFLIES
-        {
-            // A few at a time, as they rise out of the grass together.
-            let few = 1 + (self.random() * 3.0) as usize;
-            for _ in 0..few {
-                if self.count(Kind::Firefly) >= MAX_FIREFLIES {
-                    break;
-                }
-                let at = top + Vec3::new(self.between(-1.5, 1.5), self.between(0.4, 2.2), self.between(-1.5, 1.5));
-                let shade = (self.random() * 255.0) as u8;
-                let phase = self.between(0.0, 3.0);
-                self.add(Critter {
-                    kind: Kind::Firefly,
-                    position: at.as_dvec3(),
-                    home: at,
-                    state: State::Flying,
-                    shade,
-                    phase,
-                    fade: 0.0,
-                    ..self.blank(at)
-                });
-            }
         }
     }
 
@@ -793,34 +1004,6 @@ impl Critters {
                     c.facing = c.velocity.z.atan2(c.velocity.x);
                 }
             }
-        }
-        true
-    }
-
-    fn firefly(&mut self, c: &mut Critter, around: &Surroundings<'_>, hour: f32, dt: f32) -> bool {
-        if !firefly_hour(hour) || around.wet || self.warm_here < FIREFLY_WARMTH_C {
-            c.leaving = true;
-        }
-        if c.leaving {
-            c.fade -= dt * 0.6;
-            return c.fade > 0.0;
-        }
-        c.fade = (c.fade + dt).min(1.0);
-        let drift = Vec3::new(self.between(-1.0, 1.0), self.between(-1.0, 1.0), self.between(-1.0, 1.0));
-        c.velocity += drift * 0.9 * dt;
-        // Held loosely round the place it rose from, so a cloud of them
-        // stays over the ditch rather than dispersing into the night.
-        c.velocity += (c.home - c.position.as_vec3()) * 0.15 * dt;
-        let (distance, from) = nearest(c.position.as_vec3(), std::slice::from_ref(&around.player));
-        if distance < 1.6 {
-            c.velocity += (c.position.as_vec3() - from).normalize_or(Vec3::Y) * 1.5 * dt;
-        }
-        c.velocity = c.velocity.clamp_length_max(0.45);
-        let next = c.position + (c.velocity * dt).as_dvec3();
-        if solid(around.chunks, next.as_vec3()) {
-            c.velocity = -c.velocity;
-        } else {
-            c.position = next;
         }
         true
     }
@@ -1184,10 +1367,33 @@ impl Critters {
         // The snowflake: a round blob with a soft edge, which is what a
         // wing is at this size -- and no new layer, for the reason blood
         // and smoke wear it (see `particles::Look::Blood`).
+        //
+        // **Every body and every wing a whole number of texels** (`T`), as
+        // everything else in the world is (`logic::voxel_grid`): a bee was a
+        // box half a texel across and its wings three fifths of one, a bat's
+        // wing a trapezoid of fractions -- specks finer than the pixels of
+        // the leaf they flew past. A bee is one texel now, a bat's body two
+        // long, its wing two along and three out; smaller than a texel there
+        // is nothing to draw.
         let blob = layers.extra(EXTRA_SNOW);
         let whole = (0.0, 0.0, 1.0, 1.0);
         // The solid middle of the flake: a flat colour, all of it tint.
         let flat = (7.5 / 16.0, 7.5 / 16.0, 8.5 / 16.0, 8.5 / 16.0);
+        for fly in &self.shown {
+            let glow = fly.blink * fly.presence;
+            if glow < 0.02 {
+                continue;
+            }
+            let at = (fly.position - origin.as_dvec3()).as_vec3();
+            // Lit by itself, like an ember: it is the light. The body a
+            // texel across; the halo round it is light, not a thing, and is
+            // as big as a glow is.
+            let own = pack_light(15, 15, 3, 0);
+            for (size, alpha) in [(0.5 * T, glow), (0.11, glow * 0.35)] {
+                let (a, b) = (right * size, up * size);
+                quad(vertices, indices, [at - a + b, at + a + b, at + a - b, at - a - b], whole, blob, own, [0.82, 1.0, 0.38, alpha]);
+            }
+        }
         for c in &self.live {
             let at = (c.position - origin.as_dvec3()).as_vec3();
             // **Lit by the cell it sits in, as a thrown chip or a drop of
@@ -1217,12 +1423,13 @@ impl Critters {
                     let tint = [r, g, b, c.fade.clamp(0.0, 1.0)];
                     for sign in [1.0f32, -1.0] {
                         let out = side * (sign * open.cos()) + up * open.sin();
-                        let front = at + forward * 0.05;
-                        let back = at - forward * 0.05;
+                        // Two texels along the body and two out: a wing.
+                        let front = at + forward * T;
+                        let back = at - forward * T;
                         quad(
                             vertices,
                             indices,
-                            [front, front + out * 0.08, back + out * 0.09, back],
+                            [front, front + out * 2.0 * T, back + out * 2.0 * T, back],
                             whole,
                             blob,
                             lit,
@@ -1230,29 +1437,8 @@ impl Critters {
                         );
                     }
                 }
-                Kind::Firefly => {
-                    let period = 2.2 + c.shade as f32 / 128.0;
-                    let into = (c.phase / period).fract();
-                    let lit = if into < 0.18 { (into / 0.18 * std::f32::consts::PI).sin() } else { 0.0 };
-                    let glow = lit * c.fade.clamp(0.0, 1.0);
-                    if glow < 0.02 {
-                        continue;
-                    }
-                    // Lit by itself, like an ember: it is the light.
-                    let own = pack_light(15, 15, 3, 0);
-                    for (size, alpha) in [(0.03f32, glow), (0.11, glow * 0.35)] {
-                        let (a, b) = (right * size, up * size);
-                        quad(
-                            vertices,
-                            indices,
-                            [at - a + b, at + a + b, at + a - b, at - a - b],
-                            whole,
-                            blob,
-                            own,
-                            [0.82, 1.0, 0.38, alpha],
-                        );
-                    }
-                }
+                // A glade's, drawn below; never in the pool.
+                Kind::Firefly => {}
                 Kind::Bee => {
                     let forward = Vec3::new(c.facing.cos(), 0.0, c.facing.sin());
                     let side = Vec3::new(-forward.z, 0.0, forward.x);
@@ -1260,16 +1446,17 @@ impl Critters {
                     // A dark gold body, a shade apart from bee to bee.
                     let tone = 0.9 + 0.2 * (c.shade as f32 / 255.0);
                     let body = [BEE_BODY[0] * tone, BEE_BODY[1] * tone, BEE_BODY[2] * tone];
-                    push_box(vertices, indices, at, [0.018, 0.016, 0.03], forward, side, body, flat, blob, lit);
-                    // Wings a blur: a pale quad each side, beating too fast to
-                    // be anything but a flicker in its alpha.
+                    push_box(vertices, indices, at, [0.5 * T; 3], forward, side, body, flat, blob, lit);
+                    // Wings a blur: a pale texel each side, beating too fast
+                    // to be anything but a flicker in its alpha.
                     let beat = 0.25 + 0.2 * (c.phase * 90.0 + c.id as f32).sin();
                     for sign in [1.0f32, -1.0] {
-                        let out = side * sign * 0.05 + up * 0.02;
+                        let out = side * sign * T;
+                        let half = forward * (0.5 * T);
                         quad(
                             vertices,
                             indices,
-                            [at + forward * 0.02, at + forward * 0.02 + out, at - forward * 0.02 + out, at - forward * 0.02],
+                            [at + half, at + half + out, at - half + out, at - half],
                             whole,
                             blob,
                             lit,
@@ -1285,10 +1472,10 @@ impl Critters {
                     let body = [BAT_BODY[0] * tone, BAT_BODY[1] * tone, BAT_BODY[2] * tone];
                     if c.state == State::Resting {
                         // Hanging from the roof, wings wrapped: a dark drop.
-                        push_box(vertices, indices, at, [0.03, 0.055, 0.03], forward, side, body, flat, blob, lit);
+                        push_box(vertices, indices, at, [0.5 * T, T, 0.5 * T], forward, side, body, flat, blob, lit);
                         continue;
                     }
-                    push_box(vertices, indices, at, [0.024, 0.02, 0.042], forward, side, body, flat, blob, lit);
+                    push_box(vertices, indices, at, [0.5 * T, 0.5 * T, T], forward, side, body, flat, blob, lit);
                     // Wings wider than the body is long, beating fast and
                     // deep -- the flicker of a bat against a dusk sky.
                     let open = 0.95 * (c.phase * std::f32::consts::TAU * 7.0 + c.id as f32).sin();
@@ -1298,7 +1485,7 @@ impl Critters {
                         quad(
                             vertices,
                             indices,
-                            [at + forward * 0.04, at + forward * 0.02 + out * 0.15, at - forward * 0.05 + out * 0.11, at - forward * 0.04],
+                            [at + forward * T, at + forward * T + out * 3.0 * T, at - forward * T + out * 3.0 * T, at - forward * T],
                             flat,
                             blob,
                             lit,
@@ -1310,6 +1497,9 @@ impl Critters {
         }
     }
 }
+
+/// A texel: a sixteenth of a block.
+const T: f32 = 1.0 / 16.0;
 
 /// A cabbage white, a brimstone, a blue and a small copper.
 const BUTTERFLY_COLOURS: [[f32; 3]; 4] = [
@@ -1462,6 +1652,147 @@ fn way_out(chunks: &ChunkManager, light: &LightMap, (x, y, z): (i32, i32, i32)) 
     None
 }
 
+/// How near a firefly lets the player's chest come, in blocks, before it is
+/// parted round it (`light_glades`).
+const FIREFLY_ROOM: f32 = 1.4;
+
+/// The square a point is in (`GLADE_SIDE`).
+fn glade_square(at: glam::DVec3) -> (i32, i32) {
+    ((at.x / f64::from(GLADE_SIDE)).floor() as i32, (at.z / f64::from(GLADE_SIDE)).floor() as i32)
+}
+
+/// How far across the ground from `from` the middle of a square is.
+fn glade_square_distance((sx, sz): (i32, i32), from: glam::DVec3) -> f64 {
+    let half = f64::from(GLADE_SIDE) * 0.5;
+    let middle = glam::DVec2::new(f64::from(sx * GLADE_SIDE) + half, f64::from(sz * GLADE_SIDE) + half);
+    (middle - glam::DVec2::new(from.x, from.z)).length()
+}
+
+fn smoothstep(low: f32, high: f32, x: f32) -> f32 {
+    if high <= low {
+        return if x < low { 0.0 } else { 1.0 };
+    }
+    let t = ((x - low) / (high - low)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// **A number that is a function of where, and of nothing else**: the same
+/// square gives the same number in every session and on every machine, which
+/// is what makes a glade the same glade every evening. (The pool's own
+/// `random` is a scatter nobody replays, and is the wrong tool for it.)
+fn place_hash(a: i32, b: i32, k: u32) -> u32 {
+    let mix = |mut h: u32| {
+        h ^= h >> 16;
+        h = h.wrapping_mul(0x7FEB_352D);
+        h ^= h >> 15;
+        h = h.wrapping_mul(0x846C_A68B);
+        h ^ (h >> 16)
+    };
+    mix(mix(mix(a as u32 ^ 0x9E37_79B9).wrapping_add(b as u32)) ^ k.wrapping_mul(0x85EB_CA6B))
+}
+
+/// A hash as a share, 0..1.
+fn unit(h: u32) -> f32 {
+    (h >> 8) as f32 / (1 << 24) as f32
+}
+
+/// **Whether a square is a glade, and where in it**, read off the ground as
+/// it is: `None` while any of it is in a chunk not loaded, `Some(None)` for a
+/// square with no firefly in it.
+///
+/// **Fireflies want warm, wet and still**: the swamp, the wood, the river
+/// bank, or reeds wherever they stand -- **but not in dry country, whatever
+/// water is in it.** "откуда светлячки в саванне?" The water and the reeds
+/// used to count anywhere, and a savanna has both: a river crosses it and a
+/// waterhole sits in it, and its bank is asked as savanna (a bank belongs to
+/// the country it runs through, `WorldGen::biome_from`) -- so every warm
+/// night in the dry belt lit a ditch up like a marsh. A firefly is a creature
+/// of damp ground and leaf litter that stays wet all summer; a hole the herds
+/// drink from in a sea of straw grass is not that, and a sea shore is salt.
+/// So the dry belt (`Zone::DryBelt`: desert and savanna) and the coast get
+/// none, a pond in a meadow still does, and the wet woods do without water.
+/// Rejected: dropping water from the rule altogether, which empties the
+/// meadow pond and the river through a plain -- the one place a player
+/// walking home at dusk actually sees them.
+///
+/// **Every column of the square, not one at random**: a pond's bank is a
+/// ring one column wide, and a square that sampled a few of its columns
+/// missed it as often as not. A wood's glade is a clearing -- a column
+/// under a canopy reads nothing (`look_between`) -- or its edge.
+fn survey(chunks: &ChunkManager, country: &dyn Fn(i32, i32, i32) -> (Biome, f32, f32), (sx, sz): (i32, i32), feet_y: i32) -> Option<Option<Glade>> {
+    let (x0, z0) = (sx * GLADE_SIDE, sz * GLADE_SIDE);
+    let (mut damp, mut ground) = (Vec::new(), Vec::new());
+    for z in z0..z0 + GLADE_SIDE {
+        for x in x0..x0 + GLADE_SIDE {
+            chunks.column(x, z)?;
+            // Solid at the top of the band is the inside of a hill, not its
+            // turf: nothing is known of where its top is.
+            let Some(spot) = look_between(chunks, x, z, feet_y + GLADE_BAND, feet_y - GLADE_BAND).filter(|spot| spot.ground_y < feet_y + GLADE_BAND) else {
+                continue;
+            };
+            let at = (x, spot.ground_y, z);
+            if spot.water.is_some() || spot.plant.is_some_and(|p| types::block_kind(p) == BLOCK_REEDS) {
+                damp.push(at);
+            }
+            ground.push(at);
+        }
+    }
+    // The country once a square, at its middle: a square is smaller than any
+    // country, and a closure call a column was sixty-four calls into the
+    // generator for one answer.
+    let middle = ground.get(ground.len() / 2).copied().unwrap_or((x0 + GLADE_SIDE / 2, feet_y, z0 + GLADE_SIDE / 2));
+    let (biome, temperature, swing) = country(middle.0, middle.1, middle.2);
+    let wet_woods = matches!(biome, Biome::Swamp | Biome::Bog | Biome::Forest | Biome::BirchForest | Biome::River);
+    let dry_or_salt = matches!(biome, Biome::Desert | Biome::Savanna | Biome::Beach | Biome::Ocean);
+    let roll = unit(place_hash(sx, sz, 1));
+    let (from, chance) = if !damp.is_empty() && !dry_or_salt {
+        (&damp, GLADE_BANK_CHANCE)
+    } else if wet_woods && !ground.is_empty() {
+        (&ground, GLADE_WOODS_CHANCE)
+    } else {
+        return Some(None);
+    };
+    if roll >= chance {
+        return Some(None);
+    }
+    let (x, y, z) = from[place_hash(sx, sz, 2) as usize % from.len()];
+    let seed = place_hash(sx, sz, 3);
+    let flies = GLADE_FLIES.0 + seed % (GLADE_FLIES.1 - GLADE_FLIES.0 + 1);
+    Some(Some(Glade { at: glam::DVec3::new(f64::from(x) + 0.5, f64::from(y) + 1.0, f64::from(z) + 0.5), climate: (temperature, swing), flies, seed, seen_at: 0.0 }))
+}
+
+/// **A glade's fireflies at a moment**: where each hangs over its glade,
+/// drifting on slow sines of the clock; how far into its own evening it is
+/// (each comes out at its own minute after dusk and goes in at its own
+/// before dawn); and where in its blink. A function of the glade, the clock
+/// and the hour only -- nothing about who is looking. Presence here is the
+/// evening's share; the distance and the weather are `light_glades`'s.
+fn glade_flies(glade: &Glade, clock: f64, hour: f32) -> impl Iterator<Item = Firefly> + '_ {
+    // Into the firefly night (`firefly_hour`): 0 at its start, 0.46 at its end.
+    let night = (hour - 0.74).rem_euclid(1.0);
+    (0..glade.flies).map(move |i| {
+        let h = |k: u32| unit(place_hash(glade.seed as i32, i as i32, k));
+        let home = glade.at + glam::DVec3::new(f64::from(h(1) * 3.0 - 1.5), f64::from(0.4 + h(2) * 1.8), f64::from(h(3) * 3.0 - 1.5));
+        // Slow and incommensurate, so the drift never visibly repeats: a
+        // fifth to a half of a radian a second, under a block either way.
+        let w = |k: u32| f64::from(0.2 + 0.3 * h(k));
+        let p = |k: u32| f64::from(h(k)) * std::f64::consts::TAU;
+        let drift = glam::DVec3::new(
+            0.7 * (w(4) * clock + p(5)).sin() + 0.2 * (2.3 * w(4) * clock + p(6)).sin(),
+            0.3 * (w(7) * clock + p(8)).sin(),
+            0.7 * (w(9) * clock + p(10)).cos() + 0.2 * (1.9 * w(9) * clock + p(11)).cos(),
+        );
+        let out_at = h(12) * 0.04;
+        let in_at = 0.42 + h(13) * 0.04;
+        let evening = smoothstep(out_at, out_at + 0.01, night) * (1.0 - smoothstep(in_at - 0.01, in_at, night));
+        // The blink as it always was: a short pulse in a period of its own.
+        let period = 2.2 + h(14) * 2.0;
+        let into = ((clock / f64::from(period) + f64::from(h(15))).fract()) as f32;
+        let blink = if into < 0.18 { (into / 0.18 * std::f32::consts::PI).sin() } else { 0.0 };
+        Firefly { id: (glade.seed, i), position: home + drift, presence: evening, blink }
+    })
+}
+
 /// The nearest of some points, and how far.
 fn nearest(at: Vec3, points: &[Vec3]) -> (f32, Vec3) {
     points
@@ -1493,8 +1824,13 @@ struct Spot {
 /// `None` for water, leaves, unloaded ground and nothing at all: none of
 /// the three lives on top of a lake or a canopy.
 fn look_at(chunks: &ChunkManager, x: i32, z: i32, from_y: i32) -> Option<Spot> {
+    look_between(chunks, x, z, from_y + PROBE_UP, from_y - PROBE_DOWN)
+}
+
+/// `look_at` between two heights, from `high` down to `low`.
+fn look_between(chunks: &ChunkManager, x: i32, z: i32, high: i32, low: i32) -> Option<Spot> {
     let mut plant = None;
-    for y in (from_y - PROBE_DOWN..=from_y + PROBE_UP).rev() {
+    for y in (low..=high).rev() {
         let block = chunks.block_at(x, y, z)?;
         if types::is_air(block) {
             continue;
@@ -1595,546 +1931,5 @@ fn push_box(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use primitive_shared::types::{Chunk, ChunkPos, BLOCK_AIR, BLOCK_GRASS, BLOCK_STONE, BLOCK_WATER, CHUNK_VOLUME};
-
-    /// Grass at y = 10 over stone, nine chunks of it; a four-by-four pond
-    /// at x, z in 0..4 if asked for; a flower on every third cell if asked
-    /// for.
-    fn meadow(pond: bool, flowers: bool) -> ChunkManager {
-        meadow_with(pond, flowers, &[])
-    }
-
-    /// `meadow`, with some cells written over it afterwards.
-    fn meadow_with(pond: bool, flowers: bool, cells: &[((i32, i32, i32), BlockId)]) -> ChunkManager {
-        let mut chunks = ChunkManager::new(4);
-        for cx in -1..=1 {
-            for cz in -1..=1 {
-                let mut blocks = vec![BLOCK_AIR; CHUNK_VOLUME];
-                for lz in 0..16usize {
-                    for lx in 0..16usize {
-                        let (x, z) = (cx * 16 + lx as i32, cz * 16 + lz as i32);
-                        for y in 0..10 {
-                            blocks[Chunk::index(lx, y, lz)] = BLOCK_STONE;
-                        }
-                        let water = pond && (0..4).contains(&x) && (0..4).contains(&z);
-                        blocks[Chunk::index(lx, 10, lz)] = if water { BLOCK_WATER } else { BLOCK_GRASS };
-                        if flowers && !water && (x + 2 * z).rem_euclid(3) == 0 {
-                            blocks[Chunk::index(lx, 11, lz)] = types::BLOCK_FLOWER;
-                        }
-                        for &((cx_, cy_, cz_), block) in cells {
-                            if (cx_, cz_) == (x, z) {
-                                blocks[Chunk::index(lx, cy_ as usize, lz)] = block;
-                            }
-                        }
-                    }
-                }
-                chunks.insert(Chunk { pos: ChunkPos::new(cx, cz), blocks });
-            }
-        }
-        chunks
-    }
-
-    /// The generator's climate, well into warm.
-    fn warm() -> f32 {
-        primitive_shared::worldgen::CLIMATE_FREEZING + 0.5
-    }
-
-    /// A world time in the middle of summer, at an hour.
-    fn summer(hour: f32) -> f32 {
-        primitive_shared::season::MIDSUMMER_DAY_OF_YEAR.floor() - primitive_shared::season::WORLD_OPENS_ON_DAY + hour
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn run(critters: &mut Critters, chunks: &ChunkManager, player: Vec3, time: f32, temperature: f32, seconds: f32, mut each: impl FnMut(&Critters)) {
-        let country = move |_: i32, _: i32, _: i32| (Biome::Swamp, temperature, 1.0);
-        let frames = (seconds * 30.0) as usize;
-        for frame in 0..frames {
-            let around = Surroundings {
-                chunks,
-                player,
-                world_time: time + frame as f32 / 30.0 / 1200.0,
-                wet: false,
-                country: &country,
-                light: &LightMap::new(),
-                lantern: false,
-            };
-            critters.update(&around, 1.0 / 30.0);
-            each(critters);
-        }
-    }
-
-    #[test]
-    fn bees_fly_round_a_hive_on_a_warm_day_and_twice_as_many_round_a_robbed_one_and_none_in_the_cold() {
-        use primitive_shared::bees::{hive_holding, HIVE_FULL};
-        let player = Vec3::new(8.0, 11.0, 12.0);
-        let most = |honey: u8, temperature: f32, hour: f32| {
-            let trunk = (8, 13, 8);
-            let world = meadow_with(false, false, &[(trunk, types::BLOCK_LOG), ((9, 13, 8), hive_holding(honey))]);
-            let mut critters = Critters::new();
-            let mut most = 0;
-            run(&mut critters, &world, player, summer(hour), temperature, 20.0, |c| {
-                for bee in c.live.iter().filter(|b| b.kind == Kind::Bee && !b.leaving) {
-                    assert!(
-                        (bee.position.as_vec3() - bee.home).length() < 3.5,
-                        "a bee from a calm hive wandered {:.1} blocks off",
-                        (bee.position.as_vec3() - bee.home).length()
-                    );
-                }
-                most = most.max(c.count(Kind::Bee));
-            });
-            most
-        };
-        let calm = most(HIVE_FULL, warm(), 0.5);
-        assert!(calm > 0, "a full hive on a summer noon had no bees round it");
-        assert!(most(0, warm(), 0.5) > calm, "a robbed hive had no more bees than a full one");
-        let cold = primitive_shared::worldgen::CLIMATE_FREEZING - 0.05;
-        assert_eq!(most(HIVE_FULL, cold, 0.5), 0, "bees flew on a freezing day");
-        assert_eq!(most(HIVE_FULL, warm(), 0.95), 0, "bees flew at night");
-    }
-
-    #[test]
-    fn the_small_life_never_outnumbers_its_caps() {
-        let world = meadow(true, true);
-        let mut critters = Critters::new();
-        for hour in [0.5, 0.85, 0.1] {
-            run(&mut critters, &world, Vec3::new(8.0, 11.0, 8.0), summer(hour), warm(), 40.0, |c| {
-                assert!(c.count(Kind::Butterfly) <= MAX_BUTTERFLIES);
-                assert!(c.count(Kind::Firefly) <= MAX_FIREFLIES);
-            });
-        }
-    }
-
-    #[test]
-    fn butterflies_keep_to_the_flowers_by_day_and_are_gone_after_dark() {
-        let world = meadow(false, true);
-        let mut critters = Critters::new();
-        let player = Vec3::new(8.0, 11.0, 8.0);
-        let mut seen = 0;
-        run(&mut critters, &world, player, summer(0.5), warm(), 30.0, |c| {
-            for b in c.live.iter().filter(|b| b.kind == Kind::Butterfly && b.state != State::Fleeing && !b.leaving) {
-                let flower = b.home;
-                assert!(
-                    (b.position.as_vec3() - flower).with_y(0.0).length() < 4.5,
-                    "a butterfly has wandered {:.1} blocks from its flower",
-                    (b.position.as_vec3() - flower).with_y(0.0).length()
-                );
-            }
-            seen = seen.max(c.count(Kind::Butterfly));
-        });
-        assert!(seen > 0, "a meadow in flower at noon in summer had no butterflies");
-        run(&mut critters, &world, player, summer(0.9), warm(), 8.0, |_| {});
-        assert_eq!(critters.count(Kind::Butterfly), 0, "butterflies stayed out after dark");
-    }
-
-    #[test]
-    fn fireflies_come_out_on_a_warm_evening_and_not_in_the_cold_or_the_day() {
-        let world = meadow(true, false);
-        let player = Vec3::new(8.0, 11.0, 8.0);
-        let count = |time: f32, temperature: f32| {
-            let mut critters = Critters::new();
-            let mut most = 0;
-            run(&mut critters, &world, player, time, temperature, 20.0, |c| most = most.max(c.count(Kind::Firefly)));
-            most
-        };
-        assert!(count(summer(0.85), warm()) > 0, "no fireflies over a warm swamp at dusk");
-        assert_eq!(count(summer(0.5), warm()), 0, "fireflies at noon");
-        let cold = primitive_shared::worldgen::CLIMATE_FREEZING - 0.05;
-        assert_eq!(count(summer(0.85), cold), 0, "fireflies on a freezing night");
-    }
-
-    #[test]
-    fn a_butterfly_keeps_its_distance_from_someone_who_runs_at_it() {
-        let world = meadow(false, true);
-        let mut critters = Critters::new();
-        run(&mut critters, &world, Vec3::new(8.0, 11.0, 8.0), summer(0.5), warm(), 20.0, |_| {});
-        let target = critters
-            .live
-            .iter()
-            .find(|c| c.kind == Kind::Butterfly && !c.leaving)
-            .copied()
-            .expect("a butterfly to run at");
-        let country = |_: i32, _: i32, _: i32| (Biome::Plains, warm(), 1.0);
-        let start = target.position.as_vec3() + Vec3::new(-6.0, 0.0, 0.0);
-        let mut fled = false;
-        for frame in 0..60 {
-            // Seven blocks a second, straight at where it was.
-            let player = start + Vec3::new(7.0 * frame as f32 / 30.0, 0.0, 0.0);
-            let around = Surroundings {
-                chunks: &world,
-                player,
-                world_time: summer(0.5),
-                wet: false,
-                country: &country,
-                light: &LightMap::new(),
-                lantern: false,
-            };
-            critters.update(&around, 1.0 / 30.0);
-            if let Some(b) = critters.live.iter().find(|c| c.id == target.id) {
-                fled |= b.state == State::Fleeing;
-            }
-        }
-        assert!(fled, "a butterfly let somebody run straight at it without moving");
-    }
-
-    #[test]
-    fn fireflies_never_rise_over_a_savanna_waterhole_and_still_rise_over_a_meadow_pond() {
-        // "откуда светлячки в саванне?" The same warm summer dusk and the
-        // same pond, asked as three countries: the savanna and the beach get
-        // none however long they are watched, a meadow pond still lights up.
-        let world = meadow(true, false);
-        let player = Vec3::new(8.0, 11.0, 8.0);
-        let most = |biome: Biome| {
-            let country = move |_: i32, _: i32, _: i32| (biome, warm(), 1.0);
-            let mut critters = Critters::new();
-            let mut most = 0;
-            // Two minutes: a pond's bank is a few columns in a ring of
-            // fourteen hundred, so a half-minute watch can miss it honestly.
-            for frame in 0..(30 * 120) {
-                let around = Surroundings {
-                    chunks: &world,
-                    player,
-                    world_time: summer(0.85) + frame as f32 / 30.0 / 1200.0,
-                    wet: false,
-                        country: &country,
-                    light: &LightMap::new(),
-                    lantern: false,
-                };
-                critters.update(&around, 1.0 / 30.0);
-                most = most.max(critters.count(Kind::Firefly));
-            }
-            most
-        };
-        assert_eq!(most(Biome::Savanna), 0, "fireflies over a waterhole in the savanna");
-        assert_eq!(most(Biome::Beach), 0, "fireflies on a salt shore");
-        assert!(most(Biome::Plains) > 0, "no fireflies over a warm meadow pond at dusk");
-    }
-
-    #[test]
-    fn a_butterfly_in_a_dark_cell_is_drawn_dark_and_one_in_the_open_is_not() {
-        // "лягушки игнорируют освещение": every critter was drawn with a
-        // constant full-sky light word. The frogs that found it are the
-        // server's now, and the rule is everybody's: one butterfly resting
-        // in the open and one in a sealed pocket in the rock under it, each
-        // built alone; the light word is the low sixteen bits of `packed`,
-        // the layer the rest.
-        let mut world = meadow(false, false);
-        let mut chunk = world.get(ChunkPos::new(0, 0)).unwrap().clone();
-        chunk.set(3, 5, 3, BLOCK_AIR);
-        world.insert(chunk);
-        let mut light = LightMap::new();
-        for cx in -1..=1 {
-            for cz in -1..=1 {
-                light.load_chunk(&world, ChunkPos::new(cx, cz));
-            }
-        }
-        let words = |at: Vec3| {
-            let mut critters = Critters::new();
-            let butterfly = Critter { kind: Kind::Butterfly, state: State::Resting, ..critters.blank(at) };
-            critters.add(butterfly);
-            let (mut vertices, mut indices) = (Vec::new(), Vec::new());
-            let layers = FaceLayers::empty_for_test();
-            critters.build_into(Vec3::ZERO, Vec3::X, Vec3::Y, &layers, &light, &mut vertices, &mut indices);
-            assert!(!vertices.is_empty(), "no butterfly drawn at {at:?}");
-            vertices.iter().map(|v| v.packed & 0xFFFF).collect::<Vec<u32>>()
-        };
-        let dark = pack_light(0, 0, 3, 0);
-        for word in words(Vec3::new(3.5, 5.0, 3.5)) {
-            assert_eq!(word, dark, "a butterfly shut in the rock was drawn with light word {word:#x}");
-        }
-        let open = pack_light(15, 0, 3, 0);
-        for word in words(Vec3::new(8.5, 11.0, 8.5)) {
-            assert_eq!(word, open, "a butterfly in the open was drawn with light word {word:#x}");
-        }
-    }
-
-    /// What the pool costs a frame, full.
-    ///
-    /// ```text
-    /// cargo test -p primitive_client --lib what_the_small_life_costs_a_frame -- --ignored --nocapture
-    /// ```
-    #[test]
-    #[ignore = "a measurement, not an assertion"]
-    fn what_the_small_life_costs_a_frame() {
-        let world = meadow(true, true);
-        let mut critters = Critters::new();
-        let player = Vec3::new(8.0, 11.0, 8.0);
-        run(&mut critters, &world, player, summer(0.85), warm(), 60.0, |_| {});
-        let layers = FaceLayers::empty_for_test();
-        let light = LightMap::new();
-        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
-        let country = |_: i32, _: i32, _: i32| (Biome::Swamp, warm(), 1.0);
-        let started = std::time::Instant::now();
-        const FRAMES: u32 = 600;
-        for _ in 0..FRAMES {
-            let around = Surroundings { chunks: &world, player, world_time: summer(0.85), wet: false, country: &country, light: &light, lantern: false };
-            critters.update(&around, 1.0 / 60.0);
-            vertices.clear();
-            indices.clear();
-            critters.build_into(Vec3::ZERO, Vec3::X, Vec3::Y, &layers, &light, &mut vertices, &mut indices);
-        }
-        println!(
-            "critters: {} alive, {:.1} us a frame to think and build, {} vertices",
-            critters.len(),
-            started.elapsed().as_secs_f64() * 1e6 / FRAMES as f64,
-            vertices.len()
-        );
-    }
-
-    /// The light over a test world, worked out as the game does.
-    fn lit(chunks: &ChunkManager) -> LightMap {
-        let mut light = LightMap::new();
-        for cx in -1..=1 {
-            for cz in -1..=1 {
-                light.load_chunk(chunks, ChunkPos::new(cx, cz));
-            }
-        }
-        light
-    }
-
-    /// `run`, with the world's light and a torch in the hand or not, and the
-    /// bats' cap asserted every frame.
-    #[allow(clippy::too_many_arguments)]
-    fn run_lit(
-        critters: &mut Critters,
-        chunks: &ChunkManager,
-        light: &LightMap,
-        player: Vec3,
-        time: f32,
-        lantern: bool,
-        seconds: f32,
-        mut each: impl FnMut(&Critters),
-    ) {
-        let country = |_: i32, _: i32, _: i32| (Biome::Plains, warm(), 1.0);
-        for frame in 0..(seconds * 30.0) as usize {
-            let around = Surroundings {
-                chunks,
-                player,
-                world_time: time + frame as f32 / 30.0 / 1200.0,
-                wet: false,
-                country: &country,
-                light,
-                lantern,
-            };
-            critters.update(&around, 1.0 / 30.0);
-            assert!(critters.count(Kind::Bat) <= MAX_BATS, "{} bats, over the cap", critters.count(Kind::Bat));
-            each(critters);
-        }
-    }
-
-    /// A sealed cavern in the stone under the meadow: air at y = 3..=7 over
-    /// twenty blocks square, with the stone and the turf -- three courses --
-    /// over it.
-    fn cavern() -> ChunkManager {
-        let mut cells = Vec::new();
-        for x in -6..14 {
-            for z in -6..14 {
-                for y in 3..=7 {
-                    cells.push(((x, y, z), BLOCK_AIR));
-                }
-            }
-        }
-        meadow_with(false, false, &cells)
-    }
-
-    /// A stone hill from x = 10 to 30 with a gallery two wide and two high
-    /// driven into it from its west face at z = 4..=5, nineteen blocks deep:
-    /// light at the mouth, dark at the back.
-    fn hill_with_a_gallery() -> ChunkManager {
-        let mut cells = Vec::new();
-        for x in 10..=30 {
-            for z in -4..=12 {
-                for y in 11..=15 {
-                    let gallery = x <= 28 && (4..=5).contains(&z) && y <= 12;
-                    if !gallery {
-                        cells.push(((x, y, z), BLOCK_STONE));
-                    }
-                }
-            }
-        }
-        meadow_with(false, false, &cells)
-    }
-
-    #[test]
-    fn bats_live_only_in_dark_hollows_under_the_ground_and_never_on_the_surface() {
-        let cave = cavern();
-        let light = lit(&cave);
-        let mut critters = Critters::new();
-        let mut most = 0;
-        run_lit(&mut critters, &cave, &light, Vec3::new(4.5, 3.0, 4.5), summer(0.95), false, 30.0, |c| {
-            for bat in c.live.iter().filter(|b| b.kind == Kind::Bat) {
-                let sky = sky_light(&light, bat.position.as_vec3());
-                assert!(sky.is_some_and(|sky| sky <= BAT_DARK_SKY), "a bat in the cavern at {:?} is in sky light {sky:?}", bat.position);
-            }
-            most = most.max(c.count(Kind::Bat));
-        });
-        assert!(most > 0, "a player in a dark cavern at midnight met no bats");
-
-        // The same world without the hollow, walked at midnight and at dusk.
-        let field = meadow(false, false);
-        let light = lit(&field);
-        for hour in [0.95, 0.78, 0.5] {
-            let mut critters = Critters::new();
-            run_lit(&mut critters, &field, &light, Vec3::new(8.0, 11.0, 8.0), summer(hour), false, 20.0, |c| {
-                assert_eq!(c.count(Kind::Bat), 0, "a bat over a meadow with no cave under it, at hour {hour}");
-            });
-        }
-
-        // A dark hut on the meadow -- one course of roof -- is not a cave.
-        let mut hut = Vec::new();
-        for x in 4..=12 {
-            for z in 4..=12 {
-                hut.push(((x, 14, z), BLOCK_STONE));
-                if x == 4 || x == 12 || z == 4 || z == 12 {
-                    for y in 11..14 {
-                        hut.push(((x, y, z), BLOCK_STONE));
-                    }
-                }
-            }
-        }
-        let barn = meadow_with(false, false, &hut);
-        let light = lit(&barn);
-        let mut critters = Critters::new();
-        run_lit(&mut critters, &barn, &light, Vec3::new(8.5, 11.0, 8.5), summer(0.95), false, 20.0, |c| {
-            assert_eq!(c.count(Kind::Bat), 0, "bats roosting under a hut's one course of roof");
-        });
-    }
-
-    #[test]
-    fn at_dusk_bats_stream_out_of_a_cave_mouth_and_at_noon_the_open_has_none() {
-        let hill = hill_with_a_gallery();
-        let light = lit(&hill);
-        let in_front = Vec3::new(8.5, 11.0, 4.5);
-
-        let mut critters = Critters::new();
-        let mut emerged = 0;
-        let mut out_in_the_open = false;
-        run_lit(&mut critters, &hill, &light, in_front, summer(0.76), false, 40.0, |c| {
-            for bat in c.live.iter().filter(|b| b.kind == Kind::Bat) {
-                assert_eq!(bat.state, State::Emerging, "a bat out of its roost at dusk that is not leaving the cave");
-                out_in_the_open |= bat.position.x < 10.0;
-            }
-            emerged = emerged.max(c.count(Kind::Bat));
-        });
-        assert!(emerged > 0, "no bats came out of a dark gallery at dusk");
-        assert!(out_in_the_open, "the bats at dusk never got out of the hill");
-
-        let mut critters = Critters::new();
-        run_lit(&mut critters, &hill, &light, in_front, summer(0.5), false, 40.0, |c| {
-            assert_eq!(c.count(Kind::Bat), 0, "bats in front of a cave at noon");
-        });
-
-        // ...and at noon, inside, there is a colony, and it keeps to the dark.
-        let mut critters = Critters::new();
-        let mut inside = 0;
-        run_lit(&mut critters, &hill, &light, Vec3::new(24.5, 11.0, 4.5), summer(0.5), false, 40.0, |c| {
-            for bat in c.live.iter().filter(|b| b.kind == Kind::Bat) {
-                let sky = sky_light(&light, bat.position.as_vec3());
-                assert!(
-                    sky.is_some_and(|sky| sky <= BAT_DARK_SKY + 2),
-                    "a roosting bat at noon strayed to {:?}, sky light {sky:?}",
-                    bat.position
-                );
-            }
-            inside = inside.max(c.count(Kind::Bat));
-        });
-        assert!(inside > 0, "no colony at the dark back of the gallery");
-    }
-
-    #[test]
-    fn a_roosting_colony_goes_up_round_a_player_and_from_further_off_round_a_torch() {
-        let cave = cavern();
-        let light = lit(&cave);
-        let mut critters = Critters::new();
-        let corner = Vec3::new(-5.5, 3.0, -5.5);
-        run_lit(&mut critters, &cave, &light, corner, summer(0.5), false, 30.0, |_| {});
-        let hanging = critters
-            .live
-            .iter()
-            .find(|c| c.kind == Kind::Bat && c.state == State::Resting)
-            .copied()
-            .expect("no bat hanging in a dark cavern at noon after half a minute");
-        // A player whose head is eight blocks off: past a bat's wariness of a
-        // person, inside its wariness of a torch.
-        let eight_off = hanging.position.as_vec3() + Vec3::new(8.0, 0.0, 0.0) - Vec3::Y * 1.5;
-        let state = |critters: &Critters| critters.live.iter().find(|c| c.id == hanging.id).map(|c| c.state);
-        run_lit(&mut critters, &cave, &light, eight_off, summer(0.5), false, 1.0, |_| {});
-        assert_eq!(state(&critters), Some(State::Resting), "a bat took flight from a player eight blocks off in the dark");
-        run_lit(&mut critters, &cave, &light, eight_off, summer(0.5), true, 1.0, |_| {});
-        assert_ne!(state(&critters), Some(State::Resting), "a bat hung on with a torch eight blocks off");
-    }
-
-    /// The closest two bats of one state come, and how far the colony's
-    /// bats lie on average from their own middle.
-    fn crowding(c: &Critters, state: impl Fn(State) -> bool) -> Option<(f32, f32, usize)> {
-        let bats: Vec<Vec3> =
-            c.live.iter().filter(|b| b.kind == Kind::Bat && !b.leaving && state(b.state)).map(|b| b.position.as_vec3()).collect();
-        if bats.len() < 3 {
-            return None;
-        }
-        let middle = bats.iter().copied().sum::<Vec3>() / bats.len() as f32;
-        let spread = bats.iter().map(|b| (*b - middle).length()).sum::<f32>() / bats.len() as f32;
-        let mut closest = f32::INFINITY;
-        for (i, a) in bats.iter().enumerate() {
-            for b in &bats[i + 1..] {
-                closest = closest.min((*a - *b).length());
-            }
-        }
-        Some((closest, spread, bats.len()))
-    }
-
-    /// **"летучие мыши скапливаются в одном пикселе"**: a colony flying in
-    /// a gallery too narrow for most of its wander points came down on the
-    /// one point every refused wander fell back to -- its home -- and hung
-    /// there as a single dark speck with wings. Five minutes of night in
-    /// the gallery and in the open cavern, every frame looked at.
-    #[test]
-    fn a_colony_never_collapses_to_one_point_in_flight_or_at_its_roost() {
-        for (name, world, player, by_day) in [
-            ("gallery", hill_with_a_gallery(), Vec3::new(14.5, 11.0, 4.5), Vec3::new(24.5, 11.0, 4.5)),
-            ("cavern", cavern(), Vec3::new(-5.5, 3.0, -5.5), Vec3::new(-5.5, 3.0, -5.5)),
-        ] {
-            let light = lit(&world);
-            let mut critters = Critters::new();
-            let (mut frames, mut huddled, mut tightest) = (0usize, 0usize, f32::INFINITY);
-            run_lit(&mut critters, &world, &light, player, summer(0.95), false, 300.0, |c| {
-                if let Some((closest, spread, _)) = crowding(c, |s| matches!(s, State::Flying | State::Fleeing)) {
-                    frames += 1;
-                    tightest = tightest.min(spread);
-                    if closest < 0.12 {
-                        huddled += 1;
-                    }
-                }
-            });
-            println!("{name}: {frames} frames of a flying colony, {huddled} with two bats in one place, tightest spread {tightest:.2}");
-            assert!(frames > 0, "no colony flew in the {name} at night");
-            assert!(tightest > 0.25, "the colony in the {name} drew in to {tightest:.2} of a block about its middle");
-            assert!(
-                (huddled as f32) < frames as f32 * 0.05,
-                "two bats of the colony in the {name} were in one place in {huddled} of {frames} frames"
-            );
-
-            // By day, hung from the roof: side by side, never one on another.
-            let mut critters = Critters::new();
-            let mut hung = 0usize;
-            run_lit(&mut critters, &world, &light, by_day, summer(0.5), false, 120.0, |c| {
-                let hanging: Vec<Vec3> =
-                    c.live.iter().filter(|b| b.kind == Kind::Bat && b.state == State::Resting).map(|b| b.position.as_vec3()).collect();
-                for (i, a) in hanging.iter().enumerate() {
-                    for b in &hanging[i + 1..] {
-                        assert!((*a - *b).length() >= BAT_HANG_APART - 1e-3, "two bats hung {:.3} apart at {a:?}", (*a - *b).length());
-                    }
-                }
-                hung = hung.max(hanging.len());
-            });
-            println!("{name}: at most {hung} hanging at once");
-            // The gallery's colony roosts at its dark back, too close to
-            // anywhere a player can stand in the dark to stay hung; the
-            // cavern's is left alone.
-            if name == "cavern" {
-                assert!(hung >= 3, "no colony hung from the roof of the {name} by day");
-            }
-        }
-    }
-}
+#[path = "critters_tests.rs"]
+mod tests;

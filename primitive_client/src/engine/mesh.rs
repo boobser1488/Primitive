@@ -100,7 +100,17 @@ pub struct Vertex {
     /// bits 5..9    v, 0..=31
     /// bits 10..14  cells of water under a water lid, 0 elsewhere (see
     ///              `WATER_DEPTH_SHIFT`)
-    /// bits 15..28  spare (a fine coordinate uses 0..27, see `FINE_UV_BIT`)
+    /// bits 15..19  how far a plant's corner stands over its root, and
+    ///              whether it is one of the turf's blades (`engine::sway`)
+    /// bit  20      the top of open ground (`GROUND_UV_BIT`)
+    /// bit  21      a plant rooted in it (`ROOTED_UV_BIT`)
+    /// bit  22      the cut of a turf (`CUT_UV_BIT`)
+    /// bit  23      sampled where it lies in the world (`WORLD_UV_BIT`)
+    /// bit  24      a place inside one picture, which can sway
+    ///              (`PART_UV_BIT`); then `u` and `v` are bits 0..13
+    /// bits 25..28  a plant corner's root cell, for the wind
+    ///              (`sway::ANCHOR_SHIFT`); a fine coordinate uses 0..27
+    ///              (see `FINE_UV_BIT`) and never sways
     /// bits 29..30  the layer's tenth and eleventh bits (`LAYER_TOP_SHIFT`)
     /// bit  31      `FINE_UV_BIT`
     /// ```
@@ -317,6 +327,159 @@ pub const FINE_UV_BIT: u32 = 1 << 31;
 /// keeps each rock's colour (a cut in granite is granite) and costs a branch
 /// on fragments that nearly never take it.
 pub const CHIPPED_BIT: u32 = 1 << 28;
+/// "This face is the top of open ground" -- a meadow, a beach, bare earth
+/// (`FaceLayers::is_ground`). Must match `GROUND_UV_BIT` in shader.wgsl,
+/// which lays the ground's own large-scale variation over such a face:
+/// lusher and drier patches tens of blocks across, clover, thin turf, so
+/// that a meadow seen from a hill is a meadow and not a board of identical
+/// tiles (`ground_variation`).
+///
+/// **Bit 20 of the `uv` word, on a plain cell coordinate only.** A fine
+/// coordinate has no bit to spare and water reads the word its own way, so
+/// neither is marked: a part-dug block's faces and the sides of a lip are
+/// not the open meadow, and the top of a lip is written as a plain
+/// coordinate for exactly this reason (see the face loop).
+///
+/// **Marked after the faces are made, by layer** (`mark_ground`), not where
+/// each face is made: the merge makes rectangles of many cells, a lone face
+/// is made at three other places, and one pass over the upward bucket at
+/// the end sees every one of them.
+pub const GROUND_UV_BIT: u32 = 1 << 20;
+/// "This is a plant growing out of the ground" -- a tuft, a flower, the
+/// turf's own blades: everything in the sprite bucket that wears the
+/// climate's tint. Must match `ROOTED_UV_BIT` in shader.wgsl. The meadow's
+/// lush and dry patches move the climate of the turf, and a tuft standing
+/// in a patch has to move with it, or a lush patch is drawn with the tufts
+/// of a dry one -- the tuft and the turf are held to one green on purpose
+/// (`a_tuft_of_tall_grass_is_the_same_green_as_the_turf_it_grows_out_of`).
+pub const ROOTED_UV_BIT: u32 = 1 << 21;
+/// "This face is the cut of a turf" -- an open side wearing the turf's side
+/// picture (`ground::turf_riser` says which). Must match `CUT_UV_BIT` in
+/// shader.wgsl, which hangs the mat's roots, moss and blades from the band
+/// of humus under its top edge (`cut_fringe`): one strand a texel wide, each
+/// as long as a hash of the world column it hangs in says, so two cuts side
+/// by side are never one picture stamped twice. Marked by layer, after the
+/// faces are made, as the ground is (`mark_ground`).
+pub const CUT_UV_BIT: u32 = 1 << 22;
+/// "This upward face wears its picture where it lies in the world": the
+/// vertex shader takes the coordinate from the corner's own x and z instead
+/// of from the cells in this word. Must match `WORLD_UV_BIT` in shader.wgsl.
+///
+/// **For the top of a lip (`TurfLip`), which is a sixteenth wide and has to
+/// be the meadow.** It needs two things at once that the word had never
+/// given one face: the ground's variation, which only a plain coordinate
+/// can carry (`GROUND_UV_BIT`), and a place in the picture a sixteenth of a
+/// cell from the next whole cell, which only a fine one can. Written as a
+/// plain coordinate, the top of every lip wore the whole sixteen rows of
+/// the meadow's picture squeezed into its one sixteenth -- and turned a
+/// quarter on a lip along x -- which a sampler minifies sixteen to one
+/// across the brow and not at all along it: a streaked, smeared line
+/// laid along the top of every bank, step and pit, a hair above the grass
+/// it was meant to continue ("на ребре земляного блока есть бортик -- у
+/// него проблема с текстурой сверху"). With this bit the strip wears the
+/// sixteenth of the picture that lies under it, as though the meadow's own
+/// top went on a texel past its block, which is what the lip is.
+///
+/// **Rejected: a fine coordinate and no variation** -- the strip in the
+/// picture's own green beside a meadow tinted lush or dry, a line drawn
+/// along every bank the other way. **Rejected: the world coordinate for
+/// every top of open ground** -- the same picture on a plain top, since no
+/// ground turns its picture (`blocks::Definition::turns`), but every merged
+/// rectangle of the world would then trust that, and a ground that one day
+/// does turn would lose it without a word.
+pub const WORLD_UV_BIT: u32 = 1 << 23;
+
+#[cfg(test)]
+thread_local! {
+    /// Set by a tool to mesh on this thread without the lips, for the
+    /// "before" of a picture taken in this binary
+    /// (`ground_repro::what_a_cut_of_turf_looks_like`).
+    pub(crate) static NO_TURF_LIPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set by a test about the lips themselves to mesh on this thread with
+    /// them, as `PRIMITIVE_OPT_TURF_LIPS=1` draws them in the game: they are
+    /// off unless asked for (`opt::turf_lips`).
+    pub(crate) static TURF_LIPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set by a tool to mesh on this thread as the meadow was before its
+    /// blades crossed the seams and before a lip's top wore the meadow's own
+    /// texels -- the "before" of `seams_repro`, taken in the same binary.
+    pub(crate) static SEAMS_AS_BEFORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set by a tool to mesh on this thread with the top of a lowered block
+    /// of loose ground cut and chipped, as it was -- the "before" of
+    /// `sand_lip_repro`, taken in the same binary.
+    pub(crate) static GROUND_LIPS_AS_BEFORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set by a tool to mesh a part block's faces that stand inside its own
+    /// cell as every other face is, culled by whatever is beside the cell --
+    /// the "before" of `part_block_repro`, taken in the same binary.
+    pub(crate) static PARTS_CULLED_AS_BEFORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set by a tool to mesh a fern's and a bracken's shapes standing still,
+    /// as they did before their fronds could sway (`PART_UV_BIT`) -- the
+    /// "before" of `break_repro`, taken in the same binary.
+    pub(crate) static FERNS_STIFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// **The lip of a cut of turf**: the sod mat standing a sixteenth proud of
+/// the face under it, with a few strands hanging from it.
+///
+/// **Drawn only with `PRIMITIVE_OPT_TURF_LIPS=1`** (`opt::turf_lips`). The
+/// owner asked for voxels here, and then, seeing them along every bank from
+/// a player's eye, for "the pixel 3D rims on blocks" to go: a mat a sixteenth
+/// thick and its strands a texel square are a row of tiny cubes on the edge
+/// of the block and teeth under it, and they read as a fault of the block
+/// rather than as sod. The cut keeps its painted band and the strands the
+/// shader hangs (`cut_fringe`), which is what a coarse chunk always drew.
+/// The lips are still found and kept here, so the switch is the picture
+/// before, from the same binary.
+///
+/// "The owner wants voxels, not just paint": the top sixteenth of the turf
+/// overhangs the cut by a sixteenth, so the brow of every bank, pit and
+/// whole step is a mat of grass over a darker face rather than a green
+/// square on a brown one, and from its underside hang one to three strands a
+/// sixteenth thick -- moss where the climate is wet, blades of grass on a
+/// meadow, straw in the dry country (`push_turf_lip`).
+///
+/// **Inside the voxel grid, and outside the rules.** Every box is whole
+/// sixteenths, as everything drawn is (`logic::voxel_grid`); the lip stands in
+/// the open cell in front of the face, which the collider and the aim never
+/// look at for drawing -- both ask `geometry::block_box`, and the block is the
+/// whole cube it always was. A player pressed against the bank stands a third
+/// of a block off it, so a sixteenth of mat is never inside the eye.
+///
+/// **No crack where it meets the meadow.** The lip is a model's box, grown by
+/// `BITE` like every box, so its top overlaps the meadow's own top by a hair
+/// instead of meeting it edge to edge: there is no T-junction between the
+/// lip and a merged rectangle of turf to open a hole along the brow (the
+/// "white dots" `direct_marks` exists for), because the two never share an
+/// edge.
+///
+/// **Only in a fine chunk.** A sixteenth is half a pixel at thirty blocks and
+/// nothing past it, and a coarse chunk is ground a long way off; there the
+/// painted band is the whole of the cut (`cut_fringe`). Measured: a chunk of
+/// the downs has a dozen cells of cut against five hundred risers, so the
+/// lips are a few hundred triangles where the chunk is nine thousand.
+#[derive(Clone, Copy, Debug)]
+struct TurfLip {
+    /// The cell, as the chunk counts it.
+    at: [i32; 3],
+    /// ...and as the world does, for the strands' hash.
+    world: [i32; 3],
+    /// Which face of the cell is the cut.
+    face: usize,
+    /// The turf whose mat it is.
+    id: BlockId,
+    /// The light of the open cell in front of the face.
+    light: u8,
+    /// The climate's tint of the turf.
+    tint: u32,
+    /// For a lip along an x face: whether the turf is open to the air along
+    /// z at each end, -z and +z. See `push_turf_lip` for what that closes.
+    open_ends: [bool; 2],
+    /// What the year has made of its column (`engine::year`): a lip of an
+    /// autumn meadow is straw like the meadow.
+    year: crate::engine::year::Pick,
+    /// Whether snow lies on the turf (`Turn::Snowed`): the mat proud of the
+    /// cut is under it too, its top white and its front capped.
+    snowed: bool,
+}
 
 // ---- what a *water* vertex puts in the coordinate word ----
 //
@@ -432,6 +595,34 @@ const FINE_MASK: u32 = (1 << FINE_V_SHIFT) - 1;
 /// Steps of a fine coordinate per picture. Must match `FINE_UNITS` in
 /// shader.wgsl.
 pub(crate) const FINE_UNITS: f32 = 256.0;
+
+/// Set in a plain (not fine) `Vertex::uv` when the coordinate is **a place
+/// inside one picture that the wind may still move**: `u` in the seven bits
+/// from nought and `v` in the seven above them, in [`PART_UNITS`]ths of a
+/// picture, and the reach where a plain coordinate keeps it
+/// (`sway::SWAY_SHIFT`). Must match `PART_UV_BIT` in shader.wgsl.
+///
+/// **Written for the fern** ("у папоротника не анимируется верхняя часть").
+/// A frond wears exactly the piece of its picture under it, which only a
+/// fine coordinate could say, and a fine coordinate fills the word to bit 27
+/// -- so the reach had nowhere to go, `Vertex::swaying` left it off, and a
+/// bracken's stalk bent in the wind under fronds that stood still. A frond
+/// never needs more than its one picture, so seven bits an axis is room
+/// enough, and the reach keeps its own five.
+///
+/// Rejected: **the reach in the fine word's top bits**, flagged by
+/// `CHIPPED_BIT` -- one bit with two meanings that only the pass could tell
+/// apart; and **a coarser fine coordinate for everything** -- every model
+/// in the game would lose the precision it was made for, for one plant.
+pub const PART_UV_BIT: u32 = 1 << 24;
+/// Steps of a part coordinate per picture: a quarter of a texel, which is
+/// as fine as a frond's outline is drawn (`plant_model::FROND_OUTLINE`, in
+/// half texels at the rachis and thirds down it). Must match `PART_UNITS`
+/// in shader.wgsl.
+pub(crate) const PART_UNITS: f32 = 64.0;
+/// Where `v` starts in a part coordinate. Must match shader.wgsl.
+const PART_V_SHIFT: u32 = 7;
+const PART_MASK: u32 = (1 << PART_V_SHIFT) - 1;
 
 /// The longest run a merged rectangle may cover, in cells.
 ///
@@ -698,16 +889,18 @@ pub fn pack_tint(temperature: f32, humidity: f32) -> u32 {
 // that crop taught still stands in `with_fine_uv`'s callers: a material is
 // cut and a picture with a feature in it is not (`animal_model::Skin::tiles`).
 
+// **The layout is Bad Engine's** (`bad_engine_render::vertex::TERRAIN_*`,
+// step 8b-2c): a pipeline over the terrain needs the stride and the
+// attributes, not what the bits mean, and the shadow's casters and the
+// mirror are built in the engine's half. This struct is the one that fills
+// it, and it may not grow or shrink without the engine's layout knowing.
+const _: () = assert!(std::mem::size_of::<Vertex>() as u64 == bad_engine_render::vertex::TERRAIN_STRIDE);
+
 impl Vertex {
     /// Location 2 is the per-draw chunk offset and belongs to the
     /// instance buffer, which is why the coordinate is location 3 rather
-    /// than filling the gap. Renumbering would have meant editing every
-    /// shader that reads the instance attribute for no gain.
-    pub const ATTRS: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![
-        0 => Float32x3,
-        1 => Uint32,
-        3 => Uint32,
-    ];
+    /// than filling the gap -- the engine's `TERRAIN_ATTRS`, which says why.
+    pub const ATTRS: [wgpu::VertexAttribute; 3] = bad_engine_render::vertex::TERRAIN_ATTRS;
 
     /// Builds a vertex from the four things the mesher actually knows.
     ///
@@ -751,6 +944,15 @@ impl Vertex {
                 | ((tint & 0xFF) << TINT_SHIFT),
             uv: u | (v << V_SHIFT) | (((tex_layer >> 9) & 0b11) << LAYER_TOP_SHIFT),
         }
+    }
+
+    /// The same vertex, wearing a place inside one picture that the wind may
+    /// still bend (`PART_UV_BIT`): `uv` in pictures, nought to one. Call
+    /// `swaying` after it, as on a plain coordinate.
+    pub fn with_part_uv(mut self, uv: [f32; 2]) -> Self {
+        let part = |c: f32| ((c * PART_UNITS).round().max(0.0) as u32).min(PART_MASK);
+        self.uv = (self.uv & LAYER_TOP_MASK) | PART_UV_BIT | part(uv[0]) | (part(uv[1]) << PART_V_SHIFT);
+        self
     }
 
     /// The same vertex, wearing a place in the picture instead of a count
@@ -818,6 +1020,16 @@ impl Vertex {
         self
     }
 
+    /// Names the cell this corner's plant is rooted in, whose corner is
+    /// `root` (x and z, local), so the wind reads one phase for the whole
+    /// plant (`sway::ANCHOR_SHIFT`). On the same coordinates `swaying` is.
+    pub fn anchored(mut self, root: [f32; 2]) -> Self {
+        if self.uv & FINE_UV_BIT == 0 && self.packed & TRANSLUCENT_BIT == 0 {
+            self.uv |= crate::engine::sway::anchor_bits(root, [self.position[0], self.position[2]]);
+        }
+        self
+    }
+
     /// The decoders, mirroring what the shader does. Used by the tests
     /// that check the packing round-trips -- a silent mismatch here
     /// shows up as the whole world wearing the wrong textures.
@@ -833,6 +1045,12 @@ impl Vertex {
             return [
                 (self.uv & FINE_MASK) as f32 / FINE_UNITS,
                 ((self.uv >> FINE_V_SHIFT) & FINE_MASK) as f32 / FINE_UNITS,
+            ];
+        }
+        if self.uv & PART_UV_BIT != 0 {
+            return [
+                (self.uv & PART_MASK) as f32 / PART_UNITS,
+                ((self.uv >> PART_V_SHIFT) & PART_MASK) as f32 / PART_UNITS,
             ];
         }
         [
@@ -869,39 +1087,16 @@ impl Vertex {
     }
 
     pub fn layout() -> wgpu::VertexBufferLayout<'static> {
-        wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<Vertex>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &Self::ATTRS,
-        }
+        bad_engine_render::vertex::terrain_layout()
     }
 
     /// Where the chunk this vertex belongs to actually is, as one value
-    /// per draw rather than one per vertex.
-    ///
-    /// **This is what makes a vertex position a small number.** A vertex
-    /// used to carry its absolute place in the world, and an `f32` a
-    /// million blocks from the origin has about six centimetres between
-    /// one representable value and the next -- so out where players
-    /// actually go the mesh itself was quantised, block faces no longer
-    /// met, and the whole world shimmered as the camera moved. Now a
-    /// vertex says where it is *inside its chunk*, which is a number
-    /// between -1 and 17, and this says where the chunk is relative to
-    /// the camera. Both stay small, and small is exact.
-    ///
-    /// An instance attribute rather than a uniform because the terrain
-    /// is already one `draw_indexed` per chunk out of shared buffers:
-    /// the draw call selects the instance, so the offset costs one
-    /// buffer bind for the whole world and no extra state per chunk.
-    pub const INSTANCE_ATTRS: [wgpu::VertexAttribute; 1] =
-        wgpu::vertex_attr_array![2 => Float32x4];
+    /// per draw -- the engine's `TERRAIN_INSTANCE_ATTRS`, which says why
+    /// that is what keeps a vertex position a small, exact number.
+    pub const INSTANCE_ATTRS: [wgpu::VertexAttribute; 1] = bad_engine_render::vertex::TERRAIN_INSTANCE_ATTRS;
 
     pub fn instance_layout() -> wgpu::VertexBufferLayout<'static> {
-        wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<[f32; 4]>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &Self::INSTANCE_ATTRS,
-        }
+        bad_engine_render::vertex::terrain_instance_layout()
     }
 }
 
@@ -913,193 +1108,8 @@ pub fn pack_light(sky: u8, block: u8, ao: u8, face: u8) -> u32 {
         | ((face.min(5) as u32) << 10)
 }
 
-/// Which way each of the six faces of `faces()` looks: the axis and the
-/// sign of its outward normal, in the same order. A face is a back face
-/// from any eye on the other side of its plane along that axis, which is
-/// all the renderer needs to leave a whole group of them out -- see
-/// `renderer::solid_ranges_facing`. Kept as a table rather than read
-/// out of `faces()` because it is consulted for every chunk of every
-/// frame, and a test holds the two together.
-pub const FACE_OUTWARD: [(usize, i32); 6] = [(1, 1), (1, -1), (0, 1), (0, -1), (2, 1), (2, -1)];
-
-pub struct Face {
-    pub corners: [[f32; 3]; 4],
-    /// Offset to the cell this face looks into.
-    neighbor: [i32; 3],
-    /// Index of the axis the normal runs along (0 = x, 1 = y, 2 = z).
-    normal_axis: usize,
-}
-
-/// Texture coordinates for one corner of one face.
-///
-/// **This used to be a single shared `FACE_UVS` array applied to every
-/// face.** Because each face lists its corners in its own winding order,
-/// the same four UVs landed on different corners per face -- so side
-/// textures came out rotated 90 degrees and some were mirrored. With a
-/// uniform stone texture nobody notices; with a grass side texture the
-/// green strip ends up running vertically.
-///
-/// The rule: `v = 0` is the top of the image, so on any vertical face
-/// `v` must follow `1 - y`. `u` must increase to the right *as seen from
-/// outside the block*, which is a different world axis for each face:
-///
-/// | face | outside observer looks along | their right | u    | v     |
-/// |------|------------------------------|-------------|------|-------|
-/// | +Y   | -Y (down)                    | +X          | x    | z     |
-/// | -Y   | +Y (up)                      | +X          | x    | 1 - z |
-/// | +X   | -X                           | -Z          | 1 - z| 1 - y |
-/// | -X   | +X                           | +Z          | z    | 1 - y |
-/// | +Z   | -Z                           | +X          | x    | 1 - y |
-/// | -Z   | +Z                           | -X          | 1 - x| 1 - y |
-#[inline]
-pub fn face_uv(face_index: usize, corner: [f32; 3]) -> [f32; 2] {
-    let [x, y, z] = corner;
-    match face_index {
-        0 => [x, z],             // +Y top
-        1 => [x, 1.0 - z],       // -Y bottom
-        2 => [1.0 - z, 1.0 - y], // +X east
-        3 => [z, 1.0 - y],       // -X west
-        4 => [x, 1.0 - y],       // +Z south
-        _ => [1.0 - x, 1.0 - y], // -Z north
-    }
-}
-
-/// Which axis of the cube each half of `face_uv`'s answer reads, and
-/// whether it reads it backwards.
-///
-/// `face_uv` is written as six literal expressions because that is the
-/// clearest way to say what a block face's texture does. A *merged*
-/// rectangle needs the same six answers scaled -- tile `w` times along
-/// one axis and `h` along the other -- and scaling a literal is not
-/// something a literal supports. This is the same table said in a form
-/// arithmetic can use, and `face_uv_agrees_with_its_own_axis_table`
-/// holds the two to each other.
-const UV_SOURCE: [[(usize, bool); 2]; 6] = [
-    [(0, false), (2, false)], // 0 +Y: [x, z]
-    [(0, false), (2, true)],  // 1 -Y: [x, 1 - z]
-    [(2, true), (1, true)],   // 2 +X: [1 - z, 1 - y]
-    [(2, false), (1, true)],  // 3 -X: [z, 1 - y]
-    [(0, false), (1, true)],  // 4 +Z: [x, 1 - y]
-    [(0, true), (1, true)],   // 5 -Z: [1 - x, 1 - y]
-];
-
-/// `face_uv` for a quad that spans more than one cell.
-///
-/// `extent` is how many cells the quad covers along each axis; the one
-/// along the face normal is never read, because a face's texture never
-/// depends on the direction it faces. With every extent at one this
-/// returns exactly what `face_uv` returns, which is the property the
-/// tests pin.
-#[inline]
-fn spanning_uv(face_index: usize, corner: [f32; 3], extent: [f32; 3]) -> [f32; 2] {
-    UV_SOURCE[face_index].map(|(axis, flipped)| {
-        let along = if flipped { 1.0 - corner[axis] } else { corner[axis] };
-        along * extent[axis]
-    })
-}
-
-/// Turns a face's texture a quarter turn at a time.
-///
-/// **Why this is free.** A block face is mapped corner to corner, so the
-/// four texture coordinates on it are the four corners of the unit
-/// square -- and a quarter turn maps that set of four to itself. The
-/// rotated coordinate is therefore still nothing but zeroes and ones,
-/// which is exactly what the two bits in the vertex can hold. Nothing
-/// grows, no second texture is needed, and the mesher was already
-/// writing the corners out one at a time: *which* corner gets which
-/// coordinate is a choice rather than a computation.
-///
-/// **Why bother.** A 16x16 texture stamped across a hillside is a grid,
-/// and the eye picks a grid out from much further away than it picks out
-/// any single texture -- so a cliff face reads as wallpaper long before
-/// you can see what the wallpaper is of. Turning each face by a hash of
-/// where it is breaks the repeat without touching the art.
-///
-/// Only for faces whose texture has no up: see `types::texture_turns`,
-/// which is where that decision lives, because it is a property of the
-/// block rather than of the mesher.
-#[inline]
-pub fn turned_uv(uv: [f32; 2], turn: u32) -> [f32; 2] {
-    let [u, v] = uv;
-    match turn & 3 {
-        1 => [v, 1.0 - u],
-        2 => [1.0 - u, 1.0 - v],
-        3 => [1.0 - v, u],
-        _ => uv,
-    }
-}
-
-/// Face order must match `FACE_NORMALS` in shader.wgsl.
-pub fn faces() -> [Face; 6] {
-    [
-        // 0: +Y top
-        Face {
-            corners: [
-                [0.0, 1.0, 0.0],
-                [0.0, 1.0, 1.0],
-                [1.0, 1.0, 1.0],
-                [1.0, 1.0, 0.0],
-            ],
-            neighbor: [0, 1, 0],
-            normal_axis: 1,
-        },
-        // 1: -Y bottom
-        Face {
-            corners: [
-                [0.0, 0.0, 1.0],
-                [0.0, 0.0, 0.0],
-                [1.0, 0.0, 0.0],
-                [1.0, 0.0, 1.0],
-            ],
-            neighbor: [0, -1, 0],
-            normal_axis: 1,
-        },
-        // 2: +X east
-        Face {
-            corners: [
-                [1.0, 0.0, 0.0],
-                [1.0, 1.0, 0.0],
-                [1.0, 1.0, 1.0],
-                [1.0, 0.0, 1.0],
-            ],
-            neighbor: [1, 0, 0],
-            normal_axis: 0,
-        },
-        // 3: -X west
-        Face {
-            corners: [
-                [0.0, 0.0, 1.0],
-                [0.0, 1.0, 1.0],
-                [0.0, 1.0, 0.0],
-                [0.0, 0.0, 0.0],
-            ],
-            neighbor: [-1, 0, 0],
-            normal_axis: 0,
-        },
-        // 4: +Z south
-        Face {
-            corners: [
-                [1.0, 0.0, 1.0],
-                [1.0, 1.0, 1.0],
-                [0.0, 1.0, 1.0],
-                [0.0, 0.0, 1.0],
-            ],
-            neighbor: [0, 0, 1],
-            normal_axis: 2,
-        },
-        // 5: -Z north
-        Face {
-            corners: [
-                [0.0, 0.0, 0.0],
-                [0.0, 1.0, 0.0],
-                [1.0, 1.0, 0.0],
-                [1.0, 0.0, 0.0],
-            ],
-            neighbor: [0, 0, -1],
-            normal_axis: 2,
-        },
-    ]
-}
+pub use bad_engine_voxel::faces::{face_uv, faces, turned_uv, Face, FACE_OUTWARD};
+use bad_engine_voxel::faces::{spanning_uv, vertex_ao, UV_SOURCE};
 
 /// How much of the wall between two cells the neighbour covers, as a
 /// fraction of a full block face.
@@ -1323,8 +1333,11 @@ fn face_visible(
     //
     // Only in a coarse chunk or past the see-through canopy line -- the
     // two places the canopy is drawn solid, where there is no hole in a
-    // leaf to look into a crown through. With both settings at their
-    // "everywhere" ends nothing here changes at all.
+    // leaf to look into a crown through -- and, third, past
+    // `lod::CROWN_INSIDES_CHUNKS` in a see-through chunk, where the holes
+    // are still cut but are under a pixel and averaged shut by the mips, so
+    // no line of sight reaches the inside either. That third place is what
+    // ULTRA's "see-through everywhere" paid most of its cut-out pass for.
     if shell_crowns && leaves_against_leaves {
         return false;
     }
@@ -1450,18 +1463,6 @@ fn corner_brightness(ao: u8, (sky, block): (u8, u8)) -> u32 {
     (sky.max(block) as u32 + 1) * OCCLUDED[ao.min(3) as usize]
 }
 
-/// Classic voxel ambient occlusion: 0 = fully occluded corner (darkest),
-/// 3 = open (brightest).
-#[inline]
-fn vertex_ao(side1: bool, side2: bool, corner: bool) -> u8 {
-    if side1 && side2 {
-        // Both edges blocked: the corner cell can't be seen at all, so
-        // there's no point sampling it.
-        return 0;
-    }
-    3 - (side1 as u8 + side2 as u8 + corner as u8)
-}
-
 /// Builds a mesh for one chunk, in world-space coordinates already offset
 /// by the chunk's position (so the renderer can upload these vertices
 /// as-is, no per-draw transform needed).
@@ -1497,6 +1498,10 @@ pub struct MeshBuffers {
     /// Collected while meshing and appended at the end. Separate buffers
     /// only during the build.
     leaves: Vec<u32>,
+    /// The planes of the crowns in their bare months (`bare_crown`), kept
+    /// apart from the cubes until the end so they can close the leaf range:
+    /// see `twig_from`.
+    twigs: Vec<u32>,
     sprites: Vec<u32>,
     translucent: Vec<u32>,
     /// `indices[..solid_index_count]` is the solid pass,
@@ -1505,6 +1510,24 @@ pub struct MeshBuffers {
     pub solid_index_count: u32,
     pub leaf_end: u32,
     pub sprite_end: u32,
+    /// **Where the bare crowns' planes start**, inside the leaf range and
+    /// running to its end (`bare_crown`).
+    ///
+    /// A chunk whose crowns are shells sends its leaf range to the solid
+    /// pass (`leaves_solid`), where nothing is cut out: a plane of twigs
+    /// there is a square of the twigs' colour with nothing round it, and a
+    /// far winter wood would be a wood of grey-brown boards. So the planes go
+    /// last in the range, the solid pass stops here, and the cut-out pass
+    /// starts here instead of at `leaf_end` (`renderer::cutout_range`). In a
+    /// see-through chunk the whole range is cut out anyway, and this is only
+    /// where the cubes stop.
+    ///
+    /// Rejected: *the planes among the sprites*, which the cut-out pass
+    /// already draws past a solid chunk's leaves -- but only inside the
+    /// player's detail distance, so past it every far crown would be gone, a
+    /// field of poles; and *a chunk with planes in it cut out whole*, which
+    /// cuts its conifers' shells too and shows the sky through them.
+    pub twig_from: u32,
     /// Where each of the seven groups inside the solid range ends:
     /// first the faces that belong to no one direction -- racks, models,
     /// anything that is not a cube face -- then the cube faces looking
@@ -1557,6 +1580,14 @@ pub struct MeshBuffers {
     /// so what is drawn can never disagree with what was built while a
     /// rebuilt chunk is still on its way.
     pub leaves_solid: bool,
+    /// **Whether any face of the solid or cut-out range wears a picture that
+    /// shines**
+    /// (`FaceLayers::shines`, `engine::shine`): the chunks the renderer draws
+    /// a second time for the shine, and the only ones. Found here, where
+    /// every solid vertex has just been written, on the worker -- not on the
+    /// main thread as the mesh is uploaded, which is the part of the frame
+    /// the streaming budget rations. Read by nothing while the row is off.
+    pub shines: bool,
     by_face: [Vec<u32>; 6],
     /// Faces held back for merging, and the scratch the greedy pass
     /// covers them with. Both live here rather than in `build_mesh` so
@@ -1565,6 +1596,15 @@ pub struct MeshBuffers {
     /// exists to keep. See `MERGE_COPLANAR_FACES`.
     mergeable: Vec<Mergeable>,
     covered: Vec<u64>,
+    /// Where the six direction groups' triangles sit by section, and
+    /// which faces of each section sight crosses between: what the
+    /// renderer needs to draw this column from one height to another and
+    /// to walk past it (`engine::sections`). Filled by `build_mesh`; an
+    /// untouched mesh files nothing and stops no sight.
+    pub sections: crate::engine::sections::SectionIndex,
+    /// Scratch for sorting a group by section, kept for the reason the
+    /// merge's is: a chunk costs no allocation.
+    sort_scratch: Vec<u32>,
 }
 
 impl Default for MeshBuffers {
@@ -1573,19 +1613,24 @@ impl Default for MeshBuffers {
             vertices: Vec::new(),
             indices: Vec::new(),
             leaves: Vec::new(),
+            twigs: Vec::new(),
             sprites: Vec::new(),
             translucent: Vec::new(),
             solid_index_count: 0,
             leaf_end: 0,
             sprite_end: 0,
+            twig_from: 0,
             solid_groups: [0; 7],
             up_faces_from: 0.0,
             down_faces_to: 0.0,
             top: 0.0,
             leaves_solid: false,
+            shines: false,
             by_face: Default::default(),
             mergeable: Vec::new(),
             covered: Vec::new(),
+            sections: Default::default(),
+            sort_scratch: Vec::new(),
         };
         // One statement of what empty means, rather than two that can
         // drift apart.
@@ -1599,11 +1644,13 @@ impl MeshBuffers {
         self.vertices.clear();
         self.indices.clear();
         self.leaves.clear();
+        self.twigs.clear();
         self.sprites.clear();
         self.translucent.clear();
         self.solid_index_count = 0;
         self.leaf_end = 0;
         self.sprite_end = 0;
+        self.twig_from = 0;
         self.solid_groups = [0; 7];
         // Extents that no eye can be inside, so an untouched mesh sends
         // neither vertical group rather than both.
@@ -1612,11 +1659,13 @@ impl MeshBuffers {
         // Nothing, so nothing casts.
         self.top = f32::MIN;
         self.leaves_solid = false;
+        self.shines = false;
         for bucket in &mut self.by_face {
             bucket.clear();
         }
         self.mergeable.clear();
         self.covered.clear();
+        self.sections = Default::default();
     }
 }
 
@@ -1652,37 +1701,7 @@ impl MeshBuffers {
 /// the cell above), anything with a UV turn (a quarter turn swaps the
 /// axes a run would tile along), and the blended pass, which is a
 /// handful of faces and not worth the risk.
-#[derive(Clone, Copy)]
-struct Mergeable {
-    /// Which of the six face directions.
-    face: u8,
-    /// The cell coordinate along the face normal.
-    plane: u8,
-    /// ...and along the two axes the rectangle grows in. See
-    /// `other_axes`: `u` runs along the first, `v` along the second.
-    u: u8,
-    v: u8,
-    /// Everything the four corners have to agree on, in one word so the
-    /// grouping is a sort rather than a comparison of five fields.
-    ///
-    /// ```text
-    /// bits 0..13   the light word: sky, block, ambient occlusion, face
-    /// bits 14..24  texture layer -- eleven bits, as in the vertex
-    /// bits 25..32  tint
-    /// bit  33      goes in the cutout pass rather than the solid one
-    /// bit  34      one sheet, so no per-face shade (see `KEY_UNMOTTLED`)
-    /// ```
-    ///
-    /// **Sixty-four bits because the layer grew to nine and this word
-    /// was full to the bit.** Every field in it decides whether two
-    /// faces may become one rectangle, so dropping one to make room
-    /// would let two faces that differ merge -- and the cheapest one to
-    /// drop, the one-sheet flag, is exactly the case where the mistake
-    /// is invisible in a test and obvious in a wall. Widening the word
-    /// instead costs eight bytes on a few hundred faces per chunk, which
-    /// is the sort and nothing else.
-    key: u64,
-}
+use bad_engine_voxel::rectangles::Mergeable;
 
 /// Where the light word ends and the layer begins in `Mergeable::key`.
 const KEY_LAYER_SHIFT: u32 = 14;
@@ -1701,6 +1720,10 @@ const KEY_CUTOUT: u64 = 1 << 33;
 /// than being looked up again in `emit_merged`, which has the light and
 /// the layer but no longer has the block.
 const KEY_UNMOTTLED: u64 = 1 << 34;
+/// ...and this one that the rectangle is a crown's, which shivers in a wind
+/// (`shivers`) -- for the reason the one-sheet bit is here: `emit_merged`
+/// no longer has the block to ask.
+const KEY_SHIVERS: u64 = 1 << 35;
 
 /// A chunk plus one block of horizontal padding, with blocks and both
 /// light channels copied in up front.
@@ -1741,6 +1764,24 @@ pub struct Neighbourhood {
     /// A list for `pottery`'s reason, and usually an empty one: a chest
     /// somebody has open is one cell in a world of them.
     swung_lids: Vec<(i32, i32, i32)>,
+    /// The water the cells of this chunk hold beside their blocks
+    /// (`primitive_shared::held`), as the server last said. Set after `fill`
+    /// by the callers that have it (`set_held`), cleared by `fill`, like the
+    /// pottery: a snapshot nobody told draws every hollow log dry.
+    held: primitive_shared::held::HeldCells,
+    /// Whether anybody told this snapshot what its cells hold (`set_held`),
+    /// even that they hold nothing. **A floor part way up its cell -- a lip,
+    /// a half-dug floor, a slab -- is drawn holding exactly the water the
+    /// layer says when it was told** (`part_in_water`), and holding the
+    /// water round it, as it always was drawn, when it was not: a picture
+    /// made from blocks alone (every offscreen repro, the golden frames) has
+    /// no simulation behind it to agree with, and drawn by the layer there
+    /// every lip at every lake's brim would go dry.
+    held_told: bool,
+    /// The held water of the ring of padding round the chunk, by padded
+    /// index, sorted (`set_held_around`), and whether anybody gave it.
+    held_ring: Vec<(usize, u8)>,
+    held_ring_told: bool,
     /// How much thickness the stones and sticks of this chunk are given
     /// (`relief`). Set after `fill` by the dispatch, which knows how far the
     /// chunk is from the player (`lod::stones_at`); reset by `fill` to the
@@ -1752,6 +1793,12 @@ pub struct Neighbourhood {
     /// after `fill` by the dispatch, cleared by `fill` -- so, like the
     /// stones, a snapshot nobody told draws the canopy see-through.
     leaves_solid: bool,
+    /// Whether this chunk's see-through crowns are built without their
+    /// insides: cut out like any see-through crown, with only the faces
+    /// toward something that is not a leaf (`lod::crowns_keep_insides_at`).
+    /// Set after `fill` by the dispatch, cleared by `fill`, like
+    /// `leaves_solid` -- a snapshot nobody told keeps the insides.
+    hollow_crowns: bool,
     /// How thick the turf's own blades are drawn in this chunk
     /// (`engine::meadow`), or `Off` past the player's blade line. Set after
     /// `fill` by the dispatch, which knows the distance
@@ -1763,11 +1810,455 @@ pub struct Neighbourhood {
     /// (`types::is_in_bloom`). `None` -- every snapshot nobody told -- is
     /// every flower in flower, the picture the game always had.
     season: Option<primitive_shared::season::Season>,
+    /// The day of the year the turf and the crowns are drawn on
+    /// (`engine::year`), and the trunks of the trees round this chunk, by
+    /// world column, to tell whose crown a leaf is. `None` -- every snapshot
+    /// nobody told -- is the summer picture of everything.
+    year: Option<crate::engine::year::YearKey>,
+    trunks: Vec<(i32, i32)>,
 }
 
 /// A whole cell's worth of cover: this block hides anything behind it.
 const FULL_COVER: u8 = 8;
 
+/// **How tall a drift standing on the floor of its cell is**: a layer of
+/// snow, which spans the whole of its cell across. `None` for everything
+/// else, a whole block of snow included (that is opaque, and culls by its
+/// cover like any wall).
+///
+/// **Only snow** for now: a lip of turf beside a lip is the same coplanar
+/// pair, but a hillside's lips carry the turf's cut mats and risers
+/// (`TurfLip`, `ground::turf_riser`), whose faces are decided per side and
+/// photographed one by one, and a change to which of their sides are drawn
+/// is a change to the downs that wants its own photographs.
+#[inline]
+fn floor_standing(id: BlockId) -> Option<f32> {
+    primitive_shared::dig::snow_eighths(id).map(|_| primitive_shared::dig::left(id))
+}
+
+/// **Is this face buried in the drift beside it?** A side no taller than a
+/// floor-standing neighbour ([`floor_standing`]) whose own floor is the
+/// cell's floor, or the whole top of a block with one standing on it.
+///
+/// Only faces that stand from the floor: a side of a block bitten from below
+/// or from a side is not where the drift is, and a top inside its own cell
+/// (a lip's) has the drift's underside a slot above it. The drift keeps its
+/// own underside (`part_height`), so a top culled under it is never a hole.
+///
+/// Rejected: **giving the part blocks a cover by height in `cover_table`.**
+/// A lip's cover is nought on purpose -- a face beside a lip is taller than
+/// the lip unless the face is a part block's too, and the table is asked
+/// about the wall between two cells, not about how tall the face asking is.
+/// The coplanar pair is the same between two lips of a hillside; see
+/// [`floor_standing`] for why those are left as they were.
+#[inline]
+fn snow_hides(face_index: usize, top: f32, bite: Option<([f32; 3], [f32; 3])>, neighbor: BlockId) -> bool {
+    let Some(reach) = floor_standing(neighbor) else {
+        return false;
+    };
+    let (floor, height) = match bite {
+        Some((min, max)) if min == [0.0, 0.0, 0.0] && max[0] == 1.0 && max[2] == 1.0 => (0.0, max[1]),
+        Some(_) => return false,
+        None => (0.0, top),
+    };
+    match face_index {
+        0 => height >= 1.0,
+        1 => false,
+        _ => floor == 0.0 && height > 0.0 && reach >= height,
+    }
+}
+
+/// **Does the top under `above` read as snow?** When a thing stands on it
+/// that the snow cannot lie in -- a post, a stool, a torch, a crop, a fence
+/// -- and the snow lies round it: three or more of the eight cells beside
+/// that thing hold snow.
+///
+/// "Под мебелью, столбом, факелом зелёная трава, а вокруг всё белое." One
+/// cell holds one id, so a cell with a stool in it can hold no snow, and the
+/// turf under the stool showed through as a green square in a white yard --
+/// every post of a fence, every torch, every row of a winter garden. Three
+/// ways out were weighed:
+///
+/// * **A snowy top on the block under it** -- chosen. The mesher already
+///   reads the cells round every face it draws; this is the snow's top
+///   picture on that one face, asked only of a top with something in the
+///   cell over it that is neither air nor a wall. Nothing is stored, so it
+///   comes and goes with the snow round it, in the same remesh.
+/// * *A thin skirt of snow drawn in the model's cell*: a second sheet over
+///   the turf at the model's feet, which would z-fight with every model that
+///   stands flush on its floor (a stool's legs, a chest's base) and stand
+///   through a crop's stems as a white plate.
+/// * *A "snowy" mark on the ground under it, in the server's world*: a bit
+///   in the turf's id for a picture -- a second truth beside the snow round
+///   it, sent to every player on every change of the weather, and the turf's
+///   sixteen bits are already spent (`dig`'s lip, `garden::MOWN`).
+///
+/// Three of eight and not one: a single drift at the corner of a porch does
+/// not whiten the floor under the bench inside it, and a lone post in a
+/// field has eight.
+///
+/// **This is the cover's answer now, and only the cover's.** Under snow
+/// with any depth to it the thing stands in a drift of its own
+/// ([`drift_box`]) and the top under it is buried: the pits this picture
+/// left in a field four eighths deep -- a stool in a square hole with a
+/// white floor -- were the owner's "никаких ям". The skirt rejected above
+/// came back for depth because the snow *is* that deep there: the z-fight
+/// with a seat flush with the snow is [`DRIFT_SINK`]'s, and a crop's stems
+/// going into the snow is what a buried crop looks like.
+#[inline]
+fn snowed_under(cache: &Neighbourhood, cell: usize, [x, y, z]: [i32; 3], above: BlockId, cover_table: &[u8; 1 << 16]) -> bool {
+    use primitive_shared::types::{is_snow, hides_the_floor};
+    if is_liquid(above) || is_snow(above) || cover_table[above as usize] == FULL_COVER || hides_the_floor(above) {
+        return false;
+    }
+    if primitive_shared::dig::part_box(above).is_some() {
+        return false;
+    }
+    let mut snowy = 0;
+    for (dx, dz) in [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
+        snowy += usize::from(is_snow(cache.block_near(cell, y, dx, 1, dz)));
+        if snowy >= 3 {
+            return true;
+        }
+    }
+    // **Past the first ring, for a plant in a patch of them**
+    // (`drift::lies_under_cover`): the middle of a dense meadow has only
+    // plants round it, and its turf stayed dark under the first snow. By
+    // the cell's place and not by stride, as `drift_box` asks: the rings
+    // past the first reach outside the padding, which answers air there.
+    primitive_shared::drift::lies_under_cover(above, |dx, dy, dz| cache.block(x + dx, y + 1 + dy, z + dz))
+}
+
+
+/// **Is this side of a snowed turf a step between two levels of one
+/// snowfield** -- snow, or a thing standing in it, on the ground across the
+/// face as well as on this one's top -- rather than a bank over bare ground?
+///
+/// A hill meadow is lips a quarter to three quarters apart, and under four
+/// eighths of snow every riser between two of them showed between the two
+/// white levels as a slot of the turf's dark cut, a black gap at the edge
+/// of every patch of grass. Snow on a slope that gentle lies over the step,
+/// so such a riser is drawn as snow. A bank over a cleared path, a river or
+/// green ground keeps the cap over its brow (`Turn::Snowed`), which is the
+/// picture of snow lying on an edge.
+fn step_in_the_snow(cache: &Neighbourhood, [x, y, z]: [i32; 3], face_index: usize) -> bool {
+    use primitive_shared::dig::fallen_snow;
+    use primitive_shared::drift::{holds_drift, lies_under_cover};
+    let (axis, sign) = FACE_OUTWARD[face_index];
+    let (dx, dz) = if axis == 0 { (sign, 0) } else { (0, sign) };
+    let snowy = |cy: i32| {
+        let here = cache.block(x + dx, cy, z + dz);
+        fallen_snow(here).is_some()
+            || (holds_drift(here) && lies_under_cover(here, |ox, oy, oz| cache.block(x + dx + ox, cy + oy, z + dz + oz)))
+    };
+    // The ground across the face is lower: its snow is in the cell beside
+    // this block, or one under that.
+    snowy(y) || (cache.block(x + dx, y, z + dz) == BLOCK_AIR && snowy(y - 1))
+}
+
+/// How far under the snow round it the top of a drift in a thing's cell is
+/// drawn, in sixteenths: a fiftieth of a texel.
+///
+/// **A table's top at six eighths stands flush with a field six eighths
+/// deep**, and so does a stool's seat at four: the two faces in one plane
+/// shimmered through each other at every distance. Sunk this little, the
+/// thing's face is the one drawn, and nobody can see a step of a
+/// hundred-and-twenty-eighth of a block between the drift and the field.
+const DRIFT_SINK: f32 = 0.125;
+
+/// **The snow a cell holds without its id saying so** (`drift`), drawn as
+/// one box of snow before whatever stands in the cell: from the floor to
+/// the snow round a thing ([`drift::drift_in`]), or from a lowered top to
+/// the floor of the layer over it ([`drift::fill_from`]).
+///
+/// One box across the cell and through the thing's legs, and nothing cut
+/// round them: the depth test hides what is under the snow, and a box is
+/// six quads where a cut round a stool's four legs is forty.
+///
+/// **Lit as a layer in its place would be** ([`lit_as_a_block_face`]):
+/// every corner the light of the cells before it, darkened by every wall
+/// at its edge. It was lit flat from the cell's own light with no corner
+/// occluded, which in the open middle of a field is the same thing -- and
+/// beside a rise, a bank or a wall is not: the layer's corners there went
+/// down a shade and the drift's stayed at full, and every plant on a
+/// hillside meadow stood on a pale square ("снег светлеет у кустов и
+/// травы"). Rejected: occluding nothing on the layers either. The shade
+/// in a crease is what tells a step in a white field from no step at all.
+///
+/// ...and **a bush's cap** (`drift::cap_on`): the snow on a crown's top,
+/// drawn on it in the cell over it -- see [`cap_box`].
+///
+/// [`drift::drift_in`]: primitive_shared::drift::drift_in
+/// [`drift::fill_from`]: primitive_shared::drift::fill_from
+#[allow(clippy::too_many_arguments)]
+fn drift_box(
+    cache: &Neighbourhood,
+    cell: usize,
+    [x, y, z]: [i32; 3],
+    id: BlockId,
+    textures: &FaceLayers,
+    cover_table: &[u8; 1 << 16],
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    use primitive_shared::drift;
+    let near = |dx: i32, dy: i32, dz: i32| cache.block(x + dx, y + dy, z + dz);
+    cap_box(cache, cell, [x, y, z], id, textures, cover_table, vertices, indices);
+    let (from, to, lit_from) = match drift::drift_in(id, near) {
+        0 => match drift::fill_from(id, near) {
+            Some((rest, top)) => (rest * 16.0, top * 16.0, 1),
+            None => return,
+        },
+        eighths => (0.0, f32::from(eighths) * 2.0 - DRIFT_SINK, 0),
+    };
+    // The floor is never seen, and neither is the top of a hollow's snow
+    // filled to the cell's top, which the layer or the drift over it stands
+    // on. A hollow filled part way -- a plant on a lip, in snow shallower
+    // than the lip is low -- shows its top. A side against a wall is buried,
+    // and so is one against a layer at least as deep standing on the same
+    // floor (`snow_hides`' rule for two layers): the snow under a bush is
+    // shallower than the field round it, and its four sides stood inside
+    // the field's snow, where nobody sees them.
+    let mut open = 0b10u8;
+    if (lit_from == 1 && to >= 16.0) || cover_table[near(0, 1, 0) as usize] == FULL_COVER {
+        open |= 0b1;
+    }
+    for (bit, (dx, dz)) in [(2u8, (1, 0)), (3, (-1, 0)), (4, (0, 1)), (5, (0, -1))] {
+        let beside = near(dx, 0, dz);
+        let buried = from == 0.0 && floor_standing(beside).is_some_and(|reach| reach * 16.0 >= to);
+        if cover_table[beside as usize] == FULL_COVER || buried {
+            open |= 1 << bit;
+        }
+    }
+    let snow = primitive_shared::types::BLOCK_SNOW;
+    let (top, side) = (textures.layer_for_face(snow, 0), textures.layer_for_face(snow, 2));
+    let first = vertices.len();
+    push_box_as_written(
+        [x as f32, y as f32, z as f32],
+        [0.0, from, 0.0],
+        [16.0, to, 16.0],
+        0,
+        None,
+        [top, top, side, side, side, side],
+        true,
+        0,
+        0,
+        0,
+        open,
+        vertices,
+        indices,
+    );
+    lit_as_a_block_face(cache, cell, y, cache.light_near(cell, y, 0, lit_from, 0), &mut vertices[first..]);
+}
+
+/// **The cap of snow on a bush** (`drift::cap_on`), drawn over its top cell
+/// as a box of snow as deep as the cap, across the whole cell, lit as a
+/// layer standing there would be ([`lit_as_a_block_face`]).
+///
+/// **On the crown and not in it.** In the top of the crown's own cell the
+/// box's sides would stand in the planes of the leaves' own faces, which
+/// shiver in the wind (`sway::LEAF_REACH`) and would come through the white
+/// in flecks. Over it, the leaves' top is under the cap's floor and the
+/// cap is a lid the shiver stays beneath. Its floor is not drawn -- it lies
+/// on the leaves -- nor a side against a wall or against the cap of the
+/// bush beside it, which is the same snow.
+#[allow(clippy::too_many_arguments)]
+fn cap_box(
+    cache: &Neighbourhood,
+    cell: usize,
+    [x, y, z]: [i32; 3],
+    id: BlockId,
+    textures: &FaceLayers,
+    cover_table: &[u8; 1 << 16],
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    use primitive_shared::drift::cap_on;
+    if !primitive_shared::types::is_leafy(id) || y + 1 >= CHUNK_SIZE_Y as i32 {
+        return;
+    }
+    let near = |dx: i32, dy: i32, dz: i32| cache.block(x + dx, y + dy, z + dz);
+    let Some(eighths) = cap_on(id, near) else {
+        return;
+    };
+    let mut open = 0b10u8;
+    for (bit, (dx, dz)) in [(2u8, (1, 0)), (3, (-1, 0)), (4, (0, 1)), (5, (0, -1))] {
+        let over = near(dx, 1, dz);
+        let beside = near(dx, 0, dz);
+        let capped = || cap_on(beside, |ox, oy, oz| near(dx + ox, oy, dz + oz)).is_some_and(|other| other >= eighths);
+        if cover_table[over as usize] == FULL_COVER || capped() {
+            open |= 1 << bit;
+        }
+    }
+    let snow = primitive_shared::types::BLOCK_SNOW;
+    let (top, side) = (textures.layer_for_face(snow, 0), textures.layer_for_face(snow, 2));
+    let first = vertices.len();
+    push_box_as_written(
+        [x as f32, (y + 1) as f32, z as f32],
+        [0.0, 0.0, 0.0],
+        [16.0, f32::from(eighths) * 2.0, 16.0],
+        0,
+        None,
+        [top, top, side, side, side, side],
+        true,
+        0,
+        0,
+        0,
+        open,
+        vertices,
+        indices,
+    );
+    let over = (cell as isize + STRIDE_Y) as usize;
+    lit_as_a_block_face(cache, over, y + 1, cache.light_near(over, y + 1, 0, 0, 0), &mut vertices[first..]);
+}
+
+/// **Lights the faces of a box of snow standing in `cell` as the face loop
+/// lights a layer's** -- each corner the mean light of the cells before the
+/// face that touch it, and occluded by the walls among them
+/// (`corner_light`, `vertex_ao`) -- or flat from the cell before the face
+/// in a coarse chunk, as every face of one is. The face each quad is comes
+/// from its light word (`push_box_as_written` writes it), and which corner
+/// of the face a vertex is, from which side of the quad's middle it lies.
+///
+/// A copy of the face loop's sampling and not a call into it: that loop is
+/// the hottest code in the client and is measured as it stands, and this
+/// runs for the snow in a plant's cell only. `the_snow_in_a_plants_cell_is_
+/// lit_like_a_layer_of_it_would_be` holds the two to one answer.
+fn lit_as_a_block_face(cache: &Neighbourhood, cell: usize, y: i32, flat_light: u8, vertices: &mut [Vertex]) {
+    // The "before", from the same binary (`opt::drift_lit`): one light --
+    // `flat_light`, the one the box was lit by before -- and no corner
+    // occluded.
+    if !crate::engine::opt::drift_lit() {
+        let light = flat_light;
+        for vertex in vertices.iter_mut() {
+            vertex.packed = (vertex.packed & !0x3FF) | (pack_light(light & 0x0F, (light >> 4) & 0x0F, 3, 0) & 0x3FF);
+        }
+        return;
+    }
+    let cover_table = cover_table();
+    let face_defs = faces();
+    let flat = cache.is_coarse();
+    for quad in vertices.chunks_exact_mut(4) {
+        let face = &face_defs[((quad[0].packed >> 10) & 7) as usize];
+        let n = face.neighbor;
+        let (axis_a, axis_b) = other_axes(face.normal_axis);
+        // **Over the chunk's skyline is open sky**, and is not read: `fill`
+        // copies one plane over the ceiling and no more, and the planes
+        // above keep what the last chunk meshed in this pooled snapshot
+        // left there. The face loop never looks higher than that plane; a
+        // bush's cap stands one cell over the bush, and its top looks one
+        // further -- where it found nought, and every cap on the tallest
+        // thing in its chunk came out black.
+        let sky = |dy: i32| y + dy > cache.ceiling;
+        let mut ring_light = [[if sky(n[1]) { 0x0F } else { cache.light_near(cell, y, n[0], n[1], n[2]) }; 3]; 3];
+        let mut ring_opaque = [[false; 3]; 3];
+        if !flat {
+            for (ia, da) in [-1i32, 0, 1].into_iter().enumerate() {
+                for (ib, db) in [-1i32, 0, 1].into_iter().enumerate() {
+                    let mut off = n;
+                    off[axis_a] += da;
+                    off[axis_b] += db;
+                    if sky(off[1]) {
+                        (ring_light[ia][ib], ring_opaque[ia][ib]) = (0x0F, false);
+                        continue;
+                    }
+                    ring_light[ia][ib] = cache.light_near(cell, y, off[0], off[1], off[2]);
+                    ring_opaque[ia][ib] =
+                        cover_table[cache.block_near(cell, y, off[0], off[1], off[2]) as usize] == FULL_COVER;
+                }
+            }
+        }
+        let middle = |axis: usize| quad.iter().map(|v| v.position[axis]).sum::<f32>() / 4.0;
+        let (mid_a, mid_b) = (middle(axis_a), middle(axis_b));
+        for vertex in quad.iter_mut() {
+            let ia = if vertex.position[axis_a] > mid_a { 2 } else { 0 };
+            let ib = if vertex.position[axis_b] > mid_b { 2 } else { 0 };
+            let (side1, side2, diagonal) = (ring_opaque[ia][1], ring_opaque[1][ib], ring_opaque[ia][ib]);
+            let ao = vertex_ao(side1, side2, diagonal);
+            let (sky, block_light) = corner_light(&ring_light, ia, ib, side1, side2, diagonal);
+            vertex.packed = (vertex.packed & !0x3FF) | (pack_light(sky, block_light, ao, 0) & 0x3FF);
+        }
+    }
+}
+
+/// **The snow on a step** (`drift::on_the_tread`): a sheet on the riser's
+/// top, a texel's quarter over it, and on the tread either the same sheet
+/// (the cover) or a box of snow from the tread up as deep as the layer over
+/// the step says, to the riser's top at the most -- sunk by [`DRIFT_SINK`]
+/// there, so the riser's top and the snow beside it do not shimmer.
+///
+/// The tread's box runs across the whole cell, under the riser too, where
+/// the riser hides it; cutting it to the tread would be one more case for
+/// every corner shape a stair takes, for faces nobody can see.
+#[allow(clippy::too_many_arguments)]
+fn step_cover(
+    cache: &Neighbourhood,
+    cell: usize,
+    [x, y, z]: [i32; 3],
+    lying: BlockId,
+    step: BlockId,
+    textures: &FaceLayers,
+    cover_table: &[u8; 1 << 16],
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    let near = |dx: i32, dy: i32, dz: i32| cache.block(x + dx, y - 1 + dy, z + dz);
+    let snow = primitive_shared::types::BLOCK_SNOW;
+    let (sheet, top, side) = (
+        textures.layer_for_face(primitive_shared::types::BLOCK_SNOW_COVER, 0),
+        textures.layer_for_face(snow, 0),
+        textures.layer_for_face(snow, 2),
+    );
+    let light = cache.light_near(cell, y, 0, 0, 0);
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    let at = [x as f32, y as f32, z as f32];
+    let deep = primitive_shared::drift::on_the_tread(step, lying);
+    for (min, max) in primitive_shared::geometry::step_boxes(step, near).iter() {
+        if deep.is_some() && max[1] < 0.99 {
+            continue;
+        }
+        let level = (max[1] - 1.0) * 16.0;
+        push_box_as_written(
+            at,
+            [min[0] * 16.0, level, min[2] * 16.0],
+            [max[0] * 16.0, level + 0.25, max[2] * 16.0],
+            0,
+            None,
+            [sheet; 6],
+            true,
+            sky,
+            block_light,
+            0,
+            0b11_1110,
+            vertices,
+            indices,
+        );
+    }
+    let Some(eighths) = deep else {
+        return;
+    };
+    let mut open = 0b10u8;
+    for (bit, (dx, dz)) in [(2u8, (1, 0)), (3, (-1, 0)), (4, (0, 1)), (5, (0, -1))] {
+        if cover_table[near(dx, 0, dz) as usize] == FULL_COVER {
+            open |= 1 << bit;
+        }
+    }
+    push_box_as_written(
+        at,
+        [0.0, -8.0, 0.0],
+        [16.0, -8.0 + f32::from(eighths) * 2.0 - DRIFT_SINK, 16.0],
+        0,
+        None,
+        [top, top, side, side, side, side],
+        true,
+        sky,
+        block_light,
+        0,
+        open,
+        vertices,
+        indices,
+    );
+}
 
 /// How much of its cell a block hides, in eighths, from a table built
 /// once for every id there is.
@@ -1831,7 +2322,8 @@ fn cover_of(id: BlockId) -> u8 {
 /// meshes every block there is on a floor and holds this to it.
 pub(crate) fn drawn_as_model(id: BlockId) -> bool {
     use primitive_shared::types as t;
-    is_cross(id)
+    mod_model(id).is_some()
+        || is_cross(id)
         || is_flat(id)
         || t::is_carcass(id)
         || t::is_bones(id)
@@ -1846,6 +2338,9 @@ pub(crate) fn drawn_as_model(id: BlockId) -> bool {
         // A pit kiln is pots, fibre or logs in a hole (`pit_kiln_block`), and
         // the floor of the pit shows between the pots.
         || primitive_shared::pit::is_pit_kiln(id)
+        // ...and a hollow log is its walls (`hollow_log_block`): its floor
+        // is whole, but the faces beside it show through the core.
+        || primitive_shared::hollow::is_hollow_log(id)
         // ...and an unlit pile of logs is its logs (`log_pile_block`): one
         // log lies in the middle of its cell with the grass round it.
         || primitive_shared::pit::pile_extent(id).is_some()
@@ -1868,23 +2363,46 @@ pub(crate) fn drawn_as_model(id: BlockId) -> bool {
         // A spike of dripstone is half a cell across at its widest
         // (`dripstone_block`), and a stalactite covers nothing under it at
         // all.
-        || primitive_shared::dripstone::is_dripstone(id)
+        || primitive_shared::dripstone::in_tiers(id)
+        // ...and a prickly pear is its pads (`opuntia_block`), a clump in
+        // the air of its cell with the sand showing round its foot.
+        || t::block_kind(id) == t::BLOCK_CACTUS
         // A thing set down is drawn as nothing here and as an item lying on
         // the floor by the frame (`entities::build_set_down_into`): its
         // eighth of a cube hid the grass under every knife, a square of sky.
         || t::is_set_down(id)
+        // ...and a cache's bundle or pot, a model narrower than its cell
+        // (`cache_block`): the walls of its hole show round it.
+        || primitive_shared::cache::is_holder(id)
+        // ...and a mortar, a bowl narrower than its cell (`mortar_block`).
+        || primitive_shared::mortar::is_mortar(id)
+        // ...and a churn, a tub narrower than its cell (`churn_block`).
+        || primitive_shared::churn::is_churn(id)
+        // ...and a spit, two sticks and a pole in the air (`spit_block`).
+        || primitive_shared::spit::is_spit(id)
+        // ...and a campfire, a ring of stones with gaps between them
+        // (`campfire_block`): a wall beside it shows between the stones,
+        // and the slab it used to be hid the foot of that wall.
+        || primitive_shared::campfire::has_ring(id)
         || matches!(
             t::block_kind(id),
             t::BLOCK_NEST
                 | t::BLOCK_NEST_EGGS
+                // ...and an ostrich's scrape, a rim and the eggs in it.
+                | t::BLOCK_OSTRICH_NEST
                 // A cairn is three stones and the air between them.
                 | t::BLOCK_CAIRN
                 // ...and a blaze is a shaving off one face of a trunk.
                 | t::BLOCK_BLAZE
+                // ...and a torch on a wall is a stick leaning out of it.
+                | t::BLOCK_WALL_TORCH
+                | t::BLOCK_WALL_TORCH_OUT
                 | t::BLOCK_JUG
                 | t::BLOCK_DRYING_RACK
                 | t::BLOCK_HIDE_FRAME
                 | t::BLOCK_BRACKET_FUNGUS
+                // ...and a pot of earth, which is a pot (`plant_model::pot`).
+                | t::BLOCK_PLANTER
         )
 }
 
@@ -2062,6 +2580,32 @@ fn hides_its_cell_from_sight(id: BlockId) -> bool {
     primitive_shared::types::block_kind(id) == primitive_shared::types::BLOCK_ICE
 }
 
+/// Which faces of each of the chunk's sections sight crosses between,
+/// from the cells of this snapshot (`sections::connectivity`). A cell
+/// stops sight exactly when it hides its whole cell from the face loop --
+/// `FULL_COVER` -- so the walk agrees with what the mesh actually closes.
+///
+/// **Nothing at or over the ceiling is read: it is air.** `fill` copies
+/// one plane over the skyline and no more, and the planes above keep what
+/// the last chunk meshed in this pooled snapshot left there -- while the
+/// flood covers the whole of the section the skyline is in. A mountain
+/// meshed a moment before on the same worker left a stone plane over a
+/// forest's canopy, the canopy's section joined nothing to its top, and
+/// the ground straight under a flying player -- whose line of sight down
+/// never leaves its own column -- was not drawn: sky, with the grass
+/// tufts standing in it (`the_joins_of_a_column_do_not_depend_on_what_the_snapshot_held_before`).
+fn section_joins(cache: &Neighbourhood) -> [crate::engine::sections::Joins; primitive_shared::packed::SECTIONS] {
+    let table = cover_table();
+    let ceiling = cache.ceiling;
+    crate::engine::sections::connectivity(
+        |x, y, z| {
+            (y as i32) < ceiling
+                && table[cache.blocks[padded_index(x + PAD as usize, y, z + PAD as usize)] as usize] == FULL_COVER
+        },
+        ceiling,
+    )
+}
+
 #[inline]
 fn cover_table() -> &'static [u8; 1 << 16] {
     static TABLE: std::sync::OnceLock<Box<[u8; 1 << 16]>> = std::sync::OnceLock::new();
@@ -2069,7 +2613,13 @@ fn cover_table() -> &'static [u8; 1 << 16] {
         let mut table = Box::new([0u8; 1 << 16]);
         for (id, slot) in table.iter_mut().enumerate() {
             let id = id as BlockId;
-            *slot = if is_opaque(id) || hides_its_cell_from_sight(id) {
+            // **A furnace is opaque to the light and not to the eye.** Its row
+            // is a whole cube of clay that stops all light (`types::is_opaque`,
+            // which the server and the light engine ask too, and which this
+            // leaves as it was), and it is drawn as a model that does not
+            // reach the corners above its footing: covering the faces of a
+            // wall beside it would leave holes into that wall round the dome.
+            *slot = if (is_opaque(id) && !is_furnace(id)) || hides_its_cell_from_sight(id) {
                 FULL_COVER
             } else if primitive_shared::types::is_step(id) {
                 // **A step covers what its tread covers**: the whole top of
@@ -2109,309 +2659,12 @@ fn cover_table() -> &'static [u8; 1 << 16] {
 }
 
 #[cfg(test)]
-mod cover_claim_tests {
-    use super::*;
-
-    /// Which way a face of the cube looks, as (axis, toward +).
-    fn face_dir(face: usize) -> (usize, bool) {
-        let n = faces()[face].neighbor;
-        let axis = (0..3).find(|&a| n[a] != 0).unwrap_or(1);
-        (axis, n[axis] > 0)
-    }
-
-    /// What `id`, standing alone, fails to draw of the side a neighbour's
-    /// `face` looks at, up to the height the cover table says it hides:
-    /// the number of `LOOK_GRID` cells of that side with nothing drawn in
-    /// the plane of the wall the two share.
-    fn undrawn_of_what_it_hides(id: BlockId, look: &Look, face: usize) -> usize {
-        let hidden = hidden_by(cover_of(id), face);
-        if hidden == 0 {
-            return 0;
-        }
-        // The neighbour's face looks along `dir`; what it looks at is this
-        // block's side facing back along it.
-        let (axis, toward_plus) = face_dir(face);
-        let side = axis * 2 + usize::from(toward_plus);
-        let plane = if toward_plus { 0 } else { 256 };
-        let (s, t) = match axis {
-            0 => (1, 2),
-            1 => (0, 2),
-            _ => (0, 1),
-        };
-        let reach = LOOK_GRID * hidden as usize / FULL_COVER as usize;
-        let mut undrawn = 0;
-        for i in 0..LOOK_GRID {
-            for j in 0..LOOK_GRID {
-                // How far up this cell of a side wall is: only as much of
-                // the wall as the cover reaches is claimed.
-                let up = if s == 1 { i } else if t == 1 { j } else { 0 };
-                if axis != 1 && up >= reach {
-                    continue;
-                }
-                if look[side][i * LOOK_GRID + j].map(|(depth, _)| depth) != Some(plane) {
-                    undrawn += 1;
-                }
-            }
-        }
-        undrawn
-    }
-
-    #[test]
-    fn nothing_hides_a_neighbours_face_it_does_not_draw_over_itself() {
-        // **"если поставить с блоком, то грань блока будет пустая".** A
-        // step's row is a cube with a wall's opacity, so `is_opaque` called
-        // it a whole block and the cover table said it hid every face beside
-        // it -- and the block a stair was set against lost the whole face,
-        // of which the stair draws only the tread's half: the upper half
-        // was a hole straight through into the block.
-        //
-        // Asked of every id that claims any cover at all, against what the
-        // mesher really draws of it standing alone: every face the table
-        // says it hides for a neighbour, it draws itself, in the plane of
-        // the wall the two share, as high as it claims.
-        let mut wrong = Vec::new();
-        for id in 0..=u16::MAX {
-            let id = id as BlockId;
-            if !primitive_shared::types::is_known_block(id) || cover_of(id) == 0 {
-                continue;
-            }
-            let look = look_of(id, (8, 4, 8), 0);
-            for face in 0..6 {
-                let undrawn = undrawn_of_what_it_hides(id, &look, face);
-                if undrawn > 0 {
-                    wrong.push(format!(
-                        "{} ({id}, cover {}): hides a neighbour's face {face} and leaves {undrawn} of {} of it undrawn",
-                        primitive_shared::types::block_name(id),
-                        cover_of(id),
-                        LOOK_GRID * LOOK_GRID
-                    ));
-                }
-            }
-        }
-        assert!(wrong.is_empty(), "a hole where a face was culled:\n  {}", wrong.join("\n  "));
-    }
-}
+#[path = "mesh_cover_claim_tests.rs"]
+mod cover_claim_tests;
 
 #[cfg(test)]
-mod model_cover_tests {
-    use super::*;
-
-    /// A piece of branch with the given joins, as quads.
-    fn branch_quads(width: u8, joins: [Option<u8>; 6]) -> Vec<[[f32; 3]; 4]> {
-        let layers = crate::engine::texture::FaceLayers::empty_for_test();
-        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
-        branch_block(
-            [0.0; 3],
-            primitive_shared::types::branch(width),
-            (joins, ALONE),
-            &layers,
-            0xFF,
-            &mut vertices,
-            &mut indices,
-        );
-        vertices
-            .chunks_exact(4)
-            .map(|q| [q[0].position, q[1].position, q[2].position, q[3].position])
-            .collect()
-    }
-
-    #[test]
-    fn a_piece_of_branch_is_as_wide_as_it_says_and_stays_in_its_cell() {
-        // A trunk joined above and below: one post, floor to ceiling, as
-        // wide as the variant and centred -- the property the taper is
-        // drawn with. Everything inside the cell, give or take the bite.
-        let slack = 2.0 * BITE / 16.0;
-        for width in (2..=16).step_by(2) {
-            let quads = branch_quads(width, [Some(width), Some(width), None, None, None, None]);
-            let (mut min_x, mut max_x) = (f32::MAX, f32::MIN);
-            for corner in quads.iter().flatten() {
-                for v in corner {
-                    assert!((-slack..=1.0 + slack).contains(v), "a {width}-wide piece leaves its cell");
-                }
-                min_x = min_x.min(corner[0]);
-                max_x = max_x.max(corner[0]);
-            }
-            let drawn = (max_x - min_x) * 16.0;
-            assert!(
-                (drawn - width as f32).abs() < 0.1,
-                "a piece {width} sixteenths wide is drawn {drawn} wide"
-            );
-        }
-    }
-
-    #[test]
-    fn a_piece_of_branch_reaches_the_face_it_is_joined_through_and_no_other() {
-        // An arm to +X reaches the cell's +X face; nothing reaches the
-        // faces with no wood behind them, or a lone twig would be joined
-        // to the air.
-        let quads = branch_quads(8, [Some(8), Some(8), Some(4), None, None, None]);
-        let reach = |axis: usize, f: fn(f32, f32) -> f32, start: f32| {
-            quads.iter().flatten().map(|c| c[axis]).fold(start, f)
-        };
-        assert!((reach(0, f32::max, f32::MIN) - 1.0).abs() < 0.01, "the arm to +X stops short");
-        assert!(reach(0, f32::min, f32::MAX) > 0.2, "a piece with nothing at -X reaches it");
-        assert!(reach(2, f32::max, f32::MIN) < 0.8, "a piece with nothing at +Z reaches it");
-        // ...and the arm is the thinner of the two, so the halves meet.
-        let arm_top = quads
-            .iter()
-            .flatten()
-            .filter(|c| c[0] > 0.9)
-            .map(|c| c[1])
-            .fold(f32::MIN, f32::max);
-        assert!((arm_top * 16.0 - 10.0).abs() < 0.1, "a join to a 4-wide piece is {} tall", arm_top * 16.0 - 6.0);
-    }
-
-    #[test]
-    fn a_trunk_draws_no_faces_inside_the_wood_it_runs_into() {
-        // A straight run of trunk joined above and below by pieces as
-        // thick: four sides and no ends. The ends were two of every six
-        // quads of a trunk and could never be seen.
-        let quads = branch_quads(12, [Some(12), Some(16), None, None, None, None]);
-        assert_eq!(quads.len(), 4, "a trunk inside a trunk drew {} quads", quads.len());
-        // ...and the top of a trunk under a thinner piece keeps its ring.
-        let quads = branch_quads(12, [Some(6), Some(12), None, None, None, None]);
-        assert_eq!(quads.len(), 5, "the step from twelve to six has no ring of cut wood");
-    }
-
-    /// Whether a line straight along z through `(x, y)` meets a solid
-    /// triangle of `mesh` between `z0` and `z1`.
-    fn solid_along_z(mesh: &MeshBuffers, (x, y): (f32, f32), (z0, z1): (f32, f32)) -> bool {
-        mesh.indices[..mesh.solid_index_count as usize].chunks_exact(3).any(|triangle| {
-            let p: Vec<[f32; 3]> = triangle.iter().map(|&i| mesh.vertices[i as usize].position).collect();
-            if p.iter().any(|c| !(z0..=z1).contains(&c[2])) {
-                return false;
-            }
-            let side = |a: [f32; 3], b: [f32; 3]| (x - b[0]) * (a[1] - b[1]) - (a[0] - b[0]) * (y - b[1]);
-            let d = [side(p[0], p[1]), side(p[1], p[2]), side(p[2], p[0])];
-            let area = (p[1][0] - p[0][0]) * (p[2][1] - p[0][1]) - (p[2][0] - p[0][0]) * (p[1][1] - p[0][1]);
-            area.abs() > 1e-6 && (d.iter().all(|v| *v >= 0.0) || d.iter().all(|v| *v <= 0.0))
-        })
-    }
-
-    #[test]
-    fn two_columns_of_trunk_leave_no_hole_in_the_seam_between_them() {
-        // **"деревья странные"**: a trunk two cells wide, each column a post
-        // twelve sixteenths across, had a slit of sky at every block where
-        // the arms between the columns stopped short of their cells' floors
-        // and ceilings. Looked through along z at the seam, just under and
-        // just over each boundary between two pieces, the wood has to be
-        // there.
-        use super::transparency_tests::{cache_of, mesh_of};
-        use primitive_shared::types::{branch, BLOCK_AIR, BLOCK_STONE};
-        let mesh = mesh_of(&cache_of(|x, y, z| match (x, y, z) {
-            _ if y < 10 => BLOCK_STONE,
-            (5 | 6, 10..=13, 5) => branch(12),
-            _ => BLOCK_AIR,
-        }));
-        for seam in [5.97, 6.03] {
-            for y in [10.03, 10.97, 11.03, 11.97, 12.03, 12.97, 13.03] {
-                assert!(solid_along_z(&mesh, (seam, y), (5.0, 6.0)), "the seam between the columns is open at x {seam}, y {y}");
-            }
-        }
-    }
-
-    #[test]
-    fn a_stem_under_leaves_runs_up_into_them() {
-        // The other picture: a sapling's stem ending a third of a block under
-        // the cube of leaves it holds up.
-        use super::transparency_tests::{cache_of, mesh_of};
-        use primitive_shared::types::{branch, BLOCK_AIR, BLOCK_LEAVES, BLOCK_STONE};
-        let mesh = mesh_of(&cache_of(|x, y, z| match (x, y, z) {
-            _ if y < 10 => BLOCK_STONE,
-            (5, 10, 5) => branch(4),
-            (5, 11, 5) => BLOCK_LEAVES,
-            _ => BLOCK_AIR,
-        }));
-        let top = mesh.indices[..mesh.solid_index_count as usize]
-            .iter()
-            .map(|&i| mesh.vertices[i as usize].position)
-            .filter(|p| p[0] > 5.0 && p[0] < 6.0 && p[2] > 5.0 && p[2] < 6.0)
-            .map(|p| p[1])
-            .fold(f32::MIN, f32::max);
-        assert!(top > 10.99, "the stem stops at {top}, under the leaves it holds");
-    }
-
-    #[test]
-    fn a_piece_of_branch_hides_no_face_of_its_neighbours() {
-        // A bough is a post in a cell of air: covered as a cube, the leaves
-        // round a trunk lost the faces towards it and the grass under a
-        // sapling was a hole to the sky.
-        for width in (2..=16).step_by(2) {
-            assert_eq!(cover_of(primitive_shared::types::branch(width)), 0, "a {width}-wide piece covers");
-        }
-    }
-
-    #[test]
-    fn a_set_down_jug_has_an_opening_and_stays_inside_its_row() {
-        // **The first jug model had no mouth**: its comment promised a lip
-        // and it drew a solid neck, so looking down at a jug showed a flat
-        // clay top. Asked as geometry: whatever horizontal surface covers
-        // the middle of the cell has to be well below the rim.
-        let layers = crate::engine::texture::FaceLayers::empty_for_test();
-        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
-        jug_block(
-            [0.0; 3],
-            primitive_shared::types::BLOCK_JUG,
-            &layers,
-            0xFF,
-            &mut vertices,
-            &mut indices,
-        );
-        let centre = (0.5f32, 0.5f32);
-        let mut highest_over_centre = f32::MIN;
-        for triangle in indices.chunks_exact(3) {
-            let p: Vec<[f32; 3]> = triangle.iter().map(|&i| vertices[i as usize].position).collect();
-            let flat = (p[0][1] - p[1][1]).abs() < 1e-5 && (p[0][1] - p[2][1]).abs() < 1e-5;
-            if !flat {
-                continue;
-            }
-            let side = |a: [f32; 3], b: [f32; 3]| {
-                (centre.0 - b[0]) * (a[2] - b[2]) - (a[0] - b[0]) * (centre.1 - b[2])
-            };
-            let d = [side(p[0], p[1]), side(p[1], p[2]), side(p[2], p[0])];
-            let outside = d.iter().any(|v| *v < -1e-6) && d.iter().any(|v| *v > 1e-6);
-            if !outside {
-                highest_over_centre = highest_over_centre.max(p[0][1]);
-            }
-        }
-        assert!(
-            highest_over_centre < 9.0 / 16.0,
-            "the middle of the jug is covered at {} sixteenths -- it has no mouth",
-            highest_over_centre * 16.0
-        );
-        // ...and the whole model is inside its cell and no taller than the
-        // five eighths its table row tells the collider.
-        let slack = 2.0 * BITE / 16.0;
-        for vertex in &vertices {
-            let [x, y, z] = vertex.position;
-            assert!((-slack..=1.0 + slack).contains(&x) && (-slack..=1.0 + slack).contains(&z));
-            assert!(
-                (-slack..=10.0 / 16.0 + slack).contains(&y),
-                "the jug rises to {} sixteenths",
-                y * 16.0
-            );
-        }
-    }
-
-    #[test]
-    fn a_model_standing_in_a_cell_never_hides_the_ground_under_it() {
-        // A model that draws less than its cell's floor must not be read
-        // as a layer, or the top of the block under it is culled and the
-        // sky shows through the ground round its feet.
-        use primitive_shared::body::Water;
-        use primitive_shared::types::{barrel_of, BARREL_JUGS, BLOCK_JUG};
-        assert_eq!(cover_of(BLOCK_JUG), 0, "a jug hides the ground it stands on");
-        for kind in [Water::Fresh, Water::Standing, Water::Salt] {
-            for jugs in 0..=BARREL_JUGS {
-                assert_eq!(
-                    cover_of(barrel_of(kind, jugs)),
-                    0,
-                    "a barrel of {kind:?} x{jugs} hides the ground it stands on"
-                );
-            }
-        }
-    }
-}
+#[path = "mesh_model_cover_tests.rs"]
+mod model_cover_tests;
 
 const PAD: i32 = 1;
 const PADDED_X: usize = CHUNK_SIZE_X + 2;
@@ -2464,6 +2717,13 @@ impl Neighbourhood {
         self.leaves_solid = solid;
     }
 
+    /// Builds this chunk's see-through crowns without their insides, for a
+    /// chunk past `lod::CROWN_INSIDES_CHUNKS`. The leaves are still cut out:
+    /// this takes away geometry, not holes.
+    pub fn hollow_crowns(&mut self, hollow: bool) {
+        self.hollow_crowns = hollow;
+    }
+
     /// Lays the turf's own blades over this chunk at `density`, or none. See
     /// `meadow::meshes_blades_at` for which chunks.
     pub fn grow_blades(&mut self, density: crate::engine::meadow::Density) {
@@ -2474,6 +2734,22 @@ impl Neighbourhood {
     /// `types::is_in_bloom`.
     pub fn in_season(&mut self, season: primitive_shared::season::Season) {
         self.season = Some(season);
+    }
+
+    /// The block at a cell of the chunk, for a test that has to say the
+    /// snapshot's cells did not move.
+    #[cfg(test)]
+    pub(crate) fn block_for_test(&self, lx: i32, y: i32, lz: i32) -> BlockId {
+        self.block(lx, y, lz)
+    }
+
+    /// Draws this chunk's turf and crowns on the year's `key` day, with the
+    /// trunks of the trees round it (`ChunkManager::trunks_near`), by world
+    /// column. See `engine::year`.
+    pub fn in_year(&mut self, key: crate::engine::year::YearKey, trunks: &[(i32, i32)]) {
+        self.year = Some(key);
+        self.trunks.clear();
+        self.trunks.extend_from_slice(trunks);
     }
 
     /// What is in the pit kilns of this chunk. See `pottery`.
@@ -2490,6 +2766,92 @@ impl Neighbourhood {
     /// `swung_lids`.
     pub fn set_swung_lids(&mut self, lids: Vec<(i32, i32, i32)>) {
         self.swung_lids = lids;
+    }
+
+    /// The water this chunk's cells hold beside their blocks
+    /// (`ChunkManager::held_in`, `primitive_shared::held`).
+    pub fn set_held(&mut self, held: primitive_shared::held::HeldCells) {
+        self.held = held;
+        self.held_told = true;
+    }
+
+    /// [`Self::set_held`], and the held water of the ring of cells round the
+    /// chunk out of the eight chunks round it (`held_of`, by chunk), so a
+    /// floor in the padding is read as it is rather than not at all.
+    ///
+    /// **Why the ring is needed.** A surface's corner is the average of the
+    /// water round it (`neighbour_surface`), and the two chunks either side of
+    /// a seam each average the same four cells -- two of them in the other's
+    /// padding. A floor's water counted where its layer is known and not
+    /// where it is not would be counted by one chunk and not the other, and
+    /// the surface over a terrace of lips straddling a seam would part along
+    /// it in a slit.
+    pub fn set_held_around(&mut self, pos: ChunkPos, held_of: impl Fn(ChunkPos) -> primitive_shared::held::HeldCells) {
+        self.set_held(held_of(pos));
+        self.held_ring.clear();
+        for dcx in -1..=1i32 {
+            for dcz in -1..=1i32 {
+                if dcx == 0 && dcz == 0 {
+                    continue;
+                }
+                for (index, depth) in held_of(ChunkPos::new(pos.x + dcx, pos.z + dcz)) {
+                    let index = index as usize;
+                    let (lx, lz, y) = (index % CHUNK_SIZE_X, index / CHUNK_SIZE_X % CHUNK_SIZE_Z, index / (CHUNK_SIZE_X * CHUNK_SIZE_Z));
+                    let (x, z) = (lx as i32 + dcx * CHUNK_SIZE_X as i32, lz as i32 + dcz * CHUNK_SIZE_Z as i32);
+                    if (-PAD..CHUNK_SIZE_X as i32 + PAD).contains(&x) && (-PAD..CHUNK_SIZE_Z as i32 + PAD).contains(&z) {
+                        self.held_ring.push((padded_index((x + PAD) as usize, y, (z + PAD) as usize), depth));
+                    }
+                }
+            }
+        }
+        self.held_ring.sort_unstable();
+        self.held_ring_told = true;
+    }
+
+    /// **The water a floor part way up its cell holds** (`held::floor`), as
+    /// the layer says, for the padded `cell` at height `y` -- or `None` where
+    /// the layer cannot say: a snapshot nobody told (`held_told`), or a cell
+    /// in the padding of one told only its own chunk (`set_held`, not
+    /// `set_held_around`).
+    ///
+    /// **And a fire's or a torch's** (`held::stands_in`), whose water is the
+    /// layer's alone -- but where the layer cannot say, nought rather than
+    /// `None`: a fire is drawn dry unless the layer says the water is in it,
+    /// as it always was, and never flooded on a guess from the pond beside it
+    /// (`part_in_water`'s fallback), which would be a burning ring drawn
+    /// under a lake the server has not let into it. Not a furnace, whose
+    /// water is behind its clay and is not drawn (`stands_in_its_cell`): the
+    /// water beside one meets its walls as it always did.
+    fn floor_water(&self, cell: usize, y: i32, id: BlockId) -> Option<u8> {
+        let open = (primitive_shared::held::stands_in(id) && !is_furnace(id)) || primitive_shared::types::is_leafy(id);
+        if primitive_shared::held::floor(id) == 0 && !open {
+            return None;
+        }
+        if !self.held_told || y < 0 || y >= CHUNK_SIZE_Y as i32 {
+            return open.then_some(0);
+        }
+        let plane = cell % (PADDED_X * PADDED_Z);
+        let (x, z) = ((plane % PADDED_X) as i32 - PAD, (plane / PADDED_X) as i32 - PAD);
+        let inside = (0..CHUNK_SIZE_X as i32).contains(&x) && (0..CHUNK_SIZE_Z as i32).contains(&z);
+        if inside {
+            return Some(primitive_shared::held::water_in(id, self.held_at(x, y, z)));
+        }
+        if !self.held_ring_told {
+            return open.then_some(0);
+        }
+        let at = padded_index((x + PAD) as usize, y as usize, (z + PAD) as usize);
+        let held = self.held_ring.binary_search_by_key(&at, |&(i, _)| i).map_or(0, |i| self.held_ring[i].1);
+        Some(primitive_shared::held::water_in(id, held))
+    }
+
+    /// How much water the cell at chunk-local `(x, y, z)` holds beside its
+    /// block. Nought for a snapshot nobody told.
+    fn held_at(&self, x: i32, y: i32, z: i32) -> u8 {
+        if self.held.is_empty() || y < 0 || y >= CHUNK_SIZE_Y as i32 {
+            return 0;
+        }
+        let index = primitive_shared::types::Chunk::index(x as usize, y as usize, z as usize) as u32;
+        primitive_shared::held::level_at(&self.held, index)
     }
 
     /// The lids this neighbourhood's mesh leaves out, for the frame to take
@@ -2569,10 +2931,17 @@ impl Default for Neighbourhood {
             coarse: false,
             pottery: Vec::new(),
             swung_lids: Vec::new(),
+            held: Vec::new(),
+            held_told: false,
+            held_ring: Vec::new(),
+            held_ring_told: false,
             stone_detail: crate::engine::lod::StoneDetail::Full,
             leaves_solid: false,
+            hollow_crowns: false,
             meadow: crate::engine::meadow::Density::Off,
             season: None,
+            year: None,
+            trunks: Vec::new(),
         }
     }
 }
@@ -2629,14 +2998,23 @@ impl Neighbourhood {
         // ...nor last chunk's open chest, which would take the lid off a
         // shut one here and leave it off until something edited the chunk.
         self.swung_lids.clear();
+        // ...nor last chunk's water in this chunk's logs.
+        self.held.clear();
+        self.held_told = false;
+        self.held_ring.clear();
+        self.held_ring_told = false;
         // ...and a far chunk's flat stones do not follow the snapshot to a
         // near one.
         self.stone_detail = crate::engine::lod::StoneDetail::Full;
-        // ...nor its solid crowns.
+        // ...nor its solid crowns, nor its hollow ones.
         self.leaves_solid = false;
+        self.hollow_crowns = false;
         // ...nor a near chunk's blades, nor the season it was told.
         self.meadow = crate::engine::meadow::Density::Off;
         self.season = None;
+        // ...nor the day of the year, nor another chunk's trees.
+        self.year = None;
+        self.trunks.clear();
 
         // **The skyline first, so the copy below can stop under it.**
         //
@@ -2792,30 +3170,48 @@ impl Neighbourhood {
     }
 
     /// Where the neighbouring chunks' meshers may have put a corner on
-    /// our seam, as a bitset over the chunk's corner lattice.
+    /// our seam, as a bitset over the chunk's corner lattice: **every
+    /// corner of every seam**, up to the skyline.
     ///
-    /// A face in the chunk next door cannot be one rectangle with the
-    /// face beside it if the two differ in block or light, so every ring
-    /// cell whose signature differs from the cell beside it along the
-    /// seam, or the cell below it, has all four of its seam-plane corners
-    /// marked. That is a superset of where the neighbour's quads actually
-    /// end -- its ambient occlusion can differ where these do not, and
-    /// its greedy scan can stop for reasons a row further in -- and a
-    /// superset is the right side to err on: a mark that was not needed
-    /// costs one extra vertex, a mark that was needed and missing costs a
-    /// crack.
+    /// A rectangle that runs along a seam is given a vertex at every whole
+    /// block of it, so whatever the chunk next door ends its own rectangles
+    /// at -- every corner of a face is a whole block -- the two sides share
+    /// it. Nothing is predicted, so nothing can be predicted wrong.
     ///
-    /// **Taken out once, and put back on a different world.** On natural
-    /// terrain this changed nothing measurable -- eighteen near-field
-    /// pixels with it and without, the floor of the instrument -- and it
-    /// went, because a mark that buys nothing is a cost. The test world
-    /// is not natural terrain: every plot is one material and the lanes
-    /// between them lie exactly on the chunk seams, so a thirteen-long
-    /// rectangle of cobble ends at a seam against gravel rectangles that
-    /// end somewhere else, and the player photographed the result as
-    /// dotted lines along every seam. With the closing done by inserting
-    /// vertices rather than cutting, these marks add vertices along the
-    /// seam and nothing cascades from them.
+    /// **This used to be a prediction, and the prediction stopped holding
+    /// at the edge of sight.** It marked the corners of every ring cell
+    /// whose signature (block, light) differed from the cell beside it or
+    /// under it, which is where the neighbour's rectangles end *if the
+    /// neighbour is meshed from the same cells*. A coarse chunk
+    /// (`lod::coarsen`) is not: its rectangles end where its 2x2 cells
+    /// change, lit flat, and a full chunk's end where its corner shade
+    /// changes, which no ring signature says either. Every such corner sat
+    /// inside a rectangle's edge across the seam -- "старые трещины
+    /// Т-стыков вернулись, в пещерах перед самым туманом", where a
+    /// mountain's chunks go coarse at twelve chunks with the bands set at
+    /// twenty-four (`lod::band_start`). Over the places
+    /// `coarsening_a_chunk_puts_no_t_junction_on_its_seams` walks, two coarse
+    /// chunks side by side left up to 76 T-junctions on their seam and a
+    /// fine one beside a coarse one up to 6 where full detail left none.
+    ///
+    /// **What it costs, measured** (`lod::what_a_coarse_chunk_costs`, the
+    /// same chunks before and after): +123 solid triangles in 1 781 217 at
+    /// full detail and +3 410 in 748 286 coarse -- under half a per cent,
+    /// because only a rectangle with an edge on a seam takes a vertex, and
+    /// one more vertex on an edge is one more triangle. Rejected on the way:
+    /// *leaving a coarse chunk's edge ring at full detail*, so its seam
+    /// would be read off real cells as the prediction wants -- 24% more
+    /// triangles in every coarse chunk, and still short against the corner
+    /// shade of a full neighbour.
+    ///
+    /// The history before that, kept because it explains the numbers in
+    /// `mark_corners`: marking the seam was taken out once on natural
+    /// terrain, where it changed nothing measurable, and put back for the
+    /// test world, whose plots meet on the seams; with the closing done by
+    /// inserting vertices rather than cutting, a mark adds a vertex and
+    /// nothing cascades from it -- which is also why marking all of them is
+    /// cheap now where marking all of them by cutting cost a flat roof
+    /// forty-six quads.
     ///
     /// Indexed exactly as the lattice in `mark_corners` is:
     /// `lattice_index(x, y, z)`.
@@ -2825,55 +3221,21 @@ impl Neighbourhood {
             let i = lattice_index(x, y, z);
             marks[i / 64] |= 1 << (i % 64);
         };
-        let signature = |lx: i32, y: i32, lz: i32| -> (BlockId, u8) {
-            let block = self.block(lx, y, lz);
-            let light = if (0..CHUNK_SIZE_Y as i32).contains(&y) {
-                self.light[padded_index((lx + PAD) as usize, y as usize, (lz + PAD) as usize)]
-            } else {
-                0
-            };
-            (block, light)
-        };
-        let ceiling = self.ceiling().clamp(0, CHUNK_SIZE_Y as i32) as usize;
-        for y in 0..ceiling {
-            for t in 0..CHUNK_SIZE_X.max(CHUNK_SIZE_Z) {
-                // West and east seams run along z; south and north along x.
-                for (lx, lz, seam_x, seam_z) in [
-                    (-1, t as i32, Some(0usize), None),
-                    (CHUNK_SIZE_X as i32, t as i32, Some(LATTICE_X - 1), None),
-                    (t as i32, -1, None, Some(0usize)),
-                    (t as i32, CHUNK_SIZE_Z as i32, None, Some(LATTICE_Z - 1)),
-                ] {
-                    let along = if seam_x.is_some() { CHUNK_SIZE_Z } else { CHUNK_SIZE_X };
-                    if t >= along {
-                        continue;
-                    }
-                    let here = signature(lx, y as i32, lz);
-                    let (before_x, before_z) =
-                        if seam_x.is_some() { (lx, lz - 1) } else { (lx - 1, lz) };
-                    let changes = (t > 0 && signature(before_x, y as i32, before_z) != here)
-                        || (y > 0 && signature(lx, y as i32 - 1, lz) != here);
-                    if !changes {
-                        continue;
-                    }
-                    let (x0, z0) = match (seam_x, seam_z) {
-                        (Some(x), None) => (x, t),
-                        (None, Some(z)) => (t, z),
-                        _ => unreachable!(),
-                    };
-                    let (x1, z1) = match (seam_x, seam_z) {
-                        (Some(_), None) => (x0, z0 + 1),
-                        _ => (x0 + 1, z0),
-                    };
-                    for (x, z) in [(x0, z0), (x1, z1)] {
-                        mark(x, y, z);
-                        mark(x, y + 1, z);
-                    }
-                }
+        // One plane over the skyline: the top of the highest block there is.
+        let top = (self.ceiling().clamp(0, CHUNK_SIZE_Y as i32) as usize).min(LATTICE_Y - 1);
+        for y in 0..=top {
+            for t in 0..LATTICE_Z {
+                mark(0, y, t);
+                mark(LATTICE_X - 1, y, t);
+            }
+            for t in 0..LATTICE_X {
+                mark(t, y, 0);
+                mark(t, y, LATTICE_Z - 1);
             }
         }
         marks
     }
+
 
     /// The block one step away from `base`, which is the padded index
     /// of the cell being meshed.
@@ -3011,6 +3373,217 @@ pub(crate) mod plain_cube {
     }
 }
 
+/// Sets `bit` -- [`GROUND_UV_BIT`] or [`ROOTED_UV_BIT`] -- on a vertex that
+/// can carry it: a plain cell coordinate, not water. For the ground bit, only
+/// on a layer that is the top of open ground (`FaceLayers::is_ground`); the
+/// rooted bit is asked for by the caller, which knows the vertex is a plant.
+#[inline]
+fn mark_ground(vertex: &mut Vertex, textures: &FaceLayers, bit: u32) {
+    if vertex.uv & FINE_UV_BIT != 0 || vertex.packed & TRANSLUCENT_BIT != 0 {
+        return;
+    }
+    if bit == GROUND_UV_BIT && !textures.is_ground(vertex.tex_layer()) {
+        return;
+    }
+    if bit == CUT_UV_BIT && !textures.is_turf_cut(vertex.tex_layer()) {
+        return;
+    }
+    // **A cut the year has turned hangs no strands** (`FaceLayers::
+    // is_turned_cut`): it wears its own picture's band and roots, which is
+    // what the fringe falls back to far off.
+    if bit == CUT_UV_BIT && textures.is_turned_cut(vertex.tex_layer()) && crate::engine::opt::snowed_turf() {
+        return;
+    }
+
+    vertex.uv |= bit;
+}
+
+/// Draws one [`TurfLip`]: the mat a sixteenth proud of the cut along its top
+/// sixteenth, and the strands hanging from it, into the solid range.
+///
+/// The mat wears the turf's own top on top -- written as a plain coordinate,
+/// sampled where it lies (`WORLD_UV_BIT`) and marked as ground
+/// (`GROUND_UV_BIT`), so the brow takes the meadow's
+/// lush and dry patches with the meadow and is not a line of the picture's
+/// own green along every bank -- the turf's blades (`FaceLayers::turf_edge`)
+/// on its front and ends, whose top row is the blades' tips, and the cut
+/// under it. The strands wear what hangs in that climate: moss where the
+/// turf grew wet, the blades on a meadow, the dry turf's straw. How many and
+/// where along the edge is a hash of the cell and the face, so no two lips
+/// of a bank are the same lip.
+fn push_turf_lip(lip: &TurfLip, textures: &FaceLayers, vertices: &mut Vec<Vertex>, indices: &mut Vec<u32>) {
+    let (axis, sign) = FACE_OUTWARD[lip.face];
+    let along = if axis == 0 { 2 } else { 0 };
+    let (out_from, out_to) = if sign > 0 { (16.0, 17.0) } else { (-1.0, 0.0) };
+    let shape = |from_along: f32, to_along: f32, bottom: f32, top: f32| {
+        let (mut from, mut to) = ([0.0f32; 3], [0.0f32; 3]);
+        (from[axis], to[axis]) = (out_from, out_to);
+        (from[along], to[along]) = (from_along, to_along);
+        (from[1], to[1]) = (bottom, top);
+        (from, to)
+    };
+    // **Every face drawn, the one against the cut too**, though it is buried
+    // in the turf and faces away from anything that could see it. Left open,
+    // the box is open a hair past the turf at each end -- grown by `BITE` --
+    // and a ray along a step's ragged edge found the hole: two pixels of sky
+    // in `a_bank_above_the_eye_shows_no_background_at_any_height_a_jump_reaches`.
+    // Two triangles a box buy that back.
+    let inner: u8 = 0;
+    let at = [lip.at[0] as f32, lip.at[1] as f32, lip.at[2] as f32];
+    let (sky, block) = (lip.light & 0x0F, (lip.light >> 4) & 0x0F);
+    // **Under snow the mat is under it too** (`Turn::Snowed`): its top is the
+    // snow's, its front the riser's cap. Its strands are the winter's blades
+    // and not the capped ones -- a strand wears the picture's top rows, and
+    // those are snow now.
+    let snowed = lip.snowed && textures.turned(textures.layer_for_face(lip.id, 2), crate::engine::year::Turn::Snowed).is_some();
+    let top = if snowed {
+        textures.layer_for_face(primitive_shared::types::BLOCK_SNOW, 0)
+    } else {
+        textures.in_year(textures.layer_for_face(lip.id, 0), lip.year, false)
+    };
+    let blades = textures.turf_edge(lip.id).map_or(top, |edge| textures.in_year(edge, lip.year, false));
+    let front = textures.turf_edge(lip.id).map_or(blades, |edge| textures.in_year_snowed(edge, lip.year, snowed));
+    let mut layers = [front; 6];
+    layers[0] = top;
+    layers[1] = textures.in_year(textures.layer_for_face(lip.id, lip.face), lip.year, false);
+    let first = vertices.len();
+    // **A corner is closed by the x lip.** Where the turf is cut on two sides
+    // that meet at an outside corner, the two lips would leave the
+    // sixteenth-square between their ends open, and from under a bank that
+    // square is a hole in the brow with the sky in it -- two pixels of it in
+    // `a_bank_above_the_eye_shows_no_background_at_any_height_a_jump_reaches`.
+    // The lip along an x face reaches over it; the z face's lip does not, so
+    // the square is covered once.
+    let (low_end, high_end) = (
+        if lip.open_ends[0] { -1.0 } else { 0.0 },
+        if lip.open_ends[1] { 17.0 } else { 16.0 },
+    );
+    let (from, to) = shape(low_end, high_end, 15.0, 16.0);
+    push_box_moved(at, from, to, 0, None, layers, true, sky, block, lip.tint, inner, vertices, indices);
+    // The top: a plain coordinate, for the ground's mark, that the shader
+    // replaces by where the corner lies (`WORLD_UV_BIT`). The cells written
+    // are nought; nothing reads them.
+    #[cfg(test)]
+    let as_before = SEAMS_AS_BEFORE.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    let as_before = false;
+    // Snow is not the meadow, and is not given the meadow's patches.
+    let ground = if textures.is_ground(top) { GROUND_UV_BIT } else { 0 };
+    for vertex in &mut vertices[first..] {
+        if (vertex.light() >> 10) & 7 == 0 {
+            vertex.uv = (vertex.uv & LAYER_TOP_MASK) | ground | WORLD_UV_BIT;
+            if as_before {
+                // The whole picture across the sixteenth, as it was.
+                let u = (vertex.position[along] - at[along]).round().clamp(0.0, 1.0);
+                let v = ((vertex.position[axis] - at[axis] - out_from / 16.0) * 16.0).round().clamp(0.0, 1.0);
+                vertex.uv = (vertex.uv & LAYER_TOP_MASK) | (u as u32) | ((v as u32) << V_SHIFT) | GROUND_UV_BIT;
+            }
+        }
+    }
+    // What hangs: moss where the turf grew wet, blades on a meadow, straw on
+    // the dry turf, which carries no climate.
+    // ...and in autumn, in winter and under snow they are the dry country's
+    // few short ones, never moss: the bank's own fringe goes over the same
+    // way (`FaceLayers::is_turned_cut`).
+    let dead = crate::engine::opt::snowed_turf() && (snowed || lip.year.ground.is_some() || lip.year.litter.is_some());
+    let humidity =
+        (lip.tint != 0 && !dead).then(|| ((lip.tint - 1) % TINT_LEVELS) as f32 / (TINT_LEVELS - 1) as f32);
+    let (strand, most, longest) = match humidity {
+        Some(wet) if wet > 0.62 => (textures.layer_for_face(primitive_shared::types::BLOCK_MOSS, 0), 3u32, 4u32),
+        Some(_) => (blades, 2, 3),
+        None => (blades, 1, 2),
+    };
+    let hash = cell_hash(lip.world[0], lip.world[1], lip.world[2]).wrapping_mul(lip.face as u32 + 1) ^ 0x5bd1_e995;
+    let count = 1 + (hash >> 28) % most;
+    let start = hash & 15;
+    for k in 0..count {
+        // Five texels apart at least, so no two strands are one box.
+        let column = ((start + k * 5 + ((hash >> (4 + k * 3)) & 1)) % 16) as f32;
+        let length = 1 + (hash >> (12 + k * 4)) % longest;
+        let (from, to) = shape(column, column + 1.0, 15.0 - length as f32, 15.0);
+        push_box_moved(at, from, to, 0, None, [strand; 6], true, sky, block, lip.tint, inner, vertices, indices);
+    }
+}
+
+/// **What the year has made of each column of a chunk** (`engine::year`),
+/// worked out the first time a face in the column has a picture that turns.
+///
+/// Lazily, for the climate's reason (see `climate` in `build_mesh`): the
+/// facts of a column are a climate sample, a walk down it and a look at the
+/// trees round it, and a chunk of bare stone or open sea has no face that
+/// would read them.
+///
+/// **Over the padded box, the ring of columns round the chunk too**, because
+/// a crown's cell asks it of the cell beside it: a leaf cube draws its face
+/// toward a crown that is planes this month (`bare_crown`) and not toward
+/// one that is a cube, and on a seam that cell is the next chunk's. The
+/// ring's columns are worked out from the same blocks, the same climate and
+/// the same trunks (`ChunkManager::trunks_near` lists the chunks round this
+/// one) as the next chunk works out its own, so the two agree about every
+/// crown on the seam. Clamped to the chunk, as it was, the cell beside
+/// would take its neighbour's tree, and where two trees met on a seam in
+/// autumn a face could be drawn twice or not at all.
+struct YearColumns {
+    key: Option<crate::engine::year::YearKey>,
+    picks: [Option<crate::engine::year::Pick>; PADDED_X * PADDED_Z],
+}
+
+impl YearColumns {
+    fn new(key: Option<crate::engine::year::YearKey>) -> Self {
+        Self { key, picks: [None; PADDED_X * PADDED_Z] }
+    }
+
+    fn pick(
+        &mut self,
+        cache: &Neighbourhood,
+        world: &primitive_shared::worldgen::WorldGen,
+        (origin_x, origin_z): (i32, i32),
+        x: i32,
+        z: i32,
+    ) -> crate::engine::year::Pick {
+        use crate::engine::year;
+        let Some(key) = self.key else {
+            return year::Pick::SUMMER;
+        };
+        let (x, z) = (x.clamp(-PAD, CHUNK_SIZE_X as i32 - 1 + PAD), z.clamp(-PAD, CHUNK_SIZE_Z as i32 - 1 + PAD));
+        let column = ((z + PAD) as usize) * PADDED_X + (x + PAD) as usize;
+        if let Some(pick) = self.picks[column] {
+            return pick;
+        }
+        let (gx, gz) = (origin_x + x, origin_z + z);
+        // A column of the ring is walked from the sky: this chunk's ceiling
+        // is its own, and the next chunk's column may stand over it.
+        let inside = (0..CHUNK_SIZE_X as i32).contains(&x) && (0..CHUNK_SIZE_Z as i32).contains(&z);
+        let from = if inside { cache.ceiling } else { CHUNK_SIZE_Y as i32 };
+        let top = (0..from).rev().find(|&y| cache.block(x, y, z) != BLOCK_AIR).unwrap_or(0);
+
+        // The ground: the first solid thing down the column that is not a
+        // crown or a tree's wood -- the height the turf's climate is read at.
+        let surface = (0..=top)
+            .rev()
+            .find(|&y| {
+                let id = cache.block(x, y, z);
+                primitive_shared::types::is_collidable(id)
+                    && !primitive_shared::types::is_leafy(id)
+                    && !primitive_shared::wood::is_tree_wood(id)
+            })
+            .unwrap_or(top);
+        let (temperature, _) = world.climate_column(gx, gz);
+        let stretch = world.lapse_stretch();
+        let facts = year::ColumnFacts {
+            surface_temperature: cooled_by_altitude(temperature, surface + 1, stretch),
+            top_temperature: cooled_by_altitude(temperature, top + 1, stretch),
+            swing: primitive_shared::season::seasonal_swing(world.latitude_degrees(gz)),
+            phase: year::column_phase(gx, gz, &cache.trunks),
+            patch: year::ground_patch(gx, gz),
+            crown: year::crown_over(top + 1, |y| cache.block(x, y, z)),
+        };
+        let pick = year::pick(key, &facts);
+        self.picks[column] = Some(pick);
+        pick
+    }
+}
+
 pub fn build_mesh(
     pos: ChunkPos,
     cache: &Neighbourhood,
@@ -3022,6 +3595,10 @@ pub fn build_mesh(
     // Before the empty-chunk return below: an empty chunk's flag is read
     // like any other's.
     out.leaves_solid = cache.is_coarse() || cache.leaves_solid;
+    // From the cells this mesh is made of -- after `lod::coarsen`, so a
+    // far chunk stops sight where its drawn blocks do. See
+    // `engine::sections`.
+    out.sections.joins = section_joins(cache);
     // **The corners of every face that does not go through the merge.**
     // A face lit unevenly at its corners -- a crease, a step, the foot
     // of a wall -- is drawn as itself, one quad, and never enters the
@@ -3042,20 +3619,25 @@ pub fn build_mesh(
         vertices,
         indices,
         leaves,
+        twigs,
         sprites,
         translucent,
         solid_index_count,
         leaf_end,
         sprite_end,
+        twig_from,
         solid_groups,
         up_faces_from,
         down_faces_to,
         top,
         // Written before the destructure, above.
         leaves_solid: _,
+        shines,
         by_face,
         mergeable,
         covered,
+        sections,
+        sort_scratch,
     } = out;
     let textures = layers;
 
@@ -3078,15 +3660,29 @@ pub fn build_mesh(
         cache.stone_detail
     };
     // A crown's inside, or only its outside: see `face_visible` and
-    // `MeshBuffers::leaves_solid`.
-    let shell_crowns = coarse || cache.leaves_solid;
+    // `MeshBuffers::leaves_solid`. A hollow crown is the outside alone and
+    // still cut out (`lod::crowns_keep_insides_at`), so it joins the rule
+    // here and nowhere else -- `leaves_solid` above is what decides the pass.
+    let shell_crowns = coarse || cache.leaves_solid || cache.hollow_crowns;
     // The turf's own blades, never in a coarse chunk: a coarse chunk is
     // a stand-in for ground a long way off, where a blade is not a pixel.
     let blades = !coarse && cache.meadow != crate::engine::meadow::Density::Off;
+    // **A plant's own shape -- a fern's fronds, a shrub's cubes, a flower's
+    // head -- inside the stones' full-detail line, and the cross past it**
+    // (`plant_model`). The same line rather than a fourth one, because it
+    // answers the same question -- is this near enough that a detail an eye
+    // has to be close to see is worth its triangles -- and a player who
+    // pulls the stones in on a weak machine has said what the answer is.
+    let plant_shapes = stone_detail == crate::engine::lod::StoneDetail::Full;
     let blade_pictures = crate::engine::meadow::Blades {
+
         green: textures.extra(crate::engine::texture::EXTRA_TURF_BLADES),
         dry: textures.extra(crate::engine::texture::EXTRA_TURF_BLADES_DRY),
     };
+    // The year's picture of each column, asked only of a face whose picture
+    // turns (`FaceLayers::turns`). See `engine::year`.
+    let mut year_columns = YearColumns::new(cache.year);
+    let origin = (origin_x, origin_z);
 
     // Climate per column of the chunk, sampled on first use and reused
     // by every leaf and blade above it.
@@ -3096,30 +3692,79 @@ pub fn build_mesh(
     // are bare stone. NaN is the "not yet" marker -- no real climate can
     // be one, and it costs no second array to say so.
     let mut climate = [[f32::NAN; 2]; CHUNK_SIZE_X * CHUNK_SIZE_Z];
-    // ...and what the *ground* adds to the rain, which only the water
-    // reads (`worldgen::water_climate_of`) and which is a fifth sample.
-    // Its own array, not a third slot in the one above: a chunk of leaves
-    // would pay for a field nothing green looks at, and a chunk of sea
-    // would pay four samples for the two it uses. Lazily, on the same
-    // terms, and NaN means the same thing.
-    let mut ground_wetness = [f32::NAN; CHUNK_SIZE_X * CHUNK_SIZE_Z];
+    // ...and what colours the water in each column *of the padded box*:
+    // the climate again, and what the ground adds to the rain, which only
+    // the water reads (`worldgen::water_climate_of`) and which is a fifth
+    // sample. Its own array, not a third slot in the one above: a chunk of
+    // leaves would pay for a field nothing green looks at. Lazily, and NaN
+    // means the same thing.
+    //
+    // **The padded box, because a corner of a surface is shared.** A water
+    // surface's colour is blended at its corners (`water_pair` below), and a
+    // corner on the chunk's edge averages a column the next chunk owns; both
+    // chunks must give that column the same colour or the seam is a line
+    // drawn on the sea. So the wetness is taken at the column's *lowest*
+    // cell of water, which is what the climbing scan always met first and
+    // which either chunk can find by looking down the column -- one value a
+    // column, because two cells of one pond disagreeing about their colour
+    // is the seam this whole palette is written to avoid.
+    let mut water_columns = [[f32::NAN; 3]; PADDED_X * PADDED_Z];
+    // The cuts of turf that get a lip (`TurfLip`), drawn once every face is.
+    let mut lips: Vec<TurfLip> = Vec::new();
 
     for y in 0..ceiling {
         for z in 0..CHUNK_SIZE_Z as i32 {
             // The padded index of (0, y, z), stepped by one per x rather
             // than recomputed from three coordinates per cell.
-            let mut base = padded_index(PAD as usize, y as usize, (z + PAD) as usize);
-            for x in 0..CHUNK_SIZE_X as i32 {
-                let cell = base;
-                base += STRIDE_X as usize;
+            let row = padded_index(PAD as usize, y as usize, (z + PAD) as usize);
+            // **A part block standing in water is visited twice**: once as
+            // itself, and once as the water it holds (`part_in_water`), which
+            // then goes through the cube path like any cell of water. Every
+            // model's path ends its cell with a `continue`, so a second
+            // visit is what lets the stool and the pond under its seat be
+            // drawn by the code that draws each of them, rather than by a
+            // copy of the water's thousand lines at the foot of every model.
+            let visits = (0..CHUNK_SIZE_X as i32).flat_map(|x| {
+                let cell = row + x as usize * STRIDE_X as usize;
+                let flooded = part_in_water(cache, cell, y, cache.blocks[cell]);
+                std::iter::once((x, false)).chain(flooded.then_some((x, true)))
+            });
+            for (x, as_water) in visits {
+                let cell = row + x as usize * STRIDE_X as usize;
 
-                let id = cache.blocks[cell];
+                // A floor's water is drawn at the level it stands at -- its
+                // floor and the eighths over it (`held::level`) -- so the
+                // surface over a half-dug cell is where the simulation holds
+                // it. Water round any other part block is drawn full, and
+                // takes its surface from the corners round it, as it was.
+                let id = if as_water {
+                    let block = cache.blocks[cell];
+                    match cache.floor_water(cell, y, block) {
+                        Some(held) => primitive_shared::fluid::with_depth(primitive_shared::held::level(block, held)),
+                        None => primitive_shared::types::BLOCK_WATER,
+                    }
+                } else {
+                    cache.blocks[cell]
+                };
                 if id == BLOCK_AIR {
                     continue;
                 }
+                // The first visit of a cell that also holds water: what is
+                // drawn on top of the block (the meadow's blades) is under
+                // the water there, and is not drawn.
+                let holds_water = !as_water && part_in_water(cache, cell, y, id);
                 let cover = cover_table[id as usize];
                 let gx = origin_x + x;
                 let gz = origin_z + z;
+
+                // **The snow this cell holds without its id saying so**
+                // (`drift`): round a thing standing in a field of it, and in
+                // the hollow of a lip or a slab under a layer. Drawn before
+                // whatever the cell is, which then draws as it always has.
+                // Once, by the block: the water's visit is not the cell's.
+                if cover != FULL_COVER && !as_water {
+                    drift_box(cache, cell, [x, y, z], id, textures, cover_table, vertices, indices);
+                }
 
                 // What climate this block grew in, for anything alive.
                 // Zero -- "no tint" -- for everything else, which is
@@ -3148,33 +3793,30 @@ pub fn build_mesh(
                 // disagree about what a code means. `depth` is the face's
                 // own cell here; the column under it rides in the same
                 // word and the shader puts the two together.
-                let water_code = if is_liquid(id) {
-                    let [temperature, humidity] = sampled_climate();
-                    // One sample a column, taken at whichever cell of the
-                    // column the scan reaches first -- which is the
-                    // lowest, the loop climbing. That matters only for the
-                    // `low` term inside it, which is already saturated
-                    // under the waterline where nearly all water is; and
-                    // one value a column is the point, because two cells
-                    // of one pond disagreeing about their colour is the
-                    // seam this whole palette is written to avoid.
-                    let column = z as usize * CHUNK_SIZE_X + x as usize;
-                    if ground_wetness[column].is_nan() {
-                        ground_wetness[column] = world.ground_wetness(gx, gz, y);
+                // The colour of the water a column holds at a height, as
+                // (chill, silt). Pure arithmetic once the column's three
+                // samples are in, so a corner may ask it of every column it
+                // touches.
+                let mut water_pair = |lx: i32, ly: i32, lz: i32| -> (f32, f32) {
+                    let slot = (lz + PAD) as usize * PADDED_X + (lx + PAD) as usize;
+                    if water_columns[slot][0].is_nan() {
+                        let (wx, wz) = (origin_x + lx, origin_z + lz);
+                        let (temperature, humidity) = world.climate_column(wx, wz);
+                        let lowest = (0..CHUNK_SIZE_Y as i32).find(|&wy| is_liquid(cache.block(lx, wy, lz))).unwrap_or(ly);
+                        water_columns[slot] = [temperature, humidity, world.ground_wetness(wx, wz, lowest)];
                     }
-                    let (chill, silt) = primitive_shared::worldgen::water_climate_of(
-                        temperature,
-                        humidity,
-                        ground_wetness[column],
-                        y,
-                    );
+                    let [temperature, humidity, wetness] = water_columns[slot];
+                    primitive_shared::worldgen::water_climate_of(temperature, humidity, wetness, ly, world.lapse_stretch())
+                };
+                let water_code = if is_liquid(id) {
+                    let (chill, silt) = water_pair(x, y, z);
                     crate::engine::water::WaterTint { chill, silt, depth: 1.0 }.code()
                 } else {
                     0
                 };
                 let tint = if is_foliage(id) {
                     let [temperature, humidity] = sampled_climate();
-                    pack_tint(cooled_by_altitude(temperature, y), humidity)
+                    pack_tint(cooled_by_altitude(temperature, y, world.lapse_stretch()), humidity)
                 } else {
                     // ...or what is on its surface, for the few blocks that
                     // carry that in their variant. See `surface_tint`.
@@ -3182,13 +3824,24 @@ pub fn build_mesh(
                 };
 
                 // **The turf's own blades** (`engine::meadow`): on a turf
-                // with nothing over it but air or a plant, in a chunk inside
-                // the player's blade line. Asked of every block, answered by
-                // one compare for all but turf -- and the cube is still drawn
+                // with nothing over it but air, in a chunk inside the
+                // player's blade line. Asked of every block, answered by one
+                // compare for all but turf -- and the cube is still drawn
                 // below, the blades are as well as it, not instead.
-                if blades && crate::engine::meadow::may_grow_on(id) {
+                //
+                // **Air, and not "air or a plant"**, which it was: the
+                // blades grew *inside* every flower, bush and tuft, a green
+                // fuzz through the stems of a berry bush and round the foot
+                // of a pot's plant -- "трава растёт внутри других растений".
+                // A cell with something standing in it has that thing and no
+                // lawn. The cells beside a tall plant or a bush grow thinner
+                // (`Turf::shaded`), for the shade and the roots it takes.
+                if blades && !holds_water && crate::engine::meadow::may_grow_on(id) {
                     let over = cache.block_near(cell, y, 0, 1, 0);
-                    if over == BLOCK_AIR || (is_cross(over) && !primitive_shared::types::stands_in_water(over)) {
+                    if over == BLOCK_AIR {
+                        let shaded = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                            .into_iter()
+                            .any(|(dx, dz)| crate::engine::meadow::shades_the_turf(cache.block_near(cell, y, dx, 1, dz)));
                         let [temperature, humidity] = sampled_climate();
                         let under = cache.block_near(cell, y, 0, -1, 0);
                         let drop = primitive_shared::types::stand_drop(
@@ -3196,16 +3849,57 @@ pub fn build_mesh(
                             id,
                             under,
                         );
+                        // Which cells round it are the same lawn, for the
+                        // clumps that lean over a seam (`meadow::grow`):
+                        // turf that grows blades, open to the air, its top
+                        // where this one's is. The drop is asked with the
+                        // air under it, which is all a turf's own top reads.
+                        let mut reach = 0u8;
+                        // ...and which sides are a tear in the sod, which the
+                        // blades stand back from (`meadow::Turf::torn`).
+                        let mut torn = 0u8;
+                        #[cfg(test)]
+                        let reach_seams = !SEAMS_AS_BEFORE.with(std::cell::Cell::get);
+                        #[cfg(not(test))]
+                        let reach_seams = true;
+                        for (bit, &(dx, dz)) in crate::engine::meadow::REACH.iter().enumerate() {
+                            let beside = cache.block_near(cell, y, dx, 0, dz);
+                            if bit < 4 && primitive_shared::types::block_kind(beside) == primitive_shared::types::BLOCK_CRACKED_TURF {
+                                torn |= 1 << bit;
+                            }
+                            if reach_seams
+                                && crate::engine::meadow::may_grow_on(beside)
+                                && cache.block_near(cell, y, dx, 1, dz) == BLOCK_AIR
+                                && primitive_shared::types::stand_drop(
+                                    primitive_shared::types::BLOCK_TALL_GRASS,
+                                    beside,
+                                    BLOCK_AIR,
+                                ) == drop
+                            {
+                                reach |= 1 << bit;
+                            }
+                        }
                         crate::engine::meadow::grow(
                             &crate::engine::meadow::Turf {
                                 cell: [gx, y, gz],
                                 top: [x as f32, (y + 1) as f32 - drop, z as f32],
                                 ground: id,
                                 light: cache.light_near(cell, y, 0, 1, 0),
-                                tint: pack_tint(cooled_by_altitude(temperature, y + 1), humidity),
+                                tint: pack_tint(cooled_by_altitude(temperature, y + 1, world.lapse_stretch()), humidity),
+                                shaded,
+                                reach,
+                                torn,
                             },
                             cache.meadow,
-                            blade_pictures,
+                            if textures.turns(blade_pictures.green) {
+                                let pick = year_columns.pick(cache, world, origin, x, z);
+                                crate::engine::meadow::Blades {
+                                    green: textures.in_year(blade_pictures.green, pick, false),
+                                    dry: textures.in_year(blade_pictures.dry, pick, false),
+                                }
+                            } else {
+                                blade_pictures
+                            },
                             vertices,
                             sprites,
                         );
@@ -3234,7 +3928,36 @@ pub fn build_mesh(
                 // **Drowned wood is the same bargain with a post for a
                 // sprite** (`types::BLOCK_DROWNED_BOUGH`): the snag's bark,
                 // joined to the dry piece over the surface, and the pool.
-                let id = if primitive_shared::types::stands_in_water(id) {
+                // A hollow log is its four walls -- see `hollow_log_block` --
+                // **and the water it holds** (`held`): the cell's own level,
+                // drawn by the cube path below as a cell of that much water,
+                // with the faces its walls shut left out (`held_open`). The
+                // surface is the top face, inside the core where the level is
+                // between the floor and the roof and buried in the roof where
+                // it is full. The water round a log draws no wall into it
+                // (`seen_by_water`), so a log in a pool is one body of water
+                // with the pool, with no pane at its ends and no air in its
+                // core. Dry, it is the walls and nothing else.
+                let mut held_open = primitive_shared::held::ALL_FACES;
+                let id = if primitive_shared::hollow::is_hollow_log(id) {
+                    let near = [(0, 1, 0), (0, -1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)]
+                        .map(|(dx, dy, dz)| cache.block_near(cell, y, dx, dy, dz));
+                    hollow_log_block(
+                        [x as f32, y as f32, z as f32],
+                        id,
+                        near,
+                        textures,
+                        model_light(cache, cell, y, cover_table),
+                        vertices,
+                        indices,
+                    );
+                    let held = cache.held_at(x, y, z);
+                    if held == 0 {
+                        continue;
+                    }
+                    held_open = primitive_shared::held::open_faces(id);
+                    primitive_shared::fluid::with_depth(held)
+                } else if primitive_shared::types::stands_in_water(id) {
                     if primitive_shared::types::is_branch(id) {
                         branch_block(
                             [x as f32, y as f32, z as f32],
@@ -3242,6 +3965,18 @@ pub fn build_mesh(
                             branch_joins(cache, cell, y),
                             textures,
                             cache.light_near(cell, y, 0, 0, 0),
+                            vertices,
+                            indices,
+                        );
+                    } else if drawn_as_pebbles(id, stone_detail) {
+                        // Pebbles on a stream bed, as on a path.
+                        pebble_block(
+                            [x as f32, y as f32 - rest_drop(id, cache.block_near(cell, y, 0, -1, 0)), z as f32],
+                            cell_hash(gx, y, gz) & 3,
+                            true,
+                            id,
+                            textures,
+                            model_light(cache, cell, y, cover_table),
                             vertices,
                             indices,
                         );
@@ -3371,16 +4106,57 @@ pub fn build_mesh(
                 // `plain_cube` for what that cost and why the answer can be
                 // kept. The two flames between the parts stay unasked-for
                 // by it -- they draw *and* fall through to the cube.
+                // **A crown in its bare months is two crossed planes of
+                // twigs, not a cube** (`year::planes_of`): the bare winter,
+                // the thinning end of autumn, the budding spring. Asked
+                // before the models because a leaf is a plain cube to them
+                // the rest of the year; one compare for everything that is
+                // not a broadleaf crown, and a table read for one that is.
+                if crate::engine::year::deciduous(id) {
+                    if let Some(layer) = planed_crown(&mut year_columns, cache, world, origin, textures, id, x, z) {
+                        bare_crown(
+                            [gx, y, gz],
+                            [x as f32, y as f32, z as f32],
+                            layer,
+                            cache.light_near(cell, y, 0, 0, 0),
+                            tint,
+                            vertices,
+                            twigs,
+                        );
+                        continue;
+                    }
+                }
+
                 let plain = plain_cube::known(id);
+                // **Snow on a step lies on its tread and on its riser's top**
+                // (`drift::on_the_tread`): one sheet at the floor of this
+                // cell was the riser's level only, floating half a block over
+                // the tread of every step of a thatched roof, and a layer
+                // here stood a block over the tread.
+                if primitive_shared::dig::fallen_snow(id).is_some() {
+                    let under = cache.block_near(cell, y, 0, -1, 0);
+                    if primitive_shared::drift::on_a_step(under) {
+                        step_cover(cache, cell, [x, y, z], id, under, textures, cover_table, vertices, indices);
+                        continue;
+                    }
+                }
                 if !plain && is_flat(id) {
                     // **On the real top of what it lies on**: a lip on a
                     // slope, a floor dug down (`types::rest_drop`). From the
                     // floor of its own cell the snow on every lip of a
                     // winter hillside hung a quarter of a block over the
                     // grass, with the turf showing through the gap.
+                    let rest = [x as f32, y as f32 - rest_drop(id, cache.block_near(cell, y, 0, -1, 0)), z as f32];
+                    // A pebble is stones (`pebble_block`) wherever a stone has
+                    // a thickness at all, and the flat quad past that line.
+                    if drawn_as_pebbles(id, stone_detail) {
+                        let turn = cell_hash(gx, y, gz) & 3;
+                        pebble_block(rest, turn, true, id, textures, model_light(cache, cell, y, cover_table), vertices, indices);
+                        continue;
+                    }
                     flat_block(
                         [gx, y, gz],
-                        [x as f32, y as f32 - rest_drop(id, cache.block_near(cell, y, 0, -1, 0)), z as f32],
+                        rest,
                         id,
                         textures.layer_for_face(id, 0),
                         if stone_detail == crate::engine::lod::StoneDetail::Flat { None } else { textures.relief(id) },
@@ -3409,13 +4185,16 @@ pub fn build_mesh(
                 // Emitted before the cube rather than instead of it --
                 // both happen, and the flame goes in the sprite pass
                 // where the alpha is cut out.
-                if matches!(
-                    primitive_shared::types::block_kind(id),
-                    primitive_shared::types::BLOCK_CAMPFIRE_LIT | primitive_shared::types::BLOCK_FIREPIT_LIT
-                ) {
+                //
+                // **As big as the fire is** (`campfire::Flame`): the server
+                // writes how much is left in it onto the block, and a fire
+                // just struck or on its last stick is a small flame, one
+                // stacked with logs a tall one.
+                if let Some(flame) = primitive_shared::campfire::flame_of(id) {
                     flame_block(
                         [gx, y, gz],
                         [x as f32, y as f32, z as f32],
+                        flame,
                         textures,
                         cache.light_near(cell, y, 0, 0, 0),
                         vertices,
@@ -3430,20 +4209,57 @@ pub fn build_mesh(
                 // into a solid block is a flame nobody could see anyway.
                 // Emitted before the cube, which is drawn as ever with the
                 // char picture its row names (`wildfire::is_blazing`).
-                if primitive_shared::wildfire::is_blazing(id)
-                    && cover_table[cache.block_near(cell, y, 0, 1, 0) as usize] != FULL_COVER
-                {
-                    flame_block(
-                        [gx, y, gz],
-                        [x as f32, y as f32 + 1.0 - FLAME_FOOT, z as f32],
-                        textures,
-                        cache.light_near(cell, y, 0, 1, 0),
-                        vertices,
-                        sprites,
-                    );
+                //
+                // **A tuft alight burns in its own cell**
+                // (`wildfire::flames_in_its_cell`): the flame stands where
+                // the grass was, foot on the ground, and the burnt tuft's
+                // cross is drawn through it. Stood on the cell over it like
+                // a log's, a grass fire was a sheet of flame floating a
+                // block over the meadow.
+                //
+                // **...each at its own size** (`wildfire::blaze_flame`): a
+                // tuft or a twig burns small, a crown as a campfire does,
+                // timber tall.
+                if let Some(flame) = primitive_shared::wildfire::blaze_flame(id) {
+                    if primitive_shared::wildfire::flames_in_its_cell(id) {
+                        flame_block(
+                            [gx, y, gz],
+                            [x as f32, y as f32 - FLAME_FOOT, z as f32],
+                            flame,
+                            textures,
+                            cache.light_near(cell, y, 0, 0, 0),
+                            vertices,
+                            sprites,
+                        );
+                    } else if cover_table[cache.block_near(cell, y, 0, 1, 0) as usize] != FULL_COVER {
+                        flame_block(
+                            [gx, y, gz],
+                            [x as f32, y as f32 + 1.0 - FLAME_FOOT, z as f32],
+                            flame,
+                            textures,
+                            cache.light_near(cell, y, 0, 1, 0),
+                            vertices,
+                            sprites,
+                        );
+                    }
                 }
 
                 if !plain {
+                    // **A campfire is a ring of stones with a fire in it**, of
+                    // the rock it was built of and holding what its state
+                    // says. See `campfire_block`; the flame was stood on it
+                    // above.
+                    if primitive_shared::campfire::has_ring(id) {
+                        campfire_block(
+                            [x as f32, y as f32, z as f32],
+                            id,
+                            textures,
+                            model_light(cache, cell, y, cover_table),
+                            vertices,
+                            indices,
+                        );
+                        continue;
+                    }
                     // **A standing torch is a pole**, drawn as one and instead of
                     // the cube, with its flame on the top cell. See
                     // `standing_torch_block`.
@@ -3455,17 +4271,8 @@ pub fn build_mesh(
                             model_light(cache, cell, y, cover_table),
                             vertices,
                             indices,
+                            sprites,
                         );
-                        if primitive_shared::types::block_kind(id) == primitive_shared::types::BLOCK_STANDING_TORCH_LIT {
-                            flame_block(
-                                [gx, y, gz],
-                                [x as f32, y as f32 + TORCH_FLAME_RISE, z as f32],
-                                textures,
-                                cache.light_near(cell, y, 0, 0, 0),
-                                vertices,
-                                sprites,
-                            );
-                        }
                         continue;
                     }
 
@@ -3482,22 +4289,96 @@ pub fn build_mesh(
                     // дереву"). `geometry::block_box` collides the same half,
                     // and `a_wild_hive_is_drawn_against_the_bark_it_hangs_on`
                     // holds the two together.
+                    //
+                    // **...and against the bark, not the cell's wall.** A
+                    // tree of the planet's woods is a bough that thins as it
+                    // rises (`types::branch_width`: fourteen sixteenths at
+                    // the foot, twelve, then ten), and a hive hangs five
+                    // cells up, where the trunk is a post narrower than its
+                    // cell. Stopped at the wall, the comb hung two or three
+                    // sixteenths off the bark with daylight between, lined
+                    // up with the thick foot of the tree and with nothing it
+                    // touched ("улей как будто прикреплён к первому слою
+                    // дерева, остальные игнорируются"). Its back now runs
+                    // into the trunk's cell as far as the bark stands back
+                    // from the wall. Only the drawing: the collider keeps
+                    // the hive's own cell (`geometry::block_box`), and the
+                    // sliver between is narrower than anything that moves.
                     if primitive_shared::bees::is_hive(id) {
                         let light = model_light(cache, cell, y, cover_table);
-                        let quarters = turned_from_north(primitive_shared::types::hive_side(id));
-                        push_box_faces(
-                            [x as f32, y as f32, z as f32],
-                            [2.0, 0.0, 0.0],
-                            [14.0, 16.0, 9.0],
-                            quarters,
-                            std::array::from_fn(|face| textures.layer_for_face(id, face)),
-                            true,
-                            light & 0x0F,
-                            (light >> 4) & 0x0F,
-                            0,
-                            vertices,
-                            indices,
-                        );
+                        let side = primitive_shared::types::hive_side(id);
+                        let quarters = turned_from_north(side);
+                        let (dx, dz) = side.step();
+                        let trunk = cache.block_near(cell, y, dx, 0, dz);
+                        let bark = primitive_shared::types::branch_width(trunk)
+                            .map_or(0.0, |width| f32::from(16 - width.min(16)) * 0.5);
+                        let comb: [u32; 6] = std::array::from_fn(|face| textures.layer_for_face(id, face));
+                        // The lip of a hollow and the stub a comb hangs from
+                        // wear the tree's own bark, so they read as the tree
+                        // and not as more comb. A felled trunk leaves air
+                        // there, and air has no picture: the oak's bark then.
+                        let wood = if primitive_shared::types::is_air(trunk) {
+                            primitive_shared::types::BLOCK_LOG
+                        } else {
+                            trunk
+                        };
+                        let bark_layers: [u32; 6] = [textures.layer_for_face(wood, 2); 6];
+                        let mut part = |from: [f32; 3], to: [f32; 3], layers: [u32; 6]| {
+                            push_box_faces(
+                                [x as f32, y as f32, z as f32],
+                                from,
+                                to,
+                                quarters,
+                                layers,
+                                true,
+                                light & 0x0F,
+                                (light >> 4) & 0x0F,
+                                0,
+                                vertices,
+                                indices,
+                            );
+                        };
+                        // Every shape is written against the north wall
+                        // (z = -bark is the bark) and inside x 2..14,
+                        // z ..9, which is the collider's half cell -- and
+                        // every shape has a part on the bark's plane, or
+                        // it would hang in the air beside its tree. See
+                        // `bees::HiveShape` for why there are four.
+                        use primitive_shared::bees::HiveShape;
+                        match primitive_shared::bees::hive_shape(gx, y, gz) {
+                            HiveShape::Comb => {
+                                // Wide in the middle, narrower where it
+                                // was begun and where it is still growing.
+                                part([3.0, 11.0, -bark], [13.0, 16.0, 8.0], comb);
+                                part([2.0, 4.0, -bark], [14.0, 11.0, 9.0], comb);
+                                part([4.0, 0.0, -bark], [12.0, 4.0, 7.0], comb);
+                            }
+                            HiveShape::Hanging => {
+                                // A stub of bough out of the bark, and the
+                                // comb under it clear of the trunk: a gap
+                                // of daylight behind is the point of it.
+                                part([7.0, 14.0, -bark], [9.0, 16.0, 7.0], bark_layers);
+                                part([4.0, 9.0, 2.0], [12.0, 14.0, 8.0], comb);
+                                part([5.0, 4.0, 2.5], [11.0, 9.0, 7.5], comb);
+                                part([6.5, 1.0, 3.5], [9.5, 4.0, 6.5], comb);
+                            }
+                            HiveShape::Hollow => {
+                                // A lip of bark round a mouth, and the comb
+                                // set back in it: four boxes of bark and a
+                                // shallow one of comb, rather than a hole,
+                                // because the trunk's own cell is drawn by
+                                // the trunk and cannot be cut into.
+                                part([3.0, 3.0, -bark], [6.0, 13.0, 3.0], bark_layers);
+                                part([10.0, 3.0, -bark], [13.0, 13.0, 3.0], bark_layers);
+                                part([6.0, 10.0, -bark], [10.0, 13.0, 3.0], bark_layers);
+                                part([6.0, 3.0, -bark], [10.0, 6.0, 3.0], bark_layers);
+                                part([6.0, 6.0, -bark], [10.0, 10.0, 1.5], comb);
+                            }
+                            HiveShape::Young => {
+                                part([5.0, 7.0, -bark], [11.0, 13.0, 6.0], comb);
+                                part([6.0, 4.0, -bark], [10.0, 7.0, 4.5], comb);
+                            }
+                        }
                         continue;
                     }
 
@@ -3507,6 +4388,22 @@ pub fn build_mesh(
                     // of its cell (`types::lattice_box`), into the sprites'
                     // range: its picture is mostly holes, and the solid pass
                     // fills a hole with shade rather than letting it through.
+                    // **A pot of earth is a pot**: a voxel pot of clay with
+                    // its earth inside the rim (`plant_model::pot`), where
+                    // it was the cube of its row with the pot's picture on
+                    // every face.
+                    if primitive_shared::types::block_kind(id) == primitive_shared::types::BLOCK_PLANTER {
+                        let light = model_light(cache, cell, y, cover_table);
+                        crate::engine::plant_model::pot(
+                            [x as f32, y as f32, z as f32],
+                            textures.layer_for_face(id, crate::engine::texture::FACE_EAST),
+                            textures.layer_for_face(id, crate::engine::texture::FACE_TOP),
+                            light,
+                            vertices,
+                            indices,
+                        );
+                        continue;
+                    }
                     if primitive_shared::types::is_lattice(id) {
                         let light = model_light(cache, cell, y, cover_table);
                         let (min, max) = primitive_shared::types::lattice_box(id);
@@ -3550,6 +4447,30 @@ pub fn build_mesh(
                             vertices,
                             indices,
                         );
+                        // ...and the walls laid against it carried up to it,
+                        // each in its own picture and its own pass -- a
+                        // hurdle's rods are cut out, and drawn in the solid
+                        // pass their holes would be the colour behind the
+                        // alpha (`types::prop_walls`, where the pen's gaps
+                        // are).
+                        for (wall, min, max) in
+                            primitive_shared::types::prop_walls(id, |dx, dy, dz| cache.block_near(cell, y, dx, dy, dz))
+                        {
+                            let pictured = primitive_shared::build::drawn_as(wall);
+                            push_box_faces(
+                                [x as f32, y as f32, z as f32],
+                                min.map(|v| v * 16.0),
+                                max.map(|v| v * 16.0),
+                                0,
+                                std::array::from_fn(|face| textures.layer_for_face(pictured, face)),
+                                true,
+                                light & 0x0F,
+                                (light >> 4) & 0x0F,
+                                0,
+                                vertices,
+                                if is_cutout(wall) { &mut *leaves } else { &mut *indices },
+                            );
+                        }
                         continue;
                     }
 
@@ -3608,9 +4529,32 @@ pub fn build_mesh(
                         continue;
                     }
 
+                    // **A prickly pear is its pads**, instead of the cube its
+                    // row describes. See `opuntia_block`.
+                    if primitive_shared::types::block_kind(id) == primitive_shared::types::BLOCK_CACTUS {
+                        let cactus = |dy: i32| {
+                            primitive_shared::types::block_kind(cache.block_near(cell, y, 0, dy, 0))
+                                == primitive_shared::types::BLOCK_CACTUS
+                        };
+                        // A clump on the top of a prickly pear's trunk is
+                        // its crown, as big as the trunk says.
+                        let crown = primitive_shared::opuntia::crown_size(cache.block_near(cell, y, 0, -1, 0));
+                        opuntia_block(
+                            [x as f32, y as f32, z as f32],
+                            id,
+                            (gx, y, gz),
+                            (!cactus(-1), cactus(1), crown),
+                            textures,
+                            model_light(cache, cell, y, cover_table),
+                            vertices,
+                            indices,
+                        );
+                        continue;
+                    }
+
                     // **A spike of dripstone is its tiers**, instead of the cube
                     // its row describes. See `dripstone_block`.
-                    if primitive_shared::dripstone::is_dripstone(id) {
+                    if primitive_shared::dripstone::in_tiers(id) {
                         dripstone_block(
                             [x as f32, y as f32, z as f32],
                             id,
@@ -3630,7 +4574,7 @@ pub fn build_mesh(
                     if primitive_shared::rack::is_rack(id) {
                         let columns = rack_columns(cache, cell, y, id);
                         rack_block(
-                            [x as f32, y as f32, z as f32],
+                            [x as f32, y as f32 - standing_drop_here(cache, cell, y, id), z as f32],
                             id,
                             columns,
                             textures,
@@ -3668,6 +4612,7 @@ pub fn build_mesh(
                             flame_block(
                                 [gx, y, gz],
                                 [x as f32, y as f32 + PIT_FLAME_RISE, z as f32],
+                                primitive_shared::campfire::Flame::Steady,
                                 textures,
                                 cache.light_near(cell, y, 0, 0, 0),
                                 vertices,
@@ -3676,6 +4621,7 @@ pub fn build_mesh(
                         }
                         continue;
                     }
+
 
                     // An unlit pile of logs is the logs, lying -- see
                     // `log_pile_block`. Alight it stays the cube of fire its
@@ -3699,10 +4645,14 @@ pub fn build_mesh(
                     // is hashed from the world cell so that two kills in one
                     // meadow do not lie parallel, and so the same carcass
                     // faces the same way after every remesh.
+                    //
+                    // **Along the way its block says it lies** (`carcass`), not
+                    // at the hash any more: the box it is walked into is the
+                    // figure lying along its cell, and the figure has to be
+                    // drawn there. See `animal_model::lying_yaw`.
                     if let Some(species) = primitive_shared::animals::Species::of_carcass(id) {
                         let packed = model_light(cache, cell, y, cover_table);
-                        let yaw =
-                            crate::logic::animal_model::carcass_yaw(origin_x + x, y, origin_z + z);
+                        let yaw = crate::logic::animal_model::lying_yaw(id, origin_x + x, y, origin_z + z);
                         crate::logic::animal_model::build_fallen(
                             species,
                             glam::Vec3::new(x as f32 + 0.5, y as f32, z as f32 + 0.5),
@@ -3736,7 +4686,9 @@ pub fn build_mesh(
                             crate::logic::animal_model::carcass_yaw(origin_x + x, y, origin_z + z);
                         crate::logic::player_model::build_fallen(
                             stage,
-                            glam::Vec3::new(x as f32 + 0.5, y as f32, z as f32 + 0.5),
+                            // On the lip it lies on, where it is aimed at
+                            // (`types::rests_on_its_ground`).
+                            glam::Vec3::new(x as f32 + 0.5, y as f32 - standing_drop_here(cache, cell, y, id), z as f32 + 0.5),
                             yaw,
                             textures,
                             (packed & 15, (packed >> 4) & 15),
@@ -3751,7 +4703,7 @@ pub fn build_mesh(
                         == primitive_shared::types::BLOCK_JUG
                     {
                         jug_block(
-                            [x as f32, y as f32, z as f32],
+                            [x as f32, y as f32 - standing_drop_here(cache, cell, y, id), z as f32],
                             id,
                             textures,
                             model_light(cache, cell, y, cover_table),
@@ -3813,6 +4765,32 @@ pub fn build_mesh(
                             vertices,
                             indices,
                         );
+                        // A crown clump is written before its wood. Draw its
+                        // missing leaf cell round the branch, not instead of
+                        // it: the collision, target and drop are still wood.
+                        if !holds_water && primitive_shared::types::branch_width(id).is_some_and(|w| w <= 8) {
+                            let near = std::array::from_fn(|f| {
+                                let [dx,dy,dz] = face_defs[f].neighbor;
+                                cache.block_near(cell, y, dx, dy, dz)
+                            });
+                            if let Some(leaf) = crown_at_branch(id, near) {
+                                let light = cache.light_near(cell, y, 0, 0, 0);
+                                let tint = if is_foliage(leaf) {
+                                    let [t,h] = sampled_climate();
+                                    pack_tint(cooled_by_altitude(t, y, world.lapse_stretch()), h)
+                                } else { 0 };
+                                let pick = year_columns.pick(cache, world, origin, x, z);
+                                let layers = std::array::from_fn(|f| textures.in_year(textures.layer_for_face(leaf, f), pick, f == 0 && near[0] == BLOCK_AIR));
+                                // The adjacent leaf already draws its face
+                                // against wood. Leave that face to it; inset
+                                // the other faces a texel so two neighbouring
+                                // leafy twigs cannot emit coplanar quads.
+                                let hidden = near.iter().enumerate().fold(0, |mask,(f,&b)| mask |
+                                    (u8::from(cubed_crown(b) || cover_table[b as usize] == FULL_COVER) << f));
+                                push_box_moved([x as f32,y as f32,z as f32], [1.0;3], [15.0;3], 0, None,
+                                    layers, true, light & 15, light >> 4, tint, hidden, vertices, leaves);
+                            }
+                        }
                         continue;
                     }
 
@@ -3820,12 +4798,27 @@ pub fn build_mesh(
                     // see `barrel_block`.
                     if primitive_shared::types::is_barrel(id) {
                         barrel_block(
+                            [x as f32, y as f32 - standing_drop_here(cache, cell, y, id), z as f32],
+                            id,
+                            textures,
+                            model_light(cache, cell, y, cover_table),
+                            vertices,
+                            indices,
+                        );
+                        continue;
+                    }
+
+                    // **A torch on a wall leans out of it**, its fire on its
+                    // head: see `wall_torch_block`.
+                    if primitive_shared::types::is_wall_torch(id) {
+                        wall_torch_block(
                             [x as f32, y as f32, z as f32],
                             id,
                             textures,
                             model_light(cache, cell, y, cover_table),
                             vertices,
                             indices,
+                            sprites,
                         );
                         continue;
                     }
@@ -3885,6 +4878,64 @@ pub fn build_mesh(
                     }
 
 
+                    // ...and an ostrich's scrape, sand and eggs: see
+                    // `ostrich_nest_block`.
+                    if primitive_shared::types::block_kind(id) == primitive_shared::types::BLOCK_OSTRICH_NEST {
+                        ostrich_nest_block(
+                            [x as f32, y as f32, z as f32],
+                            id,
+                            textures,
+                            model_light(cache, cell, y, cover_table),
+                            vertices,
+                            indices,
+                        );
+                        continue;
+                    }
+                    // ...and a mortar's bowl: see `mortar_block`. What is in
+                    // it and its pestle are the frame's (`mortar_moving`).
+                    if primitive_shared::mortar::is_mortar(id) {
+                        mortar_block(
+                            [x as f32, y as f32, z as f32],
+                            id,
+                            textures,
+                            model_light(cache, cell, y, cover_table),
+                            vertices,
+                            indices,
+                        );
+                        continue;
+                    }
+                    // ...and a churn's tub: see `churn_block`. Its dasher and
+                    // what is in it are the frame's (`churn_moving`).
+                    if primitive_shared::churn::is_churn(id) {
+                        churn_block(
+                            [x as f32, y as f32, z as f32],
+                            id,
+                            textures,
+                            model_light(cache, cell, y, cover_table),
+                            vertices,
+                            indices,
+                        );
+                        continue;
+                    }
+                    // ...and a spit's forked sticks (`spit_block`): the pole
+                    // and its roast are the frame's (`spit_moving`).
+                    if primitive_shared::spit::is_spit(id) {
+                        spit_block([x as f32, y as f32, z as f32], textures, model_light(cache, cell, y, cover_table), vertices, indices);
+                        continue;
+                    }
+                    // ...and a cache's bundle or pot standing in its hole:
+                    // see `cache_block`.
+                    if primitive_shared::cache::is_holder(id) {
+                        cache_block(
+                            [x as f32, y as f32, z as f32],
+                            id,
+                            textures,
+                            model_light(cache, cell, y, cover_table),
+                            vertices,
+                            indices,
+                        );
+                        continue;
+                    }
                     // A nest is a bowl of twigs with eggs in it, and both
                     // halves are model rather than tile: see `nest_block`.
                     if matches!(
@@ -3906,13 +4957,14 @@ pub fn build_mesh(
                     // ...and a skeleton is what is left of a carcass nobody
                     // came back for: not the animal's model in bone but its
                     // bones, built from that model's proportions (see
-                    // `animal_model::skeleton_parts`). Same yaw hash, so the
-                    // skull lies at the end the head did rather than the
-                    // whole thing turning as it rots.
+                    // `animal_model::skeleton_parts`). The carcass's own yaw
+                    // (`lying_yaw`: the lie it kept through the rot, or the
+                    // old hash for a skeleton from before), so the skull lies
+                    // at the end the head did rather than the whole thing
+                    // turning as it rots.
                     if let Some(species) = primitive_shared::types::species_in_bones(id) {
                         let packed = model_light(cache, cell, y, cover_table);
-                        let yaw =
-                            crate::logic::animal_model::carcass_yaw(origin_x + x, y, origin_z + z);
+                        let yaw = crate::logic::animal_model::lying_yaw(id, origin_x + x, y, origin_z + z);
                         crate::logic::animal_model::build_bones(
                             species,
                             glam::Vec3::new(x as f32 + 0.5, y as f32, z as f32 + 0.5),
@@ -3922,6 +4974,20 @@ pub fn build_mesh(
                             vertices,
                             indices,
                         );
+                        continue;
+                    }
+
+                    // **A Rust mod's block with a model** (`rustmod::BlockLook`):
+                    // its boxes, its one picture on every face. Asked by the id
+                    // alone and ending in `continue`, as every model here must
+                    // (`plain_cube`); a kind under the mods' range is one compare.
+                    if let Some(boxes) = mod_model(id) {
+                        let light = model_light(cache, cell, y, cover_table);
+                        let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+                        let layer = textures.layer_for_face(id, 0);
+                        for (from, to) in boxes {
+                            push_box([x as f32, y as f32, z as f32], *from, *to, 0, layer, true, sky, block_light, vertices, indices);
+                        }
                         continue;
                     }
 
@@ -3945,7 +5011,7 @@ pub fn build_mesh(
                             Hinged::Whole
                         };
                         furniture_block_hinged(
-                            [x as f32, y as f32, z as f32],
+                            [x as f32, y as f32 - standing_drop_here(cache, cell, y, id), z as f32],
                             id,
                             partnered,
                             hinged,
@@ -3958,17 +5024,42 @@ pub fn build_mesh(
                     }
 
                     if is_cross(id) {
+                        // **Under the snow, and not drawn** (`drift::buried`):
+                        // a tuft no taller than the snow round it. Drawn, its
+                        // tips came through the drift's top as dark specks
+                        // in a white field; a taller one is drawn whole and
+                        // sticks out of the drift by what is above it.
+                        if primitive_shared::drift::buried(id, [gx, y, gz], |dx, dy, dz| cache.block(x + dx, y + dy, z + dz)) {
+                            continue;
+                        }
                         // **On the real top of what it grows on**
                         // (`types::stand_drop`): a flower on a turf lip was
                         // drawn from its own cell's floor, a quarter of a
                         // block over the grass. The light is still its own
                         // cell's, which is the air the plant stands in, and
                         // the shadow pass draws these same vertices.
+                        let at = [x as f32, y as f32 - cross_drop(cache, cell, y, id), z as f32];
+                        // The year's picture of the plant (`engine::year`):
+                        // asked of the column only when one of its pictures
+                        // turns, which a stake's or a fire's do not.
+                        let summer = textures.layer_for_face(id, cross_face_in(id, cache.season));
+                        let pick = if textures.turns(summer)
+                            || textures.turns(textures.layer_for_face(id, crate::engine::texture::FACE_EAST))
+                        {
+                            year_columns.pick(cache, world, origin, x, z)
+                        } else {
+                            crate::engine::year::Pick::SUMMER
+                        };
+                        if plant_shapes
+                            && shaped_plant(cache, cell, [gx, y, gz], at, id, textures, tint, pick, vertices, sprites)
+                        {
+                            continue;
+                        }
                         cross_block(
                             [gx, y, gz],
-                            [x as f32, y as f32 - cross_drop(cache, cell, y, id), z as f32],
+                            at,
                             id,
-                            textures.layer_for_face(id, cross_face_in(id, cache.season)),
+                            textures.in_year(summer, pick, false),
                             cache.light_near(cell, y, 0, 0, 0),
                             tint,
                             vertices,
@@ -4087,54 +5178,111 @@ pub fn build_mesh(
                 // drawn whole (`fluid::is_falling`), and sloping its top to
                 // the lake it is dropping past would tilt the front of a
                 // fall into a wedge -- a plate again, at an angle.
-                let liquid_corners: Option<[f32; 4]> =
+                //
+                // **A surface a level up or down is met, not walled.** A
+                // stream let into the sea, or a marsh drained into it,
+                // arrives at the sea's surface with every cell under it
+                // full, and lies one cell *over* the sea until it has
+                // levelled out (`logic::water`, which lets a film on a
+                // body join it). Each of the two surfaces used to slope
+                // only to the water at its own level, so the higher one
+                // stood a hand over the lower with a wall round its edge
+                // and the lower ran flat in under it -- "лежит отдельным
+                // слоем поверх, с искажениями". So a corner also counts a
+                // column whose surface is one cell up (this level full, the
+                // one over it the surface) or, for a cell that is itself
+                // lying on water, one cell down, each at its own height in
+                // this cell's frame: both cells at a corner then average
+                // the same four surfaces, they meet, and the wall between
+                // them is not drawn (`face_visible`'s caller, below).
+                //
+                // **And the colour is blended at the same corners.** A
+                // cell's colour is its column's climate, and two columns of
+                // different water -- a marsh's peat beside the sea's blue --
+                // met in a line a block wide down the middle of a bay. Each
+                // corner now carries the average of the colours of the
+                // surfaces it averaged, so the boundary is a gradient across
+                // the cells that touch it, and a cell surrounded by its own
+                // kind is exactly the colour it was.
+                //
+                // What it costs, on the sea chunk of
+                // `what_the_water_depth_scan_costs` (a debug build on a busy
+                // machine, two runs each): 12.9 and 15.1 ms a mesh before,
+                // 13.7 and 13.9 after -- inside the noise of the machine.
+                let over_water = is_liquid(below);
+                let liquid_corners: Option<([f32; 4], [u32; 4])> =
                     if is_liquid(id)
                         && !is_liquid(above)
                         && !primitive_shared::fluid::is_lid(above)
                         && !primitive_shared::fluid::is_falling(id, below)
                     {
-                        Some(std::array::from_fn(|k| {
+                        let mut codes = [0u32; 4];
+                        let tops = std::array::from_fn(|k| {
                             let (cx, cz) = ((k / 2) as i32, (k % 2) as i32);
                             let (mut sum, mut count) = (0.0f32, 0.0f32);
+                            let (mut chill, mut silt) = (0.0f32, 0.0f32);
+                            // The highest pinned column at this corner, if
+                            // any: a fall or a column under more water, which
+                            // the corner stands at rather than averages
+                            // (`neighbour_surface`). Every cell round the
+                            // corner sees the same four, so they all stand at
+                            // the same pin and the surface stays one sheet.
+                            let mut pinned: Option<f32> = None;
                             for dx in cx - 1..=cx {
                                 for dz in cz - 1..=cz {
-                                    let near = cache.block_near(cell, y, dx, 0, dz);
-                                    // A trap counts as the full water it is
-                                    // drawn holding, whether this cell can
-                                    // see that it holds any or not: one
-                                    // diagonal away its far sides are past
-                                    // the padding, and both cells at a corner
-                                    // have to average the same four or the
-                                    // surface opens along the seam. Only a
-                                    // spill short of full can tell.
-                                    // **...and so does a crown**, for the same
-                                    // reason and one more: the flooded crown
-                                    // is the cell asking (`crown_in_water`),
-                                    // and it is not water by its id. Where
-                                    // four cells of a sunk bush met at a
-                                    // corner, none of the four counted, the
-                                    // corner came out 0/0 -- NaN -- and the
-                                    // GPU dropped every triangle of the
-                                    // surface that touched it: the pond open
-                                    // over the middle of every bush in it.
-                                    let near = if primitive_shared::types::block_kind(near) == primitive_shared::types::BLOCK_FISH_TRAP
-                                        || cubed_crown(near)
-                                    {
-                                        primitive_shared::types::BLOCK_WATER
-                                    } else {
-                                        near
-                                    };
-                                    if is_liquid(near) {
-                                        sum += primitive_shared::fluid::surface_height(near);
-                                        count += 1.0;
+                                    // **Not across a joint of two walls**
+                                    // (`walled_off_diagonally`): water the
+                                    // other side of two blocks meeting at an
+                                    // edge is another body, and averaged in
+                                    // it pulled this corner up to a pool the
+                                    // flow can never reach from here.
+                                    if walled_off_diagonally(cache, cell, y, dx, dz) {
+                                        continue;
                                     }
+                                    let Some((height, dy, pin)) = neighbour_surface(cache, cell, y, dx, dz, over_water) else {
+                                        continue;
+                                    };
+                                    if pin {
+                                        pinned = Some(pinned.map_or(height, |p: f32| p.max(height)));
+                                    }
+                                    sum += height;
+                                    count += 1.0;
+                                    let (c, t) = water_pair(x + dx, y + dy, z + dz);
+                                    chill += c;
+                                    silt += t;
                                 }
                             }
-                            sum / count
-                        }))
+                            // **A part block's water counts no corner of its
+                            // own** (`part_in_water`) -- unless it is a floor
+                            // the layer was told about, which counts as the
+                            // water it holds (`neighbour_surface`), in this
+                            // chunk and in the ring round it alike
+                            // (`set_held_around`): the cells of water round
+                            // it decide its surface, so it meets each of them
+                            // in the corners they average without it -- and a
+                            // part block is never counted by them, since what
+                            // it holds depends on cells past the edge of what
+                            // the far one can read. Where no water touches the
+                            // corner at all it stands at its own height: 0/0
+                            // was NaN, and the GPU drops every triangle that
+                            // touches one (the sunk bush's hole).
+                            if count == 0.0 {
+                                let (c, t) = water_pair(x, y, z);
+                                (sum, count, chill, silt) = (primitive_shared::fluid::surface_height(id), 1.0, c, t);
+                            }
+                            codes[k] = crate::engine::water::WaterTint { chill: chill / count, silt: silt / count, depth: 1.0 }
+                                .code();
+                            // Never under the average: a stream lying on
+                            // the sea counts a cell higher than any pin.
+                            let mean = sum / count;
+                            pinned.map_or(mean, |pin| pin.max(mean))
+                        });
+                        Some((tops, codes))
                     } else {
                         None
                     };
+                let liquid_codes = liquid_corners.map(|(_, codes)| codes);
+                let liquid_corners = liquid_corners.map(|(tops, _)| tops);
 
                 let translucent_flag = if is_translucent(id) { TRANSLUCENT_BIT } else { 0 };
                 // **How much water is under this face**, in cells.
@@ -4238,25 +5386,57 @@ pub fn build_mesh(
                 // mossy stone is not a thing the world makes.
                 let mossy = tint == 0 && primitive_shared::ground::is_mossy(id);
                 let moss_on_top = mossy && !primitive_shared::wood::is_log(id);
-                // **A hillside of turf is green from its foot**
-                // (`ground::turf_wraps_the_side`): a side face whose cell
-                // diagonally below is the same turf wears the top's own
-                // picture instead of soil with a fringe. Asked per block
+                // **The short risers of a hillside are green**
+                // (`ground::turf_riser`): a side face less than a block of
+                // which is open between two treads of one meadow wears the
+                // turf's blades instead of its cut. Asked per block
                 // first, because `is_turf` is a two-way match and this is the
                 // hottest loop in the client -- the four reads below are paid
                 // only on turf whose top is showing, which is the surface of
                 // a meadow and nothing else.
                 let turf_sides = primitive_shared::ground::turf_may_wrap(id, above);
+                // **Whether snow lies on this block** -- a drift, a coating,
+                // a whole block of it -- for a turf's side to wear the cap
+                // (`Turn::Snowed`). Not where the year is switched off: that
+                // is the world before the year, for a before-and-after.
+                // **A top under snow this cell does not hold in its id**
+                // (`drift_box`): the floor under a thing standing in a drift,
+                // and a lip's top under the snow in its hollow. Buried, and
+                // not drawn -- under the drift's own box it is a face nobody
+                // can see, and the turf under a stool was the face the
+                // snow's picture was painted on before (`snowed_under`).
+                let top_buried = (cover_table[above as usize] != FULL_COVER
+                    && above != BLOCK_AIR
+                    && primitive_shared::drift::drift_in(above, |dx, dy, dz| cache.block(x + dx, y + 1 + dy, z + dz)) > 0)
+                    || ((bite.is_some() || top < 1.0)
+                        && primitive_shared::drift::fill_from(id, |dx, dy, dz| cache.block(x + dx, y + dy, z + dz)).is_some());
+                // ...and under the snow a cell over it holds without its id
+                // saying so: a drift round a plant, the snow in a lip's
+                // hollow, the white under a thing in a covered field. On a
+                // hillside meadow the risers between its lips were the
+                // turf's dark cut in a white slope -- a slot of soil at every
+                // step where a plant stood on the brow.
+                let snowed_over = year_columns.key.is_some()
+                    && (primitive_shared::types::is_snow(above)
+                        || top_buried
+                        || (above != BLOCK_AIR && snowed_under(cache, cell, [x, y, z], above, cover_table)));
 
                 #[cfg(test)]
                 let faces_started = phase_clock::started();
                 for (face_index, face) in face_defs.iter().enumerate() {
+                    // **A holder's water keeps to its open faces** (`held`):
+                    // a face of it its walls shut would be a pane of water in
+                    // the plane of the bark. Never the top, which is the
+                    // surface and lies inside the cell.
+                    if face_index != 0 && held_open & (1 << face_index) == 0 {
+                        continue;
+                    }
                     // **Moss is a picture, not a wash.** The face wears the
                     // block's own side with moss grown over it
                     // (`texture::mossy`); the tint is what it used to be and
                     // is kept only for a pack whose atlas has no such picture.
                     let moss_here = mossy && (face_index == 5 || (face_index == 0 && moss_on_top));
-                    let moss_layer = moss_here.then(|| textures.mossy(id)).flatten();
+                    let moss_layer = if moss_here { textures.mossy(id, cell_hash(gx, y, gz)) } else { None };
                     let tint = if moss_here && moss_layer.is_none() { MOSS_TINT } else { tint };
                     let n = face.neighbor;
                     // Once, not twice. The id and its cover come from
@@ -4280,6 +5460,21 @@ pub fn build_mesh(
                         neighbor_id
                     };
                     let neighbor_cover = cover_table[neighbor_id as usize];
+                    // **A crown that is planes this month is air to the cube
+                    // beside it** (`bare_crown`): it draws no face of its
+                    // own, so the face between them is the cube's to draw --
+                    // by the leaves' rule it would be drawn once, by the
+                    // lower of the two, or not at all in a shell, and the
+                    // tree in leaf beside a bare one in autumn, or a fir
+                    // grown into a bare oak, would show a hole into itself.
+                    let (neighbor_id, neighbor_cover) = if canopy
+                        && crate::engine::year::deciduous(neighbor_id)
+                        && planed_crown(&mut year_columns, cache, world, origin, textures, neighbor_id, x + n[0], z + n[2]).is_some()
+                    {
+                        (BLOCK_AIR, cover_table[BLOCK_AIR as usize])
+                    } else {
+                        (neighbor_id, neighbor_cover)
+                    };
                     // **A part-height cube keeps its underside**, and the
                     // reason is the hair it is grown by (see `reach`
                     // below). Grown, a side standing at the brink of a
@@ -4297,35 +5492,172 @@ pub fn build_mesh(
                     // under a hearth, and its untouched sides are grown by
                     // the same hair.
                     let part_height = (top < 1.0 || bite.is_some()) && !is_liquid(id);
+                    // **A face that stands inside its own cell is never
+                    // hidden by the cell beside it.** The top of a block
+                    // lowered from above, and the face a pick has opened in
+                    // a side, are a quarter or more short of the wall the
+                    // neighbour is on the other side of: whatever stands
+                    // there, there is a slot of the part block's own cell in
+                    // front of the face, and a player looks into it.
+                    //
+                    // `face_visible` cannot know that. It asks how much of
+                    // the *wall between the two cells* the neighbour covers,
+                    // which is the right question for every face that lies
+                    // in that wall -- and a bitten block's cover is nought,
+                    // so it took the whole-block answer, "a whole neighbour
+                    // hides it". So a stone set over a dug floor culled the
+                    // floor's top, and one set against a cut face culled the
+                    // cut: "когда рядом с полным стоит срезанный по
+                    // горизонтали ... он становится прозрачным с той стороны,
+                    // где другой блок" -- the slot looked straight through
+                    // the part block, whose far faces are back faces from
+                    // there, into whatever lay behind it.
+                    //
+                    // A layer's top was already kept by its own rule (a
+                    // drift's footprint is the whole cell, `face_visible`);
+                    // this is the same fact for the shapes whose cover does
+                    // not say how tall they are. The one thing that still
+                    // hides such a top is a coating lying on it, drawn on
+                    // that very top (`types::rest_drop`): the snow on a lip.
+                    //
+                    // Rejected: a cover per face in the table -- six bytes an
+                    // id where the shape is already in hand here, and every
+                    // reader of the table would have to learn which face it
+                    // was asking about.
+                    #[cfg(test)]
+                    let parts_as_before = PARTS_CULLED_AS_BEFORE.with(std::cell::Cell::get);
+                    #[cfg(not(test))]
+                    let parts_as_before = false;
+                    let inside_cell = !parts_as_before
+                        && !is_liquid(id)
+                        && match bite {
+                            Some((min, max)) => {
+                                let axis = face.normal_axis;
+                                if face.neighbor[axis] > 0 { max[axis] < 1.0 } else { min[axis] > 0.0 }
+                            }
+                            None => face_index == 0 && top < 1.0,
+                        }
+                        && !(face_index == 0 && primitive_shared::types::hides_the_floor(neighbor_id));
+                    // **A drift hides what it is banked against, as far up
+                    // as it reaches** (`snow_hides`). A layer of snow stands
+                    // from the floor of its cell across the whole of it, so a
+                    // side of this block no
+                    // taller than the neighbour's top is buried in it, and the
+                    // top of a whole block under one is its floor. Their
+                    // cover is nought -- a part block is not a wall -- so
+                    // `face_visible` drew every one of them, and a field of
+                    // snow a few eighths deep was a field of coplanar pairs
+                    // between every two drifts, twice the triangles of the
+                    // snow anyone could see.
+                    if !is_liquid(id) && snow_hides(face_index, top, bite, neighbor_id) {
+                        continue;
+                    }
+                    if face_index == 0 && top_buried {
+                        continue;
+                    }
                     if !(part_height && face_index == 1)
+                        && !inside_cell
                         && !face_visible(id, cover, neighbor_id, neighbor_cover, face_index, shell_crowns)
                     {
                         continue;
                     }
+                    // **No wall between a surface and the one a level below
+                    // it** that its corners slope down to (`neighbour_surface`):
+                    // the lower surface rises to meet this one's edge, so the
+                    // side would stand inside that water, drawn through it as
+                    // a second surface. Only where this cell lies on water
+                    // and the water beside and below it is a surface itself.
+                    if liquid_corners.is_some()
+                        && over_water
+                        && face_index >= 2
+                        && !is_liquid(neighbor_id)
+                        && neighbour_surface(cache, cell, y, n[0], n[2], true).is_some_and(|(_, dy, _)| dy == -1)
+                    {
+                        continue;
+                    }
 
-                    // A wrapped turf side wears face 0 -- the top's own
-                    // picture -- and nothing else about the face changes: it
-                    // keeps its normal, its light, its climate tint and its
-                    // crop, because it is still the side of a block.
+                    // A riser of a hillside wears the turf's blades
+                    // (`FaceLayers::turf_edge`) and nothing else about the
+                    // face changes: it keeps its normal, its light, its
+                    // climate tint and its crop, because it is still the
+                    // side of a block. The top's own grass on every riser
+                    // ran the steps into one tone.
+                    //
+                    // **Only a riser shorter than a block** (`turf_riser`):
+                    // every other open side of turf -- a whole step, a
+                    // brow, a pit, a bank -- is the cut, which is the side
+                    // picture. A whole step wore the blades too, and a steep
+                    // green hill was a stack of block-tall green faces: the
+                    // block of grass the game was being taken for.
                     let wrapped = turf_sides
                         && face_index >= 2
-                        && primitive_shared::ground::turf_wraps_the_side(
+                        && primitive_shared::ground::turf_riser(
                             id,
                             above,
                             neighbor_id,
                             cache.block_near(cell, y, n[0], -1, n[2]),
+                            top,
                         );
-                    // ...and it wears the turf's cut edge rather than the
-                    // top itself (`FaceLayers::turf_edge`): the top's own
-                    // grass on every riser of a hillside ran the steps
-                    // into one tone.
                     let layer = moss_layer.unwrap_or_else(|| {
                         if wrapped {
                             textures.turf_edge(pictured).unwrap_or_else(|| textures.layer_for_face(pictured, 0))
+                        } else if face_index == 0 && flares_into(id, above) {
+                            textures.layer_for_face(pictured, 2)
                         } else {
                             textures.layer_for_face(pictured, face_index)
                         }
                     });
+                    // **The year's picture of the face** (`engine::year`): a
+                    // straw meadow, a bare crown, a fir's top under snow --
+                    // the snow only on a top with nothing over it.
+                    // ...and a side of turf with snow lying on its top wears
+                    // the cap of it over its brow (`Turn::Snowed`), whatever
+                    // the day: snow on a bank is snow, not a season.
+                    let layer = if textures.turns(layer) {
+                        let pick = year_columns.pick(cache, world, origin, x, z);
+                        if face_index >= 2 && snowed_over && step_in_the_snow(cache, [x, y, z], face_index) {
+                            // **A step inside a snowfield is snow**
+                            // (`step_in_the_snow`), not a cap over a cut.
+                            textures.layer_for_face(primitive_shared::types::BLOCK_SNOW, 2)
+                        } else if face_index >= 2 {
+                            textures.in_year_snowed(layer, pick, snowed_over)
+                        } else {
+                            textures.in_year(layer, pick, face_index == 0 && above == BLOCK_AIR)
+                        }
+                    } else {
+                        layer
+                    };
+                    // **No green square under a thing standing in the snow**
+                    // (`snowed_under`): the top under a post, a stool, a
+                    // torch or a crop in a white field wears the snow's top.
+                    let layer = if face_index == 0 && above != BLOCK_AIR && snowed_under(cache, cell, [x, y, z], above, cover_table) {
+                        textures.layer_for_face(primitive_shared::types::BLOCK_SNOW, 0)
+                    } else {
+                        layer
+                    };
+                    // A whole block of turf cut open to the air gets its lip
+                    // (`TurfLip`), in a fine chunk only.
+                    if turf_sides
+                        && !wrapped
+                        && !coarse
+                        && face_index >= 2
+                        && top == 1.0
+                        && bite.is_none()
+                        && moss_layer.is_none()
+                        && neighbor_id == BLOCK_AIR
+                    {
+                        lips.push(TurfLip {
+                            at: [x, y, z],
+                            world: [gx, y, gz],
+                            face: face_index,
+                            id: pictured,
+                            light: cache.light_near(cell, y, n[0], n[1], n[2]),
+                            tint,
+                            open_ends: [-1, 1].map(|dz| face_index < 4 && cache.block_near(cell, y, 0, 0, dz) == BLOCK_AIR),
+                            year: year_columns.pick(cache, world, origin, x, z),
+                            snowed: snowed_over,
+                        });
+                    }
 
                     // Light comes from the *air* cell in front of the
                     // face, never from the block itself (which is solid
@@ -4361,7 +5693,10 @@ pub fn build_mesh(
                     // above is the brighter of the two -- the own cell
                     // pays the block's opacity -- and a drift of snow in
                     // a field must not dim by a step for this.
-                    let n = if part_height && face_index == 0 && neighbor_cover == FULL_COVER {
+                    // ...and so is any face inside its cell (`inside_cell`):
+                    // the cut a pick opened with a block set against it took
+                    // the nought inside that block and was drawn black.
+                    let n = if (inside_cell || (part_height && face_index == 0)) && neighbor_cover == FULL_COVER {
                         [0, 0, 0]
                     } else {
                         n
@@ -4497,14 +5832,15 @@ pub fn build_mesh(
                         let (sky, block_light) = corner_lights[0];
                         mergeable.push(Mergeable {
                             face: face_index as u8,
-                            plane: here[face.normal_axis] as u8,
-                            u: here[axis_a] as u8,
-                            v: here[axis_b] as u8,
+                            plane: here[face.normal_axis] as u16,
+                            u: here[axis_a] as u16,
+                            v: here[axis_b] as u16,
                             key: pack_light(sky, block_light, ao_values[0], face_index as u8)
                                 as u64
                                 | ((layer as u64) << KEY_LAYER_SHIFT)
                                 | ((tint as u64 & 0xFF) << KEY_TINT_SHIFT)
                                 | if is_cutout(id) { KEY_CUTOUT } else { 0 }
+                                | if is_cutout(id) && shivers(id) { KEY_SHIVERS } else { 0 }
                                 | if primitive_shared::types::is_one_sheet(id) {
                                     KEY_UNMOTTLED
                                 } else {
@@ -4718,9 +6054,51 @@ pub fn build_mesh(
                         // draw every rise of every meadow as a quarry. Its
                         // sides take the crop above like any bite, which
                         // keeps the turf side's fringe and the soil under it.
+                        //
+                        // **Nor on the top of a lowered block of open
+                        // ground** -- sand, gravel, bare earth, every rock's
+                        // sand and gravel (`FaceLayers::is_ground`): the
+                        // generator lays those as lips down every dune and
+                        // bank (`worldgen::lips`), and their tops were drawn
+                        // as a face a pick had opened. That was "у слоёв
+                        // песка отличается текстура от обычного": the chip
+                        // marks over the picture, and -- because a chipped
+                        // face carries a fine coordinate, which has no room
+                        // for `GROUND_UV_BIT` -- none of the ground's own
+                        // variation, so every lip of a beach was a tile of
+                        // the bare picture in a field of mottled sand. The
+                        // top of a bite as wide as its cell is the same
+                        // picture either way, so it takes the plain
+                        // coordinate and the ground's mark like the block
+                        // beside it. A spade's floor dug into sand is the
+                        // same id as a lip and is drawn the same, and that
+                        // is right too: loose ground shows no chip marks,
+                        // which are the pick's in rock.
+                        #[cfg(test)]
+                        let ground_as_before = GROUND_LIPS_AS_BEFORE.with(std::cell::Cell::get);
+                        #[cfg(not(test))]
+                        let ground_as_before = false;
+                        let open_ground = !ground_as_before
+                            && face_index == 0
+                            && bite_crop == Some([1.0, 1.0])
+                            && textures.is_ground(layer);
                         let cut = bite_crop.is_some()
                             && primitive_shared::dig::cut_face(id) == Some(FACE_OUTWARD[face_index])
-                            && !primitive_shared::dig::is_turf_lip(id);
+                            && !primitive_shared::dig::is_turf_lip(id)
+                            // ...nor on a layer of fallen snow
+                            // (`dig::is_snow_layer`), which nobody cut.
+                            && !primitive_shared::dig::is_snow_layer(id)
+                            // **...nor on anything a spade takes**: earth,
+                            // sand, gravel, clay, peat (`cache::soft_fill`).
+                            // The marks are a pick's in rock, which is what
+                            // `CHIPPED_BIT` says and what this skipped only
+                            // for the top of open ground -- so the side of
+                            // a block of earth dug into wore grooves and
+                            // pits: "на блоке земли появились трещины", in
+                            // the test world, by the torch hut. Loose ground
+                            // shows the spade's cut as its own picture.
+                            && (soft_chips_as_before() || !primitive_shared::cache::soft_fill(id))
+                            && !open_ground;
                         // **The side of shallow water is cut, not squeezed.**
                         // Water was left out of `side_crop`, so a side two
                         // eighths deep wore the whole picture pressed into
@@ -4744,17 +6122,42 @@ pub fn build_mesh(
                             // `side_crop` leaves it out on purpose. The
                             // cut a shallow or sloped surface makes in its
                             // own side rides in the same word.
+                            // The colour of this corner, where the surface
+                            // blends it (`liquid_codes`): the top, and the
+                            // top edge of a side, so a shore's wall meets
+                            // its surface in one colour.
                             _ if translucent_flag != 0 => vertex.liquid(
                                 [uv[0], if liquid_crop { liquid_v() } else { uv[1] }],
-                                water_code,
+                                match liquid_codes {
+                                    Some(codes) if face_index == 0 || corner[1] > 0.5 => {
+                                        codes[(corner[0] as usize) * 2 + corner[2] as usize]
+                                    }
+                                    _ => water_code,
+                                },
                                 cells_under,
                             ),
                             (None, false) if liquid_crop => vertex.with_fine_uv([uv[0], liquid_v()]),
                             (Some([du, dv]), _) if cut => vertex.with_fine_uv([uv[0] * du, uv[1] * dv]).chipped(),
+                            // **A bite whose face is still the whole cell
+                            // wears a plain coordinate** -- the top of a turf
+                            // lip, the meadow on every slope -- because it is
+                            // the same picture either way and only a plain
+                            // one has room for `GROUND_UV_BIT`. Fine, the
+                            // tops of half the meadow were not ground.
+                            (Some([du, dv]), _) if du == 1.0 && dv == 1.0 => vertex,
                             (Some([du, dv]), _) => vertex.with_fine_uv([uv[0] * du, uv[1] * dv]),
                             (None, true) => vertex.with_fine_uv([uv[0], uv[1] * top]),
                             (None, false) => vertex,
                         });
+                    }
+
+                    // **A crown shivers in a wind, and only a crown**
+                    // (`shivers`): marked here, where the block is still
+                    // known, and not on the whole cut-out range afterwards.
+                    if translucent_flag == 0 && is_cutout(id) && shivers(id) {
+                        for vertex in &mut vertices[base as usize..] {
+                            *vertex = shiver(*vertex);
+                        }
                     }
 
                     // Flip the quad's diagonal when the AO values are
@@ -4778,7 +6181,21 @@ pub fn build_mesh(
                     };
                     // ...and when the *light* is: see `corner_brightness`.
                     let bright = |k: usize| corner_brightness(ao_values[k], corner_lights[k]);
-                    if bright(0) + bright(2) > bright(1) + bright(3) {
+                    // **A sloped lid of water folds along its contour.** Its
+                    // four corners stand at four heights (`liquid_corners`),
+                    // so the diagonal is a crease in the surface, and chosen
+                    // by light it was a ridge on one cell and a valley on the
+                    // next down the same stream: the running water came out
+                    // dented. Along the diagonal whose two ends stand nearer
+                    // level, the crease runs across the slope and every cell
+                    // of a stream bends the same way, down the flow. A flat
+                    // lid has no crease and keeps the light's choice.
+                    let lid_fold = liquid_corners.filter(|_| face_index == 0).and_then(|tops| {
+                        let h = |k: usize| tops[(face.corners[k][0] as usize) * 2 + face.corners[k][2] as usize];
+                        let (along_02, along_13) = ((h(0) - h(2)).abs(), (h(1) - h(3)).abs());
+                        ((along_02 - along_13).abs() > 1e-4).then_some(along_02 < along_13)
+                    });
+                    if lid_fold.unwrap_or_else(|| bright(0) + bright(2) > bright(1) + bright(3)) {
                         target.extend_from_slice(&[
                             base,
                             base + 1,
@@ -4826,11 +6243,29 @@ pub fn build_mesh(
         emit_merged(mergeable, covered, vertices, by_face, leaves, &direct_marks);
     }
 
+    // The lips of the cuts, as models: straight into the solid range, ahead
+    // of the groups. See `TurfLip`.
+    //
+    // **Only with `PRIMITIVE_OPT_TURF_LIPS=1`** (`opt::turf_lips`): "убери
+    // пиксельные 3д бортики на блоках". They are still found above, so the
+    // switch brings back exactly what was drawn, and a test that is about
+    // the lips asks for them on its own thread (`TURF_LIPS`).
+    #[cfg(test)]
+    let lips_drawn = TURF_LIPS.with(std::cell::Cell::get) && !NO_TURF_LIPS.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    let lips_drawn = crate::engine::opt::turf_lips();
+    if !lips_drawn {
+        lips.clear();
+    }
+    for lip in &lips {
+        push_turf_lip(lip, textures, vertices, indices);
+    }
+
     // The solid range is assembled last, group by group: whatever went
     // straight into `indices` -- racks, models -- and then the six
     // directions. See `MeshBuffers::solid_groups`.
     solid_groups[0] = indices.len() as u32;
-    for (face, bucket) in by_face.iter().enumerate() {
+    for (face, bucket) in by_face.iter_mut().enumerate() {
         // How high the two vertical groups reach, measured here because
         // this is where their vertices are all in one place. Walked as
         // indices rather than as quads: a quad is four of six indices
@@ -4839,38 +6274,61 @@ pub fn build_mesh(
         // See `MeshBuffers::up_faces_from`.
         match face {
             0 => {
-                for &index in bucket {
+                for &index in bucket.iter() {
                     *up_faces_from = up_faces_from.min(vertices[index as usize].position[1]);
+                    mark_ground(&mut vertices[index as usize], textures, GROUND_UV_BIT);
                 }
             }
             1 => {
-                for &index in bucket {
+                for &index in bucket.iter() {
                     *down_faces_to = down_faces_to.max(vertices[index as usize].position[1]);
                 }
             }
-            _ => {}
+            _ => {
+                for &index in bucket.iter() {
+                    mark_ground(&mut vertices[index as usize], textures, CUT_UV_BIT);
+                }
+            }
         }
+        // By section inside the group, lowest first, so a column shown
+        // from one height to another is one run of each group and not a
+        // draw a section. See `engine::sections`.
+        crate::engine::sections::sort_group(
+            bucket,
+            sort_scratch,
+            |index| vertices[index as usize].position[1],
+            indices.len() as u32,
+            &mut sections.starts[face],
+            &mut sections.reach[face],
+        );
         indices.extend_from_slice(bucket);
         solid_groups[face + 1] = indices.len() as u32;
     }
     *solid_index_count = indices.len() as u32;
-    // **The canopy shivers in a wind** (`engine::sway`): every corner of
-    // a leaf face is given the same small reach, so a crown moves as one
-    // mass and two faces sharing a corner move it the same way -- the
-    // bend is a function of where the corner is and nothing else. Marked
-    // here, on the range, rather than at the half-dozen places a leaf face
-    // is made (a lone face, a merged rectangle, a crown in a pond): the
-    // range is what "a leaf" means to the renderer. `swaying` skips a
-    // model's box and water, so a fish trap or a drowned crown in this
-    // range stays still.
-    for &index in leaves.iter() {
+    // The canopy's shiver is already on its corners: see `shivers` for why
+    // it is no longer laid over this whole range here.
+    indices.extend_from_slice(leaves);
+    // ...and the bare crowns' planes after the cubes: see `twig_from`.
+    *twig_from = indices.len() as u32;
+    indices.extend_from_slice(twigs);
+    *leaf_end = indices.len() as u32;
+    // **Whether anything here shines**, over the solid range *and* the
+    // cut-out one: ice is drawn with the leaves (`types::is_cutout`, its
+    // opacity of two), and a flag over the solid range alone missed every
+    // frozen lake there is. A vertex a face would do, but a face is four of
+    // six indices however its emitter wound it; every index is the question
+    // asked without knowing.
+    *shines = indices.iter().any(|&index| textures.shines(vertices[index as usize].tex_layer()));
+
+    // The plants in the sprite bucket that wear the climate: see
+    // `ROOTED_UV_BIT`. A flower's petals are not tinted and are not moved by
+    // it, because the shader weighs the climate by how green a texel is.
+    for &index in sprites.iter() {
         let vertex = &mut vertices[index as usize];
-        if vertex.packed & MOTTLED_BIT != 0 {
-            *vertex = vertex.swaying(crate::engine::sway::reach_bits(crate::engine::sway::LEAF_REACH));
+        if vertex.tint() != 0 {
+            mark_ground(vertex, textures, ROOTED_UV_BIT);
         }
     }
-    indices.extend_from_slice(leaves);
-    *leaf_end = indices.len() as u32;
     indices.extend_from_slice(sprites);
     *sprite_end = indices.len() as u32;
     indices.extend_from_slice(translucent);
@@ -4878,72 +6336,7 @@ pub fn build_mesh(
     *top = vertices.iter().fold(f32::MIN, |high, vertex| high.max(vertex.position[1]));
 }
 
-/// One merged rectangle, before it is turned into four vertices.
-///
-/// Held rather than emitted straight away because a rectangle cannot be
-/// judged alone: which vertices its edges need depends on the
-/// rectangles beside it, and those may belong to another material. See
-/// `t_points`.
-#[derive(Clone, Copy)]
-struct PlaneRect {
-    u0: u32,
-    v0: u32,
-    w: u32,
-    h: u32,
-    key: u64,
-    /// Which of the six directions, and which slice along its normal.
-    /// Carried so that rectangles from every plane of the chunk can sit
-    /// in one list and be checked against each other -- see
-    /// `mark_corners` and `t_points`.
-    face: u8,
-    plane: u32,
-}
-
-/// The lattice points strictly inside a rectangle's four edges: where
-/// some other quad's corner lands on it. `u` values along the bottom
-/// and top edges, `v` values up the left and right, each ascending.
-#[derive(Default, Debug)]
-struct EdgePoints {
-    bottom: Vec<u32>,
-    top: Vec<u32>,
-    left: Vec<u32>,
-    right: Vec<u32>,
-}
-
-impl EdgePoints {
-    fn clear(&mut self) {
-        self.bottom.clear();
-        self.top.clear();
-        self.left.clear();
-        self.right.clear();
-    }
-
-    fn len(&self) -> usize {
-        self.bottom.len() + self.top.len() + self.left.len() + self.right.len()
-    }
-}
-
-/// One bit per cell corner of the chunk: seventeen by sixty-five by
-/// seventeen, three hundred words.
-const LATTICE_X: usize = CHUNK_SIZE_X + 1;
-const LATTICE_Y: usize = CHUNK_SIZE_Y + 1;
-const LATTICE_Z: usize = CHUNK_SIZE_Z + 1;
-
-fn lattice_index(x: usize, y: usize, z: usize) -> usize {
-    (x * LATTICE_Y + y) * LATTICE_Z + z
-}
-
-/// Where a rectangle's (u, v) sits in the chunk, given its face.
-fn rect_corner_cell(r: &PlaneRect, face_defs: &[Face; 6], u: usize, v: usize) -> (usize, usize, usize) {
-    let face = &face_defs[r.face as usize];
-    let n = face.normal_axis;
-    let (a, b) = other_axes(n);
-    let mut p = [0usize; 3];
-    p[n] = r.plane as usize + face.corners[0][n] as usize;
-    p[a] = u;
-    p[b] = v;
-    (p[0], p[1], p[2])
-}
+use bad_engine_voxel::rectangles::{lattice_index, mark_corners, other_axes, t_points, triangulate_edged_rect, EdgePoints, PlaneRect, LATTICE_X, LATTICE_Y, LATTICE_Z};
 
 /// **`PRIMITIVE_NO_TSPLIT=1` leaves the T-junctions in.** Not a setting
 /// -- nobody wants specks -- but the only way to measure what closing
@@ -4953,253 +6346,6 @@ fn t_junctions_left_open() -> bool {
     static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *OFF.get_or_init(|| std::env::var("PRIMITIVE_NO_TSPLIT").is_ok())
 }
-
-/// Every corner of every quad in the chunk, as one bitset.
-///
-/// **Found by lookup, not by comparison.** Setting every rectangle's
-/// four corners and then walking each rectangle's perimeter is a few
-/// thousand bit tests per chunk and no pairwise anything.
-///
-/// The `extra_corners` are **the corners the rectangle list does not
-/// contain.** A face lit unevenly at its corners -- every crease, every
-/// step, the foot of every wall -- never enters the list: it is drawn
-/// as itself. Its corners are corners all the same, and they are
-/// exactly the ones that land on the edges of the long rectangles
-/// beside them, because that is where creases are. Built by
-/// `build_mesh` as it emits those faces, and folded in here.
-///
-/// **Three wrong answers came before that one, and the numbers are
-/// kept.** The near-field count -- holes in a flat face, thirty frames,
-/// one seat -- was 52 with no cutting, 44 cutting within a plane, 45
-/// cutting across the whole chunk, and 4 with the merge switched off
-/// entirely. So forty holes were the merge's and none of the cutting
-/// reached them. The chunk seam was the obvious suspect: marking every
-/// boundary cell corner cured it and cost a flat roof forty-six quads;
-/// a grid of every fourth cell along the seam changed nothing (45);
-/// marking the seam wherever the neighbouring chunk's block or light
-/// changed -- read out of the cache -- changed nothing either (45), at
-/// the price of the every-cell version. None of them could have worked,
-/// because the corners were never on the seam: they were on the faces
-/// the list had skipped. With those in, the count fell to eighteen --
-/// and eighteen is what the terrain shows *with the merge switched off
-/// entirely*, at the same render distance, at the same pixels: ledges
-/// and trenches a pixel wide, seen edge-on, which no mesher can close.
-/// Against that control the cracks the merge itself makes are 34 with
-/// no cutting, 26 to 27 with any cutting that stops at the rectangle
-/// list, and 0 with these corners in.
-fn mark_corners(rects: &[PlaneRect], lattice: &mut Vec<u64>, face_defs: &[Face; 6], extra_corners: &[u64]) {
-    lattice.clear();
-    lattice.resize((LATTICE_X * LATTICE_Y * LATTICE_Z).div_ceil(64), 0);
-    for r in rects {
-        let (u0, v0, u1, v1) = (r.u0 as usize, r.v0 as usize, (r.u0 + r.w) as usize, (r.v0 + r.h) as usize);
-        for (u, v) in [(u0, v0), (u1, v0), (u0, v1), (u1, v1)] {
-            let (x, y, z) = rect_corner_cell(r, face_defs, u, v);
-            let i = lattice_index(x, y, z);
-            lattice[i / 64] |= 1 << (i % 64);
-        }
-    }
-    for (word, marks) in lattice.iter_mut().zip(extra_corners) {
-        *word |= *marks;
-    }
-}
-
-/// The corners of other quads that lie strictly inside this rectangle's
-/// edges -- its T-junctions -- whichever plane they came from.
-///
-/// **This is the whole of the white-speck fix**, and the fault it
-/// removes is worth stating exactly. A greedy merge makes rectangles of
-/// different lengths meet edge to edge: a long one may run from u=0 to
-/// u=8 while the two beside it stop and start at u=4. The long
-/// rectangle's edge and the short ones' edges lie on the same line, but
-/// the point u=4 is a *vertex of one and the interior of an edge of the
-/// other* -- a T-junction. The two triangles either side of it are then
-/// rasterised from different equations, floating point does not promise
-/// they agree to the last bit, and where they disagree a pixel belongs
-/// to neither. Behind it is whatever is behind it: the sky, or the
-/// block one cell back.
-///
-/// **Across planes, not within one -- and that was the second lesson.**
-/// The first version looked only at the rectangles in the same plane,
-/// and photographed looking *down* it was clean. Photographed looking
-/// *along* the ground it was not: a long side face of a bank meets the
-/// top faces of the blocks in front of it at a right angle, and every
-/// one of those top faces puts a corner on the side face's edge. The
-/// instrument that found it paints each face direction a flat colour,
-/// and the picture was a red pixel -- a top face -- in the middle of a
-/// blue wall. So the lattice holds the corners of every quad in the
-/// chunk, in world cells, and a rectangle collects every set bit
-/// strictly inside any of its edges.
-///
-/// A rectangle one cell wide has no interior on its short edges and
-/// the range is empty, which is why an unmerged face never collects
-/// anything.
-fn t_points(rect: &PlaneRect, lattice: &[u64], face_defs: &[Face; 6], out: &mut EdgePoints) {
-    out.clear();
-    if t_junctions_left_open() {
-        return;
-    }
-    let at = |u: usize, v: usize| {
-        let (x, y, z) = rect_corner_cell(rect, face_defs, u, v);
-        let i = lattice_index(x, y, z);
-        lattice[i / 64] & (1 << (i % 64)) != 0
-    };
-    let (u0, v0) = (rect.u0 as usize, rect.v0 as usize);
-    let (u1, v1) = (u0 + rect.w as usize, v0 + rect.h as usize);
-    for u in u0 + 1..u1 {
-        if at(u, v0) {
-            out.bottom.push(u as u32);
-        }
-        if at(u, v1) {
-            out.top.push(u as u32);
-        }
-    }
-    for v in v0 + 1..v1 {
-        if at(u0, v) {
-            out.left.push(v as u32);
-        }
-        if at(u1, v) {
-            out.right.push(v as u32);
-        }
-    }
-}
-
-/// Triangulates a rectangle whose edges carry extra vertices, into
-/// exactly `points + 2` triangles, none of them degenerate.
-///
-/// **Why not cut the rectangle into smaller rectangles, which is what
-/// this used to do.** A cut through a rectangle costs two triangles per
-/// piece, and it puts a *new* corner on the far edge -- which is a new
-/// T-junction for whatever lies beyond that edge, so the cutting had to
-/// be repeated until nothing moved: sixty-four passes, because eight
-/// left thirty-six holes where sixty-four left eighteen. Measured on
-/// the benchmark seat at a render distance of twenty-four, the cutting
-/// added 212 000 triangles to a 538 000-triangle frame and 0.22 ms to a
-/// 0.76 ms solid pass -- and a flat-colour run showed the whole
-/// fragment shader costs 0.08 ms, so the pass is paying for triangles,
-/// not pixels. Inserting the vertex into the edge instead creates no
-/// corner anywhere, needs one pass, and a rectangle with `k` points on
-/// its boundary is `k + 2` triangles, which is the least any
-/// triangulation of `k + 4` vertices can be.
-///
-/// **The construction, because a fan from a corner does not work.**
-/// A fan from corner A puts A, a point on edge AB and B in one
-/// triangle, which has no area: the point is still not a vertex of
-/// anything drawn and the T-junction is still there. So: the left
-/// column (A, its points, D) is fanned from the first point on the
-/// bottom edge -- or B when there is none -- which lies off the column's
-/// line; the right column (B, its points, C) from the last point on the
-/// top edge, or D; and what is left is a strip between the bottom chain
-/// and the top chain, two rows on two different lines, zipped together
-/// in order of `u`. Every triangle has two vertices on one line and its
-/// third on another, so none is flat.
-///
-/// `corners` are the vertex indices of A, B, C, D -- the (0,0), (w,0),
-/// (w,h), (0,h) corners in (u, v) -- and the points follow from
-/// `first_point` in the order `t_points` filled them; `ccw` says whether
-/// the face's own winding runs counter-clockwise in (u, v), and the
-/// output is flipped to match when it does not. Indices come out in
-/// (u, v) counter-clockwise order otherwise.
-///
-/// The first triangle written always names the polygon's lowest vertex
-/// index, like every other quad in the mesh: that is how the tests find
-/// where one polygon ends and the next begins. See `polygon_runs`.
-fn triangulate_edged_rect(points: &EdgePoints, corners: [u32; 4], first_point: u32, ccw: bool, out: &mut Vec<u32>) {
-    let start = out.len();
-    // Local numbering of the points: bottom, top, left, right, in the
-    // order `t_points` filled them.
-    let (a, b, c, d) = (corners[0], corners[1], corners[2], corners[3]);
-    let bottom = |i: usize| first_point + i as u32;
-    let top = |i: usize| first_point + (points.bottom.len() + i) as u32;
-    let left = |i: usize| first_point + (points.bottom.len() + points.top.len() + i) as u32;
-    let right =
-        |i: usize| first_point + (points.bottom.len() + points.top.len() + points.left.len() + i) as u32;
-
-    let mut emit = |p: u32, q: u32, r: u32| {
-        if ccw {
-            out.extend_from_slice(&[p, q, r]);
-        } else {
-            out.extend_from_slice(&[p, r, q]);
-        }
-    };
-
-    // The apex for the left column: off the line u = u0.
-    let p_apex = if points.bottom.is_empty() { b } else { bottom(0) };
-    // ...and for the right column: off the line u = u1.
-    let q_apex = if points.top.is_empty() { d } else { top(points.top.len() - 1) };
-
-    // Left column, bottom to top: A, its points, D.
-    let mut prev = a;
-    for i in 0..points.left.len() {
-        emit(prev, p_apex, left(i));
-        prev = left(i);
-    }
-    emit(prev, p_apex, d);
-
-    // Right column, bottom to top: B, its points, C.
-    let mut prev = b;
-    for i in 0..points.right.len() {
-        emit(prev, right(i), q_apex);
-        prev = right(i);
-    }
-    emit(prev, c, q_apex);
-
-    // The strip between: the bottom chain from the left apex to B and
-    // the top chain from D to the right apex, zipped by u.
-    let lower_u = |i: usize| -> u32 {
-        if i < points.bottom.len() { points.bottom[i] } else { u32::MAX }
-    };
-    let lower_id = |i: usize| -> u32 { if i < points.bottom.len() { bottom(i) } else { b } };
-    let lower_len = points.bottom.len() + 1;
-    let upper_u = |j: usize| -> u32 { if j == 0 { 0 } else { points.top[j - 1] } };
-    let upper_id = |j: usize| -> u32 { if j == 0 { d } else { top(j - 1) } };
-    let upper_len = points.top.len() + 1;
-    let (mut i, mut j) = (0usize, 0usize);
-    while i + 1 < lower_len || j + 1 < upper_len {
-        let take_lower = j + 1 >= upper_len || (i + 1 < lower_len && lower_u(i + 1) <= upper_u(j + 1));
-        if take_lower {
-            emit(lower_id(i), lower_id(i + 1), upper_id(j));
-            i += 1;
-        } else {
-            emit(lower_id(i), upper_id(j + 1), upper_id(j));
-            j += 1;
-        }
-    }
-
-    // The triangle that names the lowest index goes first. Triangle
-    // order is nothing to the rasteriser; see the note above.
-    let base = *corners.iter().min().expect("four corners");
-    let found = out[start..]
-        .chunks_exact(3)
-        .position(|tri| tri.contains(&base))
-        .expect("a corner is a vertex of some triangle");
-    if found != 0 {
-        let (head, rest) = out[start..].split_at_mut(3);
-        head.swap_with_slice(&mut rest[(found - 1) * 3..found * 3]);
-    }
-}
-
-/// How many cells a face direction's plane is, along the two axes a
-/// rectangle grows in.
-///
-/// A chunk is sixteen by sixty-four by sixteen, so the plane a face
-/// tiles is square for the two vertical directions and a tall strip for
-/// the four sideways ones.
-#[inline]
-fn plane_extent(face_index: usize) -> (usize, usize) {
-    let axis_size = |axis: usize| match axis {
-        0 => CHUNK_SIZE_X,
-        1 => CHUNK_SIZE_Y,
-        _ => CHUNK_SIZE_Z,
-    };
-    let normal_axis = match face_index {
-        0 | 1 => 1,
-        2 | 3 => 0,
-        _ => 2,
-    };
-    let (axis_a, axis_b) = other_axes(normal_axis);
-    (axis_size(axis_a), axis_size(axis_b))
-}
-
 
 /// **Where the mesher's milliseconds go**, for
 /// `what_the_mesher_spends_its_time_on`.
@@ -5255,6 +6401,44 @@ pub(crate) mod phase_clock {
     }
 }
 
+/// **Whether a face in the cut-out range shivers in a wind**
+/// (`engine::sway`): a crown's -- leaves of any tree or bush, and any other
+/// living foliage drawn as a cube -- and nothing else drawn there.
+///
+/// The cut-out range is "lets light through", not "is a leaf": a wattle
+/// panel is in it for the light between its rods, and so are a fish trap, a
+/// salt pan, a firepit, a beaver dam and a pack set down. The shiver used to
+/// be laid over the whole range after the face loop, on the argument that
+/// the range is what "a leaf" means to the renderer -- and the daubed walls
+/// of a house shivered with the trees in a storm while the log posts either
+/// side of them stood still ("грани неполных блоков качаются на ветру, как
+/// трава"). Now it is asked of the block where the face is made, the one
+/// place that still knows it, and a merged rectangle carries the answer in
+/// its key (`KEY_SHIVERS`).
+///
+/// **A burning crown is still a crown.** Its cell is one of a canopy whose
+/// neighbours shiver, and the corners the two share must bend alike (the
+/// bend is a function of where a corner is and of nothing else): a face of
+/// it standing still beside them would open a crack along every edge.
+#[inline]
+fn shivers(id: BlockId) -> bool {
+    primitive_shared::types::is_leafy(id)
+        || is_foliage(id)
+        || primitive_shared::types::block_kind(id) == primitive_shared::types::BLOCK_BURNING_LEAVES
+}
+
+/// A crown's corner, given the canopy's shiver: every corner of it the same
+/// small reach, so a crown moves as one mass and two faces sharing a corner
+/// move it the same way. Only on a block face (`MOTTLED_BIT`), and `swaying`
+/// skips a model's box and water besides.
+#[inline]
+fn shiver(vertex: Vertex) -> Vertex {
+    if vertex.packed & MOTTLED_BIT == 0 {
+        return vertex;
+    }
+    vertex.swaying(crate::engine::sway::reach_bits(crate::engine::sway::LEAF_REACH))
+}
+
 /// Covers the held-back faces with rectangles and emits those instead.
 ///
 /// **The standard greedy pass, per plane.** Take the lowest cell still
@@ -5298,83 +6482,7 @@ fn emit_merged(
     // `split_t_junctions`.
     #[cfg(test)]
     let greedy_started = phase_clock::started();
-    let mut plane_start = 0usize;
-    while plane_start < faces_left.len() {
-        let plane_head = faces_left[plane_start];
-        let mut plane_end = plane_start + 1;
-        while plane_end < faces_left.len()
-            && faces_left[plane_end].face == plane_head.face
-            && faces_left[plane_end].plane == plane_head.plane
-        {
-            plane_end += 1;
-        }
-        let plane = &faces_left[plane_start..plane_end];
-        plane_start = plane_end;
-
-        let face_index = plane_head.face as usize;
-        let (u_count, v_count) = plane_extent(face_index);
-
-        let mut start = 0usize;
-        while start < plane.len() {
-        let head = plane[start];
-        let mut end = start + 1;
-        while end < plane.len() && plane[end].key == head.key {
-            end += 1;
-        }
-        let group = &plane[start..end];
-        start = end;
-
-        let words = (u_count * v_count).div_ceil(64);
-        covered.clear();
-        covered.resize(words, 0);
-        for cell in group {
-            let bit = cell.v as usize * u_count + cell.u as usize;
-            covered[bit / 64] |= 1 << (bit % 64);
-        }
-        let occupied = |covered: &[u64], u: usize, v: usize| {
-            let bit = v * u_count + u;
-            covered[bit / 64] & (1 << (bit % 64)) != 0
-        };
-
-        for cell in group {
-            let (u0, v0) = (cell.u as usize, cell.v as usize);
-            if !occupied(covered, u0, v0) {
-                continue; // already inside a rectangle emitted earlier
-            }
-            // Both runs stop at `MAX_RUN` as well as at the plane's
-            // edge, because a rectangle longer than that cannot say how
-            // long it is. Splitting it in two costs one extra quad and
-            // keeps the texture in step with the blocks; see `MAX_RUN`.
-            let mut width = 1;
-            while u0 + width < u_count && width < MAX_RUN && occupied(covered, u0 + width, v0) {
-                width += 1;
-            }
-            let mut height = 1;
-            while v0 + height < v_count
-                && height < MAX_RUN
-                && (0..width).all(|step| occupied(covered, u0 + step, v0 + height))
-            {
-                height += 1;
-            }
-            for row in 0..height {
-                for step in 0..width {
-                    let bit = (v0 + row) * u_count + u0 + step;
-                    covered[bit / 64] &= !(1 << (bit % 64));
-                }
-            }
-
-            rects.push(PlaneRect {
-                u0: u0 as u32,
-                v0: v0 as u32,
-                w: width as u32,
-                h: height as u32,
-                key: head.key,
-                face: plane_head.face,
-                plane: u32::from(plane_head.plane),
-            });
-        }
-        }
-    }
+    bad_engine_voxel::rectangles::scan_sorted(faces_left, covered, MAX_RUN, &mut rects);
 
     #[cfg(test)]
     phase_clock::add(0, greedy_started);
@@ -5420,6 +6528,7 @@ fn emit_merged(
         let target: &mut Vec<u32> =
             if rect.key & KEY_CUTOUT != 0 { &mut *leaves } else { &mut by_face[rect.face as usize] };
         let mottle = if rect.key & KEY_UNMOTTLED != 0 { 0 } else { MOTTLED_BIT };
+        let crown = rect.key & KEY_SHIVERS != 0;
 
         // How many cells the rectangle covers along each axis of the
         // world. The one along the face normal is always a single
@@ -5445,7 +6554,7 @@ fn emit_merged(
             let mut along = face.corners[0];
             along[axis_a] = (u - u0) as f32 / width as f32;
             along[axis_b] = (v - v0) as f32 / height as f32;
-            vertices.push(Vertex::tinted(
+            let vertex = Vertex::tinted(
                 position,
                 spanning_uv(face_index, along, extent),
                 layer,
@@ -5456,7 +6565,8 @@ fn emit_merged(
                 // material is one sheet, which the key does carry.
                 light | mottle,
                 tint,
-            ));
+            );
+            vertices.push(if crown { shiver(vertex) } else { vertex });
         };
 
         let base = vertices.len() as u32;
@@ -5478,8 +6588,8 @@ fn emit_merged(
             named[which] = base + i as u32;
         }
 
-        t_points(rect, &lattice, &face_defs, &mut points);
-        if points.len() == 0 {
+        t_points(rect, &lattice, &face_defs, &mut points, !t_junctions_left_open());
+        if points.is_empty() {
             // The winding the unmerged path uses when the four ambient
             // occlusion values are equal -- which, for anything that got
             // this far, they are. Matching it rather than picking one
@@ -5532,6 +6642,144 @@ fn emit_merged(
 /// stops at the bottom of the chunk, which is stone, so it terminates.
 pub(crate) const MAX_WATER_DEPTH: u32 = 24;
 
+/// Where the surface of the water in the column beside a surface cell
+/// stands, in that cell's own frame, and which cell of that column it is
+/// (-1, 0 or 1): what a corner of the surface averages, and whose colour it
+/// takes (`liquid_corners` in `build_mesh`). `None` for a column with no
+/// surface the corner should meet.
+///
+/// * Water at this level with no water over it is a surface here, at its
+///   depth -- what every corner always counted.
+/// * Water at this level under a surface one cell up is that surface, a
+///   cell higher: a stream lying on the sea, seen from the sea.
+/// * Water at this level under more water than that, or with air under it
+///   (a fall, or the front of one), is **pinned** at the height it is drawn
+///   to, `fluid::drawn_top`: the third value is `true`, and a corner that
+///   counts a pinned column stands at it rather than at an average (see
+///   `liquid_corners`).
+/// * And, for a cell that is itself lying on water, a surface one cell
+///   down under nothing wet: the sea, seen from the stream lying on it.
+///
+/// The second and fourth are each other's mirror, so the two cells either
+/// side of a step average the same four surfaces and meet exactly.
+///
+/// **Why the third is pinned, and was not.** It used to be counted at its
+/// depth, "as it always was" -- and a column with water over it, or with air
+/// under it, is not drawn at its depth: it is drawn to `1 - SURFACE_DROP`
+/// whatever its depth says (`drawn_top`). The corner beside it averaged an
+/// eighth-full fall front as an eighth, so where a stream ran into a fall or
+/// over a ledge its surface bent *down* to meet a column that stood almost a
+/// whole cell up -- and the faces between two cells of water are never
+/// drawn, so what was left between the bent surface and the column's top was
+/// a slot to the bed: the pits and the unnatural bends on running water
+/// ("на наклонах течения дырки и изгибы"). Pinned, the surface rises to the
+/// column it meets, which is where a stream's water is on its way.
+fn neighbour_surface(cache: &Neighbourhood, cell: usize, y: i32, dx: i32, dz: i32, over_water: bool) -> Option<(f32, i32, bool)> {
+    use primitive_shared::fluid::{is_falling, is_lid, surface_height};
+    use primitive_shared::types::{block_kind, BLOCK_FISH_TRAP, BLOCK_WATER};
+    // A trap counts as the full water it is drawn holding, whether this
+    // cell can see that it holds any or not: one diagonal away its far sides
+    // are past the padding, and both cells at a corner have to average the
+    // same four or the surface opens along the seam. Only a spill short of
+    // full can tell. **...and so does a crown**, for the same reason and one
+    // more: the flooded crown is the cell asking (`crown_in_water`), and it
+    // is not water by its id. Where four cells of a sunk bush met at a
+    // corner, none of the four counted, the corner came out 0/0 -- NaN --
+    // and the GPU dropped every triangle of the surface that touched it: the
+    // pond open over the middle of every bush in it.
+    let near = cache.block_near(cell, y, dx, 0, dz);
+    let near = if block_kind(near) == BLOCK_FISH_TRAP || cubed_crown(near) { BLOCK_WATER } else { near };
+    // **A floor counts as the water the layer says it holds, at its level**
+    // (`Neighbourhood::floor_water`), and a dry one not at all. Left out, a
+    // terrace of lips holding the water of one pool drew each cell flat at
+    // its own level -- four eighths here, five beside it -- and between two
+    // cells of water no face is drawn, so the step between them was a slot
+    // open to the turf: a dry stripe across the pool. Counted, the cells of
+    // the terrace average the same corners and are one surface.
+    let near_cell = (cell as isize + dx as isize * STRIDE_X + dz as isize * STRIDE_Z) as usize;
+    let near = match cache.floor_water(near_cell, y, near) {
+        Some(0) => return None,
+        Some(held) => primitive_shared::fluid::with_depth(primitive_shared::held::level(near, held)),
+        None => near,
+    };
+    if is_liquid(near) {
+        let up = cache.block_near(cell, y, dx, 1, dz);
+        if is_liquid(up) {
+            let over = cache.block_near(cell, y, dx, 2, dz);
+            if !is_liquid(over) && !is_lid(over) {
+                return Some((1.0 + surface_height(up), 1, false));
+            }
+            return Some((primitive_shared::fluid::drawn_top(near, up, BLOCK_WATER), 0, true));
+        }
+        let below = cache.block_near(cell, y, dx, -1, dz);
+        if is_falling(near, below) {
+            return Some((primitive_shared::fluid::drawn_top(near, up, below), 0, true));
+        }
+        return Some((surface_height(near), 0, false));
+    }
+    if over_water && !is_lid(near) {
+        let under = cache.block_near(cell, y, dx, -1, dz);
+        // **...and so does the cell under it**, asked the same way. A film
+        // still levelling on a pool that holds a flooded campfire (`held::
+        // stands_in`) slopes down to the pool under the air beside it -- and
+        // on the fire's row the cell under that air is the ring, not water by
+        // its id: the film's corners stood over the ring's surface and the
+        // side under them was drawn, a pane of water on the ring's edge seen
+        // through the surface as a dark bar a cell wide across the pond
+        // («че за полоска»).
+        let under = match cache.floor_water((near_cell as isize - STRIDE_Y) as usize, y - 1, under) {
+            Some(0) => return None,
+            Some(held) => primitive_shared::fluid::with_depth(primitive_shared::held::level(under, held)),
+            None => under,
+        };
+        if is_liquid(under) && !is_falling(under, cache.block_near(cell, y, dx, -2, dz)) {
+            return Some((surface_height(under) - 1.0, -1, false));
+        }
+    }
+    None
+}
+
+/// **Is the diagonal cell `(dx, dz)` shut off from this one by the two cells
+/// beside both of them** -- two blocks that hold no water, meeting at the
+/// edge the corner of the surface stands on? Asked of the diagonal only; a
+/// cell straight beside is either water or not.
+///
+/// The corner of a surface is the average of the surfaces of the cells
+/// round it (`liquid_corners` in `build_mesh`), and that round included the
+/// cell across the joint of a wall. The flow never moves an eighth that way
+/// -- water crosses faces, not edges (`logic::water`, and the property tests
+/// beside it) -- so a full pool on one side of an L of stone and a film or a
+/// shallow swamp pool on the other were two bodies, and the film's corner
+/// at the joint was dragged up to the pool's height: a spike of water
+/// climbing into the corner against both walls, the pool seen "poured into
+/// the corner through the wall" ("наливается в углы через стены"). Two
+/// bodies that do not touch do not share a surface, and with this neither
+/// counts the other; each stands at its own height at the joint, and the
+/// walls hide the edge between them.
+///
+/// **Shut** is what holds water back and is not drawn holding any: not
+/// water, not a cell water stands in (`can_be_displaced_by_falling`), not a
+/// part block or a trap or a crown drawn full of the water round it
+/// (`floods`, `trap_in_water`, `crown_in_water`), and not a hollow log, whose
+/// ends are open. Only when *both* are shut: a gap on either side joins the
+/// two cells face to face through it, and then they are one body whose
+/// surfaces should meet, as they always did.
+fn walled_off_diagonally(cache: &Neighbourhood, cell: usize, y: i32, dx: i32, dz: i32) -> bool {
+    use primitive_shared::types::{block_kind, can_be_displaced_by_falling, BLOCK_FISH_TRAP};
+    if dx == 0 || dz == 0 {
+        return false;
+    }
+    let shut = |b: BlockId| {
+        !is_liquid(b)
+            && !can_be_displaced_by_falling(b)
+            && !floods(b)
+            && block_kind(b) != BLOCK_FISH_TRAP
+            && !cubed_crown(b)
+            && !primitive_shared::held::holds(b)
+    };
+    shut(cache.block_near(cell, y, dx, 0, 0)) && shut(cache.block_near(cell, y, 0, 0, dz))
+}
+
 fn liquid_depth_below(cache: &Neighbourhood, x: i32, y: i32, z: i32) -> u32 {
     let mut depth = 0;
     while depth < MAX_WATER_DEPTH {
@@ -5544,9 +6792,13 @@ fn liquid_depth_below(cache: &Neighbourhood, x: i32, y: i32, z: i32) -> u32 {
         // again below, or the pool over a drowned hedge is drawn shallower
         // than the pool beside it.
         let here = cache.block(x, below.max(0), z);
+        // ...and a part block, for the same reason (`part_in_water`): a
+        // slab sunk on the bed is not where the water over it ends, and the
+        // water a lip holds is the one cell its surface is drawn over.
         let wet = is_liquid(here)
             || primitive_shared::types::block_kind(here) == primitive_shared::types::BLOCK_FISH_TRAP
-            || cubed_crown(here);
+            || cubed_crown(here)
+            || floods(here);
         if below < 0 || !wet {
             break;
         }
@@ -5608,6 +6860,44 @@ fn trap_in_water(cache: &Neighbourhood, cell: usize, y: i32, id: BlockId) -> boo
 fn cubed_crown(id: BlockId) -> bool {
     use primitive_shared::types::{block_kind, is_leafy, BLOCK_PALM_COCONUTS, BLOCK_PALM_FRONDS};
     is_leafy(id) && !matches!(block_kind(id), BLOCK_PALM_FRONDS | BLOCK_PALM_COCONUTS)
+}
+
+/// Only borrow a *living crown of the same wood*. A bush below a snag
+/// must not turn dead wood green, nor should an apple pictured here be a
+/// fruit a player sees but can never pick.
+fn crown_at_branch(wood: BlockId, near: [BlockId; 6]) -> Option<BlockId> {
+    use primitive_shared::types::*;
+    let bark = piece_log(wood)?;
+    let mut best = None;
+    let mut count = 0;
+    let kinds = near.map(|b| match block_kind(b) {
+        BLOCK_APPLE_LEAVES_FRUIT => BLOCK_APPLE_LEAVES,
+        k => k,
+    });
+    for leaf in kinds {
+        let log = match leaf {
+            BLOCK_LEAVES | BLOCK_APPLE_LEAVES | BLOCK_MAPLE_LEAVES | BLOCK_ACACIA_LEAVES => BLOCK_LOG,
+            BLOCK_BIRCH_LEAVES => BLOCK_BIRCH_LOG,
+            BLOCK_WILLOW_LEAVES | BLOCK_POPLAR_LEAVES => BLOCK_WILLOW_LOG,
+            _ => continue,
+        };
+        if bark == log {
+            let n = kinds.iter().filter(|&&k| k == leaf).count();
+            if n > count { best = Some(leaf); count = n; }
+        }
+    }
+    best
+}
+
+#[test]
+fn branch_foliage_comes_from_its_crown_and_does_not_invent_apples() {
+    use primitive_shared::types::*;
+    let twig = branch(4);
+    assert_eq!(crown_at_branch(twig, [BLOCK_AIR;6]), None);
+    assert_eq!(crown_at_branch(twig, [BLOCK_BUSH_LEAVES;6]), None);
+    assert_eq!(crown_at_branch(twig, [BLOCK_BIRCH_LEAVES;6]), None);
+    assert_eq!(crown_at_branch(twig, [BLOCK_APPLE_LEAVES_FRUIT;6]), Some(BLOCK_APPLE_LEAVES));
+    assert_eq!(crown_at_branch(birch_branch(6), [BLOCK_BIRCH_LEAVES;6]), Some(BLOCK_BIRCH_LEAVES));
 }
 
 /// **Is this crown standing in water**, and so drawn holding it?
@@ -5741,9 +7031,51 @@ fn dry_beside_a_flooded_crown(cache: &Neighbourhood, cell: usize, [x, y, z]: [i3
 /// and the surface meets over it. Anything else is itself. Only a neighbour
 /// *above* has to be asked; one beside or under water is wet by being there,
 /// and the asking cell is the water that makes it so.
+///
+/// **...and so is a part block standing in it** (`part_in_water`), on the
+/// same terms: beside or under water it is wet by being there, over water it
+/// is asked. The one difference is the asker: a part block's *own* water
+/// (its second visit) is not water by its id, so a part block beside it is
+/// not wet by being there and has to be asked too -- the second slab of a
+/// jetty two wide, with no pond on any side of it, is dry, and the first
+/// one's water draws its wall into it rather than leaving a slot.
 #[inline]
 fn seen_by_water(cache: &Neighbourhood, cell: usize, [x, y, z]: [i32; 3], n: [i32; 3], neighbour: BlockId) -> BlockId {
     use primitive_shared::types::{block_kind, BLOCK_FISH_TRAP, BLOCK_WATER};
+    // **A floor is the water its layer says it holds, at its level**
+    // (`Neighbourhood::floor_water`): the wall drawn into a dry one, and the
+    // corners the water beside a wet one meets at the height the simulation
+    // holds it rather than at full.
+    let neighbour_cell = (cell as isize + n[0] as isize * STRIDE_X + n[1] as isize * STRIDE_Y + n[2] as isize * STRIDE_Z) as usize;
+    if let Some(held) = cache.floor_water(neighbour_cell, y + n[1], neighbour) {
+        return if held > 0 {
+            primitive_shared::fluid::with_depth(primitive_shared::held::level(neighbour, held))
+        } else {
+            neighbour
+        };
+    }
+    if floods(neighbour) {
+        let wet = if n == [0, 1, 0] {
+            part_in_water(cache, (cell as isize + STRIDE_Y) as usize, y + 1, neighbour)
+        } else if n[1] == 0 && !is_liquid(cache.blocks[cell]) {
+            // One cell of reach, and only inside the chunk, for the reason
+            // `crown_in_water` gives: a neighbour in the padding has its far
+            // side past what a chunk can read, and there the pond's answer
+            // stands.
+            let (nx, nz) = (x + n[0], z + n[2]);
+            let inside = (0..CHUNK_SIZE_X as i32).contains(&nx) && (0..CHUNK_SIZE_Z as i32).contains(&nz);
+            !inside
+                || part_in_water(
+                    cache,
+                    (cell as isize + n[0] as isize * STRIDE_X + n[2] as isize * STRIDE_Z) as usize,
+                    y,
+                    neighbour,
+                )
+        } else {
+            true
+        };
+        return if wet { BLOCK_WATER } else { neighbour };
+    }
     let wet_above = |neighbour| {
         let (cell, y) = ((cell as isize + STRIDE_Y) as usize, y + 1);
         if cubed_crown(neighbour) {
@@ -5762,13 +7094,187 @@ fn seen_by_water(cache: &Neighbourhood, cell: usize, [x, y, z]: [i32; 3], n: [i3
     }
 }
 
+/// **Is this a part block standing in water**, and so drawn holding it?
+///
+/// The trap's bargain (`trap_in_water`) for every block that stands in its
+/// cell without filling it: a slab, a step, a wall a course or two up, a
+/// wattle panel, a block lowered from the top -- the lip of every slope that
+/// comes down to a lake -- and the models: a stool, a table, a barrel, a
+/// post. The rules call each of them solid and the flow stops at its faces,
+/// so what the mesher drew was the pond's surface ending a cell short of
+/// every one, and a wall of water standing in the plane of its side: a pane
+/// of glass on every lip at the waterline, a basket of blue round every
+/// stool in the shallows, the slab's own side shimmering through a second
+/// copy of itself from under the water. "проработать полностью воду: её
+/// стыки с переходами, плитами, ступеньками и прочим". Water fills the part
+/// of a cell it can reach, so the cell draws its block and then its water,
+/// and the water round it draws no wall into it (`seen_by_water`).
+///
+/// Water on any side of it or over it -- any water, a film as well as the
+/// sea: the water it is drawn holding takes its surface from the corners of
+/// the water round it (`liquid_corners`), so beside a film it is a film,
+/// and under a slab's top that is out of sight. Walked up through a stack of
+/// part blocks, as the trap is, so a step on a step under the surface is wet
+/// to the bottom.
+///
+/// Three ways were weighed:
+///
+/// * *Crop the water's wall to what the part block leaves open*, and keep
+///   the cell dry. The coplanar pair goes and the pane stays: water held
+///   against nothing above the slab's top, at the very place a player
+///   expects it to run over.
+/// * *A waterlogged bit in the id, flowed by the server* -- the honest
+///   answer, and the one that would let a player swim in the cell and the
+///   flow pass through a doorway. The sixteen bits are spent (`dig::DUG`,
+///   the variant, the wood of the furniture, the courses of a wall), and
+///   every rule that reads one of these blocks would have to learn a second
+///   of it. Left for when water itself needs it.
+/// * **Drawn holding the water round it (chosen)**: no bit, no rule, the
+///   same answer on every client from the cells round it, and the bargain
+///   the trap and the drowned crown have already stood on.
+///
+/// What it costs is the trap's price: the cell is water to the eye and
+/// ground to the collider, so a player wading onto a flooded lip is standing
+/// on it rather than in the water over it.
+fn part_in_water(cache: &Neighbourhood, cell: usize, y: i32, id: BlockId) -> bool {
+    let (mut cell, mut y, mut id) = (cell, y, id);
+    loop {
+        if !floods(id) {
+            return false;
+        }
+        // **A floor holds what the simulation put over it, and nothing it did
+        // not** (`held::floor`, `Neighbourhood::floor_water`). Drawn on the
+        // water round it, a half-dug floor at a pond's edge was a cell of pond
+        // to the eye while the flow called it a wall -- the trench behind it
+        // stayed dry under a picture of water that had plainly reached it.
+        if let Some(held) = cache.floor_water(cell, y, id) {
+            return held > 0;
+        }
+        let above = cache.block_near(cell, y, 0, 1, 0);
+        if is_liquid(above) || wet_beside(cache, cell, y) {
+            return true;
+        }
+        if y + 1 >= CHUNK_SIZE_Y as i32 {
+            return false;
+        }
+        (cell, y, id) = ((cell as isize + STRIDE_Y) as usize, y + 1, above);
+    }
+}
+
+/// Could this block be drawn holding water (`part_in_water`)? A table read:
+/// asked of the four sides of every cell of water and of every cell there
+/// is, the way `cover_table` is.
+#[inline]
+fn floods(id: BlockId) -> bool {
+    #[cfg(test)]
+    if PARTS_DRY_AS_BEFORE.with(std::cell::Cell::get) {
+        return false;
+    }
+    static TABLE: std::sync::OnceLock<Box<[bool; 1 << 16]>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut table = Box::new([false; 1 << 16]);
+        for (id, slot) in table.iter_mut().enumerate() {
+            *slot = stands_in_its_cell(id as BlockId);
+        }
+        table
+    })[id as usize]
+}
+
+/// **A block that stands in its cell without filling it**, and that water
+/// beside it would run into: see `part_in_water`.
+///
+/// **A tuft, a pebble and a stake too**: the flow would write its water over
+/// them (`can_be_displaced_by_falling`), but still water never moves, and a
+/// tuft on the brink of a lake that has lain still since the world was made
+/// stood in the same glass box as the stool. Not a crown or a trap, which
+/// have their own water already (`crown_in_water`, `trap_in_water`). Not a
+/// branch, which drowns into a row of its own (`types::BLOCK_DROWNED_BOUGH`).
+/// Not a thing set down, which is drawn by the frame and not by the cell.
+/// And not snow, which a pond beside it does not flood but melts.
+///
+/// **A campfire, a firepit and a torch, by the water the layer says is in
+/// them** (`held::stands_in`, `Neighbourhood::floor_water`), and by nothing
+/// else: they were left out of this whole list once, because a flame drawn
+/// under a surface the water round it guessed at was a fire the water had
+/// not put out -- and a wall torch then stood in a shallow flood on a dry
+/// square of floor the shape of its cell. The water that reaches their flame
+/// puts it out now (`wildfire::drowned_by`), so what is drawn in their cell
+/// is what the server holds there. **Not a kiln or a bloomery**, which hold
+/// water too: theirs is behind the clay, and drawn it would be a box of
+/// water standing through the furnace's walls.
+fn stands_in_its_cell(id: BlockId) -> bool {
+    use primitive_shared::types as t;
+    if is_liquid(id) || id == BLOCK_AIR {
+        return false;
+    }
+    if primitive_shared::held::stands_in(id) || t::is_leafy(id) {
+        return !is_furnace(id);
+    }
+    if primitive_shared::dig::snow_eighths(id).is_some() || t::is_snow(id) {
+        return false;
+    }
+    let part = primitive_shared::dig::is_part(id) || t::is_step(id) || primitive_shared::drift::is_slab(id);
+    let model = drawn_as_model(id)
+        && !t::is_branch(id)
+        && !cubed_crown(id)
+        && !t::is_set_down(id)
+        && !primitive_shared::campfire::has_ring(id)
+        && !primitive_shared::wildfire::is_standing_torch(id)
+        && !primitive_shared::pit::is_pit_kiln(id)
+        // ...nor a kiln or a bloomery: a furnace was never a cell water
+        // stood in, and drawn as a model it would have become one.
+        && !is_furnace(id)
+        && !primitive_shared::bees::is_hive(id)
+        && !matches!(t::block_kind(id), t::BLOCK_WALL_TORCH | t::BLOCK_WALL_TORCH_OUT)
+        && mod_model(id).is_none();
+    (part || model) && t::block_kind(id) != t::BLOCK_FISH_TRAP
+}
+
 #[cfg(test)]
 thread_local! {
+    /// Part blocks left dry beside water, as they were before
+    /// `part_in_water`: the "before" of
+    /// `water_repro::what_water_looks_like_beside_partial_blocks`, taken with
+    /// the same binary as its "after".
+    pub(crate) static PARTS_DRY_AS_BEFORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Plants drawn from their own cell's floor, as they were before
     /// `types::stand_drop`: the "before" of a before-and-after taken with one
     /// binary (`scenario`, the tufts on a slope's lips). Per thread, because
     /// the scenarios mesh side by side.
     pub(crate) static PLANTS_ON_THEIR_OWN_FLOOR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Things that stand drawn from their own cell's floor, as they were
+    /// before `geometry::standing_rest`: the "before" of the racks and beds
+    /// on a slope's lips (`scenario::slope_tests`).
+    pub(crate) static MODELS_ON_THEIR_OWN_FLOOR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// How far below its cell a thing that stands is drawn: `geometry::standing_rest`,
+/// asked of the cache. The collider and the aim ask the same function of the
+/// world, so a rack on a lip is walked into, aimed at and seen in one place.
+fn standing_drop_here(cache: &Neighbourhood, cell: usize, y: i32, id: BlockId) -> f32 {
+    #[cfg(test)]
+    if MODELS_ON_THEIR_OWN_FLOOR.with(std::cell::Cell::get) {
+        return 0.0;
+    }
+    primitive_shared::geometry::standing_rest(id, |dx, dy, dz| cache.block_near(cell, y, dx, dy, dz))
+}
+
+/// **Whether this log's top is the flare of a trunk of pieces going on up**
+/// -- an upright log with a piece of its own wood standing on it -- and so
+/// wears its bark rather than its cut end.
+///
+/// The generator puts the log of a trunk's bark in the ground cell under a
+/// trunk of pieces on a slope (`worldgen::lips`), a foot wider than the
+/// piece on it, so that "it reads as the flare". It did not: the two
+/// sixteenths of its top round the piece wore `birch_log_top.png`, a ring of
+/// tan end grain with its dark rim, and from a standing eye that is a brown
+/// seam round the foot of every birch on a hillside -- the screenshot of
+/// "стык у берёзы". A trunk going on is not cut there; the palm learned the
+/// same thing (`palm_trunk_block`: the cut end only where nothing of the
+/// tree goes on).
+fn flares_into(log: BlockId, above: BlockId) -> bool {
+    use primitive_shared::types::{block_axis, block_kind, is_branch, piece_log, Axis};
+    block_axis(log) == Axis::Y && is_branch(above) && piece_log(above) == Some(block_kind(log))
 }
 
 /// How far below its cell a cross in the cache is drawn: `types::stand_drop`,
@@ -5792,65 +7298,58 @@ fn cross_drop(cache: &Neighbourhood, cell: usize, y: i32, id: BlockId) -> f32 {
 /// overlay drew the *bounding box* of a tuft, so hitting a blade put a
 /// metre cube of cracks in the air around it.
 ///
-/// The jitter comes from the cell, so a tuft is in the same place every
-/// time the chunk is remeshed -- and now, in the same place the cracks
-/// on it are.
+/// **Where the plant stands is not decided here** but in
+/// `plant_spot::spot`, which the aim box on both sides of the socket reads
+/// as well (`geometry::block_box_for_aim`). The mesher used to hash a small
+/// jitter of its own and the aim box had to be the whole cell to be sure of
+/// covering it; a plant that now wanders a sixth of a block and turns any
+/// way would have been clicked from the empty grass beside it. One function,
+/// three readers: this, the cracks, and the crosshair.
 ///
 /// **A stem of kelp is one ribbon from the floor to its top**, and is the one
 /// cross that stacks. Its cells took their wander and their height from the
 /// cell like a tuft's, so each length of stem stood up to a tenth of a cell
 /// aside from the one under it and stopped up to a sixth short of the one
 /// over it: "ламинарии не связаны текстурой по вертикали", a stem drawn as a
-/// pile of offset slips with water between them. Kelp takes its wander from
-/// its column and fills its cell, so the planes of one stem are one pair of
-/// planes cut at the cell floors, and the picture -- drawn to tile down its
-/// height -- runs through the cuts.
+/// pile of offset slips with water between them. Kelp takes its spot from
+/// its column and fills its cell (`plant_spot::spot`), so the planes of one
+/// stem are one pair of planes cut at the cell floors, and the picture --
+/// drawn to tile down its height -- runs through the cuts.
+///
+/// **A bine of hop is its two strands** (`plant_spot::bine_strands`), so its
+/// cracks lie on what is drawn and are aimed at by the same box. Past the
+/// near line, where a bine is drawn as this cross (`plant_model`'s "Near and
+/// far"), the strands wear the whole picture and its eight drawn columns come
+/// out half as wide as near -- at sixty blocks, a smudge either way.
 pub(crate) fn cross_planes(cell: [i32; 3], at: [f32; 3], block: BlockId) -> [[[f32; 3]; 4]; 2] {
-    /// How far in from the cell's edges the planes sit.
-    const INSET: f32 = 0.08;
-    /// Plants stop short of the ceiling; a tuft of grass filling the
-    /// whole cell looks like a hedge.
-    const HEIGHT: f32 = 0.94;
-    /// How far a tuft may wander from the middle of its cell.
-    const JITTER: f32 = 0.07;
-    /// ...and how much of its height it may gain or lose.
-    const HEIGHT_JITTER: f32 = 0.12;
+    if primitive_shared::types::block_kind(block) == primitive_shared::types::BLOCK_HOP {
+        return primitive_shared::plant_spot::bine_strands(cell).map(|plane| plane.map(|[x, y, z]| [at[0] + x, at[1] + y, at[2] + z]));
+    }
+    primitive_shared::plant_spot::spot(cell, block)
+        .planes()
+        .map(|plane| plane.map(|[x, y, z]| [at[0] + x, at[1] + y, at[2] + z]))
+}
 
-    use primitive_shared::types::{block_kind, is_plant_shoot, is_plant_top, is_tall_plant, BLOCK_KELP, BLOCK_KELP_TOP};
-    let kelp = matches!(block_kind(block), BLOCK_KELP | BLOCK_KELP_TOP);
-    // **A tall plant's two halves are one plant**, so they wander from the
-    // middle of the column together, as a stem of kelp does: hashed per cell,
-    // the upper half stood a jitter's width off its own stalk and the seam
-    // between them was a step in every stem.
-    let tall = is_tall_plant(block);
-    let noise = if kelp || tall { cell_hash(cell[0], 0, cell[2]) } else { cell_hash(cell[0], cell[1], cell[2]) };
-    let signed = |shift: u32| (((noise >> shift) & 0xFF) as f32 / 255.0) * 2.0 - 1.0;
-    let offset_x = signed(0) * JITTER;
-    let offset_z = signed(8) * JITTER;
-    // Clamped to the cell. The jitter can add an eighth to a height of
-    // 0.94, which is 1.05 -- a tall tuft grew *through* the block above
-    // it, and the box you aim at cannot follow it there without
-    // becoming clickable from inside that block.
-    //
-    // The lower half of a tall plant runs to its ceiling, where its upper
-    // half starts -- stopped short, the stalk had a band of daylight through
-    // it at the seam. A shoot is the lower half's picture at a little over
-    // half height: something coming up, not a plant with its top cut off.
-    let height = if kelp || (tall && !is_plant_top(block) && !is_plant_shoot(block)) {
-        1.0
-    } else if is_plant_shoot(block) {
-        0.55
-    } else {
-        (HEIGHT * (1.0 + signed(16) * HEIGHT_JITTER)).min(1.0)
-    };
-
-    let (lo, hi) = (INSET, 1.0 - INSET);
-    [((lo, lo), (hi, hi)), ((lo, hi), (hi, lo))].map(|(a, b)| {
-        [(a.0, 0.0, a.1), (b.0, 0.0, b.1), (b.0, height, b.1), (a.0, height, a.1)].map(
-            |(x, y, z)| {
-                [at[0] + x + offset_x, at[1] + y, at[2] + z + offset_z]
-            },
-        )
+/// Spread the two axes into parallel pairs on some clumps. The two
+/// offsets sum to one, keeping every corner inside the original hitbox.
+pub(crate) fn tuft_planes(cell: [i32; 3], at: [f32; 3], block: BlockId) -> impl Iterator<Item = [[f32; 3]; 4]> {
+    use primitive_shared::types::*;
+    let planes = cross_planes(cell, at, block);
+    let paired = matches!(block_kind(block), BLOCK_ROOTS | BLOCK_WILD_CARROT | BLOCK_WILD_ONION | BLOCK_WILD_TURNIP
+        | BLOCK_TALL_GRASS | BLOCK_DRY_GRASS | BLOCK_FEATHER_GRASS | BLOCK_COTTON_GRASS)
+        && (cell[0].wrapping_mul(73856093) ^ cell[2].wrapping_mul(19349663)) as u32 % 5 == 0;
+    (0..if paired { 4 } else { 2 }).map(move |i| {
+        let mut plane = planes[i % 2];
+        if paired {
+            let a = plane[0];
+            let b = plane[1];
+            let side = if i < 2 { 0.125 } else { -0.125 };
+            for point in &mut plane {
+                point[0] += (a[0] + b[0] - 2.0 * point[0]) * 0.125 - (b[2] - a[2]) * side;
+                point[2] += (a[2] + b[2] - 2.0 * point[2]) * 0.125 + (b[0] - a[0]) * side;
+            }
+        }
+        plane
     })
 }
 
@@ -5889,12 +7388,12 @@ pub(crate) fn flat_quad(at: [f32; 3], block: BlockId) -> [[f32; 3]; 4] {
 /// per corner: there is nothing here for ambient occlusion to darken,
 /// and a blade of grass shaded like a wall reads as a mistake.
 ///
-/// Each tuft is nudged off the centre of its cell by a hash of where it
-/// stands. Without it a field is a lattice -- every blade on the same
-/// grid, at the same height, and the regularity is obvious from any
+/// Each tuft stands at a spot and a turn hashed from where it is
+/// (`plant_spot`). Without it a field is a lattice -- every blade on the
+/// same grid, at the same angle, and the regularity is obvious from any
 /// distance where you can see more than a dozen of them at once. The
-/// offset is bounded by the inset, so a shifted tuft still cannot reach
-/// into the neighbouring cell.
+/// wander is bounded by what the turn leaves of the cell, so a shifted
+/// tuft still cannot reach into the neighbouring cell.
 /// How far up the cell the flame reaches, and how far in from its walls.
 ///
 /// It starts at the top of the stones -- a quarter of the cell, see
@@ -5905,6 +7404,25 @@ pub(crate) fn flat_quad(at: [f32; 3], block: BlockId) -> [[f32; 3]; 4] {
 const FLAME_FOOT: f32 = 0.22;
 const FLAME_TOP: f32 = 0.98;
 const FLAME_INSET: f32 = 0.22;
+
+/// How tall a flame of each size stands (its top, in the cell), how far in
+/// from the cell's walls it is, and whether it wears the small fire's
+/// picture. See `flame_block`.
+///
+/// The small one is a third of the steady one's height over the stones and
+/// half its width: what a handful of kindling makes, and short enough that
+/// the ring round it shows. The tall one reaches half a block over the
+/// cell: a fire somebody has piled logs on, which from across a camp has to
+/// read as the biggest fire there.
+pub(crate) fn flame_shape(flame: primitive_shared::campfire::Flame) -> (f32, f32, bool) {
+    use primitive_shared::campfire::Flame;
+    match flame {
+        Flame::Steady => (FLAME_TOP, FLAME_INSET, false),
+        Flame::Roaring => (1.48, 0.12, false),
+        Flame::Kindling => (0.58, 0.32, true),
+        Flame::Smouldering => (0.48, 0.34, true),
+    }
+}
 
 /// Two crossing quads of fire standing on a lit hearth.
 ///
@@ -5920,9 +7438,20 @@ const FLAME_INSET: f32 = 0.22;
 /// the same one that makes a torch texture bright: this *is* the light
 /// source. Sampling the cell would light the flame by its own glow one
 /// tick late, which flickers as the light engine catches up.
+///
+/// **Three sizes, and two pictures** (`campfire::Flame`). The steady fire is
+/// the flame this always drew. A fire stacked high stands half again as tall
+/// and wider -- out of its cell, as a bonfire does. A small one -- just
+/// struck, on its last stick, the undergrowth alight, green wood sulking --
+/// is low and narrow and wears **the torch's flame** (`FaceLayers::
+/// torch_flame`), which was drawn for a small fire and flickers as one: the
+/// hearth's own picture shrunk is a big fire seen from far off, not a little
+/// one seen close. Both runs are in the animated block (`texture::
+/// ANIMATED_LAYERS`), so either moves.
 fn flame_block(
     cell: [i32; 3],
     at: [f32; 3],
+    flame: primitive_shared::campfire::Flame,
     layers: &crate::engine::texture::FaceLayers,
     light: u8,
     vertices: &mut Vec<Vertex>,
@@ -5937,11 +7466,12 @@ fn flame_block(
     let noise = cell_hash(cell[0], cell[1], cell[2]);
     let signed = |shift: u32| (((noise >> shift) & 0xFF) as f32 / 255.0) * 2.0 - 1.0;
     let lean = signed(0) * 0.05;
-    let height = FLAME_TOP * (1.0 + signed(16) * 0.10);
+    let (top, inset, small) = flame_shape(flame);
+    let height = FLAME_FOOT + (top - FLAME_FOOT) * (1.0 + signed(16) * 0.10);
 
-    let (lo, hi) = (FLAME_INSET, 1.0 - FLAME_INSET);
+    let (lo, hi) = (inset, 1.0 - inset);
     for (plane, (a, b)) in [((lo, lo), (hi, hi)), ((lo, hi), (hi, lo))].into_iter().enumerate() {
-        let layer = layers.flame(plane as u32);
+        let layer = if small { layers.torch_flame(plane as u32) } else { layers.flame(plane as u32) };
         let base = vertices.len() as u32;
         let corners = [
             (a.0, FLAME_FOOT, a.1),
@@ -5964,6 +7494,146 @@ fn flame_block(
             ));
         }
         indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+}
+
+// ---- the campfire ----
+
+/// The stones of a campfire's ring, in sixteenths: eight, round the edge of
+/// the cell, of two heights so the ring is a ring of stones and not a wall.
+/// Each sits on the bed (y 1), so no face of a stone is in a plane with a
+/// face of the bed beside it -- the bed's side runs y 0..1 at the cell's
+/// edge and a stone's would have run along it.
+///
+/// **The same after a quarter turn**, and everything in [`campfire_block`]
+/// with it: a campfire has no front (`faces: false`), so nothing records
+/// which way it was put down, and a drawing that a turn would change is a
+/// fire that looks different depending on where its builder stood
+/// (`a_block_turns_when_it_is_placed_exactly_when_turning_it_would_show`).
+/// The four side stones are the taller, the four corner ones the lower.
+const RING: [([f32; 3], [f32; 3]); 8] = [
+    ([6.0, 1.0, 0.0], [10.0, 5.0, 3.0]),
+    ([13.0, 1.0, 6.0], [16.0, 5.0, 10.0]),
+    ([6.0, 1.0, 13.0], [10.0, 5.0, 16.0]),
+    ([0.0, 1.0, 6.0], [3.0, 5.0, 10.0]),
+    ([1.0, 1.0, 1.0], [5.0, 4.0, 5.0]),
+    ([11.0, 1.0, 1.0], [15.0, 4.0, 5.0]),
+    ([11.0, 1.0, 11.0], [15.0, 4.0, 15.0]),
+    ([1.0, 1.0, 11.0], [5.0, 4.0, 15.0]),
+];
+
+/// A laid fire's sticks, in sixteenths: four laid round the middle like the
+/// arms of a pinwheel, each along the next one's end -- which a quarter turn
+/// carries each onto the next, so the lay looks the same from every side
+/// (see [`RING`]). Crossed in two layers, the way a fire is really laid,
+/// they were not: a turn put the other layer on top.
+///
+/// **Inside the corner stones, 5..11**, not under them: a stick reaching
+/// in under a stone shared the floor of the ring with it, two faces in one
+/// plane (`no_two_faces_of_a_block_model_a_raft_or_an_animal_fight_over_one_plane`).
+const PINWHEEL: [([f32; 3], [f32; 3]); 4] = [
+    ([5.0, 1.0, 5.0], [9.0, 3.0, 7.0]),
+    ([9.0, 1.0, 5.0], [11.0, 3.0, 9.0]),
+    ([7.0, 1.0, 9.0], [11.0, 3.0, 11.0]),
+    ([5.0, 1.0, 7.0], [7.0, 3.0, 11.0]),
+];
+
+/// **A campfire: a bed, a ring of stones, and what is lying in the ring.**
+///
+/// It was a slab a quarter of a block tall with one picture on its top, and
+/// the picture was the same for every fire: the same grey stones whatever
+/// they were knapped from, and the laid sticks on a ring that had burnt to
+/// ash ("Модель костра: камни вокруг. Текстура камней по материалу ...
+/// Содержимое показывает состояние"). What is here instead, in boxes on the
+/// texel grid:
+///
+/// * **the bed**, the whole cell a sixteenth deep: bare earth under a fire
+///   laid, glowing embers (the lit hearth's own picture, its middle) under
+///   one alight, ash under one burnt out.
+/// * **the ring**, eight stones ([`RING`]) in the cobble of the rock the
+///   fire was built of (`campfire::campfire_rock`).
+/// * **what is in it**, by the state: four sticks laid round a stub
+///   ([`PINWHEEL`]), laid; the same wood glowing, alight, and stacked
+///   higher on a roaring fire; a small glowing heap, kindling; the lay in
+///   its bark, green wood that has not caught; a black lump on the ash,
+///   burnt out.
+///
+/// The flame is not here: it is stood on the cell by the caller
+/// (`flame_block`), which is also how the hand draws one carried. It covers
+/// nothing of its neighbours (`drawn_as_model`): the ground under it and a
+/// wall beside it show between the stones.
+///
+/// The collider is still the slab's quarter block (`geometry::block_box`)
+/// and every box here is inside it but the side stones, a sixteenth over --
+/// nothing a foot notices.
+pub(crate) fn campfire_block(
+    at: [f32; 3],
+    block: BlockId,
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    use primitive_shared::campfire::{campfire_rock, flame_of, is_burnt, Flame};
+    use primitive_shared::types::{
+        BLOCK_ASH, BLOCK_BURNING_LOG, BLOCK_CAMPFIRE_LIT, BLOCK_CHARRED_LOG, BLOCK_DIRT, BLOCK_LOG,
+    };
+    let (sky, fire) = (light & 0x0F, (light >> 4) & 0x0F);
+    let mut part = |from: [f32; 3], to: [f32; 3], layers: [u32; 6]| {
+        push_box_faces(at, from, to, 0, layers, true, sky, fire, 0, vertices, indices);
+    };
+    let all = |id: BlockId, face: usize| [textures.layer_for_face(id, face); 6];
+    let flame = flame_of(block);
+    let burnt = is_burnt(block);
+
+    // The bed.
+    let bed = if flame.is_some() {
+        BLOCK_CAMPFIRE_LIT
+    } else if burnt {
+        BLOCK_ASH
+    } else {
+        BLOCK_DIRT
+    };
+    part([0.0, 0.0, 0.0], [16.0, 1.0, 16.0], all(bed, 0));
+
+    // The ring, in its rock's cobble.
+    let rock = primitive_shared::ground::ROCKS[campfire_rock(block).min(primitive_shared::ground::ROCKS.len() - 1)];
+    let stone: [u32; 6] = std::array::from_fn(|face| textures.layer_for_face(rock.cobble, face));
+    for (from, to) in RING {
+        part(from, to, stone);
+    }
+
+    // What is in it: the lay's four sticks round a stub standing in the
+    // middle (`PINWHEEL`), and every other shape square about the middle,
+    // for `RING`'s reason.
+    let laid = |part: &mut dyn FnMut([f32; 3], [f32; 3], [u32; 6]), wood: [u32; 6], stub: f32| {
+        for (from, to) in PINWHEEL {
+            part(from, to, wood);
+        }
+        part([7.0, 1.0, 7.0], [9.0, stub, 9.0], wood);
+    };
+    let bark = all(BLOCK_LOG, 2);
+    let glowing = all(BLOCK_BURNING_LOG, 2);
+    match flame {
+        // Burnt out: a black lump of what the fire did not finish, low on
+        // the ash.
+        None if burnt => part([6.0, 1.0, 6.0], [10.0, 2.0, 10.0], all(BLOCK_CHARRED_LOG, 2)),
+        // Laid, or burning green wood that has not caught: the lay as it was
+        // built, in its bark.
+        None | Some(Flame::Smouldering) => laid(&mut part, bark, 5.0),
+        Some(Flame::Steady) => laid(&mut part, glowing, 5.0),
+        // Stacked: the stub taller and four more ends standing round it.
+        Some(Flame::Roaring) => {
+            laid(&mut part, glowing, 7.0);
+            for (x, z) in [(5.0, 5.0), (10.0, 5.0), (10.0, 10.0), (5.0, 10.0)] {
+                part([x, 3.0, z], [x + 1.0, 6.0, z + 1.0], glowing);
+            }
+        }
+        // A handful of kindling: a small heap in the middle of the bed.
+        Some(Flame::Kindling) => {
+            part([6.0, 1.0, 6.0], [10.0, 2.0, 10.0], glowing);
+            part([7.0, 2.0, 7.0], [9.0, 3.0, 9.0], glowing);
+        }
     }
 }
 
@@ -6118,45 +7788,64 @@ pub(crate) fn jug_block(
     indices: &mut Vec<u32>,
 ) {
     let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
-    let clay = textures.layer_for_face(block, 0);
     let shadow = textures.layer_for_face(primitive_shared::types::BLOCK_BASALT, 0);
+    // **An eggshell set down is an egg** (`types::JUG_SHELL`): the vessel is
+    // the jug, the thing on the table is an ostrich's shell standing on its
+    // end with the hole it was blown through at the top.
+    if primitive_shared::types::is_shell_jug(block) {
+        let shell = textures.layer_for_face(primitive_shared::types::BLOCK_OSTRICH_EGG, 0);
+        for (from, to) in SHELL {
+            push_box(at, from, to, 0, shell, true, sky, block_light, vertices, indices);
+        }
+        push_box(at, [7.0, 8.0, 7.0], [9.0, 9.0, 9.0], 0, shadow, true, sky, block_light, vertices, indices);
+        return;
+    }
+    let clay = textures.layer_for_face(block, 0);
     let quarters = turned_from_north(primitive_shared::types::block_facing(block));
-    const CLAY: [([f32; 3], [f32; 3]); 12] = [
+    // **On the texel grid** (`on_the_grid`, `logic::voxel_grid`): the belly
+    // eight across and the lip a ring a texel wider than the neck. The neck
+    // is a ring too, round the dark of the mouth, so the dark is the only
+    // face over the middle -- a solid neck with the dark laid on it would put
+    // two tops in one plane, and a dark a hair over the neck was the quarter
+    // of a sixteenth this pass took out of every model.
+    const CLAY: [([f32; 3], [f32; 3]); 14] = [
         // The foot, narrower than the belly so the jug is not a tube.
         ([5.0, 0.0, 5.0], [11.0, 1.0, 11.0]),
-        // The lower belly, rounding out...
-        ([4.0, 1.0, 4.0], [12.0, 2.5, 12.0]),
-        // ...the belly, which is the widest part of it...
-        ([3.5, 2.5, 3.5], [12.5, 6.0, 12.5]),
+        // The belly, which is the widest part of it...
+        ([4.0, 1.0, 4.0], [12.0, 6.0, 12.0]),
         // ...and the shoulder, drawing in.
-        ([4.5, 6.0, 4.5], [11.5, 7.5, 11.5]),
-        // The neck.
-        ([6.0, 7.5, 6.0], [10.0, 8.5, 10.0]),
-        // The lip: a ring round a two-sixteenth opening, the long sides
-        // across the whole width and the short ones between them, so no
-        // two of its boxes share a plane.
-        ([5.5, 8.5, 5.5], [10.5, 10.0, 7.0]),
-        ([5.5, 8.5, 9.0], [10.5, 10.0, 10.5]),
-        ([5.5, 8.5, 7.0], [7.0, 10.0, 9.0]),
-        ([9.0, 8.5, 7.0], [10.5, 10.0, 9.0]),
+        ([5.0, 6.0, 5.0], [11.0, 7.0, 11.0]),
+        // The neck: a ring round the mouth, the long sides across the whole
+        // width and the short ones between them, so no two of its boxes
+        // share a plane.
+        ([6.0, 7.0, 6.0], [10.0, 8.0, 7.0]),
+        ([6.0, 7.0, 9.0], [10.0, 8.0, 10.0]),
+        ([6.0, 7.0, 7.0], [7.0, 8.0, 9.0]),
+        ([9.0, 7.0, 7.0], [10.0, 8.0, 9.0]),
+        // The lip: the same ring a texel wider and two tall, round a
+        // two-sixteenth opening.
+        ([5.0, 8.0, 5.0], [11.0, 10.0, 7.0]),
+        ([5.0, 8.0, 9.0], [11.0, 10.0, 11.0]),
+        ([5.0, 8.0, 7.0], [7.0, 10.0, 9.0]),
+        ([9.0, 8.0, 7.0], [11.0, 10.0, 9.0]),
         // The handle: an arm out of the neck, a grip standing off the
         // belly, and a short foot back into it low down. A whole sixteenth
         // of daylight between grip and belly: the first draft left half
         // of one, and photographed from a step away the handle was a lump
         // on the jug's side.
-        ([10.0, 7.5, 7.25], [14.5, 8.5, 8.75]),
-        ([13.5, 3.5, 7.25], [14.5, 7.5, 8.75]),
-        ([12.5, 3.5, 7.25], [13.5, 4.5, 8.75]),
+        ([10.0, 7.0, 7.0], [14.0, 8.0, 9.0]),
+        ([13.0, 3.0, 7.0], [14.0, 7.0, 9.0]),
+        ([12.0, 3.0, 7.0], [13.0, 4.0, 9.0]),
     ];
     for (from, to) in CLAY {
         push_box(at, from, to, quarters, clay, true, sky, block_light, vertices, indices);
     }
-    // The dark in the mouth, a quarter of a sixteenth above the neck's top
-    // so the two never share a plane facing the same way.
+    // The dark in the mouth, down in the neck's ring: the one face over the
+    // middle of the jug, a texel under the neck's top and two under the rim.
     push_box(
         at,
-        [7.0, 8.5, 7.0],
-        [9.0, 8.75, 9.0],
+        [7.0, 7.0, 7.0],
+        [9.0, 8.0, 9.0],
         quarters,
         shadow,
         true,
@@ -6165,6 +7854,655 @@ pub(crate) fn jug_block(
         vertices,
         indices,
     );
+}
+
+/// An ostrich's eggshell standing on its end, in sixteenths: wider in the
+/// middle than at either end, and a ring round the blown hole at the top so
+/// the dark in it is the one face over the middle (the jug's neck's reason).
+/// No turn: an egg has no handle and no front.
+const SHELL: [([f32; 3], [f32; 3]); 7] = [
+    ([6.0, 0.0, 6.0], [10.0, 1.0, 10.0]),
+    ([5.0, 1.0, 5.0], [11.0, 6.0, 11.0]),
+    ([6.0, 6.0, 6.0], [10.0, 8.0, 10.0]),
+    ([6.0, 8.0, 6.0], [10.0, 9.0, 7.0]),
+    ([6.0, 8.0, 9.0], [10.0, 9.0, 10.0]),
+    ([6.0, 8.0, 7.0], [7.0, 9.0, 9.0]),
+    ([9.0, 8.0, 7.0], [10.0, 9.0, 9.0]),
+];
+
+/// **What a cache is buried in, standing in its hole** (`cache`): the
+/// owner's "увеличь тайник и замени модель" -- a stack lying in the bottom of
+/// a hole as a small thing read as something lost; this is something *put
+/// there*, twelve sixteenths across and fourteen tall, so it fills the pit to
+/// two sixteenths under the turf and the open hole says from three steps off
+/// what is in it.
+///
+/// * **The bundle**: a hide gathered round its load -- a wide low body, a
+///   shoulder drawing in, a neck pinched by a cord, and the hide's ends
+///   standing up over the tie, and a strap of the cord down the middle of
+///   each side. **The same from all four sides**, and that is a rule
+///   rather than a look: a model a quarter turn changes has to turn with the
+///   player who put it down (`texture`'s quarter-turn test), and a bundle has
+///   no front. Two cords crossing the body at two heights was the first
+///   draft and changed under a turn. The hide is the row's sides and top;
+///   the cord is its bottom picture (`blocks.toml`).
+/// * **The pot**: the crucible's shape -- foot, belly, shoulder, neck -- with
+///   a bowl turned over the neck for a lid and the bowl's foot for a knob.
+///   The jug's clay on the sides, the lid's darker clay on top.
+///
+/// **On the texel grid** (`logic::voxel_grid`) and laid out so no two faces
+/// pointing the same way share a plane over any area (`model_overlap`): the
+/// cord that would have hidden the neck is set a texel above the neck's
+/// foot, and each strap stands a texel off the side it runs down. No turn:
+/// neither has a front.
+pub(crate) fn cache_block(
+    at: [f32; 3],
+    block: BlockId,
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    let top = textures.layer_for_face(block, 0);
+    let bottom = textures.layer_for_face(block, 1);
+    let side = textures.layer_for_face(block, 2);
+    type Part = ([f32; 3], [f32; 3], u8);
+    // 0 is the side's picture, 1 the top's, 2 the bottom's (the cord).
+    const BUNDLE: [Part; 9] = [
+        // The body, wide and low, as a load wrapped in a hide sits.
+        ([2.0, 0.0, 2.0], [14.0, 7.0, 14.0], 0),
+        // The shoulder, the hide drawing in towards the tie.
+        ([3.0, 7.0, 3.0], [13.0, 10.0, 13.0], 0),
+        // The neck, pinched.
+        ([6.0, 10.0, 6.0], [10.0, 13.0, 10.0], 1),
+        // The tie round the neck, a texel above its foot.
+        ([5.0, 11.0, 5.0], [11.0, 12.0, 11.0], 2),
+        // The hide's ends standing up over the tie.
+        ([5.0, 13.0, 5.0], [11.0, 14.0, 11.0], 1),
+        // A strap of cord down the middle of each side, standing a texel off
+        // the body.
+        ([14.0, 1.0, 7.0], [15.0, 6.0, 9.0], 2),
+        ([1.0, 1.0, 7.0], [2.0, 6.0, 9.0], 2),
+        ([7.0, 1.0, 14.0], [9.0, 6.0, 15.0], 2),
+        ([7.0, 1.0, 1.0], [9.0, 6.0, 2.0], 2),
+    ];
+    const POT: [Part; 6] = [
+        // The foot, narrower than the belly.
+        ([5.0, 0.0, 5.0], [11.0, 1.0, 11.0], 0),
+        // The belly, the widest of it.
+        ([2.0, 1.0, 2.0], [14.0, 10.0, 14.0], 0),
+        // The shoulder and the neck, drawing in.
+        ([3.0, 10.0, 3.0], [13.0, 11.0, 13.0], 0),
+        ([5.0, 11.0, 5.0], [11.0, 12.0, 11.0], 0),
+        // The bowl turned over the neck for a lid, a texel wider all round...
+        ([4.0, 12.0, 4.0], [12.0, 13.0, 12.0], 1),
+        // ...and its foot, which is the knob.
+        ([7.0, 13.0, 7.0], [9.0, 14.0, 9.0], 1),
+    ];
+    let parts: &[Part] = if primitive_shared::types::block_kind(block) == primitive_shared::cache::BLOCK_CACHE_POT {
+        &POT
+    } else {
+        &BUNDLE
+    };
+    for &(from, to, picture) in parts {
+        let layer = match picture {
+            1 => top,
+            2 => bottom,
+            _ => side,
+        };
+        push_box(at, from, to, 0, layer, true, sky, block_light, vertices, indices);
+    }
+}
+
+/// **A stone mortar** (`mortar`): a foot, a thick floor, four walls round a
+/// hollow six sixteenths across and three deep, and the hollow's floor worn
+/// dark. The bowl only: what is in it and the pestle are the frame's
+/// ([`mortar_moving`]), because both move -- the pestle on every stroke, the
+/// contents sinking to paste as it goes -- and a chunk meshed again on every
+/// stroke is sixteen thousand cells to move four boxes (the chest lid's
+/// argument, `ChunkManager::advance_lids`).
+///
+/// On the texel grid. No turn: a bowl has no front.
+pub(crate) fn mortar_block(
+    at: [f32; 3],
+    block: BlockId,
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    let stone = textures.layer_for_face(block, crate::engine::texture::FACE_EAST);
+    let hollow = textures.layer_for_face(block, crate::engine::texture::FACE_BOTTOM);
+    const STONE: [([f32; 3], [f32; 3]); 6] = [
+        // The foot, narrower than the bowl, as a pecked stone stands.
+        ([4.0, 0.0, 4.0], [12.0, 1.0, 12.0]),
+        // The floor, the bowl's full width.
+        ([3.0, 1.0, 3.0], [13.0, 2.0, 13.0]),
+        // The four walls, four sixteenths over the floor: west and east the
+        // whole depth, north and south between them, so no two meet face to
+        // face. Low, because a mortar is a bowl and not a box -- the first
+        // one drawn was seven high and read as a cube with a hole in it.
+        ([3.0, 2.0, 3.0], [5.0, 6.0, 13.0]),
+        ([11.0, 2.0, 3.0], [13.0, 6.0, 13.0]),
+        ([5.0, 2.0, 3.0], [11.0, 6.0, 5.0]),
+        ([5.0, 2.0, 11.0], [11.0, 6.0, 13.0]),
+    ];
+    for (from, to) in STONE {
+        push_box(at, from, to, 0, stone, true, sky, block_light, vertices, indices);
+    }
+    // The hollow's floor, a texel of the darker stone the pounding wore
+    // into it: what a mortar looks like from above is that dark round.
+    push_box(at, [5.0, 2.0, 5.0], [11.0, 3.0, 11.0], 0, hollow, true, sky, block_light, vertices, indices);
+}
+
+/// The eight boxes of an octagonal ring `r` sixteenths from the middle of
+/// the cell to its outside, a texel thick, from `y0` to `y1`: four straight
+/// walls and four corner steps, each a texel off the next, which on a grid of
+/// sixteenths is as round as a tub gets. Turned a quarter, the set of boxes
+/// is the set it was (`a_block_turns_when_it_is_placed_exactly_when_turning_it_would_show`):
+/// a churn has no front, and a tub that a turn changed would be one the
+/// builder's position decided.
+///
+/// Boxes that touch and never overlap, for the reason the barrel's staves
+/// do: two boxes sharing a stretch of one plane is two faces fighting over
+/// it (`no_two_faces_of_a_block_model_a_raft_or_an_animal_fight_over_one_plane`).
+fn octagon_ring(r: f32, y0: f32, y1: f32) -> [([f32; 3], [f32; 3]); 8] {
+    let (c, a, b) = (8.0, r - 2.0, r - 1.0);
+    [
+        ([c - a, y0, c - r], [c + a, y1, c - b]),
+        ([c - a, y0, c + b], [c + a, y1, c + r]),
+        ([c - r, y0, c - a], [c - b, y1, c + a]),
+        ([c + b, y0, c - a], [c + r, y1, c + a]),
+        ([c - b, y0, c - b], [c - a, y1, c - a]),
+        ([c + a, y0, c - b], [c + b, y1, c - a]),
+        ([c - b, y0, c + a], [c - a, y1, c + b]),
+        ([c + a, y0, c + a], [c + b, y1, c + b]),
+    ]
+}
+
+/// **A plunge churn** (`churn`): a tall round tub, as a dairy's is -- an
+/// octagon of staves six sixteenths from the middle at the foot and five
+/// at the shoulder, so it narrows toward the top as a tub does, two dark
+/// hoops, and a lid with a hole in it for the dasher's staff. Eighteen
+/// sixteenths to the lid, an eighth over a block, with the dasher's handle
+/// standing another seven over it at rest. The tub only: the dasher and
+/// what is in it are the frame's ([`churn_moving`]), for the mortar's
+/// reason -- the dasher moves on every stroke, and a chunk meshed again
+/// for it would be sixteen thousand cells to move five boxes.
+///
+/// **Rejected: a square tub open at the top**, which is what it was: a
+/// box with a hole in it read as a crate and not as a churn, and a bowl
+/// of milk seen from above told nobody what the thing was for. **Rejected
+/// too: sixteen-sided rings**, twice the boxes for a roundness a texel
+/// grid cannot show. What is in the tub is seen through the lid's hole,
+/// which is how a churn is watched; the splash a lid is for is in the
+/// drops each stroke throws (`logic::mortar`).
+///
+/// **Taller than the collider** (`geometry::model_top`, twelve): the lid
+/// is not a thing to stand a torch on, and a body that cannot walk through
+/// the tub's lower half is as much as it asks.
+///
+/// Every ring is eight boxes round the outside ([`octagon_ring`]), never
+/// one solid octagon: the milk stands in the tub, and a solid body would
+/// have it standing in wood.
+pub(crate) fn churn_block(
+    at: [f32; 3],
+    block: BlockId,
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    use primitive_shared::churn::BLOCK_CHURN;
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    let _ = block;
+    let staves = textures.layer_for_face(BLOCK_CHURN, crate::engine::texture::FACE_EAST);
+    // Dark, as an iron or a charred-wood hoop is: in the staves' own brown
+    // the two rings could not be told from the tub (the first shot of them).
+    let hoop = textures.layer_for_face(primitive_shared::types::BLOCK_CHARRED_LOG, crate::engine::texture::FACE_EAST);
+    // The floor: an octagon six out, a square and four slabs, the same
+    // after a quarter turn.
+    const FLOOR: [([f32; 3], [f32; 3]); 5] = [
+        ([4.0, 0.0, 4.0], [12.0, 1.0, 12.0]),
+        ([4.0, 0.0, 2.0], [12.0, 1.0, 4.0]),
+        ([4.0, 0.0, 12.0], [12.0, 1.0, 14.0]),
+        ([2.0, 0.0, 4.0], [4.0, 1.0, 12.0]),
+        ([12.0, 0.0, 4.0], [14.0, 1.0, 12.0]),
+    ];
+    // The lid, an octagon five out with the staff's hole, four across, left
+    // in the middle: four slabs for the octagon's sides, and round the
+    // hole four strips laid as a pinwheel, each along the next one's end
+    // (`PINWHEEL`'s reason: a quarter turn carries each onto the next).
+    const LID: [([f32; 3], [f32; 3]); 8] = [
+        ([5.0, 17.0, 3.0], [11.0, 18.0, 5.0]),
+        ([5.0, 17.0, 11.0], [11.0, 18.0, 13.0]),
+        ([3.0, 17.0, 5.0], [5.0, 18.0, 11.0]),
+        ([11.0, 17.0, 5.0], [13.0, 18.0, 11.0]),
+        ([5.0, 17.0, 5.0], [10.0, 18.0, 6.0]),
+        ([10.0, 17.0, 5.0], [11.0, 18.0, 10.0]),
+        ([6.0, 17.0, 10.0], [11.0, 18.0, 11.0]),
+        ([5.0, 17.0, 6.0], [6.0, 18.0, 11.0]),
+    ];
+    // Stages: the foot, six out, and the shoulder, five out, then the lid.
+    let staved = FLOOR.into_iter().chain(octagon_ring(6.0, 1.0, 9.0)).chain(octagon_ring(5.0, 9.0, 17.0)).chain(LID);
+    for (from, to) in staved {
+        push_box(at, from, to, 0, staves, true, sky, block_light, vertices, indices);
+    }
+    // Two hoops, a texel proud of the staves: round the foot and round the
+    // shoulder, where a cooper drives them.
+    for (r, y) in [(7.0_f32, 2.0_f32), (6.0, 12.0)] {
+        for (from, to) in octagon_ring(r, y, y + 1.0) {
+            push_box(at, from, to, 0, hoop, true, sky, block_light, vertices, indices);
+        }
+    }
+}
+
+/// **What is in a churn, and its dasher** (`churn`), drawn by the frame
+/// over the tub the chunk draws ([`churn_block`]).
+///
+/// * **Milk** stands two sixteenths a milking over the floor, white. As it
+///   is churned (`worked`, the strokes counted against those it wants)
+///   flecks of yellow gather on it, a fleck a quarter of the way, so the
+///   butter is seen coming before it has.
+/// * **Butter come**: the surface goes the thin grey-green of buttermilk
+///   and the butter floats on it in lumps, a lump a pat.
+/// * **Buttermilk** alone once the butter is lifted.
+/// * **The dasher**, a staff with a cross at its foot, standing in the
+///   middle with its handle eight sixteenths over the rim, `drop` cells
+///   down from there on a stroke (`logic::mortar::dasher_drop`). Its
+///   boxes are on the grid in its own frame and where it is is not, for
+///   the pestle's reason: a dasher that moved a texel at a time would
+///   judder down the tub.
+/// * **The surface heaves with the stroke**, half a texel at the bottom of
+///   it: the milk the cross shoves up round the staff.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn churn_moving(
+    at: [f32; 3],
+    block: BlockId,
+    worked: f32,
+    drop: f32,
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    use primitive_shared::churn::{contents, Stage, BLOCK_BUTTER, BLOCK_CHURN_FULL};
+    use primitive_shared::types as t;
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    let butter = textures.layer_for_face(BLOCK_BUTTER, crate::engine::texture::FACE_TOP);
+    if let Some(c) = contents(block) {
+        // Eight over the old floor: the tub is seen through the lid's hole,
+        // and a surface at the bottom of a tub eighteen high is a hole in the
+        // dark. One milking stands ten up, four stand sixteen, a texel under
+        // the lid.
+        let level = 8.0 + 2.0 * f32::from(c.measures);
+        let surface = match c.stage {
+            Stage::Milk => textures.layer_for_face(BLOCK_CHURN_FULL, crate::engine::texture::FACE_TOP),
+            // The whey's thin green-white: buttermilk is what whey is to
+            // a cheese, the milk with its best taken out.
+            Stage::Come | Stage::Buttermilk => textures.layer_for_face(t::BLOCK_BARREL_WHEY, crate::engine::texture::FACE_BOTTOM),
+        };
+        let heave = 0.5 / 16.0 * (drop / crate::logic::mortar::DASHER_TRAVEL);
+        let lifted = [at[0], at[1] + heave, at[2]];
+        push_box(lifted, [5.0, 1.0, 5.0], [11.0, level, 11.0], 0, surface, true, sky, block_light, vertices, indices);
+        // Where the lumps float: round the staff, never on it, and in the
+        // lid's hole where they are seen.
+        const SPOTS: [(f32, f32); 4] = [(6.0, 6.0), (9.0, 6.0), (6.0, 9.0), (9.0, 9.0)];
+        let flecks = match c.stage {
+            Stage::Milk => (worked.clamp(0.0, 1.0) * 4.0).floor() as usize,
+            _ => 0,
+        };
+        for &(x, z) in SPOTS.iter().take(flecks) {
+            push_box(lifted, [x, level, z], [x + 1.0, level + 1.0, z + 1.0], 0, butter, true, sky, block_light, vertices, indices);
+        }
+        if c.stage == Stage::Come {
+            let pats = primitive_shared::churn::butter_from(c.measures) as usize;
+            for &(x, z) in SPOTS.iter().take(pats.max(1) * 2) {
+                push_box(lifted, [x, level, z], [x + 2.0, level + 1.0, z + 1.0], 0, butter, true, sky, block_light, vertices, indices);
+            }
+        }
+    }
+    // The dasher: a cross of two bars at its foot (one whole, the other in
+    // two halves either side of it, so no two tops lie in one plane), a
+    // staff up through the lid's hole, and a T of a handle on top of it --
+    // in two arms either side of the staff for the same reason. Peeled
+    // wood, as a dasher is whittled from a pole. It was the planks' top
+    // once, and at two texels a side what a staff showed of it was the dark
+    // seam between boards: the handle came out black-edged, like a charred
+    // stick (the owner: "another texture on the handle"). At rest the handle
+    // stands seven over the lid; at the bottom of a stroke
+    // (`DASHER_TRAVEL`) it is still a texel clear of it.
+    let wood = textures.layer_for_face(t::BLOCK_STRIPPED_LOG, crate::engine::texture::FACE_EAST);
+    let moved = [at[0], at[1] + 8.0 / 16.0 - drop, at[2]];
+    const DASHER: [([f32; 3], [f32; 3]); 6] = [
+        ([6.0, 0.0, 7.0], [10.0, 1.0, 9.0]),
+        ([7.0, 0.0, 6.0], [9.0, 1.0, 7.0]),
+        ([7.0, 0.0, 9.0], [9.0, 1.0, 10.0]),
+        ([7.0, 1.0, 7.0], [9.0, 17.0, 9.0]),
+        ([5.0, 15.0, 7.0], [7.0, 17.0, 9.0]),
+        ([9.0, 15.0, 7.0], [11.0, 17.0, 9.0]),
+    ];
+    for (from, to) in DASHER {
+        push_box(moved, from, to, 0, wood, true, sky, block_light, vertices, indices);
+    }
+}
+
+/// **A spit's forked sticks** (`spit`): one each side of the fire, driven
+/// into the ground **outside the ring**, a fork of two prongs at the top of
+/// each that the pole rests in. The sticks only: the pole and the piece on
+/// it turn, and are the frame's ([`spit_moving`]).
+///
+/// **Overhanging the cell**, a texel and a half past its west and east
+/// sides (the churn's lid is the same arrangement upward): the sticks stand
+/// in the neighbouring cells' air, on the ground the fire's own cell
+/// stands on (sixteen down), with the pole across the middle of the fire
+/// between them. They were drawn at three and twelve sixteenths, then at
+/// one and fourteen, and both times the posts stood in the ring's stones and
+/// in the flames: "the legs are right in the fire". What a neighbour holds
+/// is the drawing's to overlap and nobody's to prevent -- a spit set up
+/// beside a wall has a post in the wall, as a torch's flame is drawn over a
+/// fence -- so placing one asks for no free cells beside the fire
+/// (`spit::stands_over`), and the collider stays inside the cell
+/// (`geometry::model_footprint`): nobody is stopped by a post they could
+/// walk round.
+///
+/// The fork is two prongs either side of the pole in the north-south
+/// direction, so the pole lies in the notch between them, and no face of
+/// the pole shares a plane with a face of a prong that looks the same way.
+pub(crate) fn spit_block(
+    at: [f32; 3],
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    use primitive_shared::types as t;
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    let bark = textures.layer_for_face(t::BLOCK_LOG, crate::engine::texture::FACE_EAST);
+    const STICKS: [([f32; 3], [f32; 3]); 6] = [
+        ([-3.0, -16.0, 7.0], [-1.0, 4.0, 9.0]),
+        ([-3.0, 4.0, 6.0], [-1.0, 9.0, 7.0]),
+        ([-3.0, 4.0, 9.0], [-1.0, 9.0, 10.0]),
+        ([17.0, -16.0, 7.0], [19.0, 4.0, 9.0]),
+        ([17.0, 4.0, 6.0], [19.0, 9.0, 7.0]),
+        ([17.0, 4.0, 9.0], [19.0, 9.0, 10.0]),
+    ];
+    for (from, to) in STICKS {
+        push_box(at, from, to, 0, bark, true, sky, block_light, vertices, indices);
+    }
+}
+
+/// The roast's picture for a side `heat` of the way to charred (in 255ths,
+/// as `ServerMessage::Roasting` carries it): raw under a quarter, browned
+/// to a half (done is half the char, `spit::CHAR_AT`), done to the char,
+/// and black at it. The four pictures ride on the spit's own faces
+/// (`blocks.toml`).
+fn roast_layer(heat: u8, textures: &crate::engine::texture::FaceLayers) -> u32 {
+    use crate::engine::texture::{FACE_BOTTOM, FACE_EAST, FACE_TOP};
+    use primitive_shared::spit::{BLOCK_SPIT, BLOCK_SPIT_LOADED};
+    match heat {
+        0..=63 => textures.layer_for_face(BLOCK_SPIT, FACE_TOP),
+        64..=127 => textures.layer_for_face(BLOCK_SPIT, FACE_EAST),
+        128..=254 => textures.layer_for_face(BLOCK_SPIT, FACE_BOTTOM),
+        255 => textures.layer_for_face(BLOCK_SPIT_LOADED, FACE_TOP),
+    }
+}
+
+/// **The spit's pole, and the piece on it, turned `angle` radians** about
+/// the pole (`logic::spit`), drawn by the frame over the sticks the chunk
+/// draws ([`spit_block`]).
+///
+/// **Each of the piece's four long faces is one side of the roast**, in the
+/// colour of the heat it has had (`sides`, as heard): the face that is down
+/// at no turn is side 0, and a quarter turn brings the next one down -- the
+/// south face, then the top, then the north -- so the side that was facing
+/// the fire is the side that browned, wherever it has been turned to since.
+/// The two ends are the roast's middling colour. A fish, a joint of fowl
+/// or of hare is a small piece; a haunch, a bear's haunch or a rack of ribs
+/// a big one.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn spit_moving(
+    at: [f32; 3],
+    block: BlockId,
+    sides: [u8; 4],
+    angle: f32,
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    use crate::engine::texture::{FACE_BOTTOM, FACE_EAST, FACE_NORTH, FACE_SOUTH, FACE_TOP, FACE_WEST};
+    use primitive_shared::types as t;
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    // The pole is two by two about its axis, six sixteenths up the cell,
+    // which the piece turns round: the middle of the fire's flames, a
+    // forearm over the ring.
+    let swing = Swing { axis: 0, pivot: [0.0, 6.0 / 16.0, 0.5], angle };
+    let bark = textures.layer_for_face(t::BLOCK_LOG, crate::engine::texture::FACE_EAST);
+    // The pole, peeled green wood, from fork to fork, its ends in the notches.
+    push_box_moved(at, [-2.0, 5.0, 7.0], [18.0, 7.0, 9.0], 0, Some(swing), [bark; 6], true, sky, block_light, 0, 0, vertices, indices);
+    let Some(piece) = primitive_shared::spit::piece(block) else { return };
+    let raw = primitive_shared::spit::PIECES[piece].raw;
+    let big = matches!(t::block_kind(raw), t::BLOCK_RAW_MEAT | t::BLOCK_BEAR_MEAT | t::BLOCK_WOLF_MEAT | t::BLOCK_RIBS);
+    // **The piece is shaped, not a brick**: a haunch is a spindle -- a
+    // knuckle, a fat belly, a shoulder, a shank -- and a fish a head, a deep
+    // body and a tail, each a box on the pole's axis. The haunch's
+    // silhouette swells and narrows along the pole and from above, so from
+    // no side is it one rectangle (the first one was eight by eight by six
+    // and read as a brick). Boxes touching on x and never overlapping, so
+    // the pole is the only thing through them, and none the pole's own size
+    // (a face in the pole's plane is a face fighting it). Every box wears
+    // the same four heats on the same four faces, so the turn of the piece
+    // is the turn of its sides. **A haunch fills the span between the
+    // posts**: eight long and eight round it looked a scrap of meat once the
+    // posts stood outside the ring, twenty apart (the owner: "the haunch
+    // bigger"); eleven long and twelve round filled the whole span and was
+    // a lump ("a little smaller"), so it is ten long and nine to ten round,
+    // its ends a texel and a half thinner than the old ones. Half texels on
+    // the round so the knuckle and the shank stand centred on the pole
+    // without a face in the pole's planes (five and seven up, seven and
+    // nine across).
+    const HAUNCH: [([f32; 3], [f32; 3]); 4] = [
+        ([4.0, 3.5, 5.5], [6.0, 8.5, 10.5]),
+        ([6.0, 1.5, 3.5], [9.0, 10.5, 12.5]),
+        ([9.0, 2.5, 3.0], [12.0, 9.5, 13.0]),
+        ([12.0, 3.5, 5.5], [14.0, 8.5, 10.5]),
+    ];
+    const FISH: [([f32; 3], [f32; 3]); 4] = [
+        ([5.0, 4.0, 6.0], [6.0, 8.0, 10.0]),
+        ([6.0, 3.0, 6.0], [9.0, 9.0, 10.0]),
+        ([9.0, 4.0, 6.0], [11.0, 8.0, 10.0]),
+        ([11.0, 3.0, 7.0], [12.0, 9.0, 9.0]),
+    ];
+    let boxes: &[([f32; 3], [f32; 3])] = if big { &HAUNCH } else { &FISH };
+    let middling = (sides.iter().map(|&s| u32::from(s)).sum::<u32>() / 4) as u8;
+    let mut layers = [0u32; 6];
+    layers[FACE_BOTTOM] = roast_layer(sides[0], textures);
+    layers[FACE_SOUTH] = roast_layer(sides[1], textures);
+    layers[FACE_TOP] = roast_layer(sides[2], textures);
+    layers[FACE_NORTH] = roast_layer(sides[3], textures);
+    layers[FACE_EAST] = roast_layer(middling, textures);
+    layers[FACE_WEST] = roast_layer(middling, textures);
+    for &(from, to) in boxes {
+        push_box_moved(at, from, to, 0, Some(swing), layers, true, sky, block_light, 0, 0, vertices, indices);
+    }
+}
+
+/// Where the pestle is this frame: how far its foot has moved from where it
+/// rests, in cells, and how far it leans, in radians about the north-south
+/// axis (negative toward the east rim).
+/// See `logic::mortar::pestle_pose`, which eases it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PestlePose {
+    pub offset: [f32; 3],
+    pub lean: f32,
+}
+
+impl PestlePose {
+    /// Left in the bowl the way a pestle is left: its end on the floor of
+    /// the hollow, its shaft against the east rim a third of a right angle
+    /// off upright (0.58 rad, 33 degrees), the handle out over the rim.
+    pub const REST: PestlePose = PestlePose { offset: [0.0; 3], lean: -0.58 };
+}
+
+/// **What is in a mortar, and its pestle** (`mortar`), drawn by the frame
+/// over the bowl the chunk draws ([`mortar_block`]).
+///
+/// * **Raw handfuls** are a heap of what they are -- leaves for the herbs and
+///   the flowers, the rusty stone's own face, charcoal, bark -- higher for
+///   each handful, with the flowers' colour in a few petals on top.
+/// * **As it is pounded** (`ground`, 0 to 1, the strokes counted against
+///   those it wants) the heap sinks and the paste rises under it, in the
+///   paste's own picture -- so the colour comes up through the leaves the
+///   way it does in a real bowl, and the last stroke leaves paste alone.
+/// * **The pestle**, a head and a shaft of a paler stone, leaning on the
+///   rim at rest and going round and down on a stroke (`pose`). Its boxes
+///   are on the grid in its own frame; where its foot is and how far it
+///   leans are not, because a pestle that moved a texel at a time would
+///   stutter round the bowl.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn mortar_moving(
+    at: [f32; 3],
+    block: BlockId,
+    ground: f32,
+    pose: PestlePose,
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    use primitive_shared::mortar::{contents, GRINDS};
+    use primitive_shared::types as t;
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    // The floor the contents and the pestle stand on: the hollow's, three
+    // sixteenths up.
+    let mut floor = 3.0_f32;
+    if let Some(c) = contents(block) {
+        let grind = GRINDS[c.grind];
+        let ground = if c.ground { 1.0 } else { ground.clamp(0.0, 1.0) };
+        let count = c.count as f32;
+        // The paste: half a texel a handful and one more, as much of it as
+        // is pounded. A wet paste is lower than the heap it was.
+        let paste_top = floor + ((count * 0.5 + 1.0) * ground).round();
+        if paste_top > floor {
+            let paste = textures.layer_for_face(grind.paste, crate::engine::texture::FACE_TOP);
+            push_box(at, [5.0, floor, 5.0], [11.0, paste_top, 11.0], 0, paste, true, sky, block_light, vertices, indices);
+            floor = paste_top;
+        }
+        // The heap of what is still whole, sinking as it goes.
+        let heap = ((count * 0.75 + 1.0) * (1.0 - ground)).round();
+        if heap >= 1.0 {
+            let raw = match t::block_kind(grind.raw) {
+                t::BLOCK_RUSTY_STONE => textures.layer_for_face(t::BLOCK_RUSTY_STONE, crate::engine::texture::FACE_TOP),
+                t::BLOCK_COAL => textures.layer_for_face(t::BLOCK_CHARCOAL_PILE, crate::engine::texture::FACE_TOP),
+                t::BLOCK_WILLOW_BARK => textures.layer_for_face(t::BLOCK_LOG, crate::engine::texture::FACE_EAST),
+                // Leaves and petals: the green of cut stems, which the
+                // leaf litter (an autumn floor, brown) was not.
+                _ => textures.layer_for_face(t::BLOCK_GRASS, crate::engine::texture::FACE_TOP),
+            };
+            let base = (heap - 1.0).max(1.0);
+            push_box(at, [5.0, floor, 5.0], [11.0, floor + base, 11.0], 0, raw, true, sky, block_light, vertices, indices);
+            if heap > base {
+                push_box(at, [6.0, floor + base, 6.0], [10.0, floor + heap, 10.0], 0, raw, true, sky, block_light, vertices, indices);
+            }
+            // A flower's colour, in petals on the top of the heap, while there
+            // is a heap for them to be on.
+            let petals = matches!(
+                t::block_kind(grind.raw),
+                t::BLOCK_CORNFLOWER | t::BLOCK_POPPY | t::BLOCK_HEATHER
+            );
+            if petals && ground < 0.6 {
+                let petal = textures.layer_for_face(grind.paste, crate::engine::texture::FACE_TOP);
+                let top = floor + heap;
+                for (x, z) in [(6.0, 7.0), (8.0, 6.0), (8.0, 9.0)].into_iter().take(c.count as usize + 1) {
+                    push_box(at, [x, top, z], [x + 1.0, top + 1.0, z + 1.0], 0, petal, true, sky, block_light, vertices, indices);
+                }
+            }
+            floor += heap;
+        }
+    }
+    // **The pestle: a slim shaft and a thicker grinding end**, ten and a
+    // half sixteenths long -- a pestle's shape, not a club's. The end is
+    // three across and two and a half high on a rounded tip two across; the
+    // shaft two across above it. The first two drawn were a block as wide as
+    // the hollow on a post, standing in the middle of the bowl, and read as
+    // a bone or a little figure stood in it ("не пест"). Written standing on
+    // its foot at the middle of the cell and leaned about that foot.
+    //
+    // **Off the texel grid, on purpose** (`push_box_as_written`): a shaft two
+    // across and an end three across cannot share a middle on whole
+    // sixteenths, and a pestle whose shaft rose from one side of its end was
+    // the club again. It is a thing that moves and leans, so no face of it is
+    // on the grid in the world anyway.
+    //
+    // **Granite**, a stone with its own grain against the bowl's plain grey:
+    // a pestle of the bowl's own stone vanished into it in every picture, and
+    // it is the thing that moves. It was sandstone, warm and pale, and the
+    // owner read it as wood or bone ("пестик сделай из камня"); granite is
+    // what pestles were knocked out of, and it is stone at a glance.
+    let pestle = textures.layer_for_face(t::BLOCK_GRANITE, crate::engine::texture::FACE_EAST);
+    // Its foot rests half a texel east of the middle, so leaning east its
+    // shaft lies against the east rim and its handle stands out over it.
+    let foot = [8.5 / 16.0 + pose.offset[0], floor / 16.0 + pose.offset[1], 8.0 / 16.0 + pose.offset[2]];
+    let swing = Swing { axis: 2, pivot: [8.0 / 16.0, 0.0, 8.0 / 16.0], angle: pose.lean };
+    let moved = [at[0] + foot[0] - 8.0 / 16.0, at[1] + foot[1], at[2] + foot[2] - 8.0 / 16.0];
+    const PESTLE: [([f32; 3], [f32; 3]); 3] = [
+        // The rounded tip that does the crushing...
+        ([7.0, 0.0, 7.0], [9.0, 0.5, 9.0]),
+        // ...the grinding end over it...
+        ([6.5, 0.5, 6.5], [9.5, 3.0, 9.5]),
+        // ...and the shaft, the hand's.
+        ([7.0, 3.0, 7.0], [9.0, 10.5, 9.0]),
+    ];
+    for (from, to) in PESTLE {
+        push_box_as_written(moved, from, to, 0, Some(swing), [pestle; 6], true, sky, block_light, 0, 0, vertices, indices);
+    }
+}
+
+/// **An ostrich's scrape**: a ring of kicked-up sand round a hollow, and in
+/// it the eggs that are left (`types::eggs_in_nest`), each as big as a
+/// person's two fists -- which is what makes five of them a find and one of
+/// them a meal for a camp.
+///
+/// On the texel grid, two sixteenths tall, the twig nest's row: the rim is
+/// four bars round a floor that sits inside them (no two faces in a plane),
+/// and the eggs stand on the floor, each a block of shell a texel narrower at
+/// the top. Laid out in a ring in the order they are taken, so the scrape
+/// empties from one side and a half-robbed nest reads as one.
+pub(crate) fn ostrich_nest_block(
+    at: [f32; 3],
+    block: BlockId,
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    let sand = textures.layer_for_face(block, 0);
+    const RIM: [([f32; 3], [f32; 3]); 4] = [
+        ([1.0, 0.0, 1.0], [15.0, 2.0, 3.0]),
+        ([1.0, 0.0, 13.0], [15.0, 2.0, 15.0]),
+        ([1.0, 0.0, 3.0], [3.0, 2.0, 13.0]),
+        ([13.0, 0.0, 3.0], [15.0, 2.0, 13.0]),
+    ];
+    for (from, to) in RIM {
+        push_box(at, from, to, 0, sand, true, sky, block_light, vertices, indices);
+    }
+    push_box(at, [3.0, 0.0, 3.0], [13.0, 1.0, 13.0], 0, sand, true, sky, block_light, vertices, indices);
+    let shell = textures.layer_for_face(primitive_shared::types::BLOCK_OSTRICH_EGG, 0);
+    // Where the eggs lie, by the corner of each one's foot: a ring of four
+    // and one in the middle, which is the last taken.
+    const EGGS: [[f32; 2]; 5] = [[4.0, 4.0], [9.0, 4.0], [4.0, 9.0], [9.0, 9.0], [6.0, 6.0]];
+    let eggs = usize::from(primitive_shared::types::eggs_in_nest(block)).min(EGGS.len());
+    for &[x, z] in EGGS.iter().take(eggs) {
+        // The middle one sits a texel up on the others' shoulders' height so
+        // its sides are clear of theirs; the ring sits on the floor.
+        let foot = if (x, z) == (6.0, 6.0) { 2.0 } else { 1.0 };
+        push_box(at, [x, foot, z], [x + 3.0, foot + 3.0, z + 3.0], 0, shell, true, sky, block_light, vertices, indices);
+        push_box(at, [x + 1.0, foot + 3.0, z + 1.0], [x + 2.0, foot + 4.0, z + 2.0], 0, shell, true, sky, block_light, vertices, indices);
+    }
 }
 
 /// A water barrel: four walls of staves, two hoops standing proud of
@@ -6235,8 +8573,12 @@ pub(crate) fn barrel_block(
     // are counted in the same jugs (`types::BARREL_JUGS`). Its picture is
     // the barrel's own bottom face (see `blocks.toml`), so the three grains
     // are three rows of the table and not a match on kinds here.
+    // The dairy's barrels draw their milk, curd or whey the way grain is
+    // drawn: the block's own bottom picture at the level (`dairy::level`).
+    let dairy = primitive_shared::dairy::level(block);
     let (jugs, contents) = match primitive_shared::types::barrel_goods(block) {
         Some((_, jugs)) => (jugs, textures.layer_for_face(block, 1)),
+        None if dairy.is_some() => (dairy.unwrap_or(0), textures.layer_for_face(block, 1)),
         None => (
             barrel_contents(block).map_or(0, |(_, jugs)| jugs),
             textures.layer_for_face(BLOCK_WATER, 0),
@@ -6699,7 +9041,14 @@ fn bunch_point(away: (i32, i32), along: f32, across: f32, up: f32) -> [f32; 3] {
 /// so no two of the three boxes share a plane -- a shared plane is two
 /// surfaces the depth buffer cannot tell apart (see `BITE`).
 fn nut_boxes(centre: [f32; 3], radius: f32) -> [([f32; 3], [f32; 3]); 3] {
-    let (long, wide, narrow) = (radius, radius * 0.74, radius * 0.62);
+    // **Whole texels, each a texel apart**: three boxes whose half-sizes are
+    // three different whole numbers of sixteenths, about a middle on the grid,
+    // so the rounding every box goes through (`on_the_grid`) cannot put two of
+    // their faces in one plane -- which is what rounding 3.4, 2.5 and 2.1 did.
+    // Six across, four and two: the smallest ball three boxes make.
+    let long = radius.round().max(3.0);
+    let (wide, narrow) = (long - 1.0, long - 2.0);
+    let centre = centre.map(f32::round);
     let spread = |e: [f32; 3]| {
         (
             [centre[0] - e[0], centre[1] - e[1], centre[2] - e[2]],
@@ -6758,14 +9107,22 @@ fn bark_beside(away: (i32, i32), slices: &[primitive_shared::palm::TrunkSlice], 
 /// which pressed the low nut to a slice above it and left it a sixteenth off
 /// its own.
 fn bunch_nuts(away: (i32, i32), slices: &[primitive_shared::palm::TrunkSlice]) -> [([f32; 3], f32); 3] {
-    // (across, up, radius, how deep into the bark), in sixteenths.
-    // The low nut sits between and under the other two, as low as the upper
-    // half of the cell lets it; at 9.2 its top would share a plane with the
-    // bottom of the second nut's flat box.
-    const NUTS: [(f32, f32, f32, f32); 3] = [(-2.7, 11.8, 2.5, 0.25), (2.6, 12.3, 2.4, 0.35), (0.2, 9.1, 2.6, 0.5)];
-    NUTS.map(|(across, up, radius, depth)| {
-        let (face, shift) = bark_beside(away, slices, up - radius, up + radius);
-        (bunch_point(away, face + radius - depth, across + shift, up), radius)
+    // (across, up, how far out from the bark), in sixteenths. The low nut
+    // sits between and under the other two, as low as the upper half of the
+    // cell lets it.
+    //
+    // **On the texel grid, each nut three texels in radius** (`nut_boxes`),
+    // every one pressed to the bark. Nuts whose middles are a whole number of
+    // texels apart share the planes of their boxes wherever they share a
+    // number, and two that overlap must keep every plane of one off the
+    // other's: five texels either side of the middle for the upper pair and
+    // three under them for the low one is the layout, found by trying them
+    // all, in which none of them meet.
+    const NUTS: [(f32, f32, f32); 3] = [(-5.0, 13.0, 0.0), (5.0, 13.0, 0.0), (0.0, 10.0, 0.0)];
+    const RADIUS: f32 = 3.0;
+    NUTS.map(|(across, up, out)| {
+        let (face, shift) = bark_beside(away, slices, up - RADIUS, up + RADIUS);
+        (bunch_point(away, face.round() + RADIUS + out, (across + shift).round(), up), RADIUS)
     })
 }
 
@@ -6807,7 +9164,7 @@ pub(crate) fn coconut_block(
     indices: &mut Vec<u32>,
 ) {
     let husk = textures.layer_for_face(primitive_shared::types::BLOCK_PALM_COCONUTS, 0);
-    for (from, to) in nut_boxes([8.0, 3.4, 8.0], 3.4) {
+    for (from, to) in nut_boxes([8.0, 3.0, 8.0], 3.0) {
         push_box(at, from, to, 0, husk, true, light & 0x0F, (light >> 4) & 0x0F, vertices, indices);
     }
 }
@@ -6818,6 +9175,19 @@ pub(crate) fn coconut_block(
 /// a border is joined across it. See `branch_block`.
 fn branch_joins(cache: &Neighbourhood, cell: usize, y: i32) -> BranchJoins {
     primitive_shared::branch::joins(|dx, dy, dz| cache.block_near(cell, y, dx, dy, dz))
+}
+
+/// The boxes of a Rust mod's block, when it has a model rather than a cube
+/// (`rustmod::BlockLook::boxes`). `None` for every block of the game's own
+/// at the cost of one compare: the mods' kinds are the top of the range.
+#[inline]
+pub(crate) fn mod_model(id: BlockId) -> Option<&'static [([f32; 3], [f32; 3])]> {
+    let kind = primitive_shared::types::block_kind(id);
+    if kind < primitive_shared::rustmod::MOD_KINDS.start {
+        return None;
+    }
+    let block = primitive_shared::rustmod::mod_block(kind)?;
+    (!block.look.boxes.is_empty()).then_some(block.look.boxes.as_slice())
 }
 
 pub(crate) fn nest_block(
@@ -6888,7 +9258,11 @@ pub(crate) fn cairn_block(
     indices: &mut Vec<u32>,
 ) {
     let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
-    let stone = textures.layer_for_face(block, 0);
+    // In the cobble of the rock its pebbles were (`campfire::carries_rock`),
+    // as a ring of stones is: a granite cairn speckled, a chalk one white.
+    let rocks = &primitive_shared::ground::ROCKS;
+    let rock = rocks[primitive_shared::campfire::campfire_rock(block).min(rocks.len() - 1)];
+    let stone = textures.layer_for_face(rock.cobble, 0);
     // In sixteenths, square about the middle so a quarter turn changes
     // nothing (the cairn has no front). Each stone stands in from the one
     // below, so no two faces share a plane (`model_overlap`); the undersides
@@ -6900,6 +9274,225 @@ pub(crate) fn cairn_block(
     ];
     for (from, to) in STONES {
         push_box(at, from, to, 0, stone, true, sky, block_light, vertices, indices);
+    }
+}
+
+/// Whether `block` is a pebble of any rock (`ground::ROCKS[..].pebble`).
+pub(crate) fn is_pebble(block: BlockId) -> bool {
+    primitive_shared::ground::is_pebble(block)
+}
+
+/// The rock a lump of rubble is of (`build::block_of_handful`), the common
+/// stone's for anything the id does not say.
+fn lump_rock(block: BlockId) -> &'static primitive_shared::ground::Rock {
+    use primitive_shared::ground::{rock_of, ROCKS};
+    primitive_shared::build::block_of_handful(block).and_then(rock_of).map_or(&ROCKS[0], |(rock, _)| rock)
+}
+
+/// **What a photograph of the stones may change**, and nothing a build of
+/// the game can reach: the size of a pebble cell's stones and whether a stone
+/// wears its rock's face or its cobble. Two questions the owner answers by
+/// looking (`boulder_repro`), each asked of one binary so a pair of pictures
+/// differs in the one thing.
+#[cfg(test)]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct StonesForTest {
+    /// `Some(None)`: the pebble drawn as its relief, as it was.
+    pub pebbles: Option<Option<StoneLayout>>,
+    pub cobble: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static STONES_FOR_TEST: std::cell::Cell<StonesForTest> = std::cell::Cell::new(StonesForTest::default());
+}
+
+/// **The picture a stone of this rock wears**: the rock's own face, as the
+/// bedrock shows it. A granite lump speckled pink, a chalk pebble white, a
+/// basalt one near black -- the rock is the one thing that tells two of them
+/// apart, so it is the one thing these models must not lose.
+///
+/// The rock's face and not its cobble: the cobble's picture is a wall of
+/// stones with the joints between them in shadow, and wrapped round a single
+/// stone those joints read as cracks through it.
+fn rock_face(rock: &primitive_shared::ground::Rock, textures: &crate::engine::texture::FaceLayers) -> u32 {
+    #[cfg(test)]
+    if STONES_FOR_TEST.with(|s| s.get().cobble) {
+        return textures.layer_for_face(rock.cobble, 0);
+    }
+    textures.layer_for_face(rock.stone, 0)
+}
+
+/// The three shapes a lump of rubble comes in, in sixteenths, each standing
+/// on its floor: a broken block, a squat boulder and a long fragment. See
+/// [`lump_block`].
+///
+/// **Each is a body and three lumps, every one pushed out past the body on
+/// a side of its own and to a height of its own** -- never one box set on
+/// another an even step in, which is a terrace. The first slab and wedge
+/// were exactly that ("новые модели глыб не нравятся они как ступеньки"):
+/// boxes nested inside each other, each a sixteenth or two in from the one
+/// under it, read as stairs from every side. So no box here lies inside
+/// another across both x and z, and along no axis do the tops climb box after
+/// box from one end to the other -- the profile goes up and down.
+///
+/// In every shape each face stands on a different whole sixteenth from every
+/// face of the others pointing its way (`model_overlap`) -- which is why the
+/// numbers are what they are -- except the undersides, which lie on the floor.
+const LUMPS: [&[([f32; 3], [f32; 3])]; 3] = [
+    // A block: a body, a lower shelf out to one side, a ridge standing off
+    // the middle and a knob out of one corner -- no middle and no front.
+    &[
+        ([3.0, 0.0, 4.0], [12.0, 6.0, 12.0]),
+        ([2.0, 0.0, 3.0], [10.0, 4.0, 11.0]),
+        ([4.0, 0.0, 6.0], [11.0, 8.0, 10.0]),
+        ([9.0, 0.0, 8.0], [13.0, 5.0, 13.0]),
+    ],
+    // A squat boulder, wider than it is tall: a low body, a lower lobe out
+    // to the east and the north, its highest shoulder out to the west and a
+    // second, nearly as high, out to the north -- lopsided, as a stone that
+    // rolled is.
+    &[
+        ([2.0, 0.0, 4.0], [12.0, 5.0, 12.0]),
+        ([5.0, 0.0, 2.0], [14.0, 4.0, 10.0]),
+        ([1.0, 0.0, 6.0], [8.0, 7.0, 11.0]),
+        ([7.0, 0.0, 1.0], [11.0, 6.0, 7.0]),
+    ],
+    // A long fragment, split along its length: a low body twelve long, a
+    // hump off its middle, its far end thick and turned aside, its near end
+    // a thin tail -- low, high, low, high again from end to end.
+    &[
+        ([1.0, 0.0, 5.0], [13.0, 4.0, 10.0]),
+        ([4.0, 0.0, 4.0], [9.0, 6.0, 9.0]),
+        ([10.0, 0.0, 6.0], [15.0, 5.0, 11.0]),
+        ([0.0, 0.0, 7.0], [4.0, 3.0, 12.0]),
+    ],
+];
+
+/// **Which of the three shapes a lump in a hand is**: its rock's, so a
+/// granite lump is held as the same stone every time it is taken out. A
+/// stack in a pack has no identity of its own to carry a shape further than
+/// that -- forty lumps are one number -- so the hand can only be steady per
+/// rock.
+fn held_lump_shape(block: BlockId) -> usize {
+    let rock = lump_rock(block);
+    primitive_shared::ground::ROCKS.iter().position(|r| r.stone == rock.stone).unwrap_or(0) % LUMPS.len()
+}
+
+/// **Which shape a lump lying on the ground is**: its entity's, mixed, so
+/// lumps lying apart are three kinds of stone and the same lump keeps its
+/// shape for as long as it lies there -- through every frame, the chunk
+/// reloading round it, and the next player to walk up to it. Lumps that land
+/// together lie as one stack (the server's), and a stack is one stone.
+pub(crate) fn dropped_lump_shape(entity: u64) -> usize {
+    // splitmix64's last step: neighbouring ids, which the server hands out
+    // in a row as things are dropped, land on unrelated shapes.
+    let mut z = entity.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    ((z ^ (z >> 31)) % LUMPS.len() as u64) as usize
+}
+
+/// **A lump of rubble** (`types::BLOCK_STONE_CHIPS`, a quarter of a heap of
+/// cobble): one broken stone, in its own rock, as it lies dropped or is held,
+/// in one of three shapes ([`LUMPS`]).
+///
+/// "вместо крошки породы сделай глыбы и им модели": what a swing at cobble
+/// took off used to be carried as its icon cut into a plate, and the icon was
+/// a heap of grit -- a powder, from a heap of stones each the size of a fist.
+/// A quarter of a heap of cobble is a few big stones, and the thing a hand
+/// can carry of it is one of them. "Сделай ещё 2 модели глыбы как
+/// разновидности": one shape is a row of identical stones wherever lumps lie
+/// apart, so there are three, told apart by their outline -- a block, a
+/// squat boulder, a long fragment -- and not by a texel here and there.
+///
+/// Rejected: **a cube of the rock** at the dropped size -- the cube every
+/// dropped block is, and the one shape a broken stone never has; **the
+/// coconut's three crossed bars** -- round, and a rounded stone is a pebble
+/// worn in a river, not a stone broken off in a dig.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn lump_block(
+    at: [f32; 3],
+    block: BlockId,
+    shape: usize,
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    let stone = rock_face(lump_rock(block), textures);
+    for &(from, to) in LUMPS[shape % LUMPS.len()] {
+        push_box(at, from, to, 0, stone, true, sky, block_light, vertices, indices);
+    }
+}
+
+/// A pebble cell's stones, as `ground::PEBBLE_STONES` writes them.
+pub(crate) type StoneLayout = &'static [([f32; 2], [f32; 3])];
+
+/// The stones of a pebble cell (`ground::PEBBLE_STONES`, the rules' --
+/// they say where a player aims).
+pub(crate) const PEBBLES: [([f32; 2], [f32; 3]); 3] = primitive_shared::ground::PEBBLE_STONES;
+
+/// The stones a pebble cell is drawn with, or `None` for the relief it was.
+fn pebble_layout() -> Option<StoneLayout> {
+    #[cfg(test)]
+    if let Some(layout) = STONES_FOR_TEST.with(|s| s.get().pebbles) {
+        return layout;
+    }
+    Some(&PEBBLES)
+}
+
+/// Whether this cell is drawn as [`pebble_block`]: a pebble, at a distance
+/// the stones on the ground have a thickness at all.
+fn drawn_as_pebbles(id: BlockId, detail: crate::engine::lod::StoneDetail) -> bool {
+    is_pebble(id) && detail != crate::engine::lod::StoneDetail::Flat && pebble_layout().is_some()
+}
+
+/// **Pebbles lying on a path, picked up or held** (`ground::ROCKS[..].pebble`):
+/// a few stones worn round, each in its own rock.
+///
+/// "еще для камушков модели сделай". A pebble was the silhouette of its
+/// picture stood up in two tiers (`relief`): honest about the outline, and
+/// the outline was the picture's -- four flat discs with sides the colour of
+/// the picture's rim. These are stones: each is a low slab with its corners
+/// taken off by a second slab across it, and a crown on the big one, so from
+/// the player's eye it is a rounded thing with a lit top and a shaded flank.
+///
+/// Each stone is boxes whose faces pointing one way stand on different
+/// sixteenths (`model_overlap`): the slab inset a sixteenth along z, the cross
+/// slab a sixteenth along x and only one sixteenth tall, the crown two in from
+/// both. The undersides are left out in the world, where they lie on the
+/// ground and could only fight it, and kept in the hand.
+///
+/// Rejected: **the relief with a third tier** -- the second erosion of a five
+/// texel stone is a single texel, a spike (`relief`'s own note); **one stone
+/// per cell** -- a pebble cell has always shown a few, and its icon does.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn pebble_block(
+    at: [f32; 3],
+    quarters: u32,
+    lying: bool,
+    block: BlockId,
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    let rock = primitive_shared::ground::rock_of(block).map_or(&primitive_shared::ground::ROCKS[0], |(rock, _)| rock);
+    let stone = rock_face(rock, textures);
+    // Lying in the world the underside is on the ground: left out (face 1).
+    let open = if lying { 0b10 } else { 0 };
+    for &([x, z], [w, h, d]) in pebble_layout().unwrap_or(&PEBBLES) {
+        let slab = ([x, 0.0, z + 1.0], [x + w, 2.0f32.min(h), z + d - 1.0]);
+        let cross = ([x + 1.0, 0.0, z], [x + w - 1.0, 1.0, z + d]);
+        push_box_open(at, slab.0, slab.1, quarters, stone, true, sky, block_light, open, vertices, indices);
+        push_box_open(at, cross.0, cross.1, quarters, stone, true, sky, block_light, open, vertices, indices);
+        if h > 2.0 {
+            let crown = ([x + 2.0, 0.0, z + 2.0], [x + w - 2.0, h, z + d - 2.0]);
+            push_box_open(at, crown.0, crown.1, quarters, stone, true, sky, block_light, open, vertices, indices);
+        }
     }
 }
 
@@ -6976,15 +9569,24 @@ pub(crate) fn rack_block(
         return;
     }
     if let RackColumns::Whole(near, far) = columns {
+        // **The poles are a sixteenth longer than the frame at each end**
+        // (y -1..33 in the model): a pole leaned twelve degrees out lifts its
+        // end by a third of a sixteenth and tips its foot, so one cut to the
+        // frame's own 0..32 stood its corner half a pixel off the ground --
+        // and its splayed foot, now inside the two cells, became "the front
+        // of the rack" to the scenario that holds the frame a body stops at
+        // to the frame it sees
+        // (`walking_into_a_two_by_two_rack_stops_where_the_rack_is_drawn_and_it_is_drawn_once`).
+        // A foot is brushed past on purpose (`types::collision_depth`); it is
+        // planted, a whole number of texels long on its own axis.
         let model = crate::logic::models::prop(crate::logic::models::Prop::DryingRack2x2);
         push_prop(at, model, quarters, false, Hinged::Whole, |_| 0, 0, textures, light, vertices, indices);
         // ...and what hangs under each ridge, the things themselves, so a
         // ridge of red strips turning dark from the far end is what a player
         // sees from across the camp (`rack::columns_showing`). Each column
-        // keeps clear of the poles that cross at its end (x 1.2..4.4 and
-        // 27.6..30.8) and of the joint in the middle; the far ridge sits
-        // 0.15 higher than the near one, and what hangs from it with it.
-        for (goods, x0, ridge) in [(near, 5.0, 25.2), (far, 17.0, 25.35)] {
+        // keeps clear of the poles that cross at its end and of the joint in
+        // the middle, under a ridge whose underside is at 25 sixteenths.
+        for (goods, x0, ridge) in [(near, 5.0, 25.0), (far, 17.0, 25.0)] {
             hang_goods(at, goods, x0, ridge, quarters, textures, light, vertices, indices);
         }
         return;
@@ -7056,7 +9658,13 @@ impl Dress {
 /// A swatch is laid on after `push_box` has built the box, so the winding,
 /// the turned face index and the hair's growth (`BITE`) are that function's
 /// and nothing here can get them wrong: only the texture coordinate of each
-/// face is moved, each face's own range squeezed into the swatch.
+/// face is moved -- to a piece of the swatch the face's own size, from the
+/// swatch's first whole texel (`relief::Hung::swatch` is pulled half a texel
+/// in from the picture's hole-free rectangle). **A piece, not a squeeze**:
+/// the swatch used to be stretched over every face whatever its size, a
+/// thing no other face in the game does (`logic::voxel_grid`). A face longer
+/// than the swatch runs on into the picture past it, which is the good's own
+/// colours; the goods are hung small enough that it rarely does.
 #[allow(clippy::too_many_arguments)]
 fn push_dressed(
     at: [f32; 3],
@@ -7075,6 +9683,129 @@ fn push_dressed(
     };
     let first = vertices.len();
     push_box(at, from, to, quarters, layer, cropped, sky, block_light, vertices, indices);
+    let Some([u0, v0, _, _]) = swatch else {
+        return;
+    };
+    let start = [u0, v0].map(|c| (c * 16.0).floor() / 16.0);
+    for quad in vertices[first..].chunks_exact_mut(4) {
+        let uvs = [0, 1, 2, 3].map(|k| quad[k].uv());
+        let low = [0, 1].map(|a| uvs.iter().map(|uv| uv[a]).fold(f32::MAX, f32::min));
+        for (vertex, uv) in quad.iter_mut().zip(uvs) {
+            *vertex = vertex.with_fine_uv([start[0] + (uv[0] - low[0]), start[1] + (uv[1] - low[1])]);
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// **Earth dug into wearing the pick's chip marks**, as it did before the
+    /// marks were kept to rock: the "before" of `bine_repro`'s cut faces.
+    pub(crate) static SOFT_CHIPS_AS_BEFORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether `SOFT_CHIPS_AS_BEFORE` is set; never, outside the tests.
+fn soft_chips_as_before() -> bool {
+    #[cfg(test)]
+    let before = SOFT_CHIPS_AS_BEFORE.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    let before = false;
+    before
+}
+
+#[cfg(test)]
+thread_local! {
+    /// **The fish and meat of "Всё воксельное", for the "before" of
+    /// `rack_repro`** (`RACK_AS_VOXELS=1`): a fin, a body and a head of whole
+    /// texels, and three strips a texel thick -- the rack the owner asked to
+    /// have undone, kept in the tests so the two can be photographed from one
+    /// binary.
+    pub(crate) static RACK_GOODS_AS_VOXELS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The voxel fish and meat `RACK_GOODS_AS_VOXELS` draws, as they were.
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn hang_goods_as_voxels(
+    at: [f32; 3],
+    item: BlockId,
+    x0: f32,
+    ridge: f32,
+    quarters: u32,
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    use primitive_shared::types as t;
+    let top = ridge + 2.0;
+    let meat = matches!(t::block_kind(item), t::BLOCK_RAW_MEAT | t::BLOCK_DRIED_MEAT | t::BLOCK_SALTED_MEAT | t::BLOCK_DRIED_SALTED_MEAT);
+    if meat {
+        let material = (t::block_kind(item) == t::BLOCK_RAW_MEAT).then_some((t::BLOCK_RAW_MEAT, true));
+        let dress = Dress::of(item, material, textures);
+        for (dx, low) in [(1.0, 19.0), (4.0, 20.0), (7.0, 18.0)] {
+            let (from, to, front, back) = (x0 + dx, x0 + dx + 2.0, low, low + 1.0);
+            push_dressed(at, [from, front, 6.0], [to, top, 7.0], quarters, dress, light, vertices, indices);
+            push_dressed(at, [from, back, 9.0], [to, top, 10.0], quarters, dress, light, vertices, indices);
+            push_dressed(at, [from, top, 6.0], [to, top + 1.0, 10.0], quarters, dress, light, vertices, indices);
+        }
+        return;
+    }
+    let cord = Dress::of(t::BLOCK_CORD, None, textures);
+    let dress = Dress::of(item, None, textures);
+    for (dx, cord_length) in [(1.0, 2.0), (4.0, 4.0), (7.0, 3.0)] {
+        let x = x0 + dx;
+        let tail = ridge - cord_length;
+        push_dressed(at, [x + 1.0, tail, 8.0], [x + 2.0, ridge - 1.0, 9.0], quarters, cord, light, vertices, indices);
+        push_dressed(at, [x + 1.0, ridge - 1.0, 6.0], [x + 2.0, top + 1.0, 10.0], quarters, cord, light, vertices, indices);
+        push_dressed(at, [x, tail - 2.0, 8.0], [x + 3.0, tail, 9.0], quarters, dress, light, vertices, indices);
+        push_dressed(at, [x, tail - 7.0, 7.0], [x + 3.0, tail - 2.0, 9.0], quarters, dress, light, vertices, indices);
+        push_dressed(at, [x + 1.0, tail - 9.0, 7.0], [x + 2.0, tail - 7.0, 9.0], quarters, dress, light, vertices, indices);
+    }
+}
+
+/// Whether `hang_goods` hangs this good as it was drawn before the texel
+/// grid -- a fish's silhouette or strips of meat -- rather than as boxes on
+/// the grid: everything but the hide, the leather, the sods, the hay and the
+/// fronds, which is the meat's arm of its match and the fish's fallback.
+/// For `logic::voxel_grid`, which leaves these out on the owner's word.
+#[cfg(test)]
+pub(crate) fn hangs_as_written(item: BlockId) -> bool {
+    use primitive_shared::types as t;
+    !matches!(
+        t::block_kind(item),
+        t::BLOCK_HIDE | t::BLOCK_LEATHER | t::BLOCK_PEAT | t::BLOCK_DRIED_PEAT | t::BLOCK_HAY | t::BLOCK_KELP_FROND | t::BLOCK_DRIED_KELP
+    )
+}
+
+/// One box of a hung fish's cord or a strip of meat, **off the grid and with
+/// its swatch squeezed**, exactly as the rack drew it before "Всё воксельное"
+/// (`push_box_as_written`): a face's own range is pressed into the swatch,
+/// so a strip a sixteenth and a half wide wears the whole hole-free piece of
+/// the dried meat's picture rather than a texel and a half of it.
+///
+/// **Why not `push_dressed`**: that one puts every box on the grid and cuts
+/// the swatch a texel to a sixteenth, which is right for a hide over a ridge
+/// and turned these strips into three planks a texel thick -- the change the
+/// owner asked to have undone ("не знаю кто и зачем переписал модель рыбы и
+/// мяса на сушилке, верни то что было").
+#[allow(clippy::too_many_arguments)]
+fn push_dressed_as_written(
+    at: [f32; 3],
+    from: [f32; 3],
+    to: [f32; 3],
+    quarters: u32,
+    dress: Dress,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    let (layer, cropped, swatch) = match dress {
+        Dress::Material(layer, cropped) => (layer, cropped, None),
+        Dress::Swatch(layer, swatch) => (layer, true, Some(swatch)),
+    };
+    let first = vertices.len();
+    push_box_as_written(at, from, to, quarters, None, [layer; 6], cropped, sky, block_light, 0, 0, vertices, indices);
     let Some([u0, v0, u1, v1]) = swatch else {
         return;
     };
@@ -7155,6 +9886,79 @@ fn push_hung_silhouette(
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// **Goods on a rack hanging still in any wind**, as they did before
+    /// `swing_on_hook`: the "before" of `rack_repro`'s clip.
+    pub(crate) static RACK_GOODS_STILL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The sky light, of fifteen, a rack's goods must have to be in the wind:
+/// `breeze`'s "out in it", so the eaves of a tree still count as outside and
+/// a doorway three blocks in does not.
+const GOODS_IN_THE_WIND: u8 = 14;
+
+/// Where each piece on a ridge reads the wind, as a cell off the one it hangs
+/// in (`sway::ANCHOR_SHIFT`), taken in turn down the ridge. Nine cells, so no
+/// two of a column's pieces and few of a rack's share one; none of them along
+/// a line, so neighbours are not a wave passing down the ridge.
+const HOOK_PHASES: [(f32, f32); 9] = [(0.0, 0.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0), (-1.0, 0.0), (0.0, 1.0), (1.0, 0.0), (-1.0, -1.0), (0.0, -1.0)];
+
+/// **A thing hung on a rack swings on its hook in the wind** ("мясо и рыба
+/// на сушилке должны качаться на ветру"): `piece` is the vertices of one
+/// hung thing -- a strip of meat, a fish and its cord -- and `hook` the
+/// height it hangs from, in the chunk's units.
+///
+/// It is the grass's wind (`engine::sway`), held from above as hanging moss
+/// is: each corner carries how far below the hook it hangs, and the shader
+/// moves it that much along the world's wind -- nought at the hook, most at
+/// the free end, so a piece turns about its hook the way a pendulum does at
+/// the angles a wind gives (a lean of a few degrees and a flutter about it).
+/// The strength is the world's wind and the player's setting, as for every
+/// plant; a calm is a calm.
+///
+/// **Each piece its own phase.** The waves the wind is made of are read at
+/// one place a piece (`Vertex::anchored`), so a piece swings as one body and
+/// does not shear; and that place is a cell round the one it hangs in, a
+/// different one for each piece down the ridge (`HOOK_PHASES`) -- the waves
+/// are a few blocks long, so a cell apart is a third of a swing apart, and
+/// four strips hung a few sixteenths apart do not move as one curtain.
+///
+/// **Not under a roof**: a rack whose sky light is under
+/// [`GOODS_IN_THE_WIND`] hangs still -- the wind in a hut is not the wind
+/// outside it. Read when the chunk is meshed, from the light the rack is lit
+/// by, so a roof put up over a rack stills it at the remesh the roof causes.
+///
+/// The pieces were cut with a fine coordinate, which has no room for the
+/// reach (`Vertex::swaying`); one that swings wears the same place in its
+/// picture as a part coordinate (`PART_UV_BIT`), a quarter of a texel at
+/// worst from where it was. Rejected: **swinging them on the CPU**, as the
+/// frame draws a chest's lid -- a rack is in the chunk mesh, and moving it
+/// would be a remesh a frame or a second mesh for everything hung in the
+/// world; and **a rotation about the hook in the shader**, which is a hinge
+/// and an axis a vertex would have to carry, for a swing a few degrees wide
+/// that the shear already draws.
+fn swing_on_hook(piece: &mut [Vertex], hook: f32, which: usize, sky: u8) {
+    #[cfg(test)]
+    if RACK_GOODS_STILL.with(std::cell::Cell::get) {
+        return;
+    }
+    if sky < GOODS_IN_THE_WIND {
+        return;
+    }
+    let Some(first) = piece.first() else { return };
+    let (dx, dz) = HOOK_PHASES[which % HOOK_PHASES.len()];
+    let root = [first.position[0].floor() + dx, first.position[2].floor() + dz];
+    for vertex in piece.iter_mut() {
+        let below = (hook - vertex.position[1]).max(0.0);
+        let mut moved = *vertex;
+        if moved.uv & FINE_UV_BIT != 0 {
+            moved = moved.with_part_uv(vertex.uv());
+        }
+        *vertex = moved.swaying(crate::engine::sway::reach_bits(below)).anchored(root);
+    }
+}
+
 /// What hangs under one column of a whole rack's ridge, in the rack model's
 /// sixteenths before `quarters` turns it: the goods of row `goods` of
 /// `rack::HANGING`, along `x0 .. x0 + 10`, under a ridge whose underside is
@@ -7168,11 +9972,21 @@ fn push_hung_silhouette(
 ///
 /// * **a hide or leather** is thrown over the ridge, one side longer than
 ///   the other -- still the stretched hide the lone frame shows;
-/// * **meat** is strips draped over the ridge, four to a column, of four
-///   lengths, since a haunch is cut into strips to be dried;
-/// * **fish and fronds** hang by the tail from a cord looped round the
-///   ridge, three to a column, each its own silhouette (`relief::Hung`);
+/// * **meat** is thin strips draped over the ridge, four to a column, of
+///   four lengths, since a haunch is cut into strips to be dried;
+/// * **fish** hang by the tail from a cord looped round the ridge, three to a
+///   column, each its own silhouette (`relief::Hung`), and **fronds** two,
+///   built of boxes;
 /// * **peat** is two sods hung on cords.
+///
+/// **The fish and the meat are off the texel grid, on purpose and by the
+/// owner's word.** "Всё воксельное" put every good here on the grid
+/// (`logic::voxel_grid`): the fish became a fin, a body and a head of whole
+/// texels, the meat three strips a texel thick. Neither read as what it was,
+/// and the owner asked for the old ones back ("верни то что было"). They are
+/// drawn as they were, by `push_dressed_as_written` and
+/// `push_hung_silhouette`, and the grid test leaves these two rows out and
+/// says why. The hide, the leather, the sods and the fronds stay on the grid.
 ///
 /// Raw on one column and cured on the other still reads from across the
 /// camp (`rack::columns_showing`): strips of red beside strips of brown.
@@ -7192,87 +10006,161 @@ fn hang_goods(
     let Some(Some(item)) = primitive_shared::rack::HANGING.get(goods as usize).copied() else {
         return;
     };
-    // The ridge is a pole a sixteenth and a half thick across z 7.25..8.75
-    // (`misc/drying_rack_2x2.bbmodel`); what is thrown over it lies a
-    // hair clear of its faces, and what is tied to it loops round them.
-    const RIDGE_THICK: f32 = 1.5;
+    // The far column's pieces take their phases after the near column's
+    // four (`swing_on_hook`).
+    let column = if x0 >= 16.0 { 4 } else { 0 };
+    #[cfg(test)]
+    if hangs_as_written(item) && RACK_GOODS_AS_VOXELS.with(std::cell::Cell::get) {
+        hang_goods_as_voxels(at, item, x0, ridge, quarters, textures, light, vertices, indices);
+        return;
+    }
+    // The ridge is a pole two sixteenths square across z 7..9
+    // (`misc/drying_rack_2x2.bbmodel`), its underside at `ridge`.
+    const RIDGE_THICK: f32 = 2.0;
+    const RIDGE_Z: (f32, f32) = (7.0, 9.0);
     let top = ridge + RIDGE_THICK;
-    // Thrown over the ridge: a sheet down each side and a fold over the top,
-    // the fold bigger than the sheets every way by more than the depth buffer
-    // needs to keep two faces apart (`model_overlap::CLEARANCE`): a hair less
-    // and the fold and the sheet under it boil where they meet.
-    let drape = |from: f32, to: f32, front: f32, back: f32, thick: f32, dress: Dress, v: &mut Vec<Vertex>, i: &mut Vec<u32>| {
-        let (near, far) = (7.15 - thick, 8.85 + thick);
-        push_dressed(at, [from, front, near], [to, top + 0.3, near + thick], quarters, dress, light, v, i);
-        push_dressed(at, [from, back, far - thick], [to, top + 0.3, far], quarters, dress, light, v, i);
-        push_dressed(at, [from - 0.2, top, near - 0.2], [to + 0.2, top + thick, far + 0.2], quarters, dress, light, v, i);
+    // Thrown over the ridge: a sheet down each side, a texel off the ridge's
+    // faces, and a fold over its top that runs out over both sheets. The
+    // sheets' tops meet the fold's underside and their outer faces its ends,
+    // so every face is either in the open or flush with one pointing the
+    // other way (`model_overlap`).
+    let drape = |from: f32, to: f32, front: f32, back: f32, dress: Dress, v: &mut Vec<Vertex>, i: &mut Vec<u32>| {
+        push_dressed(at, [from, front, 6.0], [to, top, 7.0], quarters, dress, light, v, i);
+        push_dressed(at, [from, back, 9.0], [to, top, 10.0], quarters, dress, light, v, i);
+        push_dressed(at, [from, top, 6.0], [to, top + 1.0, 10.0], quarters, dress, light, v, i);
     };
-    // A cord from the ridge down to `low` at `z`, looped round the ridge at
-    // `x`. It runs down the middle of what it holds, so its faces are inside
-    // the thing rather than a hair off the thing's own.
+    // A cord from the ridge down to `low`, at `x`, and a loop of it round the
+    // ridge: a texel square, running down the middle of what it holds. The
+    // loop reaches a texel under the ridge, so a cord is at least two long or
+    // it is all loop.
     let cord = Dress::of(t::BLOCK_CORD, None, textures);
-    let tie = |x: f32, low: f32, z: f32, v: &mut Vec<Vertex>, i: &mut Vec<u32>| {
-        push_dressed(at, [x - 0.2, low, z - 0.2], [x + 0.2, ridge, z + 0.2], quarters, cord, light, v, i);
-        push_dressed(at, [x - 0.4, ridge - 0.25, 7.0], [x + 0.4, top + 0.25, 9.0], quarters, cord, light, v, i);
+    let tie = |x: f32, low: f32, v: &mut Vec<Vertex>, i: &mut Vec<u32>| {
+        push_dressed(at, [x, low, 8.0], [x + 1.0, ridge - 1.0, 9.0], quarters, cord, light, v, i);
+        push_dressed(at, [x, ridge - 1.0, 6.0], [x + 1.0, top + 1.0, 10.0], quarters, cord, light, v, i);
     };
 
     match t::block_kind(item) {
         // The stretched hide the lone frame wears, drawn for its slab and so
         // worn uncropped (`Material::StretchedHide`).
-        t::BLOCK_HIDE => drape(x0 + 0.5, x0 + 9.5, 17.0, 19.5, 0.6, Dress::Material(textures.layer_for_face(t::BLOCK_HIDE, 0), false), vertices, indices),
-        t::BLOCK_LEATHER => drape(x0 + 0.5, x0 + 9.5, 17.5, 19.0, 0.6, Dress::of(item, None, textures), vertices, indices),
+        t::BLOCK_HIDE => drape(x0 + 1.0, x0 + 9.0, 17.0, 19.0, Dress::Material(textures.layer_for_face(t::BLOCK_HIDE, 0), false), vertices, indices),
+        t::BLOCK_LEATHER => drape(x0 + 1.0, x0 + 9.0, 18.0, 19.0, Dress::of(item, None, textures), vertices, indices),
         t::BLOCK_RAW_MEAT
         | t::BLOCK_DRIED_MEAT
         | t::BLOCK_SALTED_MEAT
-        | t::BLOCK_DRIED_SALTED_MEAT => {
+        | t::BLOCK_DRIED_SALTED_MEAT
+        // ...and smoked, in the smoke's brown (`smoking`): strips hung over
+        // the pole as the dried ones are, so a smokehouse's ridge reads as a
+        // larder and not as something new.
+        | t::BLOCK_SMOKED_MEAT => {
             // Raw meat has a material with no holes -- the flesh a carcass
             // is cut open to -- and the cured kinds only their icons.
             let material = (t::block_kind(item) == t::BLOCK_RAW_MEAT).then_some((t::BLOCK_RAW_MEAT, true));
             let dress = Dress::of(item, material, textures);
+            // **Four thin strips, as the rack hung them before "Всё
+            // воксельное"**, and as the owner asked to have them back: half
+            // a sixteenth thick and a sixteenth and a half wide, off the grid
+            // (`push_dressed_as_written`). Rounded onto the grid they were
+            // three planks a texel thick, which read as boards on a pole.
+            //
             // Four lengths, so the strips read as cut by hand and not as a
-            // comb; the back halves a little shorter, as a strip thrown
-            // over a pole falls.
+            // comb; the back halves a little shorter, as a strip thrown over
+            // a pole falls.
             const STRIPS: [(f32, f32); 4] = [(0.8, 18.6), (3.2, 20.2), (5.6, 17.9), (8.0, 19.4)];
-            for (dx, low) in STRIPS {
-                drape(x0 + dx, x0 + dx + 1.6, low, low + 1.6, 0.5, dress, vertices, indices);
+            const THICK: f32 = 0.5;
+            // A tenth of a sixteenth clear of the ridge's faces, which are
+            // at z 7 and 9 since the frame went on the grid (it was a pole a
+            // sixteenth and a half thick, 7.25..8.75, when these were drawn):
+            // so the clearance is the one they had, from the pole as it is.
+            let (near, far) = (RIDGE_Z.0 - 0.1 - THICK, RIDGE_Z.1 + 0.1 + THICK);
+            for (n, (dx, low)) in STRIPS.into_iter().enumerate() {
+                let piece = vertices.len();
+                let (from, to) = (x0 + dx, x0 + dx + 1.6);
+                let back = low + 1.6;
+                // A sheet down each side and a fold over the top, the fold
+                // bigger than the sheets every way by more than the depth
+                // buffer needs to keep two faces apart
+                // (`model_overlap::CLEARANCE`): a hair less and the fold and
+                // the sheet under it boil where they meet.
+                push_dressed_as_written(at, [from, low, near], [to, top + 0.3, near + THICK], quarters, dress, light, vertices, indices);
+                push_dressed_as_written(at, [from, back, far - THICK], [to, top + 0.3, far], quarters, dress, light, vertices, indices);
+                push_dressed_as_written(
+                    at,
+                    [from - 0.2, top, near - 0.2],
+                    [to + 0.2, top + THICK, far + 0.2],
+                    quarters,
+                    dress,
+                    light,
+                    vertices,
+                    indices,
+                );
+                swing_on_hook(&mut vertices[piece..], at[1] + top / 16.0, n + column, light & 0x0F);
             }
         }
-        // **Hay hangs as the sods do**: two hanks, each on its cord. Its
-        // picture is a hank of fibre, drawn wider than the three and a third
-        // between the silhouettes' cords, and hung by its tail it stood out of
-        // its column and through its neighbours (`model_overlap`); tied as a
-        // bundle it is the shape a hank of drying grass has anyway.
+        // **Hay hangs as the sods do**: two hanks, each on its cord.
         t::BLOCK_PEAT | t::BLOCK_DRIED_PEAT | t::BLOCK_HAY => {
             let material = (t::block_kind(item) == t::BLOCK_PEAT).then_some((t::BLOCK_PEAT, true));
             let dress = Dress::of(item, material, textures);
             // Two sods, each on its own cord, at two heights.
-            for (dx, cord_length) in [(2.6, 1.6), (7.4, 2.6)] {
+            for (dx, cord_length) in [(2.0, 2.0), (7.0, 3.0)] {
                 let x = x0 + dx;
                 let low = ridge - cord_length;
-                tie(x, low - 0.3, 8.0, vertices, indices);
-                push_dressed(at, [x - 1.8, low - 3.2, 6.8], [x + 1.8, low, 9.2], quarters, dress, light, vertices, indices);
+                tie(x, low, vertices, indices);
+                push_dressed(at, [x - 1.0, low - 3.0, 7.0], [x + 2.0, low, 10.0], quarters, dress, light, vertices, indices);
             }
         }
-        // Fish, fronds, and whatever a later row adds: the thing's own
-        // silhouette, hung by its tail. Three to a column, the middle one
-        // lower and hung a little behind the other two: a fish is up to
-        // three and a half sixteenths across once its slant is taken out,
-        // wider than the three and a third between cords, and two fish
-        // overlapping in one plane are two faces the depth buffer cannot
-        // tell apart (`model_overlap`).
+        // Fronds: two long ribbons of the frond, each on a cord.
+        t::BLOCK_KELP_FROND | t::BLOCK_DRIED_KELP => {
+            let dress = Dress::of(item, None, textures);
+            for (dx, cord_length, length) in [(2.0, 2.0, 9.0), (6.0, 3.0, 8.0)] {
+                let x = x0 + dx;
+                let tail = ridge - cord_length;
+                tie(x, tail, vertices, indices);
+                push_dressed(at, [x - 1.0, tail - length, 8.0], [x + 2.0, tail, 9.0], quarters, dress, light, vertices, indices);
+            }
+        }
+        // Fish, and whatever a later row adds: **the thing's own silhouette,
+        // hung by its tail** (`push_hung_silhouette`), as the rack drew it
+        // before "Всё воксельное" and as the owner asked to have it back.
+        // For three weeks a fish here was a fin, a body and a head of whole
+        // texels: three bricks stacked on a cord, which nobody took for a
+        // fish.
+        //
+        // Three to a column, the middle one lower and hung a little behind
+        // the other two: a fish is up to three and a half sixteenths across
+        // once its slant is taken out, wider than the three and a third
+        // between cords, and two fish overlapping in one plane are two faces
+        // the depth buffer cannot tell apart (`model_overlap`).
         _ => {
             let Some(hung) = textures.hung(item) else {
                 return;
             };
             let layer = hung_picture(item, textures);
+            let cord = Dress::of(t::BLOCK_CORD, None, textures);
             // Half a sixteenth a texel: a fish drawn corner to corner of its
             // picture hangs a little over half a block long.
             const SCALE: f32 = 0.5;
-            for (dx, cord_length, z) in [(1.7, 0.9, 8.0), (5.0, 2.0, 8.4), (8.3, 1.3, 8.0)] {
+            for (n, (dx, cord_length, z)) in [(1.7, 0.9, 8.0), (5.0, 2.0, 8.4), (8.3, 1.3, 8.0)].into_iter().enumerate() {
+                let piece = vertices.len();
                 let x = x0 + dx;
                 let tail = ridge - cord_length;
-                tie(x, tail - 0.4, z, vertices, indices);
+                // The cord from the ridge down to the tail, down the middle
+                // of the fish so its faces are inside it rather than a hair
+                // off its own; and a loop of it round the ridge, a quarter of
+                // a sixteenth clear of the pole on every side.
+                let low = tail - 0.4;
+                push_dressed_as_written(at, [x - 0.2, low, z - 0.2], [x + 0.2, ridge, z + 0.2], quarters, cord, light, vertices, indices);
+                push_dressed_as_written(
+                    at,
+                    [x - 0.4, ridge - 0.25, RIDGE_Z.0 - 0.25],
+                    [x + 0.4, top + 0.25, RIDGE_Z.1 + 0.25],
+                    quarters,
+                    cord,
+                    light,
+                    vertices,
+                    indices,
+                );
                 push_hung_silhouette(at, hung, layer, [x, tail, z], SCALE, quarters, light, vertices, indices);
+                swing_on_hook(&mut vertices[piece..], at[1] + top / 16.0, n + column, light & 0x0F);
             }
         }
     }
@@ -7324,7 +10212,7 @@ pub(crate) fn log_pile_block(
     vertices: &mut Vec<Vertex>,
     indices: &mut Vec<u32>,
 ) {
-    use primitive_shared::pit::{pile_log_boxes, PILE_LOG};
+    use primitive_shared::pit::pile_log_boxes;
     use primitive_shared::types::furniture_wood;
     let log = primitive_shared::wood::WOODS[furniture_wood(block)].log;
     let end = textures.layer_for_face(log, crate::engine::texture::FACE_TOP);
@@ -7335,44 +10223,378 @@ pub(crate) fn log_pile_block(
     // z) lies at (x, 1 - z, y), so the written height becomes the length
     // along z and the written z the height -- centred, a log's middle.
     let lay = Swing { axis: 0, pivot: [0.0, 0.5, 0.5], angle: std::f32::consts::FRAC_PI_2 };
-    let (lo, hi) = (8.0 - PILE_LOG * 8.0, 8.0 + PILE_LOG * 8.0);
     let b = PILE_LOG_BEVEL;
-    // (from, to, faces left out): the core, the west slab, the east slab.
-    let parts: [([f32; 3], [f32; 3], u8); 3] = [
-        ([lo + b, 0.0, lo], [hi - b, 16.0, hi], 0),
-        ([lo, 0.0, lo + b], [lo + b, 16.0, hi - b], 1 << 2),
-        ([hi - b, 0.0, lo + b], [hi, 16.0, hi - b], 1 << 3),
-    ];
-    for (from, _) in pile_log_boxes(block) {
-        let place = [
-            at[0] + from[0] + PILE_LOG * 0.5 - 0.5,
-            at[1] + from[1] + PILE_LOG * 0.5 - 0.5,
-            at[2],
+    // **Each log's edges on the texel grid**, where a third of a cell is five
+    // and a third sixteenths: the rows are 0..5, 5..11 and 11..16 across and
+    // up, the middle course in the grooves at 3..8 and 8..13. So the middle
+    // log of a course is a texel fatter than the two beside it, which a
+    // woodpile's logs are anyway, and no log's edge falls inside a texel
+    // (`on_the_grid`, `logic::voxel_grid`). The collider keeps its thirds
+    // (`pit::pile_log_boxes`): a third of a texel is not a step anybody's
+    // feet can find.
+    let texel = |cells: f32| (cells * 16.0 + 0.5).floor();
+    for (from, to) in pile_log_boxes(block) {
+        let (x0, x1) = (texel(from[0]), texel(to[0]));
+        let (y0, y1) = (texel(from[1]), texel(to[1]));
+        // Written lying along y and turned onto z by `lay`, which puts the
+        // written z at the height `16 - z`: so the height y0..y1 is written
+        // as 16 - y1..16 - y0.
+        let (z0, z1) = (16.0 - y1, 16.0 - y0);
+        // (from, to, faces left out): the core, the west slab, the east slab.
+        let parts: [([f32; 3], [f32; 3], u8); 3] = [
+            ([x0 + b, 0.0, z0], [x1 - b, 16.0, z1], 0),
+            ([x0, 0.0, z0 + b], [x0 + b, 16.0, z1 - b], 1 << 2),
+            ([x1 - b, 0.0, z0 + b], [x1, 16.0, z1 - b], 1 << 3),
         ];
         for (part_from, part_to, open) in parts {
-            push_box_moved(
-                place, part_from, part_to, 0, Some(lay), layers, true, sky, block_light, 0, open, vertices, indices,
-            );
+            push_box_moved(at, part_from, part_to, 0, Some(lay), layers, true, sky, block_light, 0, open, vertices, indices);
         }
     }
 }
 
-// ---- the standing torch ----
+/// **A hollow log** (`primitive_shared::hollow`): its four walls, in the
+/// bark and the end grain of the log it rotted out of, with the punk wood of
+/// the row's own bottom picture lining the core.
+///
+/// **The lying log's own picture, texel for texel.** The walls are written
+/// where they lie in the cell, and every face wears the piece of its picture
+/// that the cube path would put there on a lying log of the same wood
+/// (`face_uv`, then the lying block's quarter turn, `axis_uv_turn`). So the
+/// bark runs along the trunk exactly as the sound log's beside it does, and
+/// the ends are that log's own end picture with the hole cut out of it -- a
+/// ring round a hole in the wood's own colours, with no picture of a ring
+/// drawn for it. `mesh_hollow_tests` holds the two to each other face by
+/// face. **This replaced a tube written standing and laid down by a quarter
+/// turn**, as the log pile's logs are (`log_pile_block`): the grain came out
+/// along the trunk, but turned half round on the flanks and a quarter round
+/// on the ends, and a birch's dashes read as big upright ovals beside the
+/// lying birch next to it.
+///
+/// **An outer face is left out where it is buried** (`near`, the six cells
+/// round it in the mesher's face order): against anything opaque, and
+/// against another hollow log wherever that log's face toward this one is
+/// whole, or both faces are ends -- a row of hollow logs is one tube, with
+/// no rings drawn inside it where two cells meet. A whole side against
+/// another log's end stays: the end has a hole in it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn hollow_log_block(
+    at: [f32; 3],
+    block: BlockId,
+    near: [BlockId; 6],
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    use primitive_shared::hollow;
+    use primitive_shared::types::Axis;
+    let axis = hollow::axis(block);
+    let lying = primitive_shared::types::oriented(hollow::log_of(block), axis);
+    let inside = textures.layer_for_face(primitive_shared::types::BLOCK_HOLLOW_LOG, crate::engine::texture::FACE_BOTTOM);
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    // Which axis each world face looks along: 0 y, 1 x, 2 z, by pairs.
+    let face_axis = |face: usize| match face / 2 {
+        1 => Axis::X,
+        2 => Axis::Z,
+        _ => Axis::Y,
+    };
+    let buried = |face: usize| {
+        let next = near[face];
+        if primitive_shared::types::is_opaque(next) {
+            return true;
+        }
+        if !hollow::is_hollow_log(next) {
+            return false;
+        }
+        let looking = face_axis(face);
+        let theirs_is_an_end = hollow::axis(next) == looking;
+        !theirs_is_an_end || axis == looking
+    };
+    // The lying log's picture on each world face, and its quarter turn: the
+    // bark and the ends as the cube path draws the sound log.
+    let pictures: [u32; 6] = std::array::from_fn(|face| textures.layer_for_face(lying, face));
+    let turns: [u32; 6] = std::array::from_fn(|face| axis_uv_turn(axis, face));
+    let (core_lo, core_hi) = hollow::core(axis);
+    for (lo, hi) in hollow::walls(axis) {
+        let mut open = 0u8;
+        let mut layers = pictures;
+        for (face, layer) in layers.iter_mut().enumerate() {
+            let (normal, outward) = match face {
+                0 => (1, 1.0),
+                1 => (1, -1.0),
+                2 => (0, 1.0),
+                3 => (0, -1.0),
+                4 => (2, 1.0),
+                _ => (2, -1.0),
+            };
+            let plane = if outward > 0.0 { hi[normal] } else { lo[normal] };
+            if plane <= 0.0 || plane >= 1.0 {
+                // On the cell's own face: bark or an end, unless buried.
+                if buried(face) {
+                    open |= 1 << face;
+                }
+                continue;
+            }
+            // Inside the cell: the core's lining if the face looks into the
+            // core, and buried in the next wall if it does not.
+            let mut probe = [0.0f32; 3];
+            for k in 0..3 {
+                probe[k] = (lo[k] + hi[k]) * 0.5;
+            }
+            probe[normal] = plane + outward * 0.01;
+            let in_core = (0..3).all(|k| probe[k] > core_lo[k] && probe[k] < core_hi[k]);
+            if in_core {
+                *layer = inside;
+            } else {
+                open |= 1 << face;
+            }
+        }
+        push_box_with_turns(
+            at,
+            lo.map(|c| c * 16.0),
+            hi.map(|c| c * 16.0),
+            0,
+            None,
+            layers,
+            true,
+            sky,
+            block_light,
+            0,
+            open,
+            turns,
+            vertices,
+            indices,
+        );
+    }
+}
 
-/// How far up its top cell a standing torch's flame stands: its foot on
-/// the wad (`FLAME_FOOT` is where a hearth's flame starts in its own cell).
-const TORCH_FLAME_RISE: f32 = 0.28;
+// ---- the torch ----
+//
+// **One head, on every torch there is.** A torch is a stick with a wad bound
+// to its end, and the game has two: the one carried in the hand
+// (`types::BLOCK_TORCH`, three states) and the standing one driven into the
+// ground (`types::BLOCK_STANDING_TORCH`, a pole and a top). Both are drawn
+// with [`torch_head`], from the same boxes and the same pictures, so the fire
+// on a pole at the camp, in the hand, in somebody else's hand and lying in
+// the grass is one fire -- and a change to the head is a change to all four.
+//
+// What it replaced, and why it was not kept:
+//
+// * **The hand torch was its icon given a texel of thickness**, with the
+//   flame a flat quad laid over the head. Turned to the edge -- a swing,
+//   anybody else holding it seen from the side -- it was a sliver of a stick
+//   and a sliver of fire; and dropped, it was a sticker on the grass.
+// * **The standing torch was a pole and a box of embers with the hearth's
+//   own two crossed quads on top**: a campfire's flame, drawn to fill a cell
+//   inside a ring of stones, standing most of a cell wide on a wad five
+//   sixteenths across, with no binding at all. Its wad also sat half a texel
+//   off the grid (5.5 to 10.5), which `on_the_grid` rounded to a wad six
+//   across.
+//
+// Rejected: **a model file** (`assets/models`) for the head. The head is the
+// same in five states and three places, and what differs between them --
+// which picture, whether there is fire, whether the wad has burnt to a stub --
+// is the block's state, which a file cannot read.
 
-/// A standing torch's cell, in its cell's space: the pole, and on the top
-/// cell the wad of resin bound round its end -- black when it has burnt
-/// out.
+/// Where a hand torch's head sits on its stick, in sixteenths: the binding
+/// starts here. **The icon's own layout** (`tools/torch.png`: seven texels of
+/// stick, the cord at row eight), because the hand holds the model exactly
+/// where it held the icon (`hand::held_transform`) -- a head anywhere else
+/// would be a torch held by a different place than every pose was tuned for.
+pub(crate) const HAND_TORCH_FOOT: f32 = 7.0;
+
+/// The head's boxes, in sixteenths, standing on its foot at nought.
+///
+/// **Four across on a stick two across**, the icon's proportions, and the
+/// binding as wide as the wad: on the texel grid a ring round a stick two
+/// wide is four wide or nothing, and the cord reads as cord by its picture
+/// (`generate_torch_wad`, rows thirteen and fifteen), not by standing proud.
+pub(crate) const TORCH_BINDING: ([f32; 3], [f32; 3]) = ([6.0, 0.0, 6.0], [10.0, 1.0, 10.0]);
+pub(crate) const TORCH_WAD: ([f32; 3], [f32; 3]) = ([6.0, 1.0, 6.0], [10.0, 5.0, 10.0]);
+/// ...the knot of fibre on top of a fresh one, which the fire takes first...
+const TORCH_CROWN: ([f32; 3], [f32; 3]) = ([7.0, 5.0, 7.0], [9.0, 7.0, 9.0]);
+/// ...and what is left of the wad once it has burnt: half as tall, with a
+/// lump of char where the crown was.
+const TORCH_STUB: ([f32; 3], [f32; 3]) = ([6.0, 1.0, 6.0], [10.0, 3.0, 10.0]);
+const TORCH_STUB_KNOT: ([f32; 3], [f32; 3]) = ([7.0, 3.0, 7.0], [9.0, 4.0, 9.0]);
+
+/// **The fire: two crossed cards through the head's axis, and a small solid
+/// core inside them.**
+///
+/// The cards wear the torch's drawing of fire, one on its drawn sheet and one
+/// on the sheet mirrored and half a loop late (`FaceLayers::torch_flame`), so
+/// they never show one silhouette at right angles to itself and never swell
+/// together. The core is a knot of embers two texels across at full fire, so
+/// from straight above -- where crossed cards are an X of two lines -- the
+/// middle of the fire is still a bright thing, not a gap.
+///
+/// **Rejected, after it was built and shown**: the fire as three boxes
+/// stepped in 6-4-2, each wearing the drawing cut out by its alpha. The
+/// owner: "оно как куб с прозрачными частями" -- a box's four faces wear the
+/// drawing four times with straight vertical edges where they meet, and
+/// through the cut-out the far faces drew the same box again; from any angle
+/// but straight on it read as a lantern with holes, not as fire. A card has
+/// no edges but the drawing's own.
+///
+/// `TORCH_FIRE_CARD` is the card's side in sixteenths: the whole sixteen
+/// texels of the drawing on twelve, so the tongue -- seven texels by
+/// fourteen in its picture -- is five sixteenths across by ten and a half
+/// tall over a head four across. A sprite, as the hearth's fire and a tuft of
+/// grass are: a picture laid on a card, and not boxes on the texel grid.
+/// `TORCH_FIRE_FOOT` is where the drawing's bottom row stands, two texels
+/// down the wad -- a fire wraps what it burns -- and `TORCH_CORE` sits on the
+/// wad's top inside the cards' foot.
+const TORCH_FIRE_CARD: f32 = 12.0;
+const TORCH_FIRE_FOOT: f32 = 3.0;
+const TORCH_CORE: ([f32; 3], [f32; 3]) = ([7.0, 5.0, 7.0], [9.0, 7.0, 9.0]);
+
+/// The two crossed cards of a torch's fire, `foot` the drawing's bottom row
+/// over the middle of the cell at `at`. Lit as face 0 at full fire, as the
+/// hearth's flame is (`flame_block`): a flame has no side darker than another.
+fn torch_fire_cards(at: [f32; 3], foot: f32, textures: &crate::engine::texture::FaceLayers, sky: u8, vertices: &mut Vec<Vertex>, flames: &mut Vec<u32>) {
+    let packed = pack_light(sky, primitive_shared::types::MAX_LIGHT, 3, 0);
+    let half = TORCH_FIRE_CARD * T * 0.5 * std::f32::consts::FRAC_1_SQRT_2;
+    let (bottom, top) = (at[1] + foot * T, at[1] + (foot + TORCH_FIRE_CARD) * T);
+    let middle = [at[0] + 0.5, at[2] + 0.5];
+    for (sheet, (dx, dz)) in [(0u32, (half, half)), (1, (half, -half))] {
+        let layer = textures.torch_flame(sheet);
+        let base = vertices.len() as u32;
+        let (a, b) = ([middle[0] - dx, middle[1] - dz], [middle[0] + dx, middle[1] + dz]);
+        let corners = [[a[0], bottom, a[1]], [b[0], bottom, b[1]], [b[0], top, b[1]], [a[0], top, a[1]]];
+        for (corner, uv) in corners.into_iter().zip([[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]) {
+            vertices.push(Vertex::new(corner, uv, layer, packed));
+        }
+        flames.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+}
+
+/// What a torch's head is in this state. `None` for everything that is not
+/// a torch.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum TorchHead {
+    /// A hand torch wadded with fibre, not yet lit.
+    Fibre,
+    /// A standing torch's lump of resin, as it is carried before it is set
+    /// up (the top a pole is set up with is lit at once).
+    Resin,
+    /// Alight: embers through the wad, and the fire on it.
+    Lit,
+    /// Burnt out: a stub of char on a scorched binding.
+    Spent,
+}
+
+impl TorchHead {
+    pub(crate) fn of(block: BlockId) -> Option<TorchHead> {
+        use primitive_shared::types as t;
+        match t::block_kind(block) {
+            t::BLOCK_TORCH => Some(TorchHead::Fibre),
+            t::BLOCK_TORCH_LIT | t::BLOCK_STANDING_TORCH_LIT | t::BLOCK_WALL_TORCH => Some(TorchHead::Lit),
+            t::BLOCK_TORCH_SPENT | t::BLOCK_STANDING_TORCH_OUT | t::BLOCK_WALL_TORCH_OUT => Some(TorchHead::Spent),
+            t::BLOCK_STANDING_TORCH => Some(TorchHead::Resin),
+            _ => None,
+        }
+    }
+
+    /// The row whose picture the wad wears (`blocks.toml`: each torch row's
+    /// `all` is its head's material, and its `item` the icon).
+    fn picture(self) -> BlockId {
+        use primitive_shared::types as t;
+        match self {
+            TorchHead::Fibre => t::BLOCK_TORCH,
+            TorchHead::Resin => t::BLOCK_STANDING_TORCH,
+            TorchHead::Lit => t::BLOCK_TORCH_LIT,
+            TorchHead::Spent => t::BLOCK_TORCH_SPENT,
+        }
+    }
+}
+
+/// **A torch's head**, its binding's foot at `at`: the cord, the wad, and on
+/// a lit one the fire, which goes into `flames` -- the cut-out pass in the
+/// world, where the tongue's empty texels are let through.
+///
+/// **A lit wad is drawn at full fire**, as the flame is: it is embers, and
+/// embers lit by the room would go dark in exactly the dark a torch is for.
+/// The binding is lit by the room, so the glow stops at the cord.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn torch_head(
+    at: [f32; 3],
+    head: TorchHead,
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+    flames: &mut Vec<u32>,
+) {
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    let full = primitive_shared::types::MAX_LIGHT;
+    let wad = textures.layer_for_face(head.picture(), 0);
+    // Faces buried in the box above or below: the binding's top under the
+    // wad, and the wad's bottom on the binding.
+    const TOP: u8 = 1 << 0;
+    const BOTTOM: u8 = 1 << 1;
+    push_box_open(at, TORCH_BINDING.0, TORCH_BINDING.1, 0, wad, true, sky, block_light, TOP, vertices, indices);
+    match head {
+        TorchHead::Spent => {
+            push_box_open(at, TORCH_STUB.0, TORCH_STUB.1, 0, wad, true, sky, block_light, BOTTOM, vertices, indices);
+            push_box(at, TORCH_STUB_KNOT.0, TORCH_STUB_KNOT.1, 0, wad, true, sky, block_light, vertices, indices);
+        }
+        TorchHead::Fibre | TorchHead::Resin => {
+            push_box_open(at, TORCH_WAD.0, TORCH_WAD.1, 0, wad, true, sky, block_light, BOTTOM, vertices, indices);
+            push_box(at, TORCH_CROWN.0, TORCH_CROWN.1, 0, wad, true, sky, block_light, vertices, indices);
+        }
+        TorchHead::Lit => {
+            push_box_open(at, TORCH_WAD.0, TORCH_WAD.1, 0, wad, true, sky, full, BOTTOM, vertices, indices);
+            push_box(at, TORCH_CORE.0, TORCH_CORE.1, 0, wad, true, sky, full, vertices, indices);
+            torch_fire_cards(at, TORCH_FIRE_FOOT, textures, sky, vertices, flames);
+        }
+    }
+}
+
+/// **A hand torch as a model**: a stick two sixteenths across and the head
+/// on its end, standing on the bottom of its cell -- laid out on the icon
+/// (`HAND_TORCH_FOOT`), so held through the icon's own transform it is
+/// where the icon was. See [`torch_head`].
+///
+/// The stick wears the oak's bark, as the standing torch's pole does: one
+/// stick, whichever torch it is.
+pub(crate) fn hand_torch_model(
+    block: BlockId,
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    let Some(head) = TorchHead::of(block) else {
+        return;
+    };
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    let bark = textures.layer_for_face(primitive_shared::types::BLOCK_LOG, 2);
+    // Open at the top: it ends inside the binding.
+    push_box_open([0.0; 3], [7.0, 0.0, 7.0], [9.0, HAND_TORCH_FOOT, 9.0], 0, bark, true, sky, block_light, 1, vertices, indices);
+    let mut flames = Vec::new();
+    torch_head([0.0, HAND_TORCH_FOOT * T, 0.0], head, textures, light, vertices, indices, &mut flames);
+    indices.extend(flames);
+}
+
+/// A standing torch's cell, in its cell's space: the pole in the lower cell,
+/// and in the top one the head (`torch_head`) standing on the pole's end,
+/// with its fire into `flames`.
 ///
 /// **Two sixteenths across**, a haft's thickness (`BLOCK_WORKED_STICK`): the
 /// pole is two hafts end to end, and a post as thick as a fence rail would
-/// be a lamp-post, not a torch. The wad is five across and four tall, which
-/// from standing height is the knot a torch head is. Pictures the world
-/// already wears -- bark for the pole, the row's own top for the wad -- so
-/// the torch costs the atlas its icon and nothing else.
+/// be a lamp-post, not a torch. The pole wears the bark the world already
+/// has.
+///
+/// **The head stands on the floor of the top cell, and that is where the
+/// light is.** The light map lights a torch from its top cell, and a lamp's
+/// shadows are cast from that cell's middle (`lamp_shadow`); the fire runs
+/// from three sixteenths up the cell to fifteen, so its middle is the
+/// cell's to within a texel.
+/// It used to stand on four sixteenths of pole with the hearth's flame lifted
+/// over that, from half the cell to a quarter of the way into the cell above:
+/// a flame whose middle was most of a quarter of a block off the light it was
+/// drawn as the source of.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn standing_torch_block(
     at: [f32; 3],
     block: BlockId,
@@ -7380,18 +10602,114 @@ pub(crate) fn standing_torch_block(
     light: u8,
     vertices: &mut Vec<Vertex>,
     indices: &mut Vec<u32>,
+    flames: &mut Vec<u32>,
 ) {
     use primitive_shared::types::{block_kind, BLOCK_LOG, BLOCK_STANDING_TORCH};
     let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
-    let pole = textures.layer_for_face(BLOCK_LOG, 2);
     if block_kind(block) == BLOCK_STANDING_TORCH {
+        let pole = textures.layer_for_face(BLOCK_LOG, 2);
         push_box(at, [7.0, 0.0, 7.0], [9.0, 16.0, 9.0], 0, pole, true, sky, block_light, vertices, indices);
         return;
     }
-    push_box(at, [7.0, 0.0, 7.0], [9.0, 4.0, 9.0], 0, pole, true, sky, block_light, vertices, indices);
-    // The wad, off the top cell's own row: resin alight or a black knot.
-    let wad = textures.layer_for_face(block, 0);
-    push_box(at, [5.5, 4.0, 5.5], [10.5, 8.0, 10.5], 0, wad, true, sky, block_light, vertices, indices);
+    if let Some(head) = TorchHead::of(block) {
+        torch_head(at, head, textures, light, vertices, indices, flames);
+    }
+}
+
+/// A standing torch as it is carried: the pole, and on it the head of the
+/// top it names -- resin, for the item itself.
+fn standing_torch_model(
+    block: BlockId,
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    let mut flames = Vec::new();
+    standing_torch_block([0.0; 3], primitive_shared::types::BLOCK_STANDING_TORCH, textures, light, vertices, indices, &mut flames);
+    if let Some(head) = TorchHead::of(block) {
+        torch_head([0.0, 1.0, 0.0], head, textures, light, vertices, indices, &mut flames);
+    }
+    indices.extend(flames);
+}
+
+// ---- the torch on a wall ----
+
+/// How far a torch on a wall leans out of it: a sixteenth of a turn, a
+/// little under twenty-three degrees. Upright it is a torch glued flat to
+/// the stone with its fire licking the wall; much further out and the stick
+/// is a shelf with a fire on its end. This is the lean of a torch pushed
+/// into a ring or a crack, which is what a wall offers a stick.
+pub(crate) const WALL_TORCH_LEAN: f32 = std::f32::consts::PI / 8.0;
+/// How much stick shows under the head on a wall, in sixteenths, from the
+/// wall's face to the binding.
+///
+/// **Six, and it was three.** Three kept the fire at two thirds of the cell,
+/// near the light it is drawn as the source of, and what was on the wall
+/// was a head with no torch under it -- the owner: "выглядит слишком
+/// коротким". Six is most of the hand torch's seven, which is what a torch
+/// pushed into a wall is; the fire stands in the upper half of its own cell
+/// (`a_torch_on_a_wall_burns_in_its_own_cell`), its top in the cell above as
+/// a standing torch's always was.
+const WALL_TORCH_STICK: f32 = 6.0;
+/// ...and how much of it is in the wall, behind the face. See
+/// `wall_torch_block` for why there is any.
+const WALL_TORCH_SOCKET: f32 = 3.0;
+
+/// **A torch on a wall** (`types::BLOCK_WALL_TORCH`): the hand torch's own
+/// stick and head (`torch_head`) leaning out of the wall behind the cell,
+/// its foot on the wall's face. Written against the north wall (z nought)
+/// and turned by the block's facing, as a blaze and a bracket are; the wall
+/// is the one `types::support_at` names, so the torch is drawn on the wall
+/// that holds it up.
+///
+/// **Built upright and leaned by a matrix**, through `place_carried` -- the
+/// same arithmetic that holds a torch in a hand or lays one on the grass, so
+/// a leaning box keeps its winding and is lit as the face it has become, and
+/// the fire's cards keep their light as fire. The boxes go to `indices` and
+/// the fire to `flames`, the cut-out pass, as on a pole.
+///
+/// **The stick goes into the wall** (`WALL_TORCH_SOCKET`), its axis meeting
+/// the wall's face at the bottom of the cell, so the face cuts the whole
+/// stick across and it comes out of the stone (`a_torch_on_a_wall_touches_its_wall`).
+/// It used to stop at the face, its back lower edge put on the wall's plane:
+/// a leaning box meets a plane along one edge, and from anywhere but square
+/// on that is a stick standing on its corner a hair off the stone -- the
+/// owner: "уголком не касается стены". The part in the wall is behind the
+/// wall's face and never seen; the front of the stick crosses the face a
+/// little under the cell's floor, which against a floor is under the floor's
+/// top and against air is the stick going on into the wall below.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn wall_torch_block(
+    at: [f32; 3],
+    block: BlockId,
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+    flames: &mut Vec<u32>,
+) {
+    let Some(head) = TorchHead::of(block) else {
+        return;
+    };
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    let bark = textures.layer_for_face(primitive_shared::types::BLOCK_LOG, 2);
+    let (mut model, mut solid, mut fire) = (Vec::new(), Vec::new(), Vec::new());
+    push_box_open([0.0; 3], [7.0, -WALL_TORCH_SOCKET, 7.0], [9.0, WALL_TORCH_STICK, 9.0], 0, bark, true, sky, block_light, 1, &mut model, &mut solid);
+    torch_head([0.0, WALL_TORCH_STICK * T, 0.0], head, textures, light, &mut model, &mut solid, &mut fire);
+    let quarters = primitive_shared::types::block_facing(block).quarters();
+    let centre = glam::Vec3::new(0.5, 0.0, 0.5);
+    let transform = glam::Mat4::from_translation(glam::Vec3::from_array(at) + centre)
+        * glam::Mat4::from_rotation_y(quarters as f32 * std::f32::consts::FRAC_PI_2)
+        * glam::Mat4::from_translation(glam::Vec3::new(0.0, 0.0, -0.5))
+        * glam::Mat4::from_rotation_x(WALL_TORCH_LEAN)
+        * glam::Mat4::from_translation(-centre);
+    let solid_count = solid.len();
+    let mut placed = Vec::with_capacity(solid_count + fire.len());
+    solid.extend(fire);
+    place_carried(&model, &solid, transform, (sky, block_light), vertices, &mut placed);
+    indices.extend_from_slice(&placed[..solid_count]);
+    flames.extend_from_slice(&placed[solid_count..]);
 }
 
 // ---- the door ----
@@ -7612,6 +10930,89 @@ pub(crate) fn dripstone_block(
     }
 }
 
+/// **A prickly pear: its pads, and its flowers or its fruit** -- exactly
+/// `opuntia::pieces`, the boxes the collider and the aim are measured from.
+///
+/// The three pictures are the row's three faces (`blocks.toml`): the pad on
+/// the sides, the flower on the top, the fruit on the bottom. A clump is never
+/// drawn as the cube those faces describe, so the faces are free to be its
+/// three materials -- and not three entries in `EXTRA_TEXTURES`, whose
+/// numbering every new picture there has to be fitted into. The stem a grown
+/// clump stands on wears the saxaul's bark: grey-brown and cracked, the
+/// desert's own wood, and a layer the atlas already has.
+///
+/// **Every face wears the part of its picture under it** (`push_box`'s
+/// `cropped`): the pad picture is spines on areoles laid out on the texel
+/// grid, so a pad wears the areoles where it stands in the cell and a pad's
+/// edge, two texels thick, wears two texels of them -- the spines are in the
+/// picture, not in a box of their own per spine.
+///
+/// `cell` is the world cell, for the turn the cell gives the clump
+/// (`opuntia::turn_of`); `(rooted, crowned)` say whether the clump stands on
+/// the ground (and so on a stem) and whether another stands on it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn opuntia_block(
+    at: [f32; 3],
+    block: BlockId,
+    cell: (i32, i32, i32),
+    (rooted, crowned, crown): (bool, bool, Option<u8>),
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    use primitive_shared::opuntia::{crown_pieces, pieces, Matter};
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    let kind = primitive_shared::types::BLOCK_CACTUS;
+    // **A clump on the top of its tree's trunk is the tree's crown**
+    // (`opuntia::crown_pieces`), limbs, fans and all, as big as the trunk
+    // under it says (`crown`, from `opuntia::crown_size`); one on the sand or
+    // on another clump is a shrub's.
+    let drawn = match crown {
+        Some(size) => crown_pieces(block, cell, size),
+        None => pieces(block, cell, rooted, crowned),
+    };
+    for piece in drawn {
+        let layer = match piece.matter {
+            Matter::Pad => textures.layer_for_face(kind, 2),
+            Matter::Bark => textures.layer_for_face(primitive_shared::types::BLOCK_SAXAUL_LOG, 2),
+            Matter::Flower => textures.layer_for_face(kind, 0),
+            Matter::Fruit => textures.layer_for_face(kind, 1),
+        };
+        push_box(at, piece.from, piece.to, 0, layer, true, sky, block_light, vertices, indices);
+    }
+}
+
+#[cfg(test)]
+mod opuntia_tests {
+    use super::*;
+    use primitive_shared::opuntia::{at_stage, Stage};
+
+    #[test]
+    fn a_prickly_pear_is_drawn_from_the_floor_of_its_cell_in_every_turn_with_no_gap_under_it() {
+        // "The lowest pad may hover above the sand" -- asked of the vertices
+        // the mesher emits, not of the table they came from: whatever the
+        // stage and whichever way the cell turns the clump, the lowest of
+        // them is the floor of the cell, give or take the hair every box is
+        // grown by (`BITE`), and so the top of the sand under it.
+        let layers = crate::engine::texture::FaceLayers::empty_for_test();
+        for stage in Stage::ALL {
+            for cell in [(0, 0, 0), (1, 0, 0), (2, 0, 0), (3, 0, 0), (5, 1, 9), (-7, 4, 2)] {
+                for place in [(true, false, None), (false, true, None), (true, false, Some(0)), (true, false, Some(3)), (true, false, Some(4))] {
+                    let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+                    opuntia_block([0.0; 3], at_stage(stage), cell, place, &layers, 0xFF, &mut vertices, &mut indices);
+                    let (lo, _) = extent(&vertices);
+                    assert!(
+                        lo.y <= 0.0 && lo.y > -0.01,
+                        "{stage:?} at {cell:?} {place:?}: its lowest vertex is at {} of a cell",
+                        lo.y
+                    );
+                }
+            }
+        }
+    }
+}
+
 // ---- the pit kiln ----
 //
 // **A hole with things laid in it, in the player's order**: «кладутся в
@@ -7641,6 +11042,27 @@ const PIT_FLAME_RISE: f32 = 0.7;
 /// Where each pot stands, by the order it went in: the four quarters of the
 /// floor, the first two diagonal so a pit of two reads as a pit of two.
 const PIT_POTS: [[f32; 2]; 4] = [[4.0, 4.0], [12.0, 12.0], [12.0, 4.0], [4.0, 12.0]];
+
+/// Where the pit's `index`th piece stands: its column on the floor and the
+/// height its feet are at, in sixteenths.
+///
+/// **The second tier stands on the first**, in the same four places and in
+/// the same order (the fifth on the first), and at the *top of whatever it
+/// stands on* rather than at one height for all. A flat second floor at the
+/// pots' height hung a pot over a brick two and a half sixteenths high in a
+/// gap of air; a pot set on a brick is a pot on a brick. A pot's mouth is
+/// narrower than its foot, so the upper one overhangs the lower a sixteenth
+/// each side -- which is how pots are nested in a real pit, and reads from
+/// the rim as a second row.
+fn pit_slot(index: usize, pieces: Option<&[BlockId]>, fired: bool) -> ([f32; 2], f32) {
+    let column = PIT_POTS[index % PIT_POTS.len()];
+    if index < PIT_POTS.len() {
+        return (column, 0.0);
+    }
+    let below = pieces.and_then(|known| known.get(index - PIT_POTS.len()).copied());
+    let top = pottery_boxes(below, fired).iter().map(|(_, to, _)| to[1]).fold(0.0, f32::max);
+    (column, top)
+}
 
 /// Where each armful of fibre lies: the corner of its quarter of the floor.
 const PIT_FIBRE: [[f32; 2]; 4] = [[0.0, 0.0], [8.0, 8.0], [8.0, 0.0], [0.0, 8.0]];
@@ -7687,12 +11109,13 @@ pub(crate) fn pit_kiln_block(
     };
     match stage {
         Stage::Pottery { pieces: count, fired } => {
-            for (index, [cx, cz]) in PIT_POTS.into_iter().take(count as usize).enumerate() {
+            for index in 0..count as usize {
+                let ([cx, cz], y) = pit_slot(index, pieces, fired);
                 let piece = pieces.and_then(|known| known.get(index).copied());
                 for (from, to, fired_clay) in pottery_boxes(piece, fired) {
                     // Raw clay off the row's side, fired clay off its top.
                     let clay = textures.layer_for_face(BLOCK_PIT_KILN, if fired_clay { 0 } else { 2 });
-                    boxed([cx + from[0], from[1], cz + from[2]], [cx + to[0], to[1], cz + to[2]], clay);
+                    boxed([cx + from[0], y + from[1], cz + from[2]], [cx + to[0], y + to[1], cz + to[2]], clay);
                 }
             }
         }
@@ -7705,11 +11128,11 @@ pub(crate) fn pit_kiln_block(
             // and a brick is gone under it; the second layer covers the
             // tallest. Drawn only when the server has said what is there:
             // this id does not carry how many pieces.
-            for (index, piece) in pieces.unwrap_or(&[]).iter().take(PIT_POTS.len()).enumerate() {
-                let [cx, cz] = PIT_POTS[index];
+            for (index, piece) in pieces.unwrap_or(&[]).iter().take(primitive_shared::pit::POTTERY_MAX as usize).enumerate() {
+                let ([cx, cz], y) = pit_slot(index, pieces, false);
                 for (from, to, fired_clay) in pottery_boxes(Some(*piece), false) {
                     let clay = textures.layer_for_face(BLOCK_PIT_KILN, if fired_clay { 0 } else { 2 });
-                    boxed([cx + from[0], from[1], cz + from[2]], [cx + to[0], to[1], cz + to[2]], clay);
+                    boxed([cx + from[0], y + from[1], cz + from[2]], [cx + to[0], y + to[1], cz + to[2]], clay);
                 }
             }
             let fibre = textures.layer_for_face(BLOCK_PIT_KILN_FIBRE, 0);
@@ -7871,6 +11294,13 @@ pub(crate) enum Material {
     /// simplified chest wears it -- and a layer is the one thing the atlas
     /// runs out of.
     Chest,
+    /// **A butcher's table's top**: the row's own top picture
+    /// (`furniture/butcher_top.png`), the oak's end grain scored by the
+    /// chopper, and one of the three bloodied pictures in its place as the
+    /// blood soaks in (`butcher_table_block`). Its own material and not
+    /// `Timber`, because planed boards are side grain and a chopping block is
+    /// end grain -- the rings are what say a blade comes down on it.
+    ButcherTop,
     /// A heap of fallen leaves: the leaf litter's picture with the earth
     /// between the leaves painted in (`plants/pit_cover.png`, the pit
     /// cover's row), which is what a lean-to is thatched and
@@ -7878,12 +11308,32 @@ pub(crate) enum Material {
     /// traveller rakes up for a roof is last year's leaves off the floor of a
     /// wood, and the litter's row is already in the atlas.
     Leaves,
+    /// **The furnace's own clay, face by face**: a box of a kiln or a
+    /// bloomery wears the block's own row -- its top picture on its top, its
+    /// front picture on the face toward the mouth, its side picture on the
+    /// rest -- cut to where the box lies in the cell, alight or cold as the
+    /// block is (`furnace_block`). So the painted stoke hole of
+    /// `kiln_front.png` is what the back of the modelled one shows, the dark
+    /// square of `kiln_top.png` is the floor of the flue, and the glowing
+    /// joints of `kiln_lit_side.png` are on the clay of a kiln alight.
+    ///
+    /// Rejected: **a material each** (`daub`, `kiln_mouth`, `flue`, and their
+    /// lit twins). Six names for what the block's six pictures already say,
+    /// and the lit/cold pair would have had to be two boxes everywhere the
+    /// clay is, where the row does it by being two rows.
+    ///
+    /// Anywhere else (`layer`) it is the kiln's side, the daub.
+    Hearth,
+    /// **Coals alight**: the burning log's side, the campfire's glowing wood
+    /// (`campfire_block`). The bed of coals in a kiln's stoke hole and the
+    /// slag running out of a bloomery's tap.
+    Embers,
 }
 
 impl Material {
     /// Every material, in the order a model file's reader lists them when
     /// a texture names none of them.
-    pub(crate) const ALL: [Material; 17] = [
+    pub(crate) const ALL: [Material; 20] = [
         Material::Boards,
         Material::Pole,
         Material::Straw,
@@ -7901,6 +11351,9 @@ impl Material {
         Material::Chest,
         Material::Bronze,
         Material::Leaves,
+        Material::ButcherTop,
+        Material::Hearth,
+        Material::Embers,
     ];
 
     /// The picture in a wood (`types::furniture_wood`): boards, poles and
@@ -7948,11 +11401,14 @@ impl Material {
             // Face 2, a side: the row's north is the front picture with the
             // hasp painted on, for the far chest that has no hasp box.
             Material::Chest => textures.layer_for_face(primitive_shared::types::BLOCK_CHEST, 2),
-            // The heap's picture, the litter with the earth between its
-            // leaves painted in (the pit cover's): the ground's own litter
-            // has holes in it now, and a thatch with daylight through it
-            // would be no roof.
-            Material::Leaves => textures.layer_for_face(primitive_shared::types::BLOCK_PIT_COVER, 0),
+            // The lean-to's own row: spruce boughs (`plants/lapnik.png`).
+            // It was the pit cover's leaf litter, which read as "осенние
+            // кленовые листья" on a shelter that is laid with boughs.
+            Material::Leaves => textures.layer_for_face(primitive_shared::types::BLOCK_LEAN_TO, 0),
+            // Face 0, the top: the row's sides are only the far table's.
+            Material::ButcherTop => textures.layer_for_face(primitive_shared::types::BLOCK_BUTCHER_TABLE, 0),
+            Material::Hearth => textures.layer_for_face(primitive_shared::types::BLOCK_KILN, 2),
+            Material::Embers => textures.layer_for_face(primitive_shared::types::BLOCK_BURNING_LOG, 2),
         }
     }
 
@@ -7996,6 +11452,9 @@ impl Material {
             Material::Chest => "chest",
             Material::Bronze => "bronze",
             Material::Leaves => "leaves",
+            Material::ButcherTop => "butcher_top",
+            Material::Hearth => "hearth",
+            Material::Embers => "embers",
         }
     }
 }
@@ -8127,24 +11586,25 @@ pub(crate) enum Hinged {
 /// **The pieces that go up when a chest is opened**, by the names they carry
 /// in `furniture/chest.bbmodel`.
 ///
-/// The lid and its crown, obviously; the two straps, which are nailed across
-/// the lid and hang a quarter of a sixteenth below its underside, so a strap
+/// The lid and its crown, obviously; the two straps, which are iron bands
+/// laid into the crown and run down over the lid's front edge, so a strap
 /// left behind would be two bands floating in the air over an open chest;
-/// and the hasp, the plate that hangs down the front off the lid. **Not the
-/// staple** -- the loop the hasp drops over is driven into the body, and it
-/// is what an open chest is open *against*.
+/// and the hasp, the plate that hangs down the front off the lid. (There was
+/// a staple on the body for the hasp to drop over; on the grid it would have
+/// stood in front of the cell, and it went.)
 fn on_the_lid(piece: &PropBox) -> bool {
     matches!(piece.name.split_whitespace().next(), Some("lid" | "strap" | "hasp"))
 }
 
 /// **Where a chest's lid is hinged**: (y, z) in the cell, at the bottom of
 /// the lid along its back edge, as `furniture/chest.bbmodel` writes it -- the
-/// lid's underside at 9.5 sixteenths and its back face at 14.25.
+/// lid's underside at 10 sixteenths and its back face at 15, both whole
+/// texels since the chest was laid on the grid (`logic::voxel_grid`).
 ///
 /// The chest is written facing north (`furniture_block`) and `Swing` lifts
 /// what lies in front of the hinge, so the lid rises toward whoever is
 /// standing at the chest, whichever way it was put down.
-pub(crate) const LID_HINGE: [f32; 2] = [9.5 / 16.0, 14.25 / 16.0];
+pub(crate) const LID_HINGE: [f32; 2] = [10.0 / 16.0, 15.0 / 16.0];
 
 /// **How far a chest's lid stands open**: a right angle, so the lid stands
 /// up and what is inside is in plain view from in front of it.
@@ -8239,13 +11699,24 @@ pub(crate) fn is_furniture(id: BlockId) -> bool {
         // it. It is furniture here all the same -- a model on a stump that
         // leaves the floor of its cell showing round the base.
         || block_kind(id) == primitive_shared::types::BLOCK_ANVIL
-        // ...and the barter stall, a counter on legs under an awning.
-        || block_kind(id) == primitive_shared::types::BLOCK_STALL
         // ...and the two stations of the edge, models on legs and a stump.
         || block_kind(id) == primitive_shared::types::BLOCK_SAWHORSE
         || block_kind(id) == primitive_shared::types::BLOCK_HONING_STONE
+        // ...and the butcher's table, a slab on legs (`butchery`).
+        || block_kind(id) == primitive_shared::types::BLOCK_BUTCHER_TABLE
         // ...and the lean-to, a hut of sticks and leaves drawn by its middle.
         || block_kind(id) == primitive_shared::types::BLOCK_LEAN_TO
+        // ...and the two furnaces, a kiln and a bloomery of clay with a
+        // mouth and an open top (`furnace_block`).
+        || is_furnace(id)
+}
+
+/// Is this a kiln or a bloomery, cold or alight -- a furnace the mesher
+/// draws as its model (`furnace_block`)?
+#[inline]
+pub(crate) fn is_furnace(id: BlockId) -> bool {
+    use primitive_shared::types::{block_kind, BLOCK_BLOOMERY, BLOCK_BLOOMERY_LIT, BLOCK_KILN, BLOCK_KILN_LIT};
+    matches!(block_kind(id), BLOCK_KILN | BLOCK_KILN_LIT | BLOCK_BLOOMERY | BLOCK_BLOOMERY_LIT)
 }
 
 /// How many of `push_box`'s quarter turns lay a bed written head-toward
@@ -8361,14 +11832,16 @@ pub(crate) fn furniture_block_hinged(
         primitive_shared::types::BLOCK_ANVIL => {
             (Prop::Anvil, turned_from_north(block_facing(block)))
         }
-        // Written with its front -- the drape, where a buyer stands -- toward
-        // north, so turned the way the chest is: it faces whoever put it down,
-        // and the owner stands behind it.
-        primitive_shared::types::BLOCK_STALL => (Prop::Stall, turned_from_north(block_facing(block))),
         // Worked from north, as the bench is: the joiner at the end of the
         // board, the grinder in front of the slab.
         primitive_shared::types::BLOCK_SAWHORSE => (Prop::Sawhorse, turned_from_north(block_facing(block))),
         primitive_shared::types::BLOCK_HONING_STONE => (Prop::HoningStone, turned_from_north(block_facing(block))),
+        // Worked from north as the bench is, the cleaver driven in from the
+        // butcher's side; its blood and its cleaver are its own drawing.
+        primitive_shared::types::BLOCK_BUTCHER_TABLE => {
+            butcher_table_block(at, block, textures, light, vertices, indices);
+            return;
+        }
         // **A lean-to is drawn whole by its middle cell** and by no other: the
         // hut is fifteen cells (`lean_to::PARTS`), written as one model three
         // cells long with its mouth toward +z where a bed's foot is, so turned
@@ -8386,6 +11859,10 @@ pub(crate) fn furniture_block_hinged(
             return;
         }
         primitive_shared::types::BLOCK_LEAN_TO => return,
+        _ if is_furnace(block) => {
+            furnace_block(at, block, textures, light, vertices, indices);
+            return;
+        }
         _ => return,
     };
     // Face 4 is +z and 5 is -z, as the piece is written. Measured on the
@@ -8400,6 +11877,140 @@ pub(crate) fn furniture_block_hinged(
         _ => 0,
     };
     push_prop(at, prop(model), quarters, false, hinged, open, primitive_shared::types::furniture_wood(block), textures, light, vertices, indices);
+}
+
+/// **A kiln or a bloomery** (`workstations/kiln.bbmodel`,
+/// `workstations/bloomery.bbmodel`): clay round a fire, written with the
+/// mouth toward north and turned as the workshops are, to face whoever put
+/// it down -- the side they feed it from.
+///
+/// **They were cubes**, a picture of a stoke hole on one face and of a flue on
+/// the top ("сделай настоящие 3D модели горна и домницы"). A kiln is a squat
+/// dome of daub on a footing of stones, broad at the belly, narrowing to a
+/// collar round its flue, with an arched stoke hole low in front; a bloomery
+/// is a narrower shaft of clay in courses, open at the top, a clay tuyere let
+/// into its foot on one side for the bellows and a tap hole in front for the
+/// slag, on a stone hearth. Each stays inside its one cell and fills its box
+/// (the footing is the whole floor, the collar and the rim reach the top),
+/// so the collider, the ray and the outline -- the server's cube, the cell,
+/// the model's own faces -- all agree without either side changing a rule.
+///
+/// What is drawn differently from any other model of boxes, and why:
+///
+/// * **`Material::Hearth` wears the block's own row face by face**, cold or
+///   alight, in the pose the model is written in (the plain kind, facing
+///   north): the row's pictures are drawn for exactly this -- the painted
+///   hole is where the modelled hole's back wall is, the flue's dark square
+///   is where the flue is.
+/// * **The `bare` boxes are drawn cold and the `loaded` ones alight**, as
+///   on a rack (`RACK_LOADED`), with "alight" read off the id
+///   (`types::is_burning`) rather than a variant bit.
+/// * **A `loaded` box is lit by itself**: the fire's own light, the brightest
+///   there is, as the flame over a campfire is (`flame_block`). It is the
+///   light the cell is lit by, so lighting it by the cell would draw the
+///   coals at the level of the turf beside them -- at night, a dull ember in
+///   a hole, where the stoke hole of a working kiln is the brightest thing in
+///   the yard.
+///
+/// Rejected: **a model built by arithmetic here**, the way the pit kiln and
+/// the campfire are (`pit_kiln_block`, `campfire_block`). Those are functions
+/// of what is in them -- pots, fibre, logs, a ring's rock, a flame's size --
+/// and a file of one state would be wrong in the others. A furnace is two
+/// fixed shapes, cold and alight, which is what a file with a `bare` and a
+/// `loaded` group says; written as a file, it is a model the owner can open
+/// in Blockbench and move a box of, as the anvil and the workbench are.
+pub(crate) fn furnace_block(
+    at: [f32; 3],
+    block: BlockId,
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    use crate::logic::models::{prop, Prop};
+    use primitive_shared::types::{block_facing, block_kind, is_burning, BLOCK_BLOOMERY, BLOCK_BLOOMERY_LIT, MAX_LIGHT};
+    let model = if matches!(block_kind(block), BLOCK_BLOOMERY | BLOCK_BLOOMERY_LIT) { Prop::Bloomery } else { Prop::Kiln };
+    let quarters = turned_from_north(block_facing(block));
+    let alight = is_burning(block);
+    // The row as the model is written: the kind alone faces north, so face 5
+    // (-z, where the mouth is written) is the row's front picture.
+    let plain = block_kind(block);
+    let own: [u32; 6] = std::array::from_fn(|face| textures.layer_for_face(plain, face));
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    for piece in prop(model).iter().filter(|piece| if alight { !piece.bare } else { !piece.loaded }) {
+        let layers = if piece.material == Material::Hearth { own } else { [piece.material.layer(textures); 6] };
+        let fire = if piece.loaded { MAX_LIGHT } else { block_light };
+        push_box_moved(
+            at,
+            piece.from,
+            piece.to,
+            quarters,
+            piece.tilt.map(Tilt::swing),
+            layers,
+            piece.material.cropped(),
+            sky,
+            fire,
+            0,
+            0,
+            vertices,
+            indices,
+        );
+    }
+}
+
+/// **A butcher's table** (`workstations/butcher_table.bbmodel`): written
+/// worked from north, turned as the workshops are.
+///
+/// **What is in its id is what is drawn**: the cleaver standing in its top is
+/// the file's `loaded` group, shown while `butchery::CLEAVER_IN` is set -- the
+/// rack's skin's arrangement -- and the top's boxes (`Material::ButcherTop`)
+/// wear the bloodied picture for the blood in it (`butchery::blood`,
+/// `texture::EXTRA_BUTCHER_BLOOD`) in place of the clean one. The rest is the
+/// table as the file has it.
+///
+/// Rejected: **blood as stains of their own**, thin boxes laid over the top a
+/// level at a time. Two faces a quarter sixteenth apart flicker at a distance,
+/// and blood that sits *on* the wood rather than in it is paint; a picture of
+/// the grain with the blood run into the chop marks is what a table that has
+/// been used looks like.
+pub(crate) fn butcher_table_block(
+    at: [f32; 3],
+    block: BlockId,
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    use crate::logic::models::{prop, Prop};
+    use primitive_shared::butchery::{blood, has_cleaver};
+    let quarters = turned_from_north(primitive_shared::types::block_facing(block));
+    let model = prop(Prop::ButcherTable);
+    let (tops, rest): (Vec<PropBox>, Vec<PropBox>) = model.iter().partition(|piece| piece.material == Material::ButcherTop);
+    push_prop(at, &rest, quarters, has_cleaver(block), Hinged::Whole, |_| 0, 0, textures, light, vertices, indices);
+    let level = blood(block);
+    let top = if level == 0 {
+        Material::ButcherTop.layer(textures)
+    } else {
+        textures.extra(crate::engine::texture::EXTRA_BUTCHER_BLOOD + usize::from(level) - 1)
+    };
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    for piece in tops.iter().filter(|piece| !piece.loaded && !piece.inside) {
+        push_box_moved(
+            at,
+            piece.from,
+            piece.to,
+            quarters,
+            piece.tilt.map(Tilt::swing),
+            [top; 6],
+            true,
+            sky,
+            block_light,
+            0,
+            0,
+            vertices,
+            indices,
+        );
+    }
 }
 
 /// **A lean-to, drawn whole by its middle cell** (`lean_to::is_anchor`):
@@ -8463,13 +12074,40 @@ pub(crate) fn chest_lid_block(
 pub(crate) fn has_carried_model(block: BlockId) -> bool {
     use primitive_shared::types as t;
     let kind = t::block_kind(block);
-    t::is_barrel(block)
+    // A plant dug up whole: its planes in a clod (`rooted_plant_model`).
+    primitive_shared::garden::is_rooted(block)
+        || t::is_barrel(block)
         || t::is_branch(block)
         || t::is_campfire(block)
         || is_furniture(block)
         || t::is_door(block)
         || t::is_step(block)
-        || matches!(kind, t::BLOCK_JUG | t::BLOCK_DRYING_RACK | t::BLOCK_HIDE_FRAME | t::BLOCK_NEST | t::BLOCK_NEST_EGGS | t::BLOCK_COCONUT | t::BLOCK_CAIRN)
+        // ...and a cache's bundle or pot (`cache_block`).
+        || primitive_shared::cache::is_holder(block)
+        // ...and a mortar, its pestle leaning in it (`mortar_block`).
+        || primitive_shared::mortar::is_mortar(block)
+        // ...and a churn, its dasher standing in it (`churn_block`).
+        || primitive_shared::churn::is_churn(block)
+        // ...and a spit (`spit_block`).
+        || primitive_shared::spit::is_spit(block)
+        // ...and every torch, which is one head on two sticks (`torch_head`).
+        || t::is_torch(block)
+        || primitive_shared::wildfire::is_standing_torch(block)
+        // ...and the rubble of a dig and the pebbles of a path, which are
+        // stones of their own rock (`lump_block`, `pebble_block`).
+        || is_pebble(block)
+        || matches!(
+            kind,
+            t::BLOCK_STONE_CHIPS
+                | t::BLOCK_JUG
+                | t::BLOCK_DRYING_RACK
+                | t::BLOCK_HIDE_FRAME
+                | t::BLOCK_NEST
+                | t::BLOCK_NEST_EGGS
+                | t::BLOCK_OSTRICH_NEST
+                | t::BLOCK_COCONUT
+                | t::BLOCK_CAIRN
+        )
 }
 
 /// A block as it is carried or dropped: the geometry `build_mesh` draws it
@@ -8512,7 +12150,9 @@ pub(crate) fn carried_model(
     use primitive_shared::types as t;
     const OPEN_SKY: u8 = 0x0F;
     let kind = t::block_kind(block);
-    if t::is_barrel(block) {
+    if primitive_shared::garden::is_rooted(block) {
+        rooted_plant_model(block, textures, OPEN_SKY, vertices, indices);
+    } else if t::is_barrel(block) {
         barrel_block([0.0; 3], block, textures, OPEN_SKY, vertices, indices);
     } else if kind == t::BLOCK_JUG {
         jug_block([0.0; 3], block, textures, OPEN_SKY, vertices, indices);
@@ -8542,8 +12182,29 @@ pub(crate) fn carried_model(
         rack_block([0.0; 3], block, RackColumns::Lone, textures, OPEN_SKY, vertices, indices);
     } else if matches!(kind, t::BLOCK_NEST | t::BLOCK_NEST_EGGS) {
         nest_block([0.0; 3], block, textures, OPEN_SKY, vertices, indices);
+    } else if kind == t::BLOCK_OSTRICH_NEST {
+        ostrich_nest_block([0.0; 3], block, textures, OPEN_SKY, vertices, indices);
+    } else if primitive_shared::cache::is_holder(block) {
+        cache_block([0.0; 3], block, textures, OPEN_SKY, vertices, indices);
+    } else if primitive_shared::mortar::is_mortar(block) {
+        mortar_block([0.0; 3], block, textures, OPEN_SKY, vertices, indices);
+        mortar_moving([0.0; 3], block, 0.0, PestlePose::REST, textures, OPEN_SKY, vertices, indices);
+    } else if primitive_shared::churn::is_churn(block) {
+        churn_block([0.0; 3], block, textures, OPEN_SKY, vertices, indices);
+        churn_moving([0.0; 3], block, 0.0, 0.0, textures, OPEN_SKY, vertices, indices);
+    } else if primitive_shared::spit::is_spit(block) {
+        // Carried, the sticks would hang a cell under the hand: the pole
+        // alone, lifted to where the forks would hold it.
+        spit_moving([0.0; 3], block, [0; 4], 0.0, textures, OPEN_SKY, vertices, indices);
     } else if kind == t::BLOCK_CAIRN {
         cairn_block([0.0; 3], block, textures, OPEN_SKY, vertices, indices);
+    } else if kind == t::BLOCK_STONE_CHIPS {
+        lump_block([0.0; 3], block, held_lump_shape(block), textures, OPEN_SKY, vertices, indices);
+    } else if is_pebble(block) {
+        // The stones as they lay in the cell, unturned: a pebble picked up
+        // is the few stones the path showed, not one of them blown up to the
+        // size every dropped thing is drawn at.
+        pebble_block([0.0; 3], 0, false, block, textures, OPEN_SKY, vertices, indices);
     } else if kind == t::BLOCK_COCONUT {
         // A nut of the palm's own bunch, not the icon given a texel of
         // thickness: "кокосы надо добавлять как модели".
@@ -8562,15 +12223,143 @@ pub(crate) fn carried_model(
         // height and keeps both cut ends, because nothing nought wide can
         // bury them.
         branch_block([0.0; 3], block, ([Some(0), Some(0), None, None, None, None], ALONE), textures, OPEN_SKY, vertices, indices);
+    } else if t::is_torch(block) {
+        hand_torch_model(block, textures, OPEN_SKY, vertices, indices);
+    } else if primitive_shared::wildfire::is_standing_torch(block) {
+        standing_torch_model(block, textures, OPEN_SKY, vertices, indices);
     } else if t::is_campfire(block) {
-        hearth_box(block, textures, vertices, indices);
-        if matches!(kind, t::BLOCK_CAMPFIRE_LIT | t::BLOCK_FIREPIT_LIT) {
-            flame_block([0, 0, 0], [0.0; 3], textures, OPEN_SKY, vertices, indices);
+        // A ring carried is the ring set down (`campfire_block`); a fire pit
+        // has no ring and is still its box.
+        if primitive_shared::campfire::has_ring(block) {
+            campfire_block([0.0; 3], block, textures, OPEN_SKY, vertices, indices);
+        } else {
+            hearth_box(block, textures, vertices, indices);
+        }
+        if let Some(flame) = primitive_shared::campfire::flame_of(block) {
+            flame_block([0, 0, 0], [0.0; 3], flame, textures, OPEN_SKY, vertices, indices);
         }
     } else {
         return false;
     }
     true
+}
+
+/// **A piece of branch as it stood in its tree**, in its own cell's space,
+/// joined to whatever `near` says is round it -- the post and arms the
+/// mesher drew it with, rather than the lone upright post a piece in a hand
+/// is ([`carried_model`]). For a felled tree's pieces as they fall
+/// (`logic::tree_fall`), with `near` the tree that stood and nothing else.
+/// Emits nothing and answers false for a block that is not a piece.
+pub(crate) fn piece_model(
+    block: BlockId,
+    near: impl Fn(i32, i32, i32) -> BlockId,
+    textures: &crate::engine::texture::FaceLayers,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) -> bool {
+    use primitive_shared::types as t;
+    const OPEN_SKY: u8 = 0x0F;
+    if t::block_kind(block) == t::BLOCK_PALM_TRUNK {
+        palm_trunk_block([0.0; 3], block, near, textures, OPEN_SKY, vertices, indices);
+    } else if t::is_branch(block) {
+        branch_block([0.0; 3], block, primitive_shared::branch::joins(near), textures, OPEN_SKY, vertices, indices);
+    } else {
+        return false;
+    }
+    true
+}
+
+/// The clod a plant dug up whole carries (`garden::is_rooted`), in
+/// sixteenths: a lump of earth six across and four tall, lifted off the floor
+/// by the roots under it. Its sides wear the clod's own picture where the
+/// lump is drawn in it (`plants/root_clod.png`, rows 10 to 13 and columns 5
+/// to 10, read as `face_uv` reads a side), its top and bottom the earth's.
+const CLOD: ([f32; 3], [f32; 3]) = ([5.0, 2.0, 5.0], [11.0, 6.0, 11.0]);
+/// The roots under it: four strands a sixteenth thick and one or two long,
+/// hanging off the clod's floor near its corners -- uneven, so they read as
+/// roots and not as the legs of a stool.
+const ROOTS: [([f32; 3], [f32; 3]); 4] = [
+    ([6.0, 0.0, 6.0], [7.0, 2.0, 7.0]),
+    ([9.0, 1.0, 6.0], [10.0, 2.0, 7.0]),
+    ([7.0, 0.0, 9.0], [8.0, 2.0, 10.0]),
+    ([9.0, 1.0, 9.0], [10.0, 2.0, 10.0]),
+];
+/// How far in from the cell's corners the plant's two planes stand, and how
+/// tall they are over the clod's top: a tuft's own inset and a block of
+/// height, so the plant in the hand is the plant that stood in the meadow.
+const ROOTED_INSET: f32 = 0.15;
+/// Where a rooted plant's planes stand: the top of its clod, in its cell's
+/// space -- what a fist holds it by (`player_model::laid_in_frame`).
+pub(crate) const ROOTED_FOOT: f32 = CLOD.1[1] * T;
+
+/// **A plant dug up whole, as a thing in the hand or on the ground**: the
+/// plant's own two crossed planes standing in a clod of earth with its roots
+/// hanging out of the bottom.
+///
+/// "У добытых цельных растений нет корня и земли". A flower dug up with its
+/// root was carried as the sprite cut from the flower's own picture -- the
+/// same flat flower a picked one is -- so what a careful dig gave a player
+/// was invisible in the one place they look at it longest. Three ways were
+/// weighed:
+///
+/// * **A rooted picture per plant**, cut into a sprite like any item. Forty
+///   pictures for forty plants, and the clod would be a stripe of brown
+///   painted on a flat card.
+/// * **The sprite with a clod model under it**: a flat card standing in a
+///   lump of earth, half one kind of thing and half the other.
+/// * **The world's own planes over a voxel clod (chosen)**: the plant is
+///   drawn exactly as it stood -- the two crossed quads the mesher gives every
+///   cross, its own picture -- and the clod and its roots are boxes on the
+///   texel grid like every model (`logic::voxel_grid`). One model for every
+///   plant, built from the plant's id, and nothing to draw when a plant is
+///   added.
+///
+/// **The leaves yellow as it wilts** (`garden::life_left`): the planes carry a
+/// climate tint walking from the picture's own green toward the steppe's
+/// straw (`pack_tint`, hot and drying out), which the shader lays on the
+/// green of a texel and not on its brown. The earth never yellows.
+fn rooted_plant_model(
+    block: BlockId,
+    textures: &crate::engine::texture::FaceLayers,
+    sky: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    use primitive_shared::types as t;
+    let clod = textures.root_clod();
+    let earth = textures.layer_for_face(t::BLOCK_DIRT, 0);
+    push_box_faces([0.0; 3], CLOD.0, CLOD.1, 0, [earth, earth, clod, clod, clod, clod], true, sky, 0, 0, vertices, indices);
+    let root = textures.layer_for_face(t::BLOCK_HAYSTACK, 2);
+    for (from, to) in ROOTS {
+        push_box([0.0; 3], from, to, 0, root, true, sky, 0, vertices, indices);
+    }
+    // The plant, standing on the clod's top.
+    let kind = t::block_kind(block);
+    let layer = textures.layer_for_face(kind, cross_face(kind));
+    let foot = ROOTED_FOOT;
+    let tint = wilt_tint(block);
+    let packed = pack_light(sky, 0, 3, 0);
+    let (lo, hi) = (ROOTED_INSET, 1.0 - ROOTED_INSET);
+    for (a, b) in [((lo, lo), (hi, hi)), ((lo, hi), (hi, lo))] {
+        let base = vertices.len() as u32;
+        let corners = [(a.0, foot, a.1), (b.0, foot, b.1), (b.0, foot + 1.0, b.1), (a.0, foot + 1.0, a.1)];
+        for (corner, uv) in corners.into_iter().zip([[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]) {
+            vertices.push(Vertex::tinted([corner.0, corner.1, corner.2], uv, layer, packed, tint));
+        }
+        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+}
+
+/// The tint a rooted plant's leaves are drawn in: none while it is fresh,
+/// then a climate (`pack_tint`) at the hot end, drier the further it has
+/// wilted -- the swamp's deep green going to the steppe's straw. See
+/// [`rooted_plant_model`].
+pub(crate) fn wilt_tint(block: BlockId) -> u32 {
+    let gone = 1.0 - primitive_shared::garden::life_left(block);
+    if gone < 0.25 {
+        return 0;
+    }
+    pack_tint(1.0, (1.0 - gone) * 0.6)
 }
 
 /// A ring of stones as `build_mesh` draws one: the block's own six pictures
@@ -8598,10 +12387,24 @@ fn hearth_box(
 
 /// The smallest and largest corner of a model, per axis.
 pub(crate) fn extent(vertices: &[Vertex]) -> (glam::Vec3, glam::Vec3) {
+    extent_through(vertices, glam::Mat4::IDENTITY)
+}
+
+/// ...and of the model put through `transform` first.
+pub(crate) fn extent_through(vertices: &[Vertex], transform: glam::Mat4) -> (glam::Vec3, glam::Vec3) {
     vertices.iter().fold((glam::Vec3::splat(f32::MAX), glam::Vec3::splat(f32::MIN)), |(low, high), v| {
-        let p = glam::Vec3::from_array(v.position);
+        let p = transform.transform_point3(glam::Vec3::from_array(v.position));
         (low.min(p), high.max(p))
     })
+}
+
+/// Whether a carried model lies on its side when it is dropped rather than
+/// standing on its floor: **a torch**, which is a stick. Stood on its end it
+/// is a stake somebody drove into the grass, and at the size a dropped thing
+/// is drawn (`entities::MODEL_DRAWN`, by the longest side) a stick on end is
+/// a hair of a thing; on its side it is a torch somebody let go of.
+pub(crate) fn lies_down_when_dropped(block: BlockId) -> bool {
+    primitive_shared::types::is_torch(block) || primitive_shared::wildfire::is_standing_torch(block)
 }
 
 /// A model from [`carried_model`], put somewhere: every corner through
@@ -8704,7 +12507,11 @@ pub(crate) fn add_geometry(buffers: &mut MeshBuffers, vertices: &[Vertex], indic
     for end in &mut buffers.solid_groups {
         *end += added;
     }
+    for start in buffers.sections.starts.iter_mut().flatten() {
+        *start += added;
+    }
     buffers.solid_index_count += added;
+    buffers.twig_from += added;
     buffers.leaf_end += added;
     buffers.sprite_end += added;
     buffers.top = vertices.iter().fold(buffers.top, |top, v| top.max(v.position[1]));
@@ -8731,7 +12538,11 @@ pub(crate) fn add_specks(buffers: &mut MeshBuffers, specks: &[([f32; 3], f32, u3
     for end in &mut buffers.solid_groups {
         *end += added;
     }
+    for start in buffers.sections.starts.iter_mut().flatten() {
+        *start += added;
+    }
     buffers.solid_index_count += added;
+    buffers.twig_from += added;
     buffers.leaf_end += added;
     buffers.sprite_end += added;
     buffers.top = specks.iter().fold(buffers.top, |top, &(centre, half, _)| top.max(centre[1] + half));
@@ -8856,6 +12667,57 @@ impl Swing {
     }
 }
 
+/// A box of a block's model, in sixteenths, laid on the texel grid: every
+/// face on a whole sixteenth, and no box thinner than one.
+///
+/// **"Всё должно быть воксельным."** A block's model is boxes on a picture
+/// sixteen texels across, and a box whose edge falls inside a texel shows a
+/// sliver of that texel along it -- a stripe a fraction of a pixel wide on a
+/// world drawn in whole pixels. Many of the models that go through here are
+/// arithmetic on the block, not a table somebody typed: a barrel's staves
+/// round a circle, a jug's fill, a log pile's rows, a rack's goods hung by
+/// their count. Arithmetic lands wherever it lands, and asking each of
+/// thirty emitters to land on the grid is thirty places to forget.
+///
+/// **Every plane rounded on its own, halves toward the middle of the cell.**
+/// Planes and not boxes, so two boxes that met still meet: a model made of
+/// pieces -- a log's core between its two bevelled slabs -- snapped a box at
+/// a time came apart, because each piece rounded its own way. Halves toward
+/// the middle so a model that was symmetric stays symmetric and a pair of
+/// legs keeps its size: 0.5..2.5 and 13.5..15.5 become 1..3 and 13..15,
+/// where rounding every half up would have put one leg a texel in from its
+/// edge and the other flush with it, and rounding halves away from the
+/// middle would have made a centred pole a texel wide into one two wide. A
+/// box the rounding closes up entirely -- a cord a quarter of a sixteenth
+/// thick, or a pole one wide centred on the cell -- is one sixteenth thick,
+/// from the texel its middle is in: the thinnest thing a voxel can be.
+///
+/// Rejected: **laying each model out on the grid by hand** and leaving this
+/// out. That is what the model files do (`assets/models`), and it is right
+/// for a table somebody drew; for a model computed from the block's state it
+/// is a promise every future emitter has to keep, and this is the rule that
+/// keeps it for them. `logic::voxel_grid` holds everything drawn to it.
+pub(crate) fn on_the_grid(from: [f32; 3], to: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+    // Ties toward eight: `round` takes them away from nought, so the
+    // distance from the middle is rounded with its halves taken down.
+    let snap = |x: f32| {
+        let from_middle = x - 8.0;
+        let whole = from_middle.abs();
+        let down = if whole - whole.floor() <= 0.5 + 1e-4 { whole.floor() } else { whole.ceil() };
+        8.0 + down.copysign(from_middle)
+    };
+    let mut lo = from.map(snap);
+    let mut hi = to.map(snap);
+    for axis in 0..3 {
+        if hi[axis] - lo[axis] < 1.0 {
+            let middle = (from[axis] + to[axis]) * 0.5;
+            lo[axis] = middle.floor();
+            hi[axis] = lo[axis] + 1.0;
+        }
+    }
+    (lo, hi)
+}
+
 /// `push_box_open`, with a picture for each face: `layers` in the box's face
 /// order as it is written, before `quarters` turns it.
 ///
@@ -8908,6 +12770,62 @@ fn push_box_moved(
     block_light: u8,
     tint: u32,
     open: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    // **On the texel grid, whatever the arithmetic asked for.** See
+    // `on_the_grid`: every box of every block's model goes through here, so
+    // this is the one place a barrel stave at 3.48 or a table's leg half a
+    // texel in from its corner becomes a box of whole sixteenths.
+    let (from, to) = on_the_grid(from, to);
+    push_box_as_written(at, from, to, quarters, swing, layers, cropped, sky, block_light, tint, open, vertices, indices);
+}
+
+/// `push_box_moved` without the grid: the box exactly where it was written.
+///
+/// **For the one model the owner asked to have back as it was** -- the fish
+/// and the strips of meat on a drying rack (`hang_goods`), which hung off the
+/// grid before "Всё воксельное" and read as fish and meat because they did:
+/// a strip half a sixteenth thick is a strip, and the same strip rounded to a
+/// whole texel is a plank. Everything else goes through `push_box_moved`, and
+/// `logic::voxel_grid` holds it there.
+#[allow(clippy::too_many_arguments)]
+fn push_box_as_written(
+    at: [f32; 3],
+    from: [f32; 3],
+    to: [f32; 3],
+    quarters: u32,
+    swing: Option<Swing>,
+    layers: [u32; 6],
+    cropped: bool,
+    sky: u8,
+    block_light: u8,
+    tint: u32,
+    open: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    push_box_with_turns(at, from, to, quarters, swing, layers, cropped, sky, block_light, tint, open, [0; 6], vertices, indices);
+}
+
+/// `push_box_as_written`, with each face's piece of the picture given a
+/// quarter turn of its own (`turned_uv`), on a cropped box: what a lying
+/// block's model needs to wear its picture the way the cube path lays it on
+/// the lying cube (`axis_uv_turn`). See `hollow_log_block`.
+#[allow(clippy::too_many_arguments)]
+fn push_box_with_turns(
+    at: [f32; 3],
+    from: [f32; 3],
+    to: [f32; 3],
+    quarters: u32,
+    swing: Option<Swing>,
+    layers: [u32; 6],
+    cropped: bool,
+    sky: u8,
+    block_light: u8,
+    tint: u32,
+    open: u8,
+    uv_turns: [u32; 6],
     vertices: &mut Vec<Vertex>,
     indices: &mut Vec<u32>,
 ) {
@@ -9031,10 +12949,17 @@ fn push_box_moved(
         let place = |corner: [f32; 3]| {
             let uv = face_uv(face, corner);
             if cropped {
-                uv
+                turned_uv(uv, uv_turns[face])
             } else {
+                // The middle, to the texel: a face an odd number of
+                // sixteenths across cannot be centred on a picture sixteen
+                // wide without starting between two texels, and a piece that
+                // starts between two texels is a picture half a texel off
+                // every edge of its box. So the piece starts on the texel
+                // left of the exact middle.
                 let from_middle = face_uv(face, middle);
-                [uv[0] - from_middle[0] + 0.5, uv[1] - from_middle[1] + 0.5]
+                let start = |c: f32| ((0.5 - c) * 16.0).floor() / 16.0;
+                [uv[0] + start(from_middle[0]), uv[1] + start(from_middle[1])]
             }
         };
         // **Moved by whole pictures to where the coordinate cannot be
@@ -9105,8 +13030,150 @@ pub(crate) fn cross_face_in(id: BlockId, season: Option<primitive_shared::season
     }
 }
 
+/// **A plant drawn in its own shape** (`plant_model`), if it has one: the
+/// pictures it is painted with and what hangs over and under a bine. `false`
+/// for a plant drawn as a cross, which is then drawn by `cross_block` as it
+/// always was.
+#[allow(clippy::too_many_arguments)]
+fn shaped_plant(
+    cache: &Neighbourhood,
+    cell: usize,
+    at_world: [i32; 3],
+    at: [f32; 3],
+    id: BlockId,
+    textures: &crate::engine::texture::FaceLayers,
+    tint: u32,
+    year: crate::engine::year::Pick,
+    vertices: &mut Vec<Vertex>,
+    sprites: &mut Vec<u32>,
+) -> bool {
+    use crate::engine::plant_model::{emit, shape, Art, Hanging};
+    use crate::engine::texture::{FACE_BOTTOM, FACE_EAST, FACE_TOP};
+    use primitive_shared::plant_form::{form, Form};
+    use primitive_shared::types::{block_kind, is_plant_top, BLOCK_HOP};
+    let form = form(id);
+    if form == Form::Cross {
+        return false;
+    }
+    let y = at_world[1];
+    let mut hanging = Hanging::default();
+    if block_kind(id) == BLOCK_HOP {
+        hanging.continues_below = block_kind(cache.block_near(cell, y, 0, -1, 0)) == BLOCK_HOP;
+        hanging.cells_above = (1..=4).take_while(|&up| block_kind(cache.block_near(cell, y, 0, up, 0)) == BLOCK_HOP).count() as u8;
+    }
+    let Some(drawn) = shape(at_world, id, form, hanging) else {
+        return false;
+    };
+    // The frond of a bracken is its upper half's own picture; every other
+    // shape wears its row's side.
+    let shape_face = if is_plant_top(id) && matches!(form, Form::Fern(_)) { FACE_TOP } else { FACE_EAST };
+    let art = Art {
+        shape: textures.in_year(textures.layer_for_face(id, shape_face), year, false),
+        tip: textures.in_year(textures.layer_for_face(id, FACE_BOTTOM), year, false),
+        tint,
+    };
+    let light = cache.light_near(cell, y, 0, 0, 0);
+    // A bine is held from above, the whole of it from the bough it hangs off:
+    // its reach is counted from there, so the strands of one bine swing as
+    // one rope (`Root::Top`).
+    // Everything else is held at its foot, as its cross was: a fern's fronds
+    // bend from the crown, a bracken's from a block below its own floor, so
+    // its top and the stalk under it are one stalk in a wind
+    // (`Root::reach`). It used to be the bine alone, and the fern stood
+    // still over a meadow that moved.
+    let sway = if form == Form::Vine {
+        Some(Root::Top { height: 1.0 + f32::from(hanging.cells_above) })
+    } else {
+        rooted_at(id)
+    };
+    #[cfg(test)]
+    let sway = if FERNS_STIFF.with(std::cell::Cell::get) && form != Form::Vine { None } else { sway };
+    emit(&drawn, at, &art, light, sway, vertices, sprites);
+    true
+}
+
+/// **The picture of a crown's planes this cell wears**, if the crown is
+/// planes on the year's day: its tree's turn (`YearColumns::pick`) taken
+/// through `FaceLayers::crown_planes`. Asked of a cell and of the cell beside
+/// it, by the same function, so the two can never disagree about which of
+/// them is a cube.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn planed_crown(
+    year_columns: &mut YearColumns,
+    cache: &Neighbourhood,
+    world: &primitive_shared::worldgen::WorldGen,
+    origin: (i32, i32),
+    textures: &FaceLayers,
+    id: BlockId,
+    x: i32,
+    z: i32,
+) -> Option<u32> {
+    let summer = textures.layer_for_face(id, 0);
+    if !textures.turns(summer) {
+        return None;
+    }
+    let pick = year_columns.pick(cache, world, origin, x, z);
+    textures.crown_planes(summer, pick)
+}
+
+/// **A crown cell in its bare months: two crossed planes of twigs**
+/// (`year::planes_of`), corner to corner on the cell's diagonals as a plant
+/// stands (`cross_block`), into the leaf range after the cubes (`twig_from`).
+///
+/// **Corner to corner and not turned by a hash**, so that the planes of two
+/// cells along a diagonal are one plane, and a limb the picture runs off its
+/// edge carries on in the next cell's (`tools/textures/draw_seasons.py` wraps them):
+/// through a crown the twigs are two sheets of branches crossing, not one
+/// sprig to a cell. What a hash turns instead is the picture, mirrored in
+/// every other cell, so the sheets do not repeat one drawing down their
+/// length.
+///
+/// **Lit by the cell's own light**, as a plant is, from above
+/// (`pack_light`'s upward face): a plane has no side that looks at the sun
+/// more than the other, and the light inside a crown is what the light
+/// engine says is left there, so the planes deep in a crown are as dim as the
+/// cube faces between its leaves were. **It shivers with the canopy**, the
+/// same reach every crown corner is given (`shiver`), so a bare tree moves
+/// in a wind with the full one beside it. Its collision, its breaking, the
+/// light through it and its shadow are the leaf block's, which did not
+/// change: the planes are cut out by their own alpha in the shadow picture
+/// as the cube's twigs were (`fs_shadow_cutout`).
+///
+/// Two quads where a cube near the player drew up to six (its faces between
+/// its own leaves are kept to `lod::CROWN_INSIDES_CHUNKS`), and two where a
+/// far shell drew its outside.
+fn bare_crown(
+    cell: [i32; 3],
+    at: [f32; 3],
+    layer: u32,
+    light: u8,
+    tint: u32,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    let packed = pack_light(sky, block_light, 3, 0);
+    let mirrored = cell_hash(cell[0], cell[1], cell[2]) & 1 != 0;
+    const PLANES: [[[f32; 3]; 4]; 2] = [
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0], [0.0, 1.0, 0.0]],
+        [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 1.0], [1.0, 1.0, 0.0]],
+    ];
+    let shiver = crate::engine::sway::reach_bits(crate::engine::sway::LEAF_REACH);
+    for plane in PLANES {
+        let base = vertices.len() as u32;
+        for (corner, uv) in plane.into_iter().zip([[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]) {
+            let uv = if mirrored { [1.0 - uv[0], uv[1]] } else { uv };
+            let position = [at[0] + corner[0], at[1] + corner[1], at[2] + corner[2]];
+            vertices.push(Vertex::tinted(position, uv, layer, packed, tint).swaying(shiver));
+        }
+        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn cross_block(
+
     cell: [i32; 3],
     at: [f32; 3],
     block: BlockId,
@@ -9125,12 +13192,12 @@ fn cross_block(
     // The corners come from `cross_planes`, which the mining overlay
     // reads too -- see there for why they are not worked out here.
     let rooted = rooted_at(block);
-    for plane in cross_planes(cell, at, block) {
+    for plane in tuft_planes(cell, at, block) {
         let base = vertices.len() as u32;
         for (corner, uv) in plane.into_iter().zip([[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]])
         {
             let reach = rooted.map_or(0, |root| crate::engine::sway::reach_bits(root.reach(corner[1] - at[1])));
-            vertices.push(Vertex::tinted(corner, uv, layer, packed, tint).swaying(reach));
+            vertices.push(Vertex::tinted(corner, uv, layer, packed, tint).swaying(reach).anchored([at[0], at[2]]));
         }
         indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
@@ -9318,4969 +13385,50 @@ pub(crate) fn cell_hash(x: i32, y: i32, z: i32) -> u32 {
     h ^ (h >> 13)
 }
 
-#[inline]
-fn other_axes(normal_axis: usize) -> (usize, usize) {
-    match normal_axis {
-        0 => (1, 2),
-        1 => (0, 2),
-        _ => (0, 1),
-    }
-}
+
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use primitive_shared::types::{BLOCK_STONE, BLOCK_WATER};
-
-    /// **A stake is aimed at round what is drawn of it**, standing and
-    /// driven into a wall on each side: every spike inside the box a ray
-    /// stops at, and the box no more than a sixteenth and a half past the
-    /// spikes on any side but the wall's -- or a click in the empty corner of
-    /// the cell takes the stake. Below the floor does not count: a leaning
-    /// pole's foot is in the ground.
-    #[test]
-    fn a_stake_is_aimed_at_round_what_is_drawn_of_it() {
-        use primitive_shared::types::{faced, Facing, BLOCK_STAKE, STAKE_UPRIGHT};
-        let layers = crate::engine::texture::FaceLayers::empty_for_test();
-        let mut stakes = vec![BLOCK_STAKE | STAKE_UPRIGHT];
-        stakes.extend([Facing::North, Facing::East, Facing::South, Facing::West].map(|f| faced(BLOCK_STAKE, f)));
-        for block in stakes {
-            let (mut v, mut i) = (Vec::new(), Vec::new());
-            stake_block([0.0; 3], block, &layers, 0xFF, &mut v, &mut i);
-            assert!(v.len() > 24 * 5, "{block:#x} is drawn as {} corners: not a bundle of spikes", v.len());
-            let (low, high) = extent(&v);
-            let low = low.max(glam::Vec3::new(f32::MIN, 0.0, f32::MIN));
-            let (min, max) = primitive_shared::geometry::block_box_for_aim(block, 0, 0, 0, false).expect("a stake is aimed at");
-            let wall = primitive_shared::types::support_at(block);
-            for axis in 0..3 {
-                // The butts are in the wall's cell, which is where they
-                // are driven: that side is only the wall's.
-                let (wall_low, wall_high) = match axis {
-                    0 => (wall.0 < 0, wall.0 > 0),
-                    1 => (wall.1 < 0, wall.1 > 0),
-                    _ => (wall.2 < 0, wall.2 > 0),
-                };
-                let slack = BITE * T + 1e-4;
-                assert!(
-                    (wall_low || low[axis] >= min[axis] - slack) && (wall_high || high[axis] <= max[axis] + slack),
-                    "{block:#x}: drawn {low}..{high}, aimed {min:?}..{max:?}"
-                );
-                let loose = 1.5 / 16.0 + slack;
-                assert!(wall_low || low[axis] - min[axis] <= loose, "{block:#x}: aimed {} past the spikes below on axis {axis}", low[axis] - min[axis]);
-                assert!(wall_high || max[axis] - high[axis] <= loose, "{block:#x}: aimed {} past the spikes above on axis {axis}", max[axis] - high[axis]);
-            }
-        }
-    }
-
-    /// **An open chest is a box with a dark inside, and a shut one is the
-    /// chest it always was.** "сундук внутри не полый, сделай там черноту и
-    /// стенки не забудь": the body drawn while its lid is up has boxes lit
-    /// with no sky (`in_the_dark`) and at most a quarter of the fire; the
-    /// whole chest draws none of them -- they would be boxed in -- and its
-    /// outside is where the one solid body's was.
-    #[test]
-    fn an_open_chest_is_dark_inside_and_a_shut_one_draws_no_inside() {
-        use primitive_shared::types::{faced, Facing, BLOCK_CHEST};
-        let layers = crate::engine::texture::FaceLayers::empty_for_test();
-        let chest = faced(BLOCK_CHEST, Facing::South);
-        let draw = |hinged| {
-            let (mut v, mut i) = (Vec::new(), Vec::new());
-            furniture_block_hinged([0.0; 3], chest, false, hinged, &layers, 0xFF, &mut v, &mut i);
-            v
-        };
-        let dark = |v: &Vec<Vertex>| v.iter().filter(|v| v.light() & 0x0F == 0).count();
-        let (whole, bodied) = (draw(Hinged::Whole), draw(Hinged::Bodied));
-        assert_eq!(dark(&whole), 0, "a shut chest draws its inside");
-        assert!(dark(&bodied) >= 4 * 5, "an open chest's inside is lit by the sky");
-        assert!(bodied.iter().all(|v| (v.light() >> 4) & 0x0F <= 15 / 4 || v.light() & 0x0F != 0), "the inside takes the whole fire");
-        let (low, high) = extent(&whole);
-        let body = |x: f32| x / 16.0;
-        assert!(low.y > -0.01 && (high.y - body(14.25)).abs() < 0.01, "a shut chest stands {low}..{high}");
-    }
-
-    #[test]
-    fn the_vertex_packing_roundtrips() {
-        // The shader decodes this word with the same shifts. A silent
-        // mismatch does not fail anything -- it puts the wrong texture
-        // on every block in the world, which is a lot of pixels to
-        // notice from a unit test's point of view.
-        for (uv, layer, light, tint) in [
-            ([0.0, 0.0], 0u32, 0u32, 0u32),
-            ([1.0, 0.0], 1, pack_light(15, 0, 0, 0), 1),
-            ([0.0, 1.0], 108, pack_light(0, 15, 3, 5), pack_tint(0.5, 0.5)),
-            (
-                [1.0, 1.0],
-                MAX_TEXTURE_LAYERS - 1,
-                pack_light(9, 4, 2, 3),
-                pack_tint(1.0, 1.0),
-            ),
-        ] {
-            let v = Vertex::tinted([1.0, 2.0, 3.0], uv, layer, light, tint);
-            assert_eq!(v.uv(), uv, "uv did not survive packing");
-            assert_eq!(v.tex_layer(), layer, "layer did not survive packing");
-            assert_eq!(v.light(), light, "light did not survive packing");
-            assert_eq!(v.tint(), tint, "tint did not survive packing");
-            assert_eq!(v.position, [1.0, 2.0, 3.0]);
-        }
-    }
-
-    /// **A face of water packs three things into the coordinate word and
-    /// gives all three back**, and the layer it shares the word with
-    /// comes out too.
-    ///
-    /// The water reading is the one the shader picks on the translucent
-    /// bit alone (`WATER_CLIMATE_SHIFT`), so there is no flag saying which
-    /// reading is in force and nothing would report a field written over
-    /// its neighbour. What it would look like is a lake wearing another
-    /// climate's colour, or -- worse, because it is silent -- the far half
-    /// of a sea drawn at the wrong transparency.
-    #[test]
-    fn a_face_of_water_packs_its_own_word_and_gives_it_back() {
-        for layer in [0u32, 255, 256, 511, 512, 1024, MAX_TEXTURE_LAYERS - 1] {
-            for (uv, climate, cells) in [
-                ([0.0f32, 0.0], 0u32, 0u32),
-                ([1.0, 1.0], WATER_CLIMATE_MASK, MAX_WATER_DEPTH),
-                // A sloped or shallow surface cutting its own side, which
-                // is the one fraction a face of water ever wants.
-                ([1.0, 0.375], 9_001, 0),
-                ([0.0, 0.875], 1, 1),
-            ] {
-                let light = pack_light(15, 9, 2, 5) | TRANSLUCENT_BIT | MOTTLED_BIT;
-                let v = Vertex::tinted([1.0, 2.0, 3.0], [1.0, 1.0], layer, light, 0)
-                    .liquid(uv, climate, cells);
-                let back = v.uv();
-                assert!(
-                    (back[0] - uv[0]).abs() < 1e-6 && (back[1] - uv[1]).abs() < 0.005,
-                    "layer {layer}: {uv:?} came back as {back:?}"
-                );
-                assert_eq!(v.water(), (climate, cells), "layer {layer} corrupted the water");
-                assert_eq!(v.tex_layer(), layer, "the water word ate the layer's top bits");
-                assert_eq!(v.uv & FINE_UV_BIT, 0, "a face of water claimed a fine coordinate");
-            }
-        }
-    }
-
-    /// Every number this file packs with is written down again in
-    /// `shader.wgsl`, and the two copies have to agree.
-    ///
-    /// The roundtrip above proves the Rust half is self-consistent,
-    /// which is exactly what it would still do if the shader had been
-    /// left reading the old layout. That is not hypothetical: the
-    /// texture coordinate moved out of `packed` into a word of its own
-    /// with five bits an axis, and the shader had to grow `V_SHIFT`,
-    /// `UV_MASK` and a whole new `@location` to follow it. A mismatch
-    /// compiles, binds and draws the wrong picture on every block in
-    /// the world.
-    #[test]
-    fn every_stage_of_weather_on_a_board_is_a_surface_tint_of_its_own_and_fits_the_byte() {
-        use primitive_shared::types::{BLOCK_PEGGED_PLANKS, BLOCK_PLANKS};
-        use primitive_shared::weathering::{weathered, STAGES};
-        use primitive_shared::wildfire::with_soot;
-        let mut seen = vec![surface_tint(with_soot(BLOCK_PLANKS, 1)), surface_tint(with_soot(BLOCK_PLANKS, 3))];
-        for stage in 1..=STAGES {
-            let tint = surface_tint(weathered(BLOCK_PEGGED_PLANKS, stage));
-            assert!(tint.is_some_and(|code| code <= 255), "a board weathered to {stage} is drawn untinted");
-            assert!(!seen.contains(&tint), "weather stage {stage} is drawn as something else's tint");
-            seen.push(tint);
-        }
-        assert_eq!(surface_tint(BLOCK_PLANKS), None, "a new board is drawn weathered");
-        // The shader has an arm for them: without it the codes fall into the
-        // soot arm and a grey roof is drawn black.
-        assert!(include_str!("shader.wgsl").contains("stage >= 5u"), "shader.wgsl does not draw weather");
-    }
-
-    #[test]
-    fn a_tired_furrow_is_drawn_pale_and_not_as_a_dressed_one_or_a_rotten_board() {
-        use primitive_shared::types::BLOCK_FARMLAND;
-        use primitive_shared::wildfire::{after_harvest, dressed};
-        let tired = after_harvest(BLOCK_FARMLAND).unwrap();
-        assert_eq!(surface_tint(tired), Some(TIRED_FURROW_TINT));
-        assert_ne!(surface_tint(dressed(BLOCK_FARMLAND).unwrap()), Some(TIRED_FURROW_TINT));
-        assert_eq!(surface_tint(BLOCK_FARMLAND), None);
-        let shader = include_str!("shader.wgsl");
-        let arm = shader.find("stage == 10u").expect("shader.wgsl has no arm for a tired furrow");
-        let weather = shader.find("stage >= 5u").expect("shader.wgsl lost the weather arm");
-        assert!(arm < weather, "the weather arm comes first and draws a tired furrow as a rotten board");
-    }
-
-    #[test]
-    fn the_chip_picture_in_the_shader_is_the_one_drawn_here() {
-        // The drawing is sixteen rows of sixteen texels, in the four marks it
-        // knows -- a row a character short would shift every mark after it
-        // one texel left, and a stray letter would draw nothing at all.
-        for (row, line) in CHIP_MARKS.iter().enumerate() {
-            assert_eq!(line.len(), 16, "row {row} of the chip picture is {} texels", line.len());
-            assert!(line.bytes().all(|b| b".#+o".contains(&b)), "row {row} has a mark the shader cannot draw");
-        }
-        let source = include_str!("shader.wgsl");
-        let head = "var<private> CHIP_ROWS: array<u32, 16> = array<u32, 16>(";
-        let start = source.find(head).expect("shader.wgsl has no CHIP_ROWS") + head.len();
-        let body = &source[start..];
-        let body = &body[..body.find(");").expect("CHIP_ROWS is never closed")];
-        let shader: Vec<u32> = body
-            .split(',')
-            .map(|word| word.trim().trim_end_matches('u'))
-            .filter(|word| !word.is_empty())
-            .map(|word| word.parse().expect("CHIP_ROWS holds something that is not a number"))
-            .collect();
-        assert_eq!(shader, chip_rows().to_vec(), "the shader draws a different chip picture from CHIP_MARKS");
-        // ...and it is read: the bit reaches the fragment and the fragment
-        // asks for the picture.
-        assert!(source.contains("(in.uv_cells & CHIPPED_BIT)"), "the vertex shader drops the chip bit");
-        assert!(source.contains("chip_shade(in.uv)"), "nothing draws the chip picture");
-    }
-
-    #[test]
-    fn only_the_face_a_pick_opened_wears_the_chip_marks() {
-        use primitive_shared::dig;
-        const AT: (i32, i32, i32) = (8, 4, 8);
-        use super::transparency_tests::{cache_of, mesh_of};
-        let alone = |block: BlockId| mesh_of(&cache_of(|x, y, z| if (x, y, z) == AT { block } else { BLOCK_AIR }));
-        for side in [dig::Side::PosX, dig::Side::NegX, dig::Side::PosY, dig::Side::NegY, dig::Side::PosZ, dig::Side::NegZ] {
-            let bitten = dig::next_bite(BLOCK_STONE, side).unwrap();
-            // Alone in the air, so every face of the box is drawn.
-            let mesh = alone(bitten);
-            let chipped: Vec<&Vertex> = mesh.vertices.iter().filter(|v| v.uv & CHIPPED_BIT != 0).collect();
-            assert_eq!(chipped.len(), 4, "{side:?}: {} corners chipped, not one face", chipped.len());
-            let (axis, sign) = side.outward();
-            let (min, max) = dig::bite_box(bitten).unwrap();
-            let corner = [AT.0, AT.1, AT.2][axis] as f32;
-            let plane = corner + if sign > 0 { max[axis] } else { min[axis] };
-            for v in chipped {
-                assert!(v.uv & FINE_UV_BIT != 0, "{side:?}: a chip mark without a fine coordinate");
-                assert!(
-                    (v.position[axis] - plane).abs() < 1e-4,
-                    "{side:?}: the marks are on a face at {}, not the cut at {plane}",
-                    v.position[axis]
-                );
-            }
-        }
-        assert!(alone(BLOCK_STONE).vertices.iter().all(|v| v.uv & CHIPPED_BIT == 0), "a whole block wears chip marks");
-    }
-
-    #[test]
-    fn a_turf_lip_is_drawn_as_turf_at_its_own_height_and_never_as_a_cut() {
-        // The generator's lip on a slope (`dig::is_turf_lip`): the meadow,
-        // lowered, and not a face anybody opened.
-        use primitive_shared::dig;
-        const AT: (i32, i32, i32) = (8, 4, 8);
-        use super::transparency_tests::{cache_of, mesh_of};
-        for quarters in 1..dig::SLICES {
-            let lip = dig::lowered(primitive_shared::types::BLOCK_GRASS, quarters);
-            let mesh = mesh_of(&cache_of(|x, y, z| if (x, y, z) == AT { lip } else { BLOCK_AIR }));
-            assert!(mesh.vertices.iter().all(|v| v.uv & CHIPPED_BIT == 0), "{quarters} quarters of turf wear chip marks");
-            let top = AT.1 as f32 + f32::from(quarters) / f32::from(dig::SLICES);
-            let highest = mesh.vertices.iter().map(|v| v.position[1]).fold(f32::MIN, f32::max);
-            assert!((highest - top).abs() < 1e-4, "{quarters} quarters of turf drawn up to {highest}, not {top}");
-            // The grass is coloured by the climate it grew in, as the whole
-            // turf's is: tinted, and so drawn as grass.
-            assert!(
-                mesh.vertices.iter().filter(|v| (v.position[1] - top).abs() < 1e-4).all(|v| v.tint() != 0),
-                "the top of {quarters} quarters of turf is not the meadow's colour"
-            );
-        }
-    }
-
-    #[test]
-    fn a_riser_of_turf_wears_the_cut_edge_of_the_turf_and_a_dug_wall_its_soil() {
-        // **"Плавные переходы на траве ... сливаются в кашу."** A riser
-        // between two steps of turf wore the top's own grass
-        // (`ground::turf_wraps_the_side`), so every step of a hillside was
-        // the same green as the treads round it and ran into them. It wears
-        // the turf's cut edge now (`FaceLayers::turf_edge`): blades over
-        // thatch, a different picture from the top. What it must not do is
-        // spread to a face the turf does not go on past -- a wall dug into
-        // a meadow is soil under a fringe, as it always was.
-        use primitive_shared::dig;
-        use primitive_shared::types::{block_kind, BLOCK_DIRT, BLOCK_DRY_TURF, BLOCK_GRASS};
-        use super::transparency_tests::cache_of;
-        const AT: (i32, i32, i32) = (8, 4, 8);
-        let textures = FaceLayers::by_kind_for_test();
-        let layers_of = |fill: &dyn Fn(i32, i32, i32) -> BlockId, from: f32| {
-            let mut out = MeshBuffers::default();
-            build_mesh(ChunkPos::new(0, 0), &cache_of(fill), &textures, &primitive_shared::worldgen::WorldGen::new(0), &mut out);
-            // The corners of side faces in the column's +x plane, above
-            // `from`: the face index rides in the light word (`pack_light`), and
-            // +x is face 2 (`FACE_OUTWARD`) -- the tops and the z sides have
-            // corners on the same edge.
-            let plane = (AT.0 + 1) as f32;
-            let mut seen: Vec<u32> = out
-                .vertices
-                .iter()
-                .filter(|v| (v.light() >> 10) & 7 == 2)
-                .filter(|v| (v.position[0] - plane).abs() < 1e-2 && v.position[1] > AT.1 as f32 + from - 1e-3)
-                .filter(|v| v.position[2] > AT.2 as f32 - 1e-2 && v.position[2] < (AT.2 + 1) as f32 + 1e-2)
-                .map(Vertex::tex_layer)
-                .collect();
-            seen.sort_unstable();
-            seen.dedup();
-            seen
-        };
-        for turf in [BLOCK_GRASS, BLOCK_DRY_TURF] {
-            let edge = textures.turf_edge(turf).expect("turf has a cut edge");
-            assert_ne!(edge, textures.layer_for_face(turf, 0), "{turf}: the edge is the top's own picture");
-            // A whole turf beside the next lip down the ramp, and a lip beside
-            // a lower lip: both risers of one hillside.
-            for (here, beside) in [(turf, dig::lowered(turf, 1)), (dig::lowered(turf, 3), dig::lowered(turf, 1))] {
-                let fill = move |x: i32, y: i32, z: i32| match (x, y, z) {
-                    c if c == AT => here,
-                    (x, y, z) if (x, y, z) == (AT.0 + 1, AT.1, AT.2) => beside,
-                    (_, y, _) if y < AT.1 => BLOCK_DIRT,
-                    _ => BLOCK_AIR,
-                };
-                let riser_from = 0.25 + 1e-2;
-                assert_eq!(
-                    layers_of(&fill, riser_from),
-                    vec![edge],
-                    "the riser of {:#x} over {:#x} is not the turf's cut edge",
-                    block_kind(here),
-                    beside
-                );
-            }
-            // A wall dug into the meadow: air beside, soil under the air.
-            let pit = move |x: i32, y: i32, z: i32| match (x, y, z) {
-                c if c == AT => turf,
-                (x, y, z) if x == AT.0 + 1 && z == AT.2 && y >= AT.1 - 1 => BLOCK_AIR,
-                (_, y, _) if y < AT.1 => BLOCK_DIRT,
-                _ => BLOCK_AIR,
-            };
-            assert_eq!(
-                layers_of(&pit, 0.01),
-                vec![textures.layer_for_face(turf, 2)],
-                "a dug wall of {turf} is not the turf's side"
-            );
-        }
-    }
-
-    #[test]
-    fn snow_on_a_lip_is_drawn_on_the_lips_top_and_the_grass_under_it_is_not() {
-        // The cover is in the cell over the lip (`types::rest_drop`) and has
-        // to be drawn where the lip's top is: from its own cell's floor it
-        // hung over the turf with the green showing under it, and a turf top
-        // left drawn under it would fight it for every pixel.
-        use primitive_shared::dig;
-        use primitive_shared::types::{BLOCK_ASH, BLOCK_GRASS, BLOCK_SNOW_COVER};
-        use super::transparency_tests::{cache_of, mesh_of};
-        const AT: (i32, i32, i32) = (8, 4, 8);
-        for coating in [BLOCK_SNOW_COVER, BLOCK_ASH] {
-            for quarters in 1..dig::SLICES {
-                let lip = dig::lowered(BLOCK_GRASS, quarters);
-                let over = (AT.0, AT.1 + 1, AT.2);
-                let meshed = |on: BlockId| {
-                    mesh_of(&cache_of(|x, y, z| match (x, y, z) {
-                        c if c == AT => lip,
-                        c if c == over => on,
-                        _ => BLOCK_AIR,
-                    }))
-                };
-                let (bare, mesh) = (meshed(BLOCK_AIR), meshed(coating));
-                let top = AT.1 as f32 + f32::from(quarters) / f32::from(dig::SLICES);
-                let at_top = |mesh: &MeshBuffers, tinted: bool| {
-                    mesh.vertices.iter().filter(|v| (v.position[1] - top).abs() < 1e-4 && (v.tint() != 0) == tinted).count()
-                };
-                let highest = mesh.vertices.iter().map(|v| v.position[1]).fold(f32::MIN, f32::max);
-                assert!((highest - top).abs() < 1e-4, "{coating} on {quarters} quarters drawn up to {highest}, not {top}");
-                assert!(at_top(&mesh, false) >= 4, "no {coating} was drawn on the top of {quarters} quarters of turf");
-                // The turf's sides reach the top too; what the coating takes
-                // away is the four corners of the grass top, and only those.
-                assert_eq!(
-                    at_top(&mesh, true) + 4,
-                    at_top(&bare, true),
-                    "the grass top was drawn under the {coating} on {quarters} quarters"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn litter_draws_no_texel_coplanar_with_the_ground_it_lies_on_without_a_depth_bias() {
-        // **"опавшую листву сделай прозрачной".** Litter has holes, so the
-        // face under it is drawn, and it lies flush on that face -- a lift of
-        // a fiftieth read as leaves hovering over the ground. Two surfaces in
-        // one plane fight for every pixel unless one of them is told to win:
-        // every corner of the litter lying on a drawn face asks the shader
-        // for its nudge (`DECAL_TINT`), on whole turf, bare earth, mud and a
-        // lip of every depth, and the face under it is still there to show
-        // through the holes. `litter_repro` is what measured the nudge.
-        use primitive_shared::dig;
-        use primitive_shared::types::{in_wood, BLOCK_DIRT, BLOCK_GRASS, BLOCK_LEAF_LITTER, BLOCK_MUD};
-        use super::transparency_tests::{cache_of, mesh_of};
-        const AT: (i32, i32, i32) = (8, 4, 8);
-        let grounds = [(BLOCK_GRASS, 1.0), (BLOCK_DIRT, 1.0), (BLOCK_MUD, 1.0)]
-            .into_iter()
-            .chain((1..dig::SLICES).map(|q| (dig::lowered(BLOCK_GRASS, q), f32::from(q) / f32::from(dig::SLICES))));
-        for (ground, height) in grounds {
-            for wood in 0..primitive_shared::wood::WOODS.len() {
-                let litter = in_wood(BLOCK_LEAF_LITTER, wood);
-                let over = (AT.0, AT.1 + 1, AT.2);
-                let meshed = |on: BlockId| {
-                    mesh_of(&cache_of(|x, y, z| match (x, y, z) {
-                        c if c == AT => ground,
-                        c if c == over => on,
-                        _ => BLOCK_AIR,
-                    }))
-                };
-                let (bare, mesh) = (meshed(BLOCK_AIR), meshed(litter));
-                let top = AT.1 as f32 + height;
-                let on_top = |mesh: &MeshBuffers, decal: bool| {
-                    mesh.vertices
-                        .iter()
-                        .filter(|v| (v.position[1] - top).abs() < 1e-4 && (v.tint() == DECAL_TINT) == decal)
-                        .count()
-                };
-                assert_eq!(
-                    on_top(&mesh, false),
-                    on_top(&bare, false),
-                    "the face under litter {wood} on {ground:#x} is not drawn, or litter lies on it unnudged"
-                );
-                assert_eq!(on_top(&mesh, true), 4, "litter {wood} on {ground:#x} is not drawn flush on its top");
-                assert_eq!(on_top(&bare, true), 0, "the ground {ground:#x} asks for a nudge of its own");
-            }
-        }
-        // ...and the shader has a nudge to give.
-        let source = include_str!("shader.wgsl");
-        for name in ["DECAL_DEPTH", "DECAL_SLOPE"] {
-            let needle = format!("const {name}: f32 = ");
-            let at = source.find(&needle).unwrap_or_else(|| panic!("shader.wgsl declares no {name}")) + needle.len();
-            let number: String = source[at..].chars().take_while(|c| *c != ';').collect();
-            let value: f32 = number.trim().parse().unwrap_or_else(|_| panic!("{name} is not a number"));
-            assert!(value > 0.0, "the shader's {name} is {value}: litter would fight the ground under it");
-        }
-    }
-
-    #[test]
-    fn the_shader_unpacks_the_vertex_with_the_numbers_that_packed_it() {
-        let source = include_str!("shader.wgsl");
-        let declared = |name: &str| -> u32 {
-            let needle = format!("const {name}: u32 = ");
-            let at = source
-                .find(&needle)
-                .unwrap_or_else(|| panic!("shader.wgsl declares no {name}"))
-                + needle.len();
-            let digits: String = source[at..].chars().take_while(|c| c.is_ascii_digit()).collect();
-            digits
-                .parse()
-                .unwrap_or_else(|_| panic!("{name} in shader.wgsl is not a plain number"))
-        };
-
-        for (name, ours) in [
-            ("LAYER_SHIFT", LAYER_SHIFT),
-            ("LAYER_MASK", 0xFF),
-            ("LAYER_HIGH_SHIFT", LAYER_HIGH_SHIFT),
-            ("LAYER_TOP_SHIFT", LAYER_TOP_SHIFT),
-            ("TINT_SHIFT", TINT_SHIFT),
-            ("TINT_LEVELS", TINT_LEVELS),
-            ("SURFACE_TINT_BASE", SURFACE_TINT_BASE),
-            ("DECAL_TINT", DECAL_TINT),
-            ("LIGHT_MASK", LIGHT_MASK),
-            ("V_SHIFT", V_SHIFT),
-            ("UV_MASK", UV_MASK),
-            ("TRANSLUCENT_BIT", TRANSLUCENT_BIT),
-            ("MOTTLED_BIT", MOTTLED_BIT),
-            ("FINE_UV_BIT", FINE_UV_BIT),
-            ("FINE_V_SHIFT", FINE_V_SHIFT),
-            ("FINE_MASK", FINE_MASK),
-            ("CHIPPED_BIT", CHIPPED_BIT),
-        ] {
-            assert_eq!(declared(name), ours, "{name} disagrees between mesh.rs and shader.wgsl");
-        }
-
-        // **The ninth bit has to be read, not merely declared.**
-        // Deleting the shift from the expression leaves every constant
-        // above agreeing and the shader quietly back on eight bits,
-        // which draws layer 300 as layer 44 -- a real picture of
-        // something else, in one place in the world.
-        assert!(
-            source.contains("LAYER_HIGH_SHIFT) & 1u) << 8u"),
-            "shader.wgsl declares LAYER_HIGH_SHIFT but does not put it in the layer"
-        );
-        // ...and the tenth and eleventh, which live in the other word.
-        assert!(
-            source.contains("(((in.uv_cells >> LAYER_TOP_SHIFT) & 3u) << 9u)"),
-            "shader.wgsl declares LAYER_TOP_SHIFT but does not put it in the layer"
-        );
-
-        // A fine coordinate is in 256ths of a picture on both sides, and
-        // the scale is a float, which the reader above cannot parse. A
-        // shader dividing by 16 would draw every model face sixteen times
-        // over; one dividing by 4096, one sixteenth of the picture
-        // stretched across it.
-        assert!(
-            source.contains(&format!("const FINE_UNITS: f32 = {FINE_UNITS:.1};")),
-            "FINE_UNITS disagrees between mesh.rs and shader.wgsl"
-        );
-    }
-
-    #[test]
-    fn the_tint_code_never_collides_with_untinted() {
-        // Zero is what the shader reads as "leave this alone", so no
-        // real climate may pack to it -- and the whole square has to fit
-        // in the byte it shares with nothing.
-        for t in 0..=20 {
-            for h in 0..=20 {
-                let code = pack_tint(t as f32 / 20.0, h as f32 / 20.0);
-                assert!(code > 0, "climate ({t},{h}) packed to the untinted code");
-                assert!(code <= 0xFF, "climate ({t},{h}) packed to {code}, past a byte");
-            }
-        }
-        // ...and out-of-range input saturates rather than wrapping into
-        // some other climate.
-        assert_eq!(pack_tint(-5.0, -5.0), pack_tint(0.0, 0.0));
-        assert_eq!(pack_tint(5.0, 5.0), pack_tint(1.0, 1.0));
-    }
-
-    #[test]
-    fn the_tint_is_a_monotonic_map_of_the_climate() {
-        // Warmer must never come back as a *lower* temperature bucket,
-        // or the shader's bilinear blend runs backwards somewhere in the
-        // middle of the world.
-        let decode = |code: u32| {
-            let index = code - 1;
-            (index / TINT_LEVELS, index % TINT_LEVELS)
-        };
-        let mut last = (0, 0);
-        for step in 0..=14 {
-            let v = step as f32 / 14.0;
-            let (t, h) = decode(pack_tint(v, v));
-            assert!(t >= last.0 && h >= last.1, "climate {v} went backwards");
-            last = (t, h);
-        }
-        assert_eq!(last, (TINT_LEVELS - 1, TINT_LEVELS - 1));
-    }
-
-    #[test]
-    fn a_fine_coordinate_survives_the_vertex_and_a_whole_cell_is_not_one() {
-        // The packing half of `FINE_UV_BIT`: a place in the picture goes in
-        // and comes back to a 256th, a box grown past its cell by `BITE`
-        // clamps rather than wrapping to the far edge, and the plain
-        // counted-cell coordinate is untouched -- a merged rectangle must
-        // never read as a cut one.
-        let v = Vertex::tinted([0.0; 3], [0.0; 2], 300, 0, 0).with_fine_uv([0.375, 0.8125]);
-        assert_ne!(v.uv & FINE_UV_BIT, 0);
-        assert_eq!(v.uv(), [0.375, 0.8125]);
-        assert_eq!(v.tex_layer(), 300, "the coordinate disturbed the layer");
-        let grown = Vertex::tinted([0.0; 3], [0.0; 2], 0, 0, 0).with_fine_uv([-0.001, 1.001]);
-        assert_eq!(grown.uv()[0], 0.0, "a coordinate a hair below zero wrapped");
-        let merged = Vertex::tinted([0.0; 3], [7.0, 31.0], 0, 0, 0);
-        assert_eq!(merged.uv & FINE_UV_BIT, 0);
-        assert_eq!(merged.uv(), [7.0, 31.0]);
-        // The layer's top bits share the coordinate's word, and a cut
-        // coordinate at its widest must leave them alone -- in both
-        // directions.
-        let widest = (FINE_MASK as f32) / FINE_UNITS;
-        let high = Vertex::tinted([0.0; 3], [0.0; 2], MAX_TEXTURE_LAYERS - 1, 0, 0).with_fine_uv([widest, widest]);
-        assert_eq!(high.tex_layer(), MAX_TEXTURE_LAYERS - 1, "a fine coordinate ate the layer's top bits");
-        assert_eq!(high.uv(), [widest, widest], "the layer's top bits bled into a fine coordinate");
-        let merged_high = Vertex::tinted([0.0; 3], [31.0, 31.0], 1536, 0, 0);
-        assert_eq!(merged_high.uv(), [31.0, 31.0], "the layer's top bits bled into a counted coordinate");
-        assert_eq!(merged_high.tex_layer(), 1536);
-    }
-
-    #[test]
-    fn the_vertex_is_as_small_as_it_claims() {
-        // The whole reason for the packing. A regression here is a
-        // silent increase in GPU memory for the terrain, multiplied by
-        // every vertex in a loaded world.
-        //
-        // Twenty rather than the sixteen this held for most of its life.
-        // The four bytes are `Vertex::uv`, and they were bought
-        // deliberately: merging coplanar faces needs a texture
-        // coordinate that counts cells rather than names a corner, and
-        // there was no room left in `packed` for it. The trade is
-        // 25% more vertex bandwidth against roughly a third fewer
-        // triangles, and it was made on the measurement that says the
-        // solid pass is bound by chunks and triangles rather than by
-        // bandwidth. See `MERGE_COPLANAR_FACES`.
-        assert_eq!(std::mem::size_of::<Vertex>(), 20);
-    }
-
-    #[test]
-    fn every_uv_a_single_face_produces_lands_on_a_cell_boundary() {
-        // The packing assumes faces are mapped corner to corner, so a
-        // coordinate is a whole number of cells. If `face_uv` ever
-        // returned anything between 0 and 1, it would silently snap --
-        // and a merged rectangle, which multiplies these by its width,
-        // would snap to a different place along its length. See
-        // `Vertex::uv`.
-        let corners = faces();
-        for (face_index, face) in corners.iter().enumerate() {
-            for corner in face.corners.iter() {
-                let uv = face_uv(face_index, *corner);
-                for component in uv {
-                    assert!(
-                        component == 0.0 || component == 1.0,
-                        "face {face_index} produced uv {uv:?}, which cannot be packed"
-                    );
-                }
-            }
-        }
-    }
-
-    /// World-space direction of the texture's "up" (decreasing v) and
-    /// "right" (increasing u) on one face, from the corner UVs.
-    fn image_axes(face_index: usize, turn: u32) -> ([f32; 3], [f32; 3]) {
-        let face = &faces()[face_index];
-        let mut up = [0.0f32; 3];
-        let mut right = [0.0f32; 3];
-        for corner in face.corners.iter() {
-            let [u, v] = turned_uv(face_uv(face_index, *corner), turn);
-            for a in 0..3 {
-                // Corners with v = 0 pull "up" toward themselves, v = 1
-                // push away; likewise u for "right".
-                up[a] += corner[a] * (1.0 - 2.0 * v);
-                right[a] += corner[a] * (2.0 * u - 1.0);
-            }
-        }
-        (up, right)
-    }
-
-    #[test]
-    fn a_lying_blocks_texture_runs_along_the_block() {
-        use primitive_shared::types::Axis;
-        // The world-space direction each axis turns the block's own top
-        // toward -- which is where a side texture's "up" must point.
-        for (axis, expected_up, side_faces) in [
-            (Axis::X, [1.0, 0.0, 0.0], [0usize, 1, 4, 5]),
-            (Axis::Z, [0.0, 0.0, 1.0], [0, 1, 2, 3]),
-        ] {
-            for face_index in side_faces {
-                let turn = axis_uv_turn(axis, face_index);
-                let (up, right) = image_axes(face_index, turn);
-                let dot: f32 = (0..3).map(|a| up[a] * expected_up[a]).sum();
-                assert!(
-                    dot > 1.9,
-                    "{axis:?} face {face_index}: image up is {up:?}, not along the axis"
-                );
-                // ...and turned, not mirrored: right x up must still be
-                // the outward normal, as it is on every unturned face.
-                let normal = &faces()[face_index].neighbor;
-                let cross = [
-                    right[1] * up[2] - right[2] * up[1],
-                    right[2] * up[0] - right[0] * up[2],
-                    right[0] * up[1] - right[1] * up[0],
-                ];
-                let outward: f32 =
-                    (0..3).map(|a| cross[a] * normal[a] as f32).sum();
-                assert!(
-                    outward > 0.0,
-                    "{axis:?} face {face_index}: the texture is mirrored"
-                );
-            }
-        }
-        // An upright block is left exactly alone.
-        for face_index in 0..6 {
-            assert_eq!(axis_uv_turn(Axis::Y, face_index), 0);
-        }
-    }
-
-    #[test]
-    fn every_unturned_face_reads_upright_and_unmirrored() {
-        // The convention the axis turns are measured against: on the
-        // vertical faces of a standing block, "up" is +Y and no face is
-        // mirrored. If `face_uv` ever breaks this, the test above keeps
-        // passing for the wrong reason.
-        for face_index in 2..6 {
-            let (up, right) = image_axes(face_index, 0);
-            assert_eq!(up, [0.0, 2.0, 0.0], "face {face_index} is not upright");
-            let normal = &faces()[face_index].neighbor;
-            let cross = [
-                right[1] * up[2] - right[2] * up[1],
-                right[2] * up[0] - right[0] * up[2],
-                right[0] * up[1] - right[1] * up[0],
-            ];
-            let outward: f32 = (0..3).map(|a| cross[a] * normal[a] as f32).sum();
-            assert!(outward > 0.0, "face {face_index} is mirrored");
-        }
-    }
-
-    #[test]
-    fn a_coating_lies_on_the_floor_and_hides_what_it_covers() {
-        use primitive_shared::types::{BLOCK_ASH, BLOCK_DIRT, BLOCK_PEBBLE};
-
-        // **The gap under the ash.** A coating used to be lifted a
-        // fiftieth of a block clear of the ground so it would not
-        // z-fight the face beneath it -- which showed as daylight under
-        // the ash along the edge of a bank, and, since the quad is
-        // drawn from both sides, as a grey sheet hanging in the air
-        // when you looked up at one.
-        for corner in flat_quad([4.0, 7.0, 9.0], BLOCK_ASH) {
-            assert_eq!(corner[1], 7.0, "the coating is still floating");
-        }
-        // ...and it covers the cell corner to corner, so there is no
-        // rim of bare earth around it.
-        let xs: Vec<f32> = flat_quad([4.0, 7.0, 9.0], BLOCK_ASH)
-            .iter()
-            .map(|c| c[0])
-            .collect();
-        assert!(xs.contains(&4.0) && xs.contains(&5.0));
-
-        // An *object* keeps its lift, and needs it: the ground under a
-        // pebble is still drawn, and two coplanar quads twenty blocks
-        // off flicker between each other as the camera moves.
-        for corner in flat_quad([4.0, 7.0, 9.0], BLOCK_PEBBLE) {
-            assert!(corner[1] > 7.0, "a pebble sunk into the ground");
-        }
-
-        // The other half of the fix, and what pays for the lift going
-        // away: the face under a coating is not drawn at all, so there
-        // is nothing left for it to fight with.
-        assert!(
-            !shows_face(BLOCK_DIRT, BLOCK_ASH, 0),
-            "the ground under a coating is drawn twice over"
-        );
-        // Only that face, and only under a coating. The sides of the
-        // block are still visible past the ash on top of it, and a
-        // pebble hides nothing -- earth shows all round one.
-        for face in 1..6 {
-            assert!(shows_face(BLOCK_DIRT, BLOCK_ASH, face), "face {face} vanished");
-        }
-        assert!(shows_face(BLOCK_DIRT, BLOCK_PEBBLE, 0), "a pebble hid the ground");
-    }
-
-    #[test]
-    fn a_canopy_is_darker_than_the_sky_it_stands_under() {
-        // Leaves take the light of the cell in front of them, which for
-        // the outside of a tree is open sky -- so without a discount a
-        // wood is lit like a lawn. See `shaded_canopy`.
-        let open = pack_light(15, 0, 3, 0) as u8;
-        let shaded = shaded_canopy(open);
-        assert!(shaded & 0x0F < 15, "a leaf in full sun is not shaded at all");
-        assert_eq!(shaded & 0x0F, 15 - CANOPY_SHADE);
-
-        // Both channels: a torch under a tree lights the underside of
-        // the canopy no differently than the sun lights the top.
-        let torch = 0x0F << 4;
-        assert_eq!((shaded_canopy(torch) >> 4) & 0x0F, 15 - CANOPY_SHADE);
-
-        // ...and the discount never wraps a dark leaf round to a bright
-        // one, which is what a plain subtraction on a nibble would do.
-        for level in 0..=CANOPY_SHADE {
-            let dim = level | (level << 4);
-            assert_eq!(shaded_canopy(dim), 0, "{level} wrapped instead of clamping");
-        }
-        // Nothing leaks between the two nibbles.
-        assert_eq!(shaded_canopy(0x0F), 15 - CANOPY_SHADE);
-        assert_eq!(shaded_canopy(0xF0), (15 - CANOPY_SHADE) << 4);
-    }
-
-    #[test]
-    fn light_packing_roundtrips() {
-        let packed = pack_light(15, 9, 2, 5);
-        assert_eq!(packed & 0xF, 15);
-        assert_eq!((packed >> 4) & 0xF, 9);
-        assert_eq!((packed >> 8) & 0x3, 2);
-        assert_eq!((packed >> 10) & 0x7, 5);
-    }
-
-    /// How long the mesher takes on real terrain, in milliseconds.
-    ///
-    /// ```text
-    /// cargo test -p primitive_client --release --lib how_long_meshing_takes     ///     -- --ignored --nocapture
-    /// ```
-    ///
-    /// A tool, not a check: there is no number here that can fail, and a
-    /// threshold would only measure the machine it last ran on. It
-    /// exists because the merge key is the mesher's hot loop -- a sort
-    /// over every visible face of a chunk -- and anything that changes
-    /// the key's width or its layout has to be able to show what it
-    /// cost. Release only; a debug mesher is a different program.
-    #[test]
-    #[ignore = "a tool: times the mesher on real terrain"]
-    fn how_long_meshing_takes() {
-        use crate::logic::chunk_manager::ChunkManager;
-        use primitive_shared::lighting::LightMap;
-        use primitive_shared::types::ChunkPos;
-
-        let gen = primitive_shared::worldgen::WorldGen::new(1234);
-        let layers = crate::engine::texture::FaceLayers::empty_for_test();
-        // Eight by eight of generated world, which is a walk rather than
-        // a corner: forest, meadow and a slope all get meshed.
-        let positions: Vec<ChunkPos> =
-            (-4..4).flat_map(|x| (-4..4).map(move |z| ChunkPos::new(x, z))).collect();
-        let mut chunks = ChunkManager::new(16);
-        for pos in &positions {
-            chunks.insert(gen.generate_chunk(*pos));
-        }
-        let mut light = LightMap::new();
-        for pos in &positions {
-            light.load_chunk(&chunks, *pos);
-        }
-
-        let mut best = f64::MAX;
-        for _ in 0..3 {
-            let mut cache = Neighbourhood::default();
-            let mut out = MeshBuffers::default();
-            let mut faces = 0usize;
-            let start = std::time::Instant::now();
-            for pos in &positions {
-                cache.fill(*pos, &chunks, &light);
-                build_mesh(*pos, &cache, &layers, &gen, &mut out);
-                faces += out.vertices.len();
-            }
-            let ms = start.elapsed().as_secs_f64() * 1000.0;
-            println!(
-                "meshing {} chunks: {ms:.1} ms total, {:.2} ms a chunk, {faces} vertices",
-                positions.len(),
-                ms / positions.len() as f64
-            );
-            best = best.min(ms);
-        }
-        println!("best of three: {best:.1} ms");
-    }
-
-    #[test]
-    fn packing_saturates_instead_of_corrupting_neighbouring_fields() {
-        // A light level above 15 must not bleed into the block-light bits.
-        let packed = pack_light(200, 0, 0, 0);
-        assert_eq!(packed & 0xF, 15);
-        assert_eq!((packed >> 4) & 0xF, 0);
-    }
-
-    /// **The 257th picture is the one that used to be invisible.**
-    ///
-    /// The layer was eight bits in the vertex and eight in the merge
-    /// key, and both silently kept the low byte: layer 300 drew as layer
-    /// 44, which is a real picture of something else. Nothing crashed
-    /// and no test failed -- the world simply wore the wrong textures
-    /// in one place, which is the hardest kind of fault to trace back to
-    /// a number.
-    ///
-    /// Every neighbour is checked with it, because the ninth bit was
-    /// taken from the hole the texture coordinate left and sits *below*
-    /// the other eight rather than above them: a fault here shows up as
-    /// a face that is lit wrong or drawn in the wrong pass, not as a
-    /// wrong picture.
-    #[test]
-    fn a_layer_past_the_old_ceiling_of_two_hundred_and_fifty_six_survives_the_packing() {
-        // The vertex. Not translucent: a face of water reads this word
-        // its own way and is held to it by
-        // `a_face_of_water_packs_its_own_word_and_gives_it_back`.
-        let light = pack_light(15, 9, 2, 5) | MOTTLED_BIT;
-        for layer in [0, 1, 255, 256, 257, 511, 512, 1023, 1024, 1536, MAX_TEXTURE_LAYERS - 1] {
-            let v = Vertex::tinted([1.0, 2.0, 3.0], [4.0, 5.0], layer, light, 233);
-            assert_eq!(v.tex_layer(), layer, "layer {layer} did not survive the vertex");
-            assert_eq!(v.tint(), 233, "layer {layer} corrupted the tint");
-            assert_eq!(v.light(), light & LIGHT_MASK, "layer {layer} corrupted the light");
-            assert_eq!(v.uv(), [4.0, 5.0], "layer {layer} corrupted the coordinate");
-            assert_ne!(v.packed & MOTTLED_BIT, 0, "layer {layer} cleared the block-face flag");
-        }
-
-        // The merge key, packed as `mergeable` packs it and taken apart
-        // as `emit_merged` takes it apart.
-        for layer in [0u32, 255, 256, 511, 512, 1024, MAX_TEXTURE_LAYERS - 1] {
-            let key = pack_light(15, 9, 2, 5) as u64
-                | ((layer as u64) << KEY_LAYER_SHIFT)
-                | ((250u64 & 0xFF) << KEY_TINT_SHIFT)
-                | KEY_CUTOUT
-                | KEY_UNMOTTLED;
-            assert_eq!(
-                ((key >> KEY_LAYER_SHIFT) & KEY_LAYER_MASK) as u32,
-                layer,
-                "layer {layer} did not survive the merge key"
-            );
-            assert_eq!(((key >> KEY_TINT_SHIFT) & 0xFF) as u32, 250);
-            assert_eq!((key & LIGHT_MASK as u64) as u32, pack_light(15, 9, 2, 5));
-            assert_ne!(key & KEY_CUTOUT, 0, "layer {layer} ate the cutout flag");
-            assert_ne!(key & KEY_UNMOTTLED, 0, "layer {layer} ate the one-sheet flag");
-        }
-    }
-
-    /// **The picture and the support rule are one answer, and this is
-    /// the line where they are made to agree.**
-    ///
-    /// A bracket fungus is the only block in the game held up from the
-    /// side, and two separate pieces of arithmetic decide which side:
-    /// `types::support_at` turns the facing into the cell that holds
-    /// it, and `push_box` turns the same facing into which wall the
-    /// shelf grows from. They rotate in opposite senses -- the enum
-    /// counts anticlockwise from north, the box rotation carries a
-    /// point the other way -- so getting them to match was not a matter
-    /// of writing the same expression twice.
-    ///
-    /// Wrong, this is a shelf standing in mid-air with the trunk behind
-    /// its back: it draws, it drops when the trunk goes, every test
-    /// about support passes, and it looks like a mistake in the world
-    /// generator.
-    #[test]
-    fn a_bracket_grows_out_of_the_wall_that_holds_it_up_whichever_way_it_faces() {
-        use primitive_shared::types::{
-            faced, support_at, Facing, BLOCK_BRACKET_FUNGUS,
-        };
-        for facing in [Facing::North, Facing::East, Facing::South, Facing::West] {
-            let block = faced(BLOCK_BRACKET_FUNGUS, facing);
-            let (dx, dy, dz) = support_at(block);
-            assert_eq!(dy, 0, "a bracket is held sideways, not from below");
-
-            let (mut vertices, mut indices) = (Vec::new(), Vec::new());
-            bracket_block(
-                [0.0, 0.0, 0.0],
-                block,
-                &crate::engine::texture::FaceLayers::empty_for_test(),
-                0xFF,
-                &mut vertices,
-                &mut indices,
-            );
-            assert!(!vertices.is_empty(), "{facing:?} drew nothing");
-
-            let axis = if dx != 0 { 0 } else { 2 };
-            let toward = if dx != 0 { dx } else { dz };
-            // The tolerance is the seam bite and a hair: every box is
-            // grown by `BITE` sixteenths so its buried faces sit inside
-            // their neighbours rather than fighting them, and a shelf
-            // against the cell wall therefore pokes exactly that far out
-            // of it. See `push_box`.
-            let slack = BITE * T + 1e-4;
-            let (mut low, mut high) = (f32::MAX, f32::MIN);
-            for vertex in &vertices {
-                low = low.min(vertex.position[axis]);
-                high = high.max(vertex.position[axis]);
-                // Nothing leaves the cell on the other two axes either:
-                // a shelf poking through the trunk's neighbour is a
-                // shelf growing inside somebody's wall.
-                // The tolerance is the seam bite and a hair: every box
-                // is grown by `BITE` sixteenths so its buried faces sit
-                // inside their neighbours rather than fighting them, and
-                // a shelf against the cell wall therefore pokes exactly
-                // that far out of it. See `push_box`.
-                for other in [0usize, 1, 2] {
-                    assert!(
-                        (-slack..=1.0 + slack).contains(&vertex.position[other]),
-                        "{facing:?} put a corner at {:?}",
-                        vertex.position
-                    );
-                }
-            }
-            // Touching the wall it hangs on...
-            let (against, away) = if toward < 0 { (low, high) } else { (high, low) };
-            let wall = if toward < 0 { 0.0 } else { 1.0 };
-            // Touching means *at least* touching: the seam bite pushes
-            // the back face a fraction of a texel into the trunk, which
-            // is what stops the two flickering against each other. What
-            // would be wrong is a gap.
-            assert!(
-                (against - wall).abs() < slack,
-                "{facing:?} should touch the wall at {wall} and reaches {against}"
-            );
-            // ...and standing clear of the opposite one, or it is a
-            // slab filling the cell rather than a shelf on a trunk.
-            assert!(
-                (away - wall).abs() > 0.25,
-                "{facing:?} spans the whole cell: {low}..{high}"
-            );
-        }
-    }
-
-    #[test]
-    fn ambient_occlusion_darkens_corners() {
-        assert_eq!(vertex_ao(false, false, false), 3, "open corner is brightest");
-        assert_eq!(vertex_ao(true, true, false), 0, "wedged corner is darkest");
-        assert_eq!(vertex_ao(true, false, false), 2);
-        assert_eq!(vertex_ao(true, false, true), 1);
-    }
-
-    /// Every face of a block whose six neighbours are all `neighbor`.
-    ///
-    /// The cover byte is derived here rather than passed in: it is a
-    /// pure function of the block, and a test that could pass a cover
-    /// that disagreed with its block would be testing a state the
-    /// mesher cannot be in.
-    fn faces_drawn(current: BlockId, neighbor: BlockId) -> usize {
-        (0..6).filter(|&f| shows_face(current, neighbor, f)).count()
-    }
-
-    /// `face_visible` with both cover bytes filled in from the blocks.
-    fn shows_face(current: BlockId, neighbor: BlockId, face: usize) -> bool {
-        face_visible(current, cover_of(current), neighbor, cover_of(neighbor), face, false)
-    }
-
-    /// ...and the same question asked of a chunk whose crowns are shells:
-    /// one `lod::coarsen` rewrote, or one past the see-through canopy line.
-    fn shows_face_at_range(current: BlockId, neighbor: BlockId, face: usize) -> bool {
-        face_visible(current, cover_of(current), neighbor, cover_of(neighbor), face, true)
-    }
-
-    #[test]
-    fn a_distant_crown_is_a_shell_and_a_near_one_is_not() {
-        // **The canopy was the quarter of the world's triangles that the
-        // detail setting never touched**: 932k at full detail and 897k at
-        // both coarse levels, while the ground under it halved. Near, the
-        // faces between two leaf cells are the inside of a tree somebody is
-        // standing under; at range they are geometry behind geometry.
-        use primitive_shared::types::{BLOCK_BIRCH_LEAVES, BLOCK_LEAVES};
-        for (a, b) in [(BLOCK_LEAVES, BLOCK_LEAVES), (BLOCK_LEAVES, BLOCK_BIRCH_LEAVES)] {
-            assert_eq!(
-                (0..6).filter(|&f| shows_face(a, b, f)).count(),
-                3,
-                "near, leaves against leaves draw the shared face exactly once"
-            );
-            assert_eq!(
-                (0..6).filter(|&f| shows_face_at_range(a, b, f)).count(),
-                0,
-                "at range, the inside of a crown is still being drawn"
-            );
-        }
-        // ...and the outside of the crown is untouched: the shell is every
-        // leaf face that looks at open air, on all six sides. (Against rock
-        // there is nothing to draw either way -- the rock covers it.)
-        for face in 0..6 {
-            assert!(shows_face_at_range(BLOCK_LEAVES, BLOCK_AIR, face), "a distant crown lost its own surface at face {face}");
-        }
-    }
-
-    #[test]
-    fn hidden_faces_are_not_emitted() {
-        assert_eq!(faces_drawn(BLOCK_STONE, BLOCK_STONE), 0);
-        assert_eq!(faces_drawn(BLOCK_STONE, BLOCK_AIR), 6);
-        // Water surface against air: visible. Water against water: not.
-        assert_eq!(faces_drawn(BLOCK_WATER, BLOCK_AIR), 6);
-        assert_eq!(faces_drawn(BLOCK_WATER, BLOCK_WATER), 0);
-        // Stone against water: visible, so a lake bed still renders.
-        assert_eq!(faces_drawn(BLOCK_STONE, BLOCK_WATER), 6);
-    }
-
-    #[test]
-    fn no_two_cells_of_water_ever_share_a_face() {
-        // **Water looks the same everywhere, so between two cells of it
-        // there is nothing to draw.**
-        //
-        // There used to be one exception: a deeper cell beside a
-        // shallower one stood above it, and the band between the two
-        // surfaces was a real wall. Which meant every cell that filled
-        // after a player broke a block put a wall across the sea while
-        // it filled, and any cell that finished short of full kept one
-        // for ever. A level nobody can see cannot do that -- see
-        // `fluid::surface_height`.
-        use primitive_shared::types::with_layers;
-        for a in [BLOCK_WATER, with_layers(BLOCK_WATER, 1), with_layers(BLOCK_WATER, 5)] {
-            for b in [BLOCK_WATER, with_layers(BLOCK_WATER, 2), with_layers(BLOCK_WATER, 7)] {
-                assert_eq!(
-                    faces_drawn(a, b),
-                    0,
-                    "a wall inside the water between {a:#x} and {b:#x}"
-                );
-            }
-        }
-        // ...and water still shows itself against everything else.
-        assert_eq!(faces_drawn(with_layers(BLOCK_WATER, 2), BLOCK_AIR), 6);
-        assert_eq!(faces_drawn(BLOCK_STONE, with_layers(BLOCK_WATER, 2)), 6);
-    }
-
-    #[test]
-    fn the_face_between_two_leaves_is_drawn_exactly_once() {
-        // Not twice -- two coplanar depth-writing quads z-fight, and
-        // since each carries its own face index they shade differently,
-        // so the canopy shimmers between two brightnesses.
-        //
-        // Not zero either -- that empties the canopy out, and through
-        // the gaps in the leaf texture you see daylight where the inside
-        // of the tree should be.
-        use primitive_shared::types::BLOCK_LEAVES;
-        for face in 0..6 {
-            let opposite = face ^ 1; // +Y/-Y, +X/-X, +Z/-Z are paired
-            let mine = shows_face(BLOCK_LEAVES, BLOCK_LEAVES, face);
-            let theirs = shows_face(BLOCK_LEAVES, BLOCK_LEAVES, opposite);
-            assert!(
-                mine ^ theirs,
-                "face {face} and its neighbour's {opposite} both {}",
-                if mine { "draw" } else { "skip" }
-            );
-        }
-        assert_eq!(faces_drawn(BLOCK_LEAVES, BLOCK_LEAVES), 3);
-        assert_eq!(faces_drawn(BLOCK_LEAVES, BLOCK_AIR), 6);
-        // A solid block next to leaves still draws its own face: the
-        // leaves' silhouette is full of holes and does not cover it.
-        assert_eq!(faces_drawn(BLOCK_STONE, BLOCK_LEAVES), 6);
-    }
-
-    #[test]
-    fn an_apple_among_plain_leaves_shares_each_face_with_them_exactly_once() {
-        // The fruiting cell, the picked one and the plain canopy are three
-        // ids, and an apple tree is all three side by side. Between any two
-        // of them -- and between two woods' crowns -- exactly one of the
-        // pair draws the face, as it is between two identical leaves.
-        use primitive_shared::types::{
-            BLOCK_APPLE_LEAVES, BLOCK_APPLE_LEAVES_FRUIT, BLOCK_APPLE_LEAVES_PICKED, BLOCK_LEAVES,
-            BLOCK_MAPLE_LEAVES,
-        };
-        for (a, b) in [
-            (BLOCK_APPLE_LEAVES_FRUIT, BLOCK_APPLE_LEAVES),
-            (BLOCK_APPLE_LEAVES_PICKED, BLOCK_APPLE_LEAVES),
-            (BLOCK_APPLE_LEAVES_FRUIT, BLOCK_APPLE_LEAVES_PICKED),
-            (BLOCK_LEAVES, BLOCK_MAPLE_LEAVES),
-        ] {
-            for face in 0..6 {
-                let opposite = face ^ 1;
-                let mine = shows_face(a, b, face);
-                let theirs = shows_face(b, a, opposite);
-                assert!(
-                    mine ^ theirs,
-                    "{a:#x} face {face} and {b:#x} face {opposite} both {}",
-                    if mine { "draw" } else { "skip" }
-                );
-            }
-        }
-        // ...and a solid block against the fruit still draws its own face.
-        assert_eq!(faces_drawn(BLOCK_STONE, BLOCK_APPLE_LEAVES_FRUIT), 6);
-    }
-
-    #[test]
-    fn a_leaf_cluster_keeps_its_interior() {
-        // The whole point of drawing the shared face once rather than
-        // never: a block buried in the middle of a canopy still
-        // contributes geometry, so a tree has depth when you look into
-        // it instead of being a hollow shell.
-        use primitive_shared::types::BLOCK_LEAVES;
-        assert!(
-            faces_drawn(BLOCK_LEAVES, BLOCK_LEAVES) > 0,
-            "an enclosed leaf block emits nothing -- the canopy is hollow"
-        );
-    }
-
-    #[test]
-    fn nothing_see_through_is_drawn_against_an_unloaded_chunk() {
-        // Guessing "air" for a chunk that has not arrived invents a face
-        // along the streaming frontier. For water -- blended, no depth
-        // write -- that face shows straight through the terrain in front
-        // of it, and it moves with the player as chunks load.
-        use primitive_shared::types::BLOCK_LEAVES;
-        assert_eq!(faces_drawn(BLOCK_WATER, UNKNOWN_BLOCK), 0);
-        assert_eq!(faces_drawn(BLOCK_LEAVES, UNKNOWN_BLOCK), 0);
-        // Opaque terrain still does: the face is hidden as soon as the
-        // neighbour lands, and until then a solid wall is how the edge
-        // of the loaded world should read.
-        assert_eq!(faces_drawn(BLOCK_STONE, UNKNOWN_BLOCK), 6);
-    }
-
-    #[test]
-    fn unknown_is_not_a_block_anyone_can_place() {
-        // The sentinel has to stay outside the real id space, or a chunk
-        // could legitimately contain it and vanish.
-        assert!(!primitive_shared::types::is_known_block(UNKNOWN_BLOCK));
-        assert!(is_opaque(UNKNOWN_BLOCK), "unknown must not leak light or AO");
-    }
-}
+#[path = "mesh_tests.rs"]
+mod tests;
 
 /// The reported bug, at the level of a finished mesh rather than a
 /// culling rule: a lake at the edge of the loaded world used to grow a
 /// skin of water faces along the seam.
 #[cfg(test)]
-mod frontier_tests {
-    use super::*;
-    use crate::logic::chunk_manager::ChunkManager;
-    use primitive_shared::types::{ChunkPos, BLOCK_WATER, CHUNK_VOLUME};
-
-    /// One chunk of water up to `surface`, with nothing around it.
-    fn lone_water_chunk(surface: usize) -> (ChunkManager, LightMap, ChunkPos) {
-        let pos = ChunkPos::new(0, 0);
-        let mut blocks = vec![BLOCK_AIR; CHUNK_VOLUME];
-        for y in 0..=surface {
-            for z in 0..CHUNK_SIZE_Z {
-                for x in 0..CHUNK_SIZE_X {
-                    blocks[Chunk::index(x, y, z)] = BLOCK_WATER;
-                }
-            }
-        }
-        let mut chunks = ChunkManager::new(4);
-        chunks.insert(Chunk { pos, blocks });
-        let mut light = LightMap::new();
-        light.load_chunk(&chunks, pos);
-        (chunks, light, pos)
-    }
-
-    fn mesh_it(chunks: &ChunkManager, light: &LightMap, pos: ChunkPos) -> MeshBuffers {
-        let mut cache = Neighbourhood::default();
-        cache.fill(pos, chunks, light);
-        let mut out = MeshBuffers::default();
-        build_mesh(pos, &cache, &crate::engine::texture::FaceLayers::empty_for_test(), &primitive_shared::worldgen::WorldGen::new(0), &mut out);
-        out
-    }
-
-    /// The quads a pit kiln is drawn with, as boxes' tops: the height of
-    /// every upward face, sorted.
-    fn pit_tops(block: BlockId, pieces: Option<&[BlockId]>) -> Vec<(i32, i32, i32)> {
-        let layers = crate::engine::texture::FaceLayers::empty_for_test();
-        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
-        pit_kiln_block([0.0; 3], block, pieces, &layers, 0xFF, &mut vertices, &mut indices);
-        let mut tops: Vec<(i32, i32, i32)> = vertices
-            .chunks_exact(4)
-            .filter(|quad| quad.iter().all(|v| (v.position[1] - quad[0].position[1]).abs() < 1e-4))
-            .map(|quad| {
-                let (lo, hi) = quad.iter().fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v.position[0]), hi.max(v.position[0])));
-                ((quad[0].position[1] * 16.0).round() as i32, (lo * 16.0).round() as i32, (hi * 16.0).round() as i32)
-            })
-            .collect();
-        tops.sort_unstable();
-        tops
-    }
-
-    #[test]
-    fn a_brick_and_a_mould_in_a_pit_are_drawn_as_themselves_and_not_as_pots() {
-        // "Placing a brick or a mould looks like jugs." The pit's id says two
-        // pieces, unfired; what they are comes beside it, and each is drawn
-        // as its own shape -- no brick stands as tall as a pot, and a mould
-        // is a tray with a rim.
-        use primitive_shared::pit::Stage;
-        use primitive_shared::types::{BLOCK_BRICK_RAW, BLOCK_MOULD_RAW, BLOCK_VESSEL_RAW};
-        let two = Stage::Pottery { pieces: 2, fired: false }.block();
-        let pots = pit_tops(two, None);
-        let same_pots = pit_tops(two, Some(&[BLOCK_VESSEL_RAW, BLOCK_VESSEL_RAW]));
-        assert_eq!(pots, same_pots, "a pit told it holds pots draws something else than the pots it drew");
-        let brick_and_mould = pit_tops(two, Some(&[BLOCK_BRICK_RAW, BLOCK_MOULD_RAW]));
-        assert_ne!(brick_and_mould, pots, "a brick and a mould are still drawn as pots");
-        let tallest = brick_and_mould.iter().map(|&(y, _, _)| y).max().unwrap();
-        assert!(tallest < 7, "something in a pit of a brick and a mould stands {tallest} sixteenths tall");
-    }
-
-    #[test]
-    fn fibre_over_the_pottery_hides_only_what_it_lies_on() {
-        // "Placing straw deletes all elements." One armful goes over the
-        // first piece's quarter, five sixteenths deep: a pot still shows
-        // its top over it, and the second piece, in a quarter with no
-        // fibre on it yet, shows whole.
-        use primitive_shared::pit::Stage;
-        use primitive_shared::types::BLOCK_VESSEL_RAW;
-        let one_armful = Stage::Fibre(1).block();
-        let tops = pit_tops(one_armful, Some(&[BLOCK_VESSEL_RAW, BLOCK_VESSEL_RAW]));
-        let pot_tops = tops.iter().filter(|&&(y, _, _)| y == 7).count();
-        assert!(pot_tops >= 2, "fibre in one quarter took the pottery out of the pit ({pot_tops} pot tops drawn)");
-        // ...and a pit nobody has been told about draws the fibre alone,
-        // as it always did.
-        assert!(pit_tops(one_armful, None).iter().all(|&(y, _, _)| y != 7));
-    }
-
-    #[test]
-    fn a_campfire_with_a_block_laid_over_it_is_not_drawn_black() {
-        // The report: "if a block stands above a campfire it turns black".
-        // The hearth's top is inside its own cell and was lit from the
-        // block above it, which is solid and holds no light at all. The
-        // fire lights its own cell at thirteen; its top has to show that.
-        use primitive_shared::types::{BLOCK_CAMPFIRE_LIT, BLOCK_PLANKS, BLOCK_STONE};
-        let pos = ChunkPos::new(0, 0);
-        let mut blocks = vec![BLOCK_AIR; CHUNK_VOLUME];
-        for z in 0..16 {
-            for x in 0..16 {
-                blocks[Chunk::index(x, 8, z)] = BLOCK_STONE;
-            }
-        }
-        blocks[Chunk::index(8, 9, 8)] = BLOCK_CAMPFIRE_LIT;
-        blocks[Chunk::index(8, 10, 8)] = BLOCK_PLANKS;
-        let mut chunks = ChunkManager::new(4);
-        chunks.insert(Chunk { pos, blocks });
-        let mut light = LightMap::new();
-        light.load_chunk(&chunks, pos);
-        let out = mesh_it(&chunks, &light, pos);
-        let mut tops = 0;
-        for quad in out.vertices.chunks_exact(4) {
-            let flat_at = |y: f32| quad.iter().all(|v| (v.position[1] - y).abs() < 1e-3);
-            let over_the_fire = quad.iter().all(|v| (7.9..=9.1).contains(&v.position[0]) && (7.9..=9.1).contains(&v.position[2]));
-            if !(flat_at(9.25) && over_the_fire && (quad[0].light() >> 10) & 7 == 0) {
-                continue;
-            }
-            tops += 1;
-            for v in quad {
-                let (sky, fire) = (v.light() & 15, (v.light() >> 4) & 15);
-                assert!(fire >= 10, "the top of a lit campfire under planks is lit {fire} by its own flame");
-                assert!(sky > 0, "the top of a campfire under planks gets no daylight from the open sides");
-            }
-        }
-        assert_eq!(tops, 1, "the fixture drew {tops} campfire tops");
-    }
-
-    #[test]
-    fn a_rack_is_a_frame_and_a_loaded_one_has_a_skin_in_it() {
-        // The model, checked for the three things a picture cannot be
-        // asked to prove: that it is not a cube, that the skin is extra
-        // geometry rather than a different texture on the same box, and
-        // that all of it stays inside the cell it belongs to. The last
-        // one matters more than it sounds -- geometry that leaves its
-        // cell is geometry the mesher's own neighbour culling has
-        // already decided is not there.
-        use primitive_shared::types::{faced, rack_with_hide, Facing, BLOCK_DRYING_RACK};
-
-        let layers = crate::engine::texture::FaceLayers::empty_for_test();
-        let empty = faced(BLOCK_DRYING_RACK, Facing::North);
-        let build = |block| {
-            let (mut v, mut i) = (Vec::new(), Vec::new());
-            rack_block([0.0, 0.0, 0.0], block, RackColumns::Lone, &layers, 0xFF, &mut v, &mut i);
-            (v, i)
-        };
-
-        let (bare, bare_indices) = build(empty);
-        let (loaded, _) = build(rack_with_hide(empty, true));
-        assert_eq!(
-            bare.len(),
-            crate::logic::models::prop(crate::logic::models::Prop::DryingRack).iter().filter(|b| !b.loaded).count() * 24,
-            "six faces a box"
-        );
-        assert_eq!(bare_indices.len(), bare.len() / 4 * 6);
-        assert_eq!(
-            loaded.len(),
-            bare.len() + 24,
-            "the skin should be one box more, not a different texture"
-        );
-        let slack = BITE * T + 1e-4; // the seam bite; see `push_box`
-        for v in &loaded {
-            for axis in 0..3 {
-                assert!(
-                    (-slack..=1.0 + slack).contains(&v.position[axis]),
-                    "the model left its cell: {:?}",
-                    v.position
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_rack_turns_with_its_facing() {
-        // It has a front, so the same numbers have to come out four
-        // ways -- and the turn is about the middle of the cell, or a
-        // rack placed facing east would stand in its neighbour's square.
-        use primitive_shared::types::{faced, Facing, BLOCK_DRYING_RACK};
-
-        let layers = crate::engine::texture::FaceLayers::empty_for_test();
-        let corners = |facing| {
-            let (mut v, mut i) = (Vec::new(), Vec::new());
-            rack_block(
-                [0.0, 0.0, 0.0],
-                faced(BLOCK_DRYING_RACK, facing),
-                RackColumns::Lone,
-                &layers,
-                0xFF,
-                &mut v,
-                &mut i,
-            );
-            let mut span = [f32::MAX, f32::MIN, f32::MAX, f32::MIN];
-            for vertex in &v {
-                span[0] = span[0].min(vertex.position[0]);
-                span[1] = span[1].max(vertex.position[0]);
-                span[2] = span[2].min(vertex.position[2]);
-                span[3] = span[3].max(vertex.position[2]);
-            }
-            span
-        };
-        let north = corners(Facing::North);
-        let east = corners(Facing::East);
-        // A frame is wide one way and thin the other, so a quarter turn
-        // swaps the two.
-        assert!(north[1] - north[0] > north[3] - north[2], "the frame is not flat");
-        assert!(
-            (east[3] - east[2] - (north[1] - north[0])).abs() < 1e-5,
-            "a quarter turn did not swap the frame's width and depth"
-        );
-        // ...and it is still standing in its own cell.
-        for span in [north, east] {
-            assert!(span[0] >= 0.0 && span[1] <= 1.0 && span[2] >= 0.0 && span[3] <= 1.0);
-        }
-    }
-
-    /// Every model that turns looks the same from where its placer stood,
-    /// whichever way they were looking.
-    ///
-    /// **The mirror this exists for.** `push_box` turns the other way from
-    /// `Facing`, so a model turned by `Facing::quarters` is right facing
-    /// north and south and mirrored facing east and west -- the rack was,
-    /// by the half sixteenth its frame sits off the middle of its cell. So
-    /// each model is put down four times through `types::placed`, as a
-    /// player looking along each axis would put it, and each drawing is
-    /// turned back into that player's own frame: the four must be one
-    /// drawing.
-    ///
-    /// Not the bracket fungus, whose direction is its trunk's and not its
-    /// placer's -- see
-    /// `a_bracket_grows_out_of_the_wall_that_holds_it_up_whichever_way_it_faces`.
-    #[test]
-    fn every_turned_model_looks_the_same_from_where_its_placer_stood() {
-        use primitive_shared::types::{
-            faced, has_front, is_placeable, placed, support_at, Facing, ALL_BLOCK_IDS,
-        };
-        let mut checked = 0;
-        for &(id, name) in ALL_BLOCK_IDS {
-            if !has_front(id) || !is_placeable(id) || !drawn_as_model(id) {
-                continue;
-            }
-            if support_at(faced(id, Facing::North)).1 == 0 {
-                continue;
-            }
-            checked += 1;
-            let mut first = None;
-            for turn in 0..4u32 {
-                let yaw = turn as f32 * std::f32::consts::FRAC_PI_2;
-                // `turn` of `look_of`'s quarter turns take this placer's
-                // line of sight round to the first one's, +x.
-                let seen = look_of(placed(id, yaw, (0, 1, 0)), (8, 4, 8), turn);
-                match &first {
-                    None => first = Some(seen),
-                    Some(first) => assert!(
-                        *first == seen,
-                        "{name} put down looking along {yaw} is not, from where its placer stood, \
-                         the {name} put down looking along +x"
-                    ),
-                }
-            }
-        }
-        assert!(checked >= 6, "only {checked} turned models were looked at");
-    }
-
-    /// A turned chest has its hasp on the side it faces, through the whole
-    /// mesher.
-    ///
-    /// **It used to ask which picture that side wore**, when a chest was a
-    /// cube with a painting of a lock on its north face. The chest is a model
-    /// now (`models::Prop::Chest`), and the lock is a box: the one thing that
-    /// stands a quarter sixteenth proud of the front, in the middle, where the
-    /// back has only the two straps either side. So the question is where that
-    /// box went.
-    #[test]
-    fn the_mesher_puts_a_turned_chests_hasp_on_the_side_it_faces() {
-        use crate::engine::texture::FaceLayers;
-        use primitive_shared::types::{faced, Facing, BLOCK_CHEST};
-        let layers = FaceLayers::empty_for_test();
-        let proud = 1.25 / 16.0;
-        for facing in [Facing::North, Facing::East, Facing::South, Facing::West] {
-            let cache = super::plant_tests::cache_of(|x, y, z| {
-                if (x, y, z) == (8, 4, 8) {
-                    faced(BLOCK_CHEST, facing)
-                } else {
-                    BLOCK_AIR
-                }
-            });
-            let mut mesh = MeshBuffers::default();
-            build_mesh(
-                ChunkPos::new(0, 0),
-                &cache,
-                &layers,
-                &primitive_shared::worldgen::WorldGen::new(0),
-                &mut mesh,
-            );
-            let (dx, dz) = facing.step();
-            // Across the front, a sixteenth and a half either side of the
-            // middle: the hasp is two wide, the straps start three and a half
-            // out.
-            let hasp_at = |p: [f32; 3], toward: i32| {
-                let (along, across, step) = if dx != 0 { (p[0], p[2], dx) } else { (p[2], p[0], dz) };
-                let plane = 8.5 + (0.5 - proud) * (step * toward) as f32;
-                (along - plane).abs() < 0.006 && (across - 8.5).abs() < 1.5 / 16.0
-            };
-            let front = mesh.vertices.iter().filter(|v| hasp_at(v.position, 1)).count();
-            let back = mesh.vertices.iter().filter(|v| hasp_at(v.position, -1)).count();
-            assert!(front > 0, "a chest facing {facing:?} has no hasp on the side it faces");
-            assert_eq!(back, 0, "a chest facing {facing:?} has its hasp on its back");
-        }
-    }
-
-    /// **The lid is up while somebody has the chest open and down after**,
-    /// and it is never drawn twice or not at all.
-    ///
-    /// Three pictures of the same chest: the one in the chunk mesh with
-    /// nobody at it, the same chunk while the frame has the lid
-    /// (`Hinged::Bodied`), and the lid the frame draws at the two ends of
-    /// its swing. A shut lid lies inside the cell; an open one stands up out
-    /// of it (`LID_OPEN`), which is what "open" looks like from across a
-    /// room and is a thing no measurement of the body can be confused with.
-    #[test]
-    fn a_chest_somebody_has_open_has_its_lid_up_and_a_shut_one_has_it_down() {
-        use crate::engine::texture::FaceLayers;
-        use primitive_shared::types::{faced, Facing, BLOCK_CHEST};
-        const AT: (i32, i32, i32) = (8, 4, 8);
-        let layers = FaceLayers::empty_for_test();
-        let world = primitive_shared::worldgen::WorldGen::new(0);
-        let chest = faced(BLOCK_CHEST, Facing::South);
-        let mut cache = super::plant_tests::cache_of(|x, y, z| if (x, y, z) == AT { chest } else { BLOCK_AIR });
-
-        // The lid's underside is at 9.5 sixteenths and nothing else on the
-        // chest reaches it: the body stops there, the corner posts and the
-        // staple below it.
-        let lid_line = AT.1 as f32 + LID_HINGE[0] + 0.01;
-        let above = |mesh: &MeshBuffers| mesh.vertices.iter().filter(|v| v.position[1] > lid_line).count();
-
-        let mut whole = MeshBuffers::default();
-        build_mesh(ChunkPos::new(0, 0), &cache, &layers, &world, &mut whole);
-        assert!(above(&whole) > 0, "a chest nobody is at has no lid in the chunk mesh");
-
-        cache.set_swung_lids(vec![AT]);
-        let mut bodied = MeshBuffers::default();
-        build_mesh(ChunkPos::new(0, 0), &cache, &layers, &world, &mut bodied);
-        assert_eq!(above(&bodied), 0, "the lid is in the chunk mesh as well as in the frame's hands");
-        assert!(
-            bodied.vertices.len() < whole.vertices.len(),
-            "leaving the lid out took nothing out of the mesh"
-        );
-
-        // ...and the frame's lid, at both ends of the swing. Drawn in the
-        // cell's own space, as the mesher's is.
-        for (angle, standing) in [(0.0, false), (LID_OPEN, true)] {
-            let (mut v, mut i) = (Vec::new(), Vec::new());
-            chest_lid_block([0.0, 0.0, 0.0], chest, angle, &layers, 0xFF, &mut v, &mut i);
-            assert!(!v.is_empty(), "the lid was not drawn at all at {angle} radians");
-            let top = v.iter().map(|v| v.position[1]).fold(f32::MIN, f32::max);
-            assert_eq!(
-                top > 1.0,
-                standing,
-                "a lid at {angle} radians reaches {top} of a cell, which is the wrong way up"
-            );
-        }
-    }
-
-    #[test]
-    fn a_part_height_side_wears_a_strip_and_a_full_block_does_not() {
-        // The smeared-campfire bug: a quarter-height side held all
-        // thirty-two rows of its picture, so past a few paces the
-        // squeezed axis dropped into minification and the whole face
-        // smeared. The side now carries a crop cut to the block's
-        // height; the stone under it, being a full cube, carries none.
-        use primitive_shared::types::BLOCK_CAMPFIRE;
-        let pos = ChunkPos::new(0, 0);
-        let mut blocks = vec![BLOCK_AIR; CHUNK_VOLUME];
-        blocks[Chunk::index(4, 8, 4)] = primitive_shared::types::BLOCK_STONE;
-        blocks[Chunk::index(4, 9, 4)] = BLOCK_CAMPFIRE;
-        let mut chunks = ChunkManager::new(4);
-        chunks.insert(Chunk { pos, blocks });
-        let mut light = LightMap::new();
-        light.load_chunk(&chunks, pos);
-        let out = mesh_it(&chunks, &light, pos);
-
-        // By quads, not by vertices: the stone's side reaches y 9 too,
-        // so a corner alone cannot say whose face it is. A whole quad
-        // can -- the fire's sides live entirely inside y 9..9.25 and
-        // the stone's span a full block.
-        let mut fire_side_quads = 0;
-        let mut stone_side_quads = 0;
-        for quad in out.vertices.chunks_exact(4) {
-            let face = (quad[0].light() >> 10) & 7;
-            if face < 2 {
-                continue;
-            }
-            let lo = quad.iter().map(|v| v.position[1]).fold(f32::MAX, f32::min);
-            let hi = quad.iter().map(|v| v.position[1]).fold(f32::MIN, f32::max);
-            if lo >= 9.0 - 1e-4 && hi <= 9.3 {
-                fire_side_quads += 1;
-                // Cut to exactly its height: the tallest coordinate on the
-                // side is the side's height in pictures, a quarter, and not
-                // the whole picture squeezed in -- nor the power of two a
-                // crop code would have snapped a height to.
-                let tallest = quad.iter().map(|v| v.uv()[1]).fold(0.0, f32::max);
-                for v in quad {
-                    assert_ne!(
-                        v.uv & FINE_UV_BIT,
-                        0,
-                        "a quarter-height side wears the whole picture squeezed in"
-                    );
-                }
-                assert!(
-                    (tallest - (hi - lo)).abs() < 2.0 / FINE_UNITS,
-                    "a side {} tall wears {tallest} of its picture",
-                    hi - lo
-                );
-            } else if hi <= 9.0 + 1e-4 {
-                stone_side_quads += 1;
-                for v in quad {
-                    assert_eq!(v.uv & FINE_UV_BIT, 0, "a full cube's side got cut");
-                }
-            }
-        }
-        assert!(fire_side_quads >= 4, "the fixture drew {fire_side_quads} campfire sides");
-        assert!(stone_side_quads >= 4, "the fixture drew {stone_side_quads} stone sides");
-    }
-
-    /// Every quad a model emitter drew, with the model and a name for the
-    /// failure message: the furniture in all its facings, and every other
-    /// model built out of `push_box`.
-    fn every_box_model() -> Vec<(String, Vec<Vertex>)> {
-        use primitive_shared::body::Water;
-        use primitive_shared::types::{
-            barrel_of, bed_half_of, block_name, faced, rack_with_hide, Facing, BLOCK_BED,
-            BLOCK_BRACKET_FUNGUS, BLOCK_DRYING_RACK, BLOCK_JUG, BLOCK_NEST_EGGS, BLOCK_STOOL,
-            BLOCK_STRAW_BED, BLOCK_TABLE,
-        };
-        let layers = crate::engine::texture::FaceLayers::empty_for_test();
-        let facings = [Facing::North, Facing::East, Facing::South, Facing::West];
-        let mut models = Vec::new();
-        let mut add = |name: String, draw: &dyn Fn(&mut Vec<Vertex>, &mut Vec<u32>)| {
-            let (mut v, mut i) = (Vec::new(), Vec::new());
-            draw(&mut v, &mut i);
-            assert!(!v.is_empty(), "{name} drew nothing");
-            models.push((name, v));
-        };
-        for facing in facings {
-            for kind in [BLOCK_BED, BLOCK_STRAW_BED] {
-                for head in [false, true] {
-                    for partnered in [false, true] {
-                        add(format!("{} {facing:?} head={head} partnered={partnered}", block_name(kind)), &|v, i| {
-                            furniture_block([0.0; 3], bed_half_of(kind, facing, head), partnered, &layers, 0xFF, v, i)
-                        });
-                    }
-                }
-            }
-            for loaded in [false, true] {
-                add(format!("rack {facing:?} loaded={loaded}"), &|v, i| {
-                    rack_block([0.0; 3], rack_with_hide(faced(BLOCK_DRYING_RACK, facing), loaded), RackColumns::Lone, &layers, 0xFF, v, i)
-                });
-            }
-            add(format!("bracket {facing:?}"), &|v, i| {
-                bracket_block([0.0; 3], faced(BLOCK_BRACKET_FUNGUS, facing), &layers, 0xFF, v, i)
-            });
-            add(format!("chair {facing:?}"), &|v, i| {
-                furniture_block([0.0; 3], faced(primitive_shared::types::BLOCK_CHAIR, facing), false, &layers, 0xFF, v, i)
-            });
-        }
-        for block in [BLOCK_STOOL, BLOCK_TABLE] {
-            add(primitive_shared::types::block_name(block).to_string(), &|v, i| {
-                furniture_block([0.0; 3], block, false, &layers, 0xFF, v, i)
-            });
-        }
-        add("jug".into(), &|v, i| jug_block([0.0; 3], BLOCK_JUG, &layers, 0xFF, v, i));
-        add("nest".into(), &|v, i| nest_block([0.0; 3], BLOCK_NEST_EGGS, &layers, 0xFF, v, i));
-        add("barrel".into(), &|v, i| barrel_block([0.0; 3], barrel_of(Water::Fresh, 5), &layers, 0xFF, v, i));
-        for logs in 1..=primitive_shared::pit::PILE_LOGS_MAX {
-            add(format!("log pile of {logs}"), &|v, i| {
-                log_pile_block([0.0; 3], primitive_shared::pit::log_pile(logs), &layers, 0xFF, v, i)
-            });
-        }
-        models
-    }
-
-    /// How many quads one log of a pile is drawn with: the core's six and
-    /// the two slabs' five each (`log_pile_block`).
-    const QUADS_A_PILED_LOG: usize = 16;
-
-    #[test]
-    fn a_log_pile_is_drawn_exactly_where_it_is_walked_into() {
-        // **Drawn = collided, log by log.** A pile used to be a cube drawn
-        // and a cube collided; now it is its logs in both
-        // (`pit::pile_log_boxes`), and the two have to stay one list. If the
-        // drawing moved a log and the collider did not, a player would stand
-        // on air beside a log or walk into one. So: as many logs drawn as the
-        // pile holds, and each log's quads fill exactly the box a body
-        // walks into -- no further out than the hair every model box is
-        // grown by, and no shorter.
-        use primitive_shared::pit::{log_pile, pile_log_boxes, PILE_LOGS_MAX};
-        let layers = crate::engine::texture::FaceLayers::empty_for_test();
-        for logs in 1..=PILE_LOGS_MAX {
-            let block = log_pile(logs);
-            let (mut vertices, mut indices) = (Vec::new(), Vec::new());
-            log_pile_block([0.0; 3], block, &layers, 0xFF, &mut vertices, &mut indices);
-            let boxes: Vec<_> = pile_log_boxes(block).collect();
-            assert_eq!(boxes.len(), usize::from(logs));
-            assert_eq!(vertices.len(), boxes.len() * QUADS_A_PILED_LOG * 4, "a pile of {logs} is not {logs} logs drawn");
-            for (drawn, (from, to)) in vertices.chunks_exact(QUADS_A_PILED_LOG * 4).zip(&boxes) {
-                let lo = drawn.iter().fold([f32::MAX; 3], |m, v| std::array::from_fn(|k| m[k].min(v.position[k])));
-                let hi = drawn.iter().fold([f32::MIN; 3], |m, v| std::array::from_fn(|k| m[k].max(v.position[k])));
-                for k in 0..3 {
-                    let hair = BITE * T + 1e-5;
-                    assert!(
-                        (lo[k] - from[k]).abs() <= hair && (hi[k] - to[k]).abs() <= hair,
-                        "a pile of {logs}: a log drawn over {lo:?}..{hi:?} is walked into as {from:?}..{to:?}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_piled_log_shows_its_ends_north_and_south_and_its_bark_elsewhere_in_the_piles_own_wood() {
-        // The pile's wood is in its id (`types::furniture_wood`), set by the
-        // server from the logs that went in: a birch pile drawn in oak is
-        // the report that put the wood there ("в стопке полен непонятно что
-        // за дерево"). And the ends are the faces the logs' length points
-        // along -- a swing that laid the log one way and lit or dressed it
-        // another would put rings on its flank.
-        use primitive_shared::pit::log_pile;
-        use primitive_shared::types::in_wood;
-        use primitive_shared::wood::WOODS;
-        // The numbered fixture numbers the first 512 ids; a wood whose log
-        // lies past them comes back as picture nought on every face, and is
-        // left out rather than passed. Oak and birch, at least, are in it.
-        let textures = crate::engine::texture::FaceLayers::numbered_for_test();
-        let mut asked = 0;
-        for (wood, kind) in WOODS.iter().enumerate() {
-            let (end, bark) = (textures.layer_for_face(kind.log, crate::engine::texture::FACE_TOP), textures.layer_for_face(kind.log, 2));
-            if end == bark {
-                continue;
-            }
-            asked += 1;
-            let (mut vertices, mut indices) = (Vec::new(), Vec::new());
-            log_pile_block([0.0; 3], in_wood(log_pile(8), wood), &textures, 0xFF, &mut vertices, &mut indices);
-            for quad in vertices.chunks_exact(4) {
-                let face = ((quad[0].light() >> 10) & 7) as usize;
-                let want = if face >= 4 { end } else { bark };
-                assert_eq!(quad[0].tex_layer(), want, "wood {wood}: face {face} of a log wears the wrong picture");
-            }
-        }
-        assert!(asked >= 2, "only {asked} woods could be told apart");
-    }
-
-    #[test]
-    fn every_model_face_wears_its_picture_at_one_texel_to_a_sixteenth() {
-        // **The bug this exists for.** The player: "не растягивай не
-        // сжимай текстуры просто обрезай". A model's small faces used to
-        // be told their size in a crop code that could only say 1, 2, 4,
-        // 8 or 16 sixteenths, so a bed's six-sixteenth sides wore eight
-        // rows of board, a barrel's fourteen-sixteenth walls wore the
-        // whole picture, and a rack's hide was the picture squeezed onto a
-        // slab. So the property, on every quad of every box model: along
-        // each edge, as far across the picture as along the world, one
-        // picture to one block -- which is one texel to one sixteenth.
-        for (name, vertices) in every_box_model() {
-            for quad in vertices.chunks_exact(4) {
-                for v in quad {
-                    assert_ne!(v.uv & FINE_UV_BIT, 0, "{name}: a face wears a whole picture, not a cut of one");
-                }
-                for (a, b) in [(0, 1), (1, 2)] {
-                    let world = glam::Vec3::from(quad[b].position).distance(glam::Vec3::from(quad[a].position));
-                    let [ua, va] = quad[a].uv();
-                    let [ub, vb] = quad[b].uv();
-                    let picture = ((ub - ua).powi(2) + (vb - va).powi(2)).sqrt();
-                    // A 256th of a picture of rounding at each end, and the
-                    // `BITE` a box is grown by, which the texture does not.
-                    let slack = 2.0 / FINE_UNITS + 2.0 * BITE / 16.0;
-                    assert!(
-                        (picture - world).abs() <= slack,
-                        "{name}: an edge {world:.4} blocks long wears {picture:.4} of its picture"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn every_face_of_the_furniture_is_wound_to_face_outward() {
-        // The rack's inside-out bug (see the test below) for every model
-        // `push_box` builds, the furniture above all: a bed turned four
-        // ways is four chances to wind a face backwards or light it as the
-        // face behind it.
-        for (name, vertices) in every_box_model() {
-            for quad in vertices.chunks_exact(4) {
-                let p = |k: usize| glam::Vec3::from_array(quad[k].position);
-                let wound = (p(1) - p(0)).cross(p(2) - p(1)).normalize();
-                let declared = [
-                    glam::Vec3::Y,
-                    glam::Vec3::NEG_Y,
-                    glam::Vec3::X,
-                    glam::Vec3::NEG_X,
-                    glam::Vec3::Z,
-                    glam::Vec3::NEG_Z,
-                ][((quad[0].light() >> 10) & 7) as usize];
-                assert!(wound.dot(declared) > 0.99, "{name}: a face wound {wound:?} is lit as {declared:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn a_bed_has_its_pillow_at_the_head_whichever_way_it_lies() {
-        // The head half is the cell behind the foot (`types::bed_partner`),
-        // and the model is turned by `bed_quarters` rather than by the
-        // facing's own count because `push_box` turns the other way round.
-        // Getting that wrong puts the pillow at the foot of every east- and
-        // west-facing bed, and nothing about the geometry is otherwise
-        // wrong -- so the test asks where the pillow is.
-        use primitive_shared::types::{bed_half, Facing};
-        let layers = crate::engine::texture::FaceLayers::empty_for_test();
-        let piece_centre = |v: &[Vertex], piece: usize| {
-            let quads = &v[piece * 24..(piece + 1) * 24];
-            let sum = quads.iter().fold(glam::Vec3::ZERO, |s, x| s + glam::Vec3::from(x.position));
-            sum / 24.0
-        };
-        let head_half = crate::logic::models::prop(crate::logic::models::Prop::BedHead);
-        let pillow = head_half.iter().position(|p| p.material == Material::Wool).unwrap();
-        let headboard = head_half.iter().position(|p| p.name == "headboard").expect("the bed has a headboard");
-        for facing in [Facing::North, Facing::East, Facing::South, Facing::West] {
-            let (mut v, mut i) = (Vec::new(), Vec::new());
-            // Unpartnered, so every box has all six faces and the piece
-            // index is the quad index over six.
-            furniture_block([0.0; 3], bed_half(facing, true), false, &layers, 0xFF, &mut v, &mut i);
-            let (dx, dz) = facing.step();
-            let toward_head = glam::Vec2::new(-dx as f32, -dz as f32);
-            // The pillow's middle is three sixteenths from the cell's, the
-            // headboard's six and a half; a turned-round bed puts either on
-            // the far side, a negative distance.
-            for (piece, what) in [(pillow, "pillow"), (headboard, "headboard")] {
-                let c = piece_centre(&v, piece);
-                let offset = glam::Vec2::new(c.x - 0.5, c.z - 0.5);
-                assert!(
-                    offset.dot(toward_head) > 0.1,
-                    "a bed facing {facing:?} has its {what} at {offset:?}, not toward its head {toward_head:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_straw_pallet_has_its_bolster_at_the_head_whichever_way_it_lies() {
-        // The pallet has no posts and no headboard: the roll of straw at one
-        // end is the whole of which way it lies, and the body is laid head
-        // toward the head half (`lying_place` on the server). Turned by the
-        // stool's count, as the one-cell heap was, every east- and
-        // west-facing pallet would put a sleeper's feet on the bolster.
-        use primitive_shared::types::{bed_half_of, Facing, BLOCK_STRAW_BED};
-        let layers = crate::engine::texture::FaceLayers::empty_for_test();
-        for facing in [Facing::North, Facing::East, Facing::South, Facing::West] {
-            let (mut v, mut i) = (Vec::new(), Vec::new());
-            // Unpartnered, so every box has all six faces.
-            furniture_block([0.0; 3], bed_half_of(BLOCK_STRAW_BED, facing, true), false, &layers, 0xFF, &mut v, &mut i);
-            let bolster = crate::logic::models::prop(crate::logic::models::Prop::StrawBedHead)
-                .iter()
-                .position(|p| p.name == "bolster")
-                .expect("the pallet has a bolster");
-            let quads = &v[bolster * 24..(bolster + 1) * 24];
-            let c = quads.iter().fold(glam::Vec3::ZERO, |s, x| s + glam::Vec3::from(x.position)) / 24.0;
-            let (dx, dz) = facing.step();
-            let toward_head = glam::Vec2::new(-dx as f32, -dz as f32);
-            let offset = glam::Vec2::new(c.x - 0.5, c.z - 0.5);
-            assert!(
-                offset.dot(toward_head) > 0.1,
-                "a pallet facing {facing:?} has its bolster at {offset:?}, not toward its head {toward_head:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_chair_has_its_back_behind_whoever_sits_in_it_whichever_way_it_faces() {
-        // The server turns a sitter to `types::seat_yaw`, which is the
-        // chair's facing; the model is turned by `bed_quarters`. If the two
-        // disagree about which way is the front, every east- and west-facing
-        // chair is sat in facing its own back -- and nothing about the
-        // geometry is otherwise wrong, so the test asks where the back is.
-        use primitive_shared::types::{faced, seat_yaw, Facing, BLOCK_CHAIR};
-        let layers = crate::engine::texture::FaceLayers::empty_for_test();
-        for facing in [Facing::North, Facing::East, Facing::South, Facing::West] {
-            let chair = faced(BLOCK_CHAIR, facing);
-            let (mut v, mut i) = (Vec::new(), Vec::new());
-            furniture_block([0.0; 3], chair, false, &layers, 0xFF, &mut v, &mut i);
-            let rail = crate::logic::models::prop(crate::logic::models::Prop::Chair)
-                .iter()
-                .position(|p| p.name == "top rail")
-                .expect("the chair has a top rail");
-            let quads = &v[rail * 24..(rail + 1) * 24];
-            let centre = quads.iter().fold(glam::Vec3::ZERO, |s, x| s + glam::Vec3::from(x.position)) / 24.0;
-            let yaw = seat_yaw(chair).expect("a chair faces a way");
-            let looking = glam::Vec2::new(yaw.cos(), yaw.sin());
-            let offset = glam::Vec2::new(centre.x - 0.5, centre.z - 0.5);
-            assert!(
-                offset.dot(looking) < -0.2,
-                "a chair facing {facing:?} has its back at {offset:?}, in front of a sitter looking along {looking:?}"
-            );
-            assert!(centre.y > 0.9, "the top rail of a chair facing {facing:?} is not at the top");
-        }
-    }
-
-    #[test]
-    fn a_model_is_lit_by_the_air_round_it_not_by_its_own_cell() {
-        // **The bug this exists for**: a drying rack drawn pitch black at
-        // night between two lit blocks. Light flooding into a rack's cell
-        // pays the rack's own opacity, so at the edge of a fire's reach the
-        // cell holds nothing while the air beside it still holds some, and
-        // the model took its own cell's light. Fixed in `model_light`.
-        use primitive_shared::types::{faced, Facing, BLOCK_DRYING_RACK, BLOCK_GRASS};
-        let rack = faced(BLOCK_DRYING_RACK, Facing::South);
-        let mut cache = super::plant_tests::cache_of(|x, y, z| match (x, y, z) {
-            (_, 0, _) => BLOCK_GRASS,
-            (8, 1, 8) => rack,
-            _ => BLOCK_AIR,
-        });
-        let at = |x: i32, y: usize, z: i32| padded_index((x + PAD) as usize, y, (z + PAD) as usize);
-        // The rack's cell: dim sky, no fire. The air east of it: firelight.
-        cache.light[at(8, 1, 8)] = 0x0B;
-        cache.light[at(9, 1, 8)] = 0x3F;
-        let mesh = super::plant_tests::mesh_of(&cache);
-        // Strictly above the turf's top at y 1 and below the rack's own
-        // top, which is where nothing but the rack has a corner.
-        let rack_vertices: Vec<_> = mesh
-            .vertices
-            .iter()
-            .filter(|v| {
-                (8.0..=9.0).contains(&v.position[0])
-                    && v.position[1] > 1.01
-                    && v.position[1] < 1.99
-                    && (8.0..=9.0).contains(&v.position[2])
-            })
-            .collect();
-        assert!(!rack_vertices.is_empty(), "the rack drew nothing");
-        for v in rack_vertices {
-            let light = v.light();
-            assert_eq!(light & 15, 15, "the rack took its own cell's sky, not the open sky over it");
-            assert_eq!((light >> 4) & 15, 3, "the rack took its own cell's firelight, not the air's beside it");
-        }
-    }
-
-    #[test]
-    fn no_block_leaves_a_hole_in_the_floor_under_it() {
-        // **The bug this exists for, found five times one block at a
-        // time.** A block whose row is a part-height cube hides the top
-        // face of whatever it stands on, which is right for a drift and a
-        // square of sky for anything drawn narrower than its cell: a dead
-        // boar, a barrel, a jug, a nest, and -- the fifth photograph -- a
-        // straw bed standing in a pale blue square in the test world's
-        // gallery. So every block there is, on one cell of turf: either the
-        // turf's top is still drawn, or what stands on it draws a roof over
-        // the whole of the cell itself.
-        use primitive_shared::types::{BLOCK_GRASS, KIND_MASK};
-        // A hundredth of a block of slack, not a thousandth: a part-height
-        // cube and a model's boxes are grown past their cell by a hair
-        // (`BITE`, an eight-hundredth) so they overlap what they touch, and
-        // with a tighter footprint every corner of a campfire fell outside
-        // it and the fire read as drawing nothing at all.
-        let footprint = |p: [f32; 3]| (8.0 - 0.01..=9.0 + 0.01).contains(&p[0]) && (8.0 - 0.01..=9.0 + 0.01).contains(&p[2]);
-        let mut holes = Vec::new();
-        for id in 1..=KIND_MASK {
-            if !primitive_shared::blocks::is_defined(id) || primitive_shared::types::is_air(id) {
-                continue;
-            }
-            let cache = super::plant_tests::cache_of(|x, y, z| match (x, y, z) {
-                (8, 0, 8) => BLOCK_GRASS,
-                (8, 1, 8) => id,
-                _ => BLOCK_AIR,
-            });
-            let mesh = super::plant_tests::mesh_of(&cache);
-            let (mut floor, mut roof) = (0.0f32, 0.0f32);
-            for tri in mesh.indices.chunks_exact(3) {
-                let v = [0, 1, 2].map(|k| &mesh.vertices[tri[k] as usize]);
-                if !v.iter().all(|x| footprint(x.position)) || (v[0].light() >> 10) & 7 != 0 {
-                    continue;
-                }
-                let p = v.map(|x| glam::Vec3::from(x.position));
-                let area = (p[1] - p[0]).cross(p[2] - p[0]).y.abs() * 0.5;
-                if p.iter().all(|q| (q.y - 1.0).abs() < 1e-4) {
-                    floor += area;
-                } else if p.iter().all(|q| q.y > 1.0 + 1e-4) {
-                    roof += area;
-                }
-            }
-            if floor < 0.999 && roof < 0.999 {
-                // What *was* drawn over the cell, so a hole can be told
-                // from a roof this count missed: face, height, and whether
-                // the triangle sits in the solid or the cut-out range.
-                let mut drawn = std::collections::BTreeSet::new();
-                for (n, tri) in mesh.indices.chunks_exact(3).enumerate() {
-                    let v = [0, 1, 2].map(|k| &mesh.vertices[tri[k] as usize]);
-                    if v.iter().all(|x| footprint(x.position)) {
-                        let ys = v.map(|x| (x.position[1] * 1000.0).round() as i32);
-                        let range = if (n * 3) < mesh.leaf_end as usize { "solid/leaf" } else { "sprite/blend" };
-                        drawn.insert(format!("face {} y {:?} {range}", (v[0].light() >> 10) & 7, ys));
-                    }
-                }
-                let above = mesh
-                    .vertices
-                    .iter()
-                    .filter(|v| footprint(v.position) && v.position[1] > 1.0 + 1e-3)
-                    .count();
-                holes.push(format!(
-                    "{} ({id}): turf top {floor:.3}, roof {roof:.3}; cover {}, cutout {}, flat {}, cross {}; \
-                     {above} vertices above the turf, indices {} (leaf_end {}, sprite_end {}); over the cell: {:?}",
-                    primitive_shared::types::block_name(id),
-                    cover_of(id),
-                    is_cutout(id),
-                    is_flat(id),
-                    is_cross(id),
-                    mesh.indices.len(),
-                    mesh.leaf_end,
-                    mesh.sprite_end,
-                    drawn.into_iter().take(12).collect::<Vec<_>>()
-                ));
-            }
-        }
-        assert!(
-            holes.is_empty(),
-            "these hide the turf's top under them and draw no roof over the cell, so the sky \
-             shows through the floor:\n  {}",
-            holes.join("\n  ")
-        );
-    }
-
-    #[test]
-    fn every_face_of_a_model_box_is_wound_to_face_outward() {
-        // **The bug this test exists for.** `push_box` wound its +Z and
-        // -Z faces backwards. `FrontFace::Ccw` therefore culled the
-        // face pointing at the player and drew the one behind it:
-        // every box of the drying rack was rendered inside-out, and
-        // what a player saw was thin bright slivers of a pole's far
-        // side standing at the model's corners like blades. Nothing
-        // about the coordinates was wrong -- so the tests that checked
-        // coordinates all passed, twice, while the model stayed broken.
-        //
-        // Winding and the light word are checked together because they
-        // are two statements of one fact. The shader turns the face
-        // index into a normal (`face_normal` in shader.wgsl); if that
-        // disagrees with the geometry, the box is lit as though it
-        // faced another way -- which is the second bug this caught, on
-        // racks that had been turned.
-        use primitive_shared::types::{faced, rack_with_hide, Facing, BLOCK_DRYING_RACK};
-        let layers = crate::engine::texture::FaceLayers::empty_for_test();
-        for facing in [Facing::North, Facing::East, Facing::South, Facing::West] {
-            for loaded in [false, true] {
-                let block = rack_with_hide(faced(BLOCK_DRYING_RACK, facing), loaded);
-                let (mut v, mut i) = (Vec::new(), Vec::new());
-                rack_block([0.0, 0.0, 0.0], block, RackColumns::Lone, &layers, 0xFF, &mut v, &mut i);
-                assert!(!v.is_empty());
-                for quad in v.chunks_exact(4) {
-                    let p = |k: usize| glam::Vec3::from_array(quad[k].position);
-                    let wound = (p(1) - p(0)).cross(p(2) - p(1)).normalize();
-                    let face = (quad[0].light() >> 10) & 7;
-                    let declared = match face {
-                        0 => glam::Vec3::Y,
-                        1 => glam::Vec3::NEG_Y,
-                        2 => glam::Vec3::X,
-                        3 => glam::Vec3::NEG_X,
-                        4 => glam::Vec3::Z,
-                        _ => glam::Vec3::NEG_Z,
-                    };
-                    assert!(
-                        wound.dot(declared) > 0.99,
-                        "{facing:?} loaded={loaded}: a face wound toward {wound:?} \
-                         carries face index {face}, which the shader reads as {declared:?}"
-                    );
-                }
-            }
-        }
-    }
-
-    /// A hide frame in every facing, bare, with a raw skin and with a cured
-    /// one: what the three tests below walk round.
-    fn laced_hides() -> Vec<(String, BlockId, Vec<Vertex>)> {
-        use primitive_shared::types::{faced, hide_frame_showing, Facing, BLOCK_HIDE_FRAME};
-        let layers = crate::engine::texture::FaceLayers::empty_for_test();
-        let mut out = Vec::new();
-        for facing in [Facing::North, Facing::East, Facing::South, Facing::West] {
-            for (state, raw, cured) in [("bare", false, false), ("raw", true, false), ("cured", false, true)] {
-                let block = hide_frame_showing(faced(BLOCK_HIDE_FRAME, facing), raw, cured);
-                let (mut v, mut i) = (Vec::new(), Vec::new());
-                rack_block([0.0; 3], block, RackColumns::Lone, &layers, 0xFF, &mut v, &mut i);
-                assert!(!v.is_empty(), "a {state} hide frame facing {facing:?} drew nothing");
-                out.push((format!("{state} {facing:?}"), block, v));
-            }
-        }
-        out
-    }
-
-    #[test]
-    fn a_laced_hide_is_drawn_exactly_where_it_is_walked_into_and_aimed_at() {
-        // **Drawn = collided.** The hide frame has been drawn three ways -- the
-        // old rack's A of poles, a skin pegged out on the ground, and now a
-        // skin laced into a standing frame -- and each time the collider and
-        // the aim have had to follow, or a player walks through a pole or into
-        // air and the cracks are drawn beside the thing being broken. So in
-        // every facing and state, what is drawn above the ground is inside the
-        // box a body walks into and a ray stops at, and that box comes to
-        // within a quarter of a sixteenth of the drawing on every side but
-        // the floor.
-        let slack = BITE * T + 1e-4;
-        let loose = 0.25 * T + slack;
-        for (name, block, v) in laced_hides() {
-            let (low, high) = extent(&v);
-            let low = low.max(glam::Vec3::new(f32::MIN, 0.0, f32::MIN));
-            let mut walked = Vec::new();
-            primitive_shared::geometry::for_each_block_box(block, 0, 0, 0, |_, _, _| BLOCK_AIR, |min, max| walked.push((min, max)));
-            let aimed = primitive_shared::geometry::block_box_for_aim(block, 0, 0, 0, false).expect("a hide frame is aimed at");
-            assert_eq!(walked, [aimed], "{name}: walked into as {walked:?} and aimed at as {aimed:?}");
-            let (min, max) = aimed;
-            for axis in 0..3 {
-                assert!(
-                    low[axis] >= min[axis] - slack && high[axis] <= max[axis] + slack,
-                    "{name}: drawn {low}..{high} out of the box {min:?}..{max:?}"
-                );
-                assert!(max[axis] - high[axis] <= loose, "{name}: the box stands {} past the drawing on axis {axis}", max[axis] - high[axis]);
-                if axis != 1 {
-                    assert!(low[axis] - min[axis] <= loose, "{name}: the box stands {} short of the drawing on axis {axis}", low[axis] - min[axis]);
-                }
-            }
-            // ...and it is a frame a body walks round: a cell tall, and thin.
-            assert!(max[1] - min[1] > primitive_shared::geometry::PLAYER_STEP_HEIGHT, "{name}: {} tall is stepped over", max[1] - min[1]);
-            assert!((max[0] - min[0]).min(max[2] - min[2]) < 3.0 * T, "{name}: {min:?}..{max:?} is not a frame's depth");
-        }
-    }
-
-    #[test]
-    fn every_face_of_a_laced_hide_is_wound_outward_and_lit_as_the_way_it_points() {
-        // The rack's inside-out bug (`every_face_of_a_model_box_is_wound_to_face_outward`)
-        // on a model whose boxes lean: the lacing runs from the skin to the
-        // poles in a zig-zag, each lace turned about one axis (`Tilt`). A leaning face points along no axis, so what the shader
-        // is told is the nearest of the six to its winding -- and the winding
-        // must point out of its own box, or `FrontFace::Ccw` culls the side a
-        // player sees and draws the one behind it.
-        for (name, _, v) in laced_hides() {
-            for (index, quad) in v.chunks_exact(4).enumerate() {
-                let p = |k: usize| glam::Vec3::from_array(quad[k].position);
-                let wound = (p(1) - p(0)).cross(p(2) - p(1));
-                assert_eq!(
-                    (quad[0].light() >> 10) & 7,
-                    crate::engine::item_model::nearest_face(wound) as u32,
-                    "{name}: face {index}, wound toward {wound:?}, is lit as another"
-                );
-                // Every box is six faces, emitted together (`push_box_moved`).
-                let first = index / 6 * 24;
-                let middle = v[first..first + 24].iter().map(|c| glam::Vec3::from_array(c.position)).sum::<glam::Vec3>() / 24.0;
-                let centre = (p(0) + p(1) + p(2) + p(3)) / 4.0;
-                assert!(wound.dot(centre - middle) > 0.0, "{name}: face {index} is wound into its own box");
-            }
-        }
-    }
-
-    #[test]
-    fn a_hide_frame_shows_loose_lacing_when_bare_and_its_skin_raw_or_cured_when_loaded() {
-        // **The skin stays in the frame until it is taken up.** It used to show
-        // on the frame only while it was raw, so the frame looked bare exactly
-        // when there was leather in it to collect (`types::HIDE_CURED`). Now:
-        // bare is the frame with its lacing hanging loose; loaded is the same
-        // frame, the lacing taut to the skin, and the skin in the hide's pictures
-        // while raw and leather's once cured -- the same boxes, so the only
-        // thing that changes as it dries is its colour.
-        use crate::logic::models::{prop, Prop};
-        use primitive_shared::types::{faced, hide_frame_showing, Facing, BLOCK_HIDE_FRAME};
-        let model = prop(Prop::HideFrame);
-        let (bare, skin) = (model.iter().filter(|p| p.bare).count(), model.iter().filter(|p| p.loaded).count());
-        let always = model.len() - bare - skin;
-        assert!(bare > 0 && skin > 0 && always >= 4 * 2, "a frame of {always} boxes, {bare} loose and {skin} of skin and taut cord");
-        let raw_skin = [Material::StretchedHide, Material::Hide];
-        let cured_skin = [Material::StretchedLeather, Material::Leather];
-        for facing in [Facing::North, Facing::East, Facing::South, Facing::West] {
-            let frame = faced(BLOCK_HIDE_FRAME, facing);
-            let quads = |block: BlockId| {
-                let (mut v, mut i) = (Vec::new(), Vec::new());
-                rack_block([0.0; 3], block, RackColumns::Lone, &crate::engine::texture::FaceLayers::empty_for_test(), 0xFF, &mut v, &mut i);
-                v.len() / 4
-            };
-            let (empty, raw, cured) = (frame, hide_frame_showing(frame, true, false), hide_frame_showing(frame, false, true));
-            assert_eq!(quads(empty), (always + bare) * 6, "{facing:?}: the bare frame is not its poles and loose lacing");
-            assert_eq!(quads(raw), (always + skin) * 6, "{facing:?}: the loaded frame is not its poles, skin and lacing");
-            assert_eq!(quads(cured), quads(raw), "{facing:?}: the skin changed shape as it cured");
-            for (block, want, not) in [(raw, raw_skin, cured_skin), (cured, cured_skin, raw_skin)] {
-                let pieces = hide_frame_pieces(block);
-                let worn: Vec<Material> = pieces.iter().filter(|p| p.loaded).map(|p| p.material).collect();
-                assert!(
-                    worn.iter().any(|m| want.contains(m)) && !worn.iter().any(|m| not.contains(m)),
-                    "{facing:?} {block:#x}: the skin wears {worn:?}"
-                );
-                assert!(pieces.iter().filter(|p| !p.loaded).all(|p| !raw_skin.contains(&p.material) && !cured_skin.contains(&p.material)));
-            }
-        }
-    }
-
-    /// **The report**: "у предметов нету 3д модели только блок или
-    /// текстура" -- a barrel held as a picture of a barrel, a table dropped
-    /// as a cube of planks. Every block that `build_mesh` draws as a model and
-    /// a player can carry has to answer `has_carried_model`, and asking must
-    /// be the same as building: a block that says yes and builds nothing is
-    /// an invisible barrel, and one that builds without saying so is never
-    /// asked.
-    #[test]
-    fn every_block_with_a_carried_model_builds_it_and_no_other_block_builds_one() {
-        use primitive_shared::types::{
-            ALL_BLOCK_IDS, BLOCK_BARREL, BLOCK_BED, BLOCK_BOUGH, BLOCK_CAMPFIRE, BLOCK_CAMPFIRE_LIT,
-            BLOCK_DRYING_RACK, BLOCK_JUG, BLOCK_STONE, BLOCK_STOOL, BLOCK_STRAW_BED, BLOCK_TABLE,
-            BLOCK_TWIG,
-        };
-        let layers = crate::engine::texture::FaceLayers::empty_for_test();
-        for &(block, name) in ALL_BLOCK_IDS {
-            let (mut v, mut i) = (Vec::new(), Vec::new());
-            let built = carried_model(block, &layers, &mut v, &mut i);
-            assert_eq!(built, has_carried_model(block), "{name}: asking and building disagree");
-            assert_eq!(built, !v.is_empty(), "{name}: built {} vertices", v.len());
-            assert_eq!(i.len(), v.len() / 4 * 6, "{name}: a model that is not made of quads");
-        }
-        for block in [
-            BLOCK_BARREL,
-            BLOCK_JUG,
-            BLOCK_BED,
-            BLOCK_TABLE,
-            BLOCK_STOOL,
-            BLOCK_STRAW_BED,
-            BLOCK_DRYING_RACK,
-            BLOCK_CAMPFIRE,
-            BLOCK_CAMPFIRE_LIT,
-            BLOCK_TWIG,
-            BLOCK_BOUGH,
-        ] {
-            assert!(
-                has_carried_model(block),
-                "{} is carried as a cube or a sprite",
-                primitive_shared::types::block_name(block)
-            );
-        }
-        // ...and a full cube is still a cube.
-        assert!(!has_carried_model(BLOCK_STONE));
-    }
-
-    /// **A carried model is lit as the world lights it, and where it is.**
-    /// Spun on the floor or swung in a hand, every face of it has to carry
-    /// the direction it actually points once it has been turned -- the
-    /// shader makes the normal out of that index, and a model-space index
-    /// welds the shading to the model, which is the bug `spun_face` and
-    /// `world_face_of` were each written for. Checked against the winding of
-    /// the corners that come out, not against the rotation that put them
-    /// there: arithmetic checked with its own arithmetic proves nothing.
-    ///
-    /// And the light is the place's, except for the fire the model carries:
-    /// the flame of a lit hearth keeps its own full block light.
-    #[test]
-    fn a_placed_carried_model_points_its_faces_where_they_went_and_takes_the_light_where_it_is() {
-        use primitive_shared::types::{ALL_BLOCK_IDS, MAX_LIGHT};
-        let layers = crate::engine::texture::FaceLayers::empty_for_test();
-        let turns = [
-            glam::Mat4::IDENTITY,
-            glam::Mat4::from_rotation_y(0.7),
-            glam::Mat4::from_rotation_y(-2.4) * glam::Mat4::from_scale(glam::Vec3::splat(0.45)),
-            // The hand's grip, pitched and turned.
-            glam::Mat4::from_rotation_y(-0.6) * glam::Mat4::from_rotation_x(0.2),
-            glam::Mat4::from_rotation_z(1.3) * glam::Mat4::from_rotation_x(-0.9),
-        ];
-        let mut checked = 0;
-        for &(block, name) in ALL_BLOCK_IDS {
-            let (mut model, mut model_indices) = (Vec::new(), Vec::new());
-            if !carried_model(block, &layers, &mut model, &mut model_indices) {
-                continue;
-            }
-            for transform in turns {
-                let (mut v, mut i) = (Vec::new(), Vec::new());
-                place_carried(&model, &model_indices, transform, (9, 2), &mut v, &mut i);
-                assert_eq!(v.len(), model.len());
-                for (placed, built) in v.chunks_exact(4).zip(model.chunks_exact(4)) {
-                    let word = placed[0].light();
-                    let fire = ((built[0].light() >> 4) & 15) as u8;
-                    assert_eq!(word & 15, 9, "{name}: the sky was not the place's");
-                    if fire == MAX_LIGHT {
-                        assert_eq!((word >> 4) & 15, MAX_LIGHT as u32, "{name}: the flame went out");
-                        // A flame faces up whichever way it is seen from:
-                        // its winding is not what lights it.
-                        continue;
-                    }
-                    assert_eq!((word >> 4) & 15, 2, "{name}: the fire was not the place's");
-                    let p = |k: usize| glam::Vec3::from_array(placed[k].position);
-                    let wound = (p(1) - p(0)).cross(p(2) - p(1));
-                    assert_eq!(
-                        (word >> 10) & 7,
-                        crate::engine::item_model::nearest_face(wound) as u32,
-                        "{name} under {transform:?}: a face wound toward {wound:?} says it points elsewhere"
-                    );
-                    checked += 1;
-                }
-            }
-        }
-        assert!(checked > 1000, "only {checked} faces were checked");
-    }
-
-    #[test]
-    fn a_meshed_rack_is_made_of_planar_axis_aligned_quads() {
-        // The fins bug: in the world -- though not when the model
-        // emitter was called on its own -- a rack grew paper-thin sails
-        // off its pole tops and bar ends. A sail is a quad whose four
-        // corners are not in one axis-aligned plane, so that is the
-        // thing to assert.
-        use primitive_shared::types::{faced, Facing, BLOCK_DRYING_RACK, BLOCK_GRASS};
-        let pos = ChunkPos::new(0, 0);
-        let mut blocks = vec![BLOCK_AIR; CHUNK_VOLUME];
-        for z in 0..CHUNK_SIZE_Z {
-            for x in 0..CHUNK_SIZE_X {
-                blocks[Chunk::index(x, 0, z)] = BLOCK_GRASS;
-            }
-        }
-        blocks[Chunk::index(4, 1, 8)] = faced(BLOCK_DRYING_RACK, Facing::South);
-        let mut chunks = ChunkManager::new(4);
-        chunks.insert(Chunk { pos, blocks });
-        let mut light = LightMap::new();
-        light.load_chunk(&chunks, pos);
-        let out = mesh_it(&chunks, &light, pos);
-
-        let mut rack_quads = 0;
-        for quad in out.vertices.chunks_exact(4) {
-            // Anything above the grass in the rack's neighbourhood is
-            // the rack's own geometry -- and all of it must stay in
-            // the rack's cell. The fins were exactly this: real quads
-            // standing in the air beside the block they belong to.
-            let above_grass = quad.iter().any(|v| v.position[1] > 1.0 + 1e-3);
-            let near = quad.iter().any(|v| {
-                (2.0..=7.0).contains(&v.position[0]) && (6.0..=11.0).contains(&v.position[2])
-            });
-            if !above_grass || !near {
-                continue;
-            }
-            rack_quads += 1;
-            let span = |axis: usize| {
-                let lo = quad.iter().map(|v| v.position[axis]).fold(f32::MAX, f32::min);
-                let hi = quad.iter().map(|v| v.position[axis]).fold(f32::MIN, f32::max);
-                hi - lo
-            };
-            let planar = (0..3).any(|axis| span(axis) < 1e-4);
-            assert!(
-                planar,
-                "a twisted quad in the rack: {:?}",
-                quad.iter().map(|v| v.position).collect::<Vec<_>>()
-            );
-            for v in quad {
-                let slack = BITE * T + 1e-3; // the seam bite; see `push_box`
-                assert!(
-                    (4.0 - slack..=5.0 + slack).contains(&v.position[0])
-                        && (1.0 - slack..=2.0 + slack).contains(&v.position[1])
-                        && (8.0 - slack..=9.0 + slack).contains(&v.position[2]),
-                    "the rack left its cell: {:?}",
-                    quad.iter().map(|v| v.position).collect::<Vec<_>>()
-                );
-            }
-        }
-        assert!(rack_quads >= 20, "only {rack_quads} rack quads; the fixture is wrong");
-
-        // ...and the indices must agree with the vertices: a triangle
-        // stitched between two far-apart quads is exactly the kind of
-        // paper sail the vertex check above can never see.
-        //
-        // **Flat, not small.** This used to bound how far a triangle
-        // could reach, which caught a sail because a sail is long. It
-        // cannot any more: the grass floor under the rack merges into
-        // rectangles that legitimately span the chunk (see
-        // `MERGE_COPLANAR_FACES`), so length stopped being evidence of
-        // anything. What a sail actually is, and what a merged rectangle
-        // never is, is a triangle that is not flat against one of the
-        // three axes -- so that is what is checked now, which is also
-        // what this test is called.
-        for triangle in out.indices.chunks_exact(3) {
-            let p: Vec<[f32; 3]> = triangle
-                .iter()
-                .map(|&i| out.vertices[i as usize].position)
-                .collect();
-            let flat = (0..3).any(|axis| {
-                (p[0][axis] - p[1][axis]).abs() < 1e-3 && (p[0][axis] - p[2][axis]).abs() < 1e-3
-            });
-            assert!(
-                flat,
-                "a triangle lies across all three axes: {p:?} (indices {triangle:?})"
-            );
-        }
-    }
-
-    #[test]
-    fn a_lit_hearth_grows_two_crossing_sheets_of_flame() {
-        // **The fire is drawn the way a tuft of grass is.** It used to
-        // be a picture on the top face of a block four pixels tall,
-        // which from standing height is a bright smear on the ground.
-        //
-        // Two quads, and -- the part that is easy to get wrong -- two
-        // *different* pictures on them. One picture on both is the same
-        // silhouette at right angles to itself, which reads as a
-        // cardboard X from every angle except the two diagonals.
-        use primitive_shared::types::{BLOCK_CAMPFIRE, BLOCK_CAMPFIRE_LIT};
-        let mesh_with = |block: primitive_shared::types::BlockId| {
-            let pos = ChunkPos::new(0, 0);
-            let mut blocks = vec![BLOCK_AIR; CHUNK_VOLUME];
-            blocks[Chunk::index(4, 8, 4)] = primitive_shared::types::BLOCK_STONE;
-            blocks[Chunk::index(4, 9, 4)] = block;
-            let mut chunks = ChunkManager::new(4);
-            chunks.insert(Chunk { pos, blocks });
-            let mut light = LightMap::new();
-            light.load_chunk(&chunks, pos);
-            mesh_it(&chunks, &light, pos)
-        };
-
-        let lit = mesh_with(BLOCK_CAMPFIRE_LIT);
-        let cold = mesh_with(BLOCK_CAMPFIRE);
-        // The sprite pass is where cut-out geometry goes.
-        let sprites = (lit.sprite_end - lit.leaf_end) as usize;
-        assert_eq!(sprites, 12, "a lit hearth should add two quads of flame");
-        assert_eq!(
-            cold.sprite_end - cold.leaf_end,
-            0,
-            "an unlit fire is burning"
-        );
-
-        // The two quads wear different layers, and both are flames.
-        let layers = crate::engine::texture::FaceLayers::empty_for_test();
-        let (a, b) = (layers.flame(0), layers.flame(1));
-        assert_ne!(a, b, "both quads of the fire wear the same picture");
-        let flame_vertices: Vec<&Vertex> = lit
-            .vertices
-            .iter()
-            .filter(|v| v.tex_layer() == a || v.tex_layer() == b)
-            .collect();
-        assert_eq!(flame_vertices.len(), 8, "two quads is eight corners");
-        assert_eq!(
-            flame_vertices.iter().filter(|v| v.tex_layer() == a).count(),
-            4,
-            "the two sheets are not one quad each"
-        );
-
-        // ...and it stands *up*, out of the stones rather than lying on
-        // them: the block is a quarter of a cell and the flame reaches
-        // most of the way to the ceiling.
-        let feet = flame_vertices.iter().map(|v| v.position[1]).fold(f32::MAX, f32::min);
-        let tips = flame_vertices.iter().map(|v| v.position[1]).fold(f32::MIN, f32::max);
-        assert!(feet >= 9.0, "the flame starts below the hearth: {feet}");
-        assert!(tips > feet + 0.5, "the flame is flat: {feet} to {tips}");
-        assert!(tips < 10.2, "the flame grew through the ceiling: {tips}");
-    }
-
-    #[test]
-    fn a_chunk_a_million_blocks_out_is_meshed_at_the_same_numbers_as_one_at_the_origin() {
-        // **The bug this test exists for.** A vertex used to carry its
-        // absolute place in the world. An `f32` a million blocks from
-        // the origin has about six centimetres between one representable
-        // value and the next, so out where players actually go the mesh
-        // itself was quantised: block faces stopped meeting, the texture
-        // filter's derivatives went to noise, and the whole world
-        // shimmered as the camera moved. It is the one bug in this game
-        // that gets *worse* the further you play.
-        //
-        // The fix is that a vertex now says where it is inside its own
-        // chunk and the draw says where the chunk is (see
-        // `Vertex::instance_layout`), so the two chunks below have to
-        // come out byte for byte identical.
-        let far = ChunkPos::new(62_500, -62_500); // a million blocks out
-        let near = ChunkPos::new(0, 0);
-        let mesh_at = |pos: ChunkPos| {
-            let mut blocks = vec![BLOCK_AIR; CHUNK_VOLUME];
-            for z in 0..CHUNK_SIZE_Z {
-                for x in 0..CHUNK_SIZE_X {
-                    blocks[Chunk::index(x, 8, z)] = primitive_shared::types::BLOCK_STONE;
-                }
-            }
-            let mut chunks = ChunkManager::new(4);
-            chunks.insert(Chunk { pos, blocks });
-            let mut light = LightMap::new();
-            light.load_chunk(&chunks, pos);
-            mesh_it(&chunks, &light, pos)
-        };
-        let there = mesh_at(far);
-        let here = mesh_at(near);
-        assert!(!here.vertices.is_empty(), "the fixture drew nothing");
-        assert_eq!(
-            there.vertices.len(),
-            here.vertices.len(),
-            "a chunk a million blocks out is a different amount of geometry"
-        );
-        for (a, b) in there.vertices.iter().zip(here.vertices.iter()) {
-            assert_eq!(
-                a.position, b.position,
-                "the same block came out at different coordinates at {far:?} and {near:?}"
-            );
-        }
-        // ...and every one of those numbers is small, which is the whole
-        // property. A padded neighbourhood reaches one block either side
-        // of the chunk.
-        for vertex in &there.vertices {
-            for axis in vertex.position {
-                assert!(
-                    axis.abs() <= 400.0,
-                    "a vertex still carries a world coordinate: {:?}",
-                    vertex.position
-                );
-            }
-        }
-    }
-
-    /// "у листвы, когда стоит рядом с неполным, чернеет бок": a face takes
-    /// its light from the cell it looks into, and the cell of a lip, a slab,
-    /// a step or a bite -- anything that stops light and does not fill its
-    /// cell -- was left at nought by the flood under open noon sky. The side
-    /// of a column of leaves beside the lip of a slope was drawn black from
-    /// its foot up; the next block of turf up the slope and the water beside
-    /// a slab were dimmed the same way. Through the real flood
-    /// (`lighting::holds_light`) and the real mesher, every such face now
-    /// takes the daylight standing over the partial block.
-    #[test]
-    fn a_face_beside_a_partial_block_is_lit_by_the_air_over_its_top() {
-        use primitive_shared::dig::{self, Side};
-        use primitive_shared::types::{
-            faced, Facing, BLOCK_DIRT, BLOCK_GRASS, BLOCK_LEAVES, BLOCK_PLANK_STAIRS, BLOCK_THATCH_ROOF,
-            BLOCK_TILE_SLAB,
-        };
-        let partials = [
-            ("a lip a quarter down", dig::lowered(BLOCK_GRASS, 3)),
-            ("a lip three quarters down", dig::lowered(BLOCK_GRASS, 1)),
-            ("a heap", dig::heaped(BLOCK_DIRT)),
-            ("a side bite", dig::next_bite(BLOCK_DIRT, Side::PosZ).expect("dirt bites")),
-            ("a slab", BLOCK_TILE_SLAB),
-            ("a step", faced(BLOCK_PLANK_STAIRS, Facing::South)),
-            ("a roof", faced(BLOCK_THATCH_ROOF, Facing::East)),
-        ];
-        let pos = ChunkPos::new(0, 0);
-        for (what, partial) in partials {
-            for (beside, block) in [("leaves", BLOCK_LEAVES), ("a whole block", BLOCK_DIRT), ("water", BLOCK_WATER)] {
-                let mut blocks = vec![BLOCK_AIR; CHUNK_VOLUME];
-                for z in 0..CHUNK_SIZE_Z {
-                    for x in 0..CHUNK_SIZE_X {
-                        blocks[Chunk::index(x, 0, z)] = BLOCK_DIRT;
-                        blocks[Chunk::index(x, 1, z)] = BLOCK_GRASS;
-                    }
-                }
-                // The partial at (4, 2, 4); what looks into it north of it.
-                blocks[Chunk::index(4, 2, 4)] = partial;
-                blocks[Chunk::index(4, 2, 5)] = block;
-                let mut chunks = ChunkManager::new(4);
-                chunks.insert(Chunk { pos, blocks });
-                let mut light = LightMap::new();
-                light.load_chunk(&chunks, pos);
-                let mesh = mesh_it(&chunks, &light, pos);
-                // Its face toward the partial: facing -Z, in the plane z = 5.
-                let face: Vec<_> = mesh
-                    .vertices
-                    .iter()
-                    .filter(|v| {
-                        (v.light() >> 10) & 7 == 5
-                            && (v.position[2] - 5.0).abs() < 1e-4
-                            && (4.0..=5.0).contains(&v.position[0])
-                            && (2.0..=3.0).contains(&v.position[1])
-                    })
-                    .collect();
-                assert!(!face.is_empty(), "{beside} beside {what} drew no face toward it");
-                for v in face {
-                    assert!(
-                        v.light() & 15 >= 12,
-                        "{beside} beside {what} is lit at sky {} where it looks into the partial's cell",
-                        v.light() & 15
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_lake_at_the_edge_of_the_world_grows_no_walls() {
-        const SURFACE: usize = 19;
-        let (chunks, light, pos) = lone_water_chunk(SURFACE);
-        let mesh = mesh_it(&chunks, &light, pos);
-
-        let water_indices = mesh.indices.len() as u32 - mesh.sprite_end;
-        // Only the surface should be drawn: one quad per column, six
-        // indices each. Water against water is culled, the bottom is
-        // against the world floor, and all four sides face chunks we do
-        // not have -- which is the case this test exists for. Before the
-        // fix those sides added 4 x 16 x 20 quads of bright blue sheet.
-        let expected = (CHUNK_SIZE_X * CHUNK_SIZE_Z * 6) as u32;
-        assert_eq!(
-            water_indices, expected,
-            "expected only the lake surface, got {} quads",
-            water_indices / 6
-        );
-    }
-
-    #[test]
-    fn the_walls_appear_once_the_neighbour_actually_arrives_and_is_dry() {
-        // The other half of the contract: suppressing the faces must not
-        // mean they are gone for good. Give the lake a dry neighbour and
-        // the shoreline has to be drawn.
-        const SURFACE: usize = 19;
-        let (mut chunks, mut light, pos) = lone_water_chunk(SURFACE);
-        let before = {
-            let mesh = mesh_it(&chunks, &light, pos);
-            mesh.indices.len() as u32 - mesh.sprite_end
-        };
-
-        let dry = ChunkPos::new(1, 0);
-        chunks.insert(Chunk {
-            pos: dry,
-            blocks: vec![BLOCK_AIR; CHUNK_VOLUME],
-        });
-        light.load_chunk(&chunks, dry);
-
-        let after = {
-            let mesh = mesh_it(&chunks, &light, pos);
-            mesh.indices.len() as u32 - mesh.sprite_end
-        };
-        assert!(
-            after > before,
-            "the shoreline facing the new chunk was never drawn ({before} then {after})"
-        );
-    }
-
-    #[test]
-    fn opaque_terrain_still_closes_itself_off_at_the_frontier() {
-        // Solid blocks keep drawing into the unknown: the face is hidden
-        // the moment the neighbour lands, and until then a wall is how
-        // the edge of the world should look.
-        let pos = ChunkPos::new(0, 0);
-        let mut blocks = vec![BLOCK_AIR; CHUNK_VOLUME];
-        for z in 0..CHUNK_SIZE_Z {
-            for x in 0..CHUNK_SIZE_X {
-                blocks[Chunk::index(x, 5, z)] = primitive_shared::types::BLOCK_STONE;
-            }
-        }
-        let mut chunks = ChunkManager::new(4);
-        chunks.insert(Chunk { pos, blocks });
-        let mut light = LightMap::new();
-        light.load_chunk(&chunks, pos);
-
-        let mesh = mesh_it(&chunks, &light, pos);
-        // Top and bottom are 256 faces each; the four edges add 16 more
-        // apiece, and those are the ones that would vanish if opaque
-        // blocks were culled against unknown territory too.
-        //
-        // **Faces, not quads.** A flat slab is the best case merging
-        // has: its top is one rectangle and so is its bottom, so a quad
-        // count here would read six and say nothing about culling. What
-        // the test means is how much surface exists, which is the area
-        // the quads cover. See `MERGE_COPLANAR_FACES`.
-        let solid = &mesh.indices[..mesh.solid_index_count as usize];
-        let faces: f32 = solid
-            .chunks_exact(6)
-            .map(|triangles| {
-                let base = *triangles.iter().min().expect("six indices") as usize;
-                let quad = &mesh.vertices[base..base + 4];
-                (0..3)
-                    .map(|axis| {
-                        let values = quad.iter().map(|v| v.position[axis]);
-                        let lo = values.clone().fold(f32::MAX, f32::min);
-                        (values.fold(f32::MIN, f32::max) - lo).round().max(1.0)
-                    })
-                    .product::<f32>()
-            })
-            .sum();
-        assert!(
-            faces > (CHUNK_SIZE_X * CHUNK_SIZE_Z * 2) as f32,
-            "the slab's edges were culled away: {faces} faces"
-        );
-    }
-}
+#[path = "mesh_frontier_tests.rs"]
+mod frontier_tests;
 
 #[cfg(test)]
-mod uv_and_light_tests {
-    use super::*;
-    use crate::engine::texture::FaceLayers;
-    use primitive_shared::types::BLOCK_STONE;
-
-    #[test]
-    fn every_vertical_face_has_the_texture_top_at_the_top() {
-        // v = 0 is the top of the image. A corner at y = 1 (the top edge
-        // of the block) must therefore map to v = 0 on all four sides.
-        // Getting this wrong is what put the grass strip on its side.
-        for face in [2usize, 3, 4, 5] {
-            let top = face_uv(face, [0.0, 1.0, 0.0]);
-            let bottom = face_uv(face, [0.0, 0.0, 0.0]);
-            assert_eq!(top[1], 0.0, "face {face}: block top should be image top");
-            assert_eq!(bottom[1], 1.0, "face {face}: block bottom should be image bottom");
-        }
-    }
-
-    #[test]
-    fn side_faces_are_not_rotated() {
-        // The two bottom corners of a side face must share v, and differ
-        // in u. Before the fix, u followed the vertical axis on the
-        // east/west faces, which rotated those textures by 90 degrees.
-        for (face, a, b) in [
-            (2usize, [1.0, 0.0, 0.0], [1.0, 0.0, 1.0]), // +X: varies in z
-            (3usize, [0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), // -X: varies in z
-            (4usize, [0.0, 0.0, 1.0], [1.0, 0.0, 1.0]), // +Z: varies in x
-            (5usize, [0.0, 0.0, 0.0], [1.0, 0.0, 0.0]), // -Z: varies in x
-        ] {
-            let uv_a = face_uv(face, a);
-            let uv_b = face_uv(face, b);
-            assert_eq!(uv_a[1], uv_b[1], "face {face}: both corners are on the bottom edge");
-            assert_ne!(uv_a[0], uv_b[0], "face {face}: u must run along the face");
-        }
-    }
-
-    #[test]
-    fn each_face_covers_the_whole_texture_exactly_once() {
-        // All four corners must map to the four distinct corners of the
-        // image -- no duplicates (degenerate mapping), nothing outside.
-        let face_defs = faces();
-        for (face_index, face) in face_defs.iter().enumerate() {
-            let mut seen: Vec<[i32; 2]> = face
-                .corners
-                .iter()
-                .map(|c| {
-                    let uv = face_uv(face_index, *c);
-                    assert!((0.0..=1.0).contains(&uv[0]) && (0.0..=1.0).contains(&uv[1]));
-                    [uv[0] as i32, uv[1] as i32]
-                })
-                .collect();
-            seen.sort();
-            seen.dedup();
-            assert_eq!(seen.len(), 4, "face {face_index} maps corners ambiguously");
-        }
-    }
-
-    #[test]
-    fn opposite_side_faces_read_the_same_way_round() {
-        // Standing outside the block, the +Z and -Z faces should both
-        // show the texture the right way round rather than one being a
-        // mirror of the other. Their u axes therefore run opposite ways
-        // in world space.
-        let south_left = face_uv(4, [0.0, 0.0, 1.0])[0];
-        let north_left = face_uv(5, [1.0, 0.0, 0.0])[0];
-        assert_eq!(south_left, 0.0);
-        assert_eq!(north_left, 0.0);
-    }
-
-    /// The 3x3 ring the face loop gathers, with every cell the same.
-    fn lit_ring(sky: u8, block: u8) -> [[u8; 3]; 3] {
-        [[(sky & 0x0F) | ((block & 0x0F) << 4); 3]; 3]
-    }
-
-    #[test]
-    fn corner_light_averages_open_neighbours() {
-        let ring = lit_ring(8, 4);
-        let (sky, block) = corner_light(&ring, 2, 2, false, false, false);
-        assert_eq!((sky, block), (8, 4), "a uniformly lit area averages to itself");
-    }
-
-    #[test]
-    fn corner_light_ignores_opaque_neighbours_instead_of_counting_them_as_dark() {
-        // With one side walled off, the average must stay at the open
-        // cells' level. Counting the wall as 0 would smear a shadow
-        // along every wall base.
-        let mut ring = lit_ring(12, 0);
-        // Darken the cell we're about to call opaque, to prove it is
-        // skipped rather than averaged in.
-        ring[2][1] = 0;
-        let (sky, _) = corner_light(&ring, 2, 2, true, false, false);
-        assert_eq!(sky, 12, "opaque neighbours must not drag the average down");
-    }
-
-    #[test]
-    fn corner_light_varies_across_a_gradient() {
-        // The whole point of smooth lighting: two corners of the same
-        // face sitting in different light must come out different.
-        let mut ring = lit_ring(0, 0);
-        for (ia, row) in ring.iter_mut().enumerate() {
-            for cell in row.iter_mut() {
-                *cell = ia as u8 * 6;
-            }
-        }
-        let left = corner_light(&ring, 0, 1, false, false, false);
-        let right = corner_light(&ring, 2, 1, false, false, false);
-        assert!(
-            left.0 < right.0,
-            "smooth lighting should follow the gradient ({} vs {})",
-            left.0,
-            right.0
-        );
-    }
-
-    #[test]
-    fn the_ring_a_face_gathers_is_the_one_its_corners_read() {
-        // The refactor this guards: AO and smooth light used to sample
-        // the world per corner, and now read a ring gathered once per
-        // face. A ring indexed the wrong way round would put each
-        // corner's shading on the opposite corner -- which looks like
-        // lighting, just wrong, and no other test would notice.
-        //
-        // A wall on one side of an otherwise open face: the two corners
-        // against the wall must come out darker than the two away from
-        // it.
-        let cache = cache_with_wall();
-        let layers = FaceLayers::empty_for_test();
-        let mut out = MeshBuffers::default();
-        build_mesh(ChunkPos::new(0, 0), &cache, &layers, &primitive_shared::worldgen::WorldGen::new(0), &mut out);
-
-        // The top face of the block at (5, 5, 5): its corners at x = 6
-        // touch the wall at x = 6, the ones at x = 5 do not.
-        let top_face = faces()
-            .iter()
-            .position(|f| f.neighbor == [0, 1, 0])
-            .expect("no upward face") as u32;
-        let ao_of = |v: &Vertex| (v.light() >> 8) & 0x3;
-        let top: Vec<&Vertex> = out
-            .vertices
-            .iter()
-            .filter(|v| (v.light() >> 10) & 0x7 == top_face)
-            .filter(|v| v.position[1] == 6.0)
-            .filter(|v| v.position[0] >= 5.0 && v.position[0] <= 6.0)
-            .filter(|v| v.position[2] >= 5.0 && v.position[2] <= 6.0)
-            .collect();
-        assert_eq!(top.len(), 4, "expected one quad on top of the block");
-        let against_wall: Vec<u32> = top
-            .iter()
-            .filter(|v| v.position[0] == 6.0)
-            .map(|v| ao_of(v))
-            .collect();
-        let away: Vec<u32> = top
-            .iter()
-            .filter(|v| v.position[0] == 5.0)
-            .map(|v| ao_of(v))
-            .collect();
-        assert_eq!(against_wall.len(), 2);
-        assert_eq!(away.len(), 2);
-        assert!(
-            against_wall.iter().max() < away.iter().min(),
-            "the corners beside the wall are not the darkened ones: {against_wall:?} vs {away:?}"
-        );
-    }
-
-    /// One block to mesh, with a wall of stone one cell to its +x side.
-    fn cache_with_wall() -> Neighbourhood {
-        let mut cache = Neighbourhood::default();
-        for cell in cache.light.iter_mut() {
-            *cell = 0x0F;
-        }
-        cache.blocks[padded_index(5 + PAD as usize, 5, 5 + PAD as usize)] = BLOCK_STONE;
-        for y in 5..8 {
-            cache.blocks[padded_index(6 + PAD as usize, y, 5 + PAD as usize)] = BLOCK_STONE;
-        }
-        cache.recompute_ceiling();
-        cache
-    }
-}
+#[path = "mesh_uv_and_light_tests.rs"]
+mod uv_and_light_tests;
 
 #[cfg(test)]
-mod turned_texture_tests {
-    use super::*;
-    use primitive_shared::types::{texture_turns, BLOCK_GRASS, BLOCK_LOG, BLOCK_STONE};
-
-    /// The four corners a face is mapped with.
-    fn corners_of(face: usize, turn: u32) -> Vec<[i32; 2]> {
-        let face_defs = faces();
-        let mut out: Vec<[i32; 2]> = face_defs[face]
-            .corners
-            .iter()
-            .map(|c| {
-                let uv = turned_uv(face_uv(face, *c), turn);
-                [uv[0] as i32, uv[1] as i32]
-            })
-            .collect();
-        out.sort();
-        out
-    }
-
-    #[test]
-    fn a_turn_still_fits_the_two_bits_the_vertex_has() {
-        // The whole reason rotation is free. If a turn ever produced a
-        // coordinate that was not 0 or 1, the packing would silently
-        // round it and the texture would come out mapped to a corner.
-        for face in 0..6 {
-            for turn in 0..8 {
-                for corner in faces()[face].corners.iter() {
-                    let uv = turned_uv(face_uv(face, *corner), turn);
-                    for component in uv {
-                        assert!(
-                            component == 0.0 || component == 1.0,
-                            "face {face} turn {turn} produced {uv:?}"
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn every_turn_still_covers_the_whole_texture_exactly_once() {
-        // A rotation is a permutation of the four corners, so it has to
-        // stay one: a turn that mapped two corners to the same place
-        // would fold the texture over itself.
-        for face in 0..6 {
-            let straight = corners_of(face, 0);
-            for turn in 1..4 {
-                let turned = corners_of(face, turn);
-                assert_eq!(turned.len(), 4);
-                assert_eq!(
-                    turned, straight,
-                    "face {face} turn {turn} does not cover the same four corners"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn four_quarter_turns_come_back_to_where_they_started() {
-        let uv = [1.0, 0.0];
-        let once = turned_uv(uv, 1);
-        assert_ne!(once, uv, "a quarter turn did nothing");
-        assert_eq!(turned_uv(turned_uv(turned_uv(once, 1), 1), 1), uv);
-        // ...and the count wraps rather than running off the end.
-        assert_eq!(turned_uv(uv, 4), turned_uv(uv, 0));
-        assert_eq!(turned_uv(uv, 7), turned_uv(uv, 3));
-    }
-
-    #[test]
-    fn a_wall_a_player_squared_off_is_laid_all_one_way() {
-        // The rule that replaced the one this module was written for.
-        // Turning each face by a hash breaks up a hillside, and it
-        // breaks up a wall exactly as thoroughly -- so a floor of stone
-        // the player laid by hand came out as a patchwork of the same
-        // texture at four different angles. What the game scatters may
-        // turn; what a player builds may not.
-        let out = super::transparency_tests::mesh_of(&super::transparency_tests::cache_of(
-            |_, y, _| if y < 4 { BLOCK_STONE } else { BLOCK_AIR },
-        ));
-        let laid: std::collections::HashSet<[i32; 2]> = out
-            .vertices
-            .iter()
-            .filter(|v| v.position[1] == 4.0)
-            .map(|v| {
-                let uv = v.uv();
-                [uv[0] as i32, uv[1] as i32]
-            })
-            .collect();
-        // Four corners, one orientation: exactly the four UVs of the
-        // unit square, not eight or twelve of them.
-        assert_eq!(laid.len(), 4, "a field of stone was laid every which way");
-    }
-
-    #[test]
-    fn what_has_an_up_is_left_alone_and_so_is_what_gets_built_with() {
-        // A plank turned sideways or a log lying across its own grain
-        // was always worse than the repetition it hid. Building blocks
-        // are now on the same list, and for the same kind of reason:
-        // two of them side by side have to match.
-        for id in [BLOCK_LOG, BLOCK_GRASS, BLOCK_STONE, primitive_shared::types::BLOCK_DIRT] {
-            for face in 0..6 {
-                assert!(!texture_turns(id, face), "{id} turned on face {face}");
-            }
-        }
-        // What is scattered rather than built still turns: you cannot
-        // build a wall out of pebbles, and a hundred of them all facing
-        // the same way is a lattice.
-        assert!(texture_turns(primitive_shared::types::BLOCK_PEBBLE, 0));
-        assert!(texture_turns(primitive_shared::types::BLOCK_FLINT, 0));
-    }
-}
+#[path = "mesh_turned_texture_tests.rs"]
+mod turned_texture_tests;
 
 #[cfg(test)]
-mod transparency_tests {
-    use super::*;
-    use crate::engine::texture::FaceLayers;
-    use primitive_shared::types::{
-        BLOCK_LEAVES, BLOCK_STONE, BLOCK_WATER, CHUNK_VOLUME,
-    };
-
-    /// Fills a neighbourhood directly, bypassing the world, so these
-    /// tests exercise the geometry split rather than chunk loading.
-    pub(super) fn cache_of(fill: impl Fn(i32, i32, i32) -> BlockId) -> Neighbourhood {
-        let mut cache = Neighbourhood::default();
-        for pz in 0..PADDED_Z {
-            for px in 0..PADDED_X {
-                for y in 0..CHUNK_SIZE_Y {
-                    cache.blocks[padded_index(px, y, pz)] = fill(
-                        px as i32 - PAD,
-                        y as i32,
-                        pz as i32 - PAD,
-                    );
-                    cache.light[padded_index(px, y, pz)] = 0x0F;
-                }
-            }
-        }
-        cache.recompute_ceiling();
-        cache
-    }
-
-    pub(super) fn mesh_of(cache: &Neighbourhood) -> MeshBuffers {
-        let mut out = MeshBuffers::default();
-        build_mesh(ChunkPos::new(0, 0), cache, &FaceLayers::empty_for_test(), &primitive_shared::worldgen::WorldGen::new(0), &mut out);
-        out
-    }
-
-    #[test]
-    fn a_block_with_a_bite_out_of_it_is_drawn_exactly_where_it_is_collided() {
-        // **The one property a partial block has to have.** A dug block is
-        // one box (`dig::bite_box`), the collider stops at that box
-        // (`geometry::block_box`) and the mesher draws it -- and if the two
-        // ever part company the player sees a wall they can walk through,
-        // or walks into rock that is not there. Both come from the same
-        // function, and this is what says the drawing still does.
-        //
-        // The slack is the hair a part-height cube is grown by, which is
-        // why the cube's own faces never crack against the wall beside it
-        // (`reach`).
-        use primitive_shared::dig;
-        const AT: (i32, i32, i32) = (8, 4, 8);
-        let slack = BITE * T + 1e-4;
-        for side in [
-            dig::Side::PosX,
-            dig::Side::NegX,
-            dig::Side::PosY,
-            dig::Side::NegY,
-            dig::Side::PosZ,
-            dig::Side::NegZ,
-        ] {
-            let mut block = BLOCK_STONE;
-            while let Some(next) = dig::next_bite(block, side) {
-                block = next;
-                let mesh = mesh_of(&cache_of(|x, y, z| if (x, y, z) == AT { block } else { BLOCK_AIR }));
-                assert!(!mesh.vertices.is_empty(), "{side:?} at {block:#x} drew nothing at all");
-                let (min, max) = primitive_shared::geometry::block_box(block, AT.0, AT.1, AT.2)
-                    .expect("a block with rock left in it is collided");
-                for v in &mesh.vertices {
-                    for axis in 0..3 {
-                        assert!(
-                            v.position[axis] >= min[axis] - slack && v.position[axis] <= max[axis] + slack,
-                            "{side:?} at {block:#x}: a vertex at {:?} is outside the box {min:?}..{max:?}",
-                            v.position
-                        );
-                    }
-                }
-                // ...and the whole of the box is drawn, not a face of it:
-                // the rock reaches every wall of what a player walks into.
-                for axis in 0..3 {
-                    let lo = mesh.vertices.iter().fold(f32::MAX, |a, v| a.min(v.position[axis]));
-                    let hi = mesh.vertices.iter().fold(f32::MIN, |a, v| a.max(v.position[axis]));
-                    assert!(
-                        (lo - min[axis]).abs() <= slack && (hi - max[axis]).abs() <= slack,
-                        "{side:?} at {block:#x}: axis {axis} is drawn {lo}..{hi} and collided {}..{}",
-                        min[axis],
-                        max[axis]
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_bite_opens_the_faces_of_the_blocks_round_it() {
-        // A wall of stone with one cell quarried from the +X side: the
-        // cells beside, above and below the bite share a wall with it that
-        // is no longer covered, and each has to draw that wall or the
-        // player is looking into a hole with nothing in it. This is the
-        // cover byte doing its job -- a dug block hides nothing
-        // (`types::is_opaque`) -- and it is the answer that stops a bite
-        // being a window through the hillside.
-        use primitive_shared::dig;
-        const AT: (i32, i32, i32) = (8, 4, 8);
-        let wall = |dug: BlockId| {
-            move |x: i32, y: i32, z: i32| {
-                if (2..14).contains(&x) && (2..8).contains(&y) && (2..14).contains(&z) {
-                    if (x, y, z) == AT { dug } else { BLOCK_STONE }
-                } else {
-                    BLOCK_AIR
-                }
-            }
-        };
-        let solid = mesh_of(&cache_of(wall(BLOCK_STONE))).vertices.len();
-        let bitten = dig::next_bite(BLOCK_STONE, dig::Side::PosX).unwrap();
-        let opened = mesh_of(&cache_of(wall(bitten))).vertices.len();
-        assert!(
-            opened > solid,
-            "a bite inside a solid wall drew {opened} vertices and the whole wall drew {solid}:              the faces the bite opened were culled"
-        );
-    }
-
-    #[test]
-    fn a_palm_trunk_leans_one_way_and_never_steps_back_toward_its_root() {
-        // **"Palm trunks are zigzag staircases."** A palm leans by stepping
-        // sideways at one height, and every piece used to be drawn as a post
-        // with an arm to each neighbour, so each step was a right-angled Z of
-        // bark: up, out a whole cell, up. See `palm::palm_course`.
-        //
-        // The mechanism, checked on what is emitted: the trunk comes out as
-        // boxes, and taken bottom to top their middles must move only toward
-        // the lean, never more than a slice's worth at once, never sideways
-        // across it, and start over the root and finish under the crown.
-        // The generator's own palms (`worldgen::palm_cells`), every height
-        // and both bend heights, leaning each way.
-        use primitive_shared::types::{block_kind, BLOCK_PALM_TRUNK};
-        const ROOT: (i32, i32) = (7, 7);
-        const GROUND: i32 = 20;
-        for variant in 0u32..32 {
-            for lean in [(1, 0), (0, 1), (-1, 0), (0, -1)] {
-                let trunk: Vec<((i32, i32, i32), BlockId)> = primitive_shared::worldgen::palm_cells(variant, lean)
-                    .into_iter()
-                    .filter(|(_, id)| block_kind(*id) == BLOCK_PALM_TRUNK)
-                    .map(|((dx, dy, dz), id)| ((ROOT.0 + dx, GROUND + dy, ROOT.1 + dz), id))
-                    .collect();
-                let top = trunk.iter().map(|((_, y, _), _)| *y).max().expect("a palm has a trunk");
-                let crown = trunk.iter().find(|((_, y, _), _)| *y == top).map(|((x, _, z), _)| (*x, *z)).unwrap();
-                let out = mesh_of(&cache_of(|x, y, z| {
-                    trunk.iter().find(|(at, _)| *at == (x, y, z)).map_or(BLOCK_AIR, |(_, id)| *id)
-                }));
-                // Every box is 24 corners, in emission order.
-                assert_eq!(out.vertices.len() % 24, 0, "a palm's trunk is whole boxes");
-                let mut boxes: Vec<(f32, f32, f32, f32)> = out
-                    .vertices
-                    .chunks(24)
-                    .map(|corners| {
-                        let n = corners.len() as f32;
-                        let (mut x, mut y, mut z) = (0.0, 0.0, 0.0);
-                        for c in corners {
-                            x += c.position[0];
-                            y += c.position[1];
-                            z += c.position[2];
-                        }
-                        let (x, y, z) = (x / n, y / n, z / n);
-                        let along = (x - (ROOT.0 as f32 + 0.5)) * lean.0 as f32 + (z - (ROOT.1 as f32 + 0.5)) * lean.1 as f32;
-                        let across = (x - (ROOT.0 as f32 + 0.5)) * lean.1 as f32 - (z - (ROOT.1 as f32 + 0.5)) * lean.0 as f32;
-                        let height = corners.iter().map(|c| c.position[1]).fold(f32::MIN, f32::max)
-                            - corners.iter().map(|c| c.position[1]).fold(f32::MAX, f32::min);
-                        (y, along, across, height)
-                    })
-                    .collect();
-                boxes.sort_by(|a, b| a.0.total_cmp(&b.0));
-                let name = format!("palm {variant:#x} leaning {lean:?}");
-                // Within a sixteenth: the lowest slice's middle is two
-                // sixteenths up a trunk that already leans from the ground,
-                // and the highest two sixteenths short of the crown.
-                assert!(boxes[0].1.abs() < 1.0 / 16.0, "{name} does not stand over its root: {:?}", boxes[0]);
-                let last = boxes[boxes.len() - 1];
-                let crown_along = (crown.0 - ROOT.0) * lean.0 + (crown.1 - ROOT.1) * lean.1;
-                assert!(
-                    (last.1 - crown_along as f32).abs() < 1.0 / 16.0,
-                    "{name} ends at {last:?}, not under its crown at {crown_along}"
-                );
-                for pair in boxes.windows(2) {
-                    let (below, above) = (pair[0], pair[1]);
-                    assert!(above.1 >= below.1 - 1e-3, "{name} steps back toward its root: {below:?} then {above:?}");
-                    assert!(above.1 - below.1 <= 2.5 / 16.0, "{name} jumps sideways: {below:?} then {above:?}");
-                    assert!(above.2.abs() < 1e-3, "{name} wanders across its lean: {above:?}");
-                    assert!(above.3 <= 0.26, "{name} has a box that is not a slice of trunk: {above:?}");
-                }
-            }
-        }
-    }
-
-    /// The (min, max) corners of each 24-corner box a model emitted, in order.
-    fn boxes_of(vertices: &[Vertex]) -> Vec<([f32; 3], [f32; 3])> {
-        vertices
-            .chunks(24)
-            .map(|corners| {
-                corners.iter().fold(([f32::MAX; 3], [f32::MIN; 3]), |(lo, hi), c| {
-                    let p = c.position;
-                    ([lo[0].min(p[0]), lo[1].min(p[1]), lo[2].min(p[2])], [hi[0].max(p[0]), hi[1].max(p[1]), hi[2].max(p[2])])
-                })
-            })
-            .collect()
-    }
-
-    #[test]
-    fn a_palm_trunk_is_drawn_exactly_where_it_is_walked_into() {
-        // **"у пальмы поломаны коллизия она не соответствует модели".** The
-        // trunk was drawn along a leaning line and walked into as whole
-        // cells. Both come from `palm::trunk_slices` now, and this is what
-        // says they agree, on what is emitted against what is collided: every
-        // box of bark the mesher draws is a box the collider stops at
-        // (`geometry::for_each_block_box`), and there are no others. Every
-        // palm height, both bend heights, leaning each way.
-        use primitive_shared::types::{block_kind, BLOCK_PALM_TRUNK};
-        const ROOT: (i32, i32) = (7, 7);
-        const GROUND: i32 = 20;
-        let slack = BITE * T + 1e-4;
-        for variant in 0u32..32 {
-            for lean in [(1, 0), (0, 1), (-1, 0), (0, -1)] {
-                let trunk: Vec<((i32, i32, i32), BlockId)> = primitive_shared::worldgen::palm_cells(variant, lean)
-                    .into_iter()
-                    .filter(|(_, id)| block_kind(*id) == BLOCK_PALM_TRUNK)
-                    .map(|((dx, dy, dz), id)| ((ROOT.0 + dx, GROUND + dy, ROOT.1 + dz), id))
-                    .collect();
-                let at = |x: i32, y: i32, z: i32| trunk.iter().find(|(c, _)| *c == (x, y, z)).map_or(BLOCK_AIR, |(_, id)| *id);
-                let drawn = boxes_of(&mesh_of(&cache_of(at)).vertices);
-                let mut walked = Vec::new();
-                for &((x, y, z), id) in &trunk {
-                    primitive_shared::geometry::for_each_block_box(
-                        id,
-                        x,
-                        y,
-                        z,
-                        |dx, dy, dz| at(x + dx, y + dy, z + dz),
-                        |min, max| walked.push((min, max)),
-                    );
-                }
-                let name = format!("palm {variant:#x} leaning {lean:?}");
-                assert_eq!(drawn.len(), walked.len(), "{name} is drawn as {} boxes of bark and walked into as {}", drawn.len(), walked.len());
-                for (min, max) in &walked {
-                    assert!(
-                        drawn.iter().any(|(lo, hi)| (0..3).all(|a| (lo[a] - min[a]).abs() <= slack && (hi[a] - max[a]).abs() <= slack)),
-                        "{name} is walked into at {min:?}..{max:?}, where no bark is drawn"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_door_is_drawn_exactly_where_it_is_walked_into() {
-        // The rack's lesson, kept for the door: the slab is written at its
-        // north and turned by the mesher's count of quarters, and the box a
-        // player walks into is turned by `Facing`'s -- which run opposite
-        // ways. Every facing, open and shut, both halves: the one box drawn is
-        // the one box collided.
-        use primitive_shared::types::{door_partner, door_swung, faced, Facing, BLOCK_DOOR};
-        let slack = BITE * T + 1e-4;
-        let (cell, top_cell) = ((7, 20, 7), (7, 21, 7));
-        for facing in [Facing::North, Facing::East, Facing::South, Facing::West] {
-            for open in [false, true] {
-                let mut lower = faced(BLOCK_DOOR, facing);
-                if open {
-                    lower = door_swung(lower);
-                }
-                let (_, top) = door_partner(cell, lower).unwrap();
-                let at = |x: i32, y: i32, z: i32| match (x, y, z) {
-                    c if c == cell => lower,
-                    c if c == top_cell => top,
-                    _ => BLOCK_AIR,
-                };
-                let drawn = boxes_of(&mesh_of(&cache_of(at)).vertices);
-                assert_eq!(drawn.len(), 2, "{facing:?} open {open}: a door drawn as {} boxes", drawn.len());
-                for (c, id) in [(cell, lower), (top_cell, top)] {
-                    let (min, max) = primitive_shared::geometry::block_box(id, c.0, c.1, c.2).unwrap();
-                    assert!(
-                        drawn.iter().any(|(lo, hi)| (0..3).all(|a| (lo[a] - min[a]).abs() <= slack && (hi[a] - max[a]).abs() <= slack)),
-                        "{facing:?} open {open}: walked into at {min:?}..{max:?}, drawn at {drawn:?}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_doors_back_face_is_lit_from_the_side_its_boards_stand_against() {
-        // The boards stand at one edge of the cell, and the face on that
-        // edge looks into the neighbour there; the other broad face looks
-        // back through the cell. Asked of the collider, which the test above
-        // holds to the drawing, so a turn got backwards shows up here as a
-        // door lit from the wrong room.
-        use primitive_shared::types::{faced, Facing, BLOCK_DOOR};
-        for facing in [Facing::North, Facing::East, Facing::South, Facing::West] {
-            let door = faced(BLOCK_DOOR, facing);
-            let (min, max) = primitive_shared::geometry::block_box(door, 0, 0, 0).unwrap();
-            let middle = [(min[0] + max[0]) * 0.5 - 0.5, (min[2] + max[2]) * 0.5 - 0.5];
-            let (bx, bz) = door_face_offset(door, true);
-            assert!(bx as f32 * middle[0] > 0.3 || bz as f32 * middle[1] > 0.3, "{facing:?}: boards at {middle:?}, back face looks to {bx},{bz}");
-            assert_eq!(door_face_offset(door, false), (-bx, -bz), "{facing:?}: the two faces look the same way");
-        }
-    }
-
-    #[test]
-    fn a_step_is_drawn_exactly_where_it_is_walked_into() {
-        // The door's test, for a step: drawn through `turned_from_north`,
-        // collided through `Facing::quarters`, and the two count opposite
-        // ways. A step that disagreed would be walked up where its riser is
-        // drawn.
-        // Every kind of step, not only the roof it was written for: the
-        // wooden and cobbled stairs are the ones a player walks up.
-        use primitive_shared::types::{
-            faced, Facing, BLOCK_BRANCH_ROOF, BLOCK_COBBLESTONE_STAIRS, BLOCK_PLANK_STAIRS, BLOCK_THATCH_ROOF,
-            BLOCK_TILE_ROOF,
-        };
-        // **And every neighbour that bends it** (`geometry::StepShape`): a
-        // step turned each way behind it and in front of it, and the same
-        // with a flight carrying straight on past the turn. The corner is
-        // decided from the neighbours on both sides of this comparison, so
-        // this is the one place that says the two decide it alike: the boxes
-        // drawn in the cell are the boxes collided in it, none missing and
-        // none extra.
-        let slack = BITE * T + 1e-4;
-        let cell = (7, 20, 7);
-        let every = [BLOCK_PLANK_STAIRS, BLOCK_COBBLESTONE_STAIRS, BLOCK_TILE_ROOF, BLOCK_THATCH_ROOF, BLOCK_BRANCH_ROOF];
-        let facings = [Facing::North, Facing::East, Facing::South, Facing::West];
-        let same = |a: ([f32; 3], [f32; 3]), b: ([f32; 3], [f32; 3])| {
-            (0..3).all(|k| (a.0[k] - b.0[k]).abs() <= slack && (a.1[k] - b.1[k]).abs() <= slack)
-        };
-        let inside = |(lo, hi): &([f32; 3], [f32; 3])| {
-            (0..3).all(|k| {
-                let c = [cell.0, cell.1, cell.2][k] as f32;
-                lo[k] >= c - slack && hi[k] <= c + 1.0 + slack
-            })
-        };
-        let mut shapes = std::collections::HashSet::new();
-        for (kind, facing) in every.into_iter().flat_map(|kind| facings.map(|f| (kind, f))) {
-            let step = faced(kind, facing);
-            let (fx, fz) = facing.step();
-            // Offsets round the step and what stands there; nothing else.
-            let mut around: Vec<Vec<((i32, i32), BlockId)>> = vec![Vec::new()];
-            for by in 0..4 {
-                let other = faced(kind, facings[((facing.quarters() + by) % 4) as usize]);
-                for (ox, oz) in [(-fx, -fz), (fx, fz)] {
-                    around.push(vec![((ox, oz), other)]);
-                    // ...with a flight going on past the turn, either side.
-                    for side in [(fz, fx), (-fz, -fx)] {
-                        around.push(vec![((ox, oz), other), (side, step)]);
-                    }
-                }
-            }
-            for neighbours in around {
-                let at = |x: i32, y: i32, z: i32| {
-                    if (x, y, z) == cell {
-                        return step;
-                    }
-                    neighbours
-                        .iter()
-                        .find(|((dx, dz), _)| (x, y, z) == (cell.0 + dx, cell.1, cell.2 + dz))
-                        .map_or(BLOCK_AIR, |&(_, id)| id)
-                };
-                let drawn: Vec<_> = boxes_of(&mesh_of(&cache_of(at)).vertices).into_iter().filter(inside).collect();
-                let mut walked = Vec::new();
-                primitive_shared::geometry::for_each_block_box(
-                    step,
-                    cell.0,
-                    cell.1,
-                    cell.2,
-                    |dx, dy, dz| at(cell.0 + dx, cell.1 + dy, cell.2 + dz),
-                    |min, max| walked.push((min, max)),
-                );
-                shapes.insert(walked.len());
-                assert_eq!(drawn.len(), walked.len(), "{kind} {facing:?} beside {neighbours:?}: drawn {drawn:?}, walked into {walked:?}");
-                for &w in &walked {
-                    assert!(
-                        drawn.iter().any(|&d| same(d, w)),
-                        "{kind} {facing:?} beside {neighbours:?}: walked into at {w:?}, drawn at {drawn:?}"
-                    );
-                }
-            }
-        }
-        // An inside corner is three boxes: were no neighbour ever to bend a
-        // step, this test would pass for nothing.
-        assert!(shapes.contains(&3), "no inside corner was ever made: {shapes:?}");
-    }
-
-    #[test]
-    fn a_palm_trunk_shows_its_cut_end_only_where_nothing_of_the_palm_goes_on() {
-        // **"добавь palm_top это спил как у log".** A palm's trunk is drawn in
-        // slices, and a leaning one shows a sliver of each slice's top at every
-        // step of its lean: were every top and bottom face the cut, the trunk
-        // would be banded like a stack of coins. The cut belongs at the root,
-        // on the top of a palm whose crown was taken, and on both sides of a
-        // piece broken out -- and not on a ledge, across a step or under the
-        // crown. Every palm height, both bend heights, leaning each way; and a
-        // straight trunk broken through.
-        use primitive_shared::types::{block_kind, BLOCK_PALM_TRUNK};
-        const ROOT: (i32, i32) = (7, 7);
-        const GROUND: i32 = 20;
-        use primitive_shared::types::{BLOCK_PALM_COCONUTS, BLOCK_PALM_FRONDS};
-        let textures = FaceLayers::numbered_for_test();
-        // **Masked to what a vertex carries.** The numbered fixture gives the
-        // palm's top 356 * 7 + 1, and a vertex keeps nine bits of it: compared
-        // whole, no vertex ever wore the cut, and "a crowned palm is not cut on
-        // top" passed for nothing. And no picture of the palm may share a
-        // masked number with the cut, or the count would be someone else's.
-        let vertex_layer = |block: BlockId, face: usize| textures.layer_for_face(block, face) & (MAX_TEXTURE_LAYERS - 1);
-        let (cut_top, cut_bottom) = (vertex_layer(BLOCK_PALM_TRUNK, 0), vertex_layer(BLOCK_PALM_TRUNK, 1));
-        for block in [BLOCK_PALM_TRUNK, BLOCK_PALM_FRONDS, BLOCK_PALM_COCONUTS] {
-            for face in 0..crate::engine::texture::SLOTS {
-                if block != BLOCK_PALM_TRUNK || face >= 2 {
-                    let other = vertex_layer(block, face);
-                    assert!(other != cut_top && other != cut_bottom, "the fixture gives block {block} face {face} the cut's layer {other}");
-                }
-            }
-        }
-        let slack = BITE * T + 1e-4;
-        // The height of every face that wears the cut facing up, and of every
-        // one that wears it facing down, lowest first. Read vertex by vertex
-        // and four corners to a face, not four vertices at a time from the
-        // start: a crown's fronds are not all quads, and one of them ahead of
-        // the trunk put every later "quad" across two faces.
-        let cuts = |at: &dyn Fn(i32, i32, i32) -> BlockId| {
-            let mut out = MeshBuffers::default();
-            build_mesh(ChunkPos::new(0, 0), &cache_of(at), &textures, &primitive_shared::worldgen::WorldGen::new(0), &mut out);
-            let heights = |layer: u32| {
-                let mut corners: Vec<f32> = out.vertices.iter().filter(|v| v.tex_layer() == layer).map(|v| v.position[1]).collect();
-                corners.sort_by(f32::total_cmp);
-                assert_eq!(corners.len() % 4, 0, "a cut face that is not four corners: {corners:?}");
-                corners.chunks(4).map(|face| face[0]).collect::<Vec<f32>>()
-            };
-            (heights(cut_top), heights(cut_bottom))
-        };
-        let at_heights = |found: &[f32], wanted: &[i32]| {
-            found.len() == wanted.len() && found.iter().zip(wanted).all(|(y, w)| (y - *w as f32).abs() <= slack)
-        };
-        for variant in 0u32..32 {
-            for lean in [(1, 0), (0, 1), (-1, 0), (0, -1)] {
-                let palm: Vec<((i32, i32, i32), BlockId)> = primitive_shared::worldgen::palm_cells(variant, lean)
-                    .into_iter()
-                    .map(|((dx, dy, dz), id)| ((ROOT.0 + dx, GROUND + dy, ROOT.1 + dz), id))
-                    .collect();
-                let trunk: Vec<((i32, i32, i32), BlockId)> =
-                    palm.iter().copied().filter(|(_, id)| block_kind(*id) == BLOCK_PALM_TRUNK).collect();
-                let foot = trunk.iter().map(|((_, y, _), _)| *y).min().expect("a palm has a trunk");
-                let head = trunk.iter().map(|((_, y, _), _)| *y).max().unwrap() + 1;
-                let name = format!("palm {variant:#x} leaning {lean:?}");
-
-                let (tops, bottoms) = cuts(&|x, y, z| palm.iter().find(|(c, _)| *c == (x, y, z)).map_or(BLOCK_AIR, |(_, id)| *id));
-                assert!(tops.is_empty(), "{name}, crowned, is cut at {tops:?}");
-                assert!(at_heights(&bottoms, &[foot]), "{name}, standing on nothing, is cut underneath at {bottoms:?}, not at its root {foot}");
-
-                let (tops, bottoms) = cuts(&|x, y, z| trunk.iter().find(|(c, _)| *c == (x, y, z)).map_or(BLOCK_AIR, |(_, id)| *id));
-                assert!(at_heights(&tops, &[head]), "{name}, its crown taken, is cut on top at {tops:?}, not at {head}");
-                assert!(at_heights(&bottoms, &[foot]), "{name}, its crown taken, is cut underneath at {bottoms:?}, not at {foot}");
-            }
-        }
-
-        let straight = primitive_shared::worldgen::palm_cells(0, (1, 0))[0].1;
-        let broken = |x: i32, y: i32, z: i32| {
-            if (x, z) == ROOT && (GROUND + 1..=GROUND + 6).contains(&y) && y != GROUND + 3 {
-                straight
-            } else {
-                BLOCK_AIR
-            }
-        };
-        let (tops, bottoms) = cuts(&broken);
-        assert!(at_heights(&tops, &[GROUND + 3, GROUND + 7]), "a trunk broken through is cut on top at {tops:?}");
-        assert!(at_heights(&bottoms, &[GROUND + 1, GROUND + 4]), "a trunk broken through is cut underneath at {bottoms:?}");
-    }
-
-    #[test]
-    fn a_piece_of_branch_is_drawn_exactly_where_it_is_walked_into() {
-        // **"добавь коллизию веткам".** A bough was walked into as its whole
-        // cell and a twig not at all, while both were drawn as a post with
-        // arms. Both are `branch::wood_boxes` now, drawn by `branch_block` and
-        // collided by `geometry::for_each_block_box`, and this is what says
-        // the two agree on what is emitted against what is collided: every
-        // quad of wood the mesher draws lies on a face of a box the collider
-        // stops at, and every box the collider stops at has wood drawn on it.
-        // The generator's saplings, young trees and grown trees, on dirt.
-        use primitive_shared::types::{is_branch, BLOCK_DIRT, BLOCK_LEAVES};
-        const ROOT: (i32, i32) = (8, 8);
-        const GROUND: i32 = 20;
-        let slack = BITE * T + 1e-4;
-        for stage in 0..primitive_shared::worldgen::TREE_STAGES {
-            for variant in [0u32, 1, 2, 7, 11, 40] {
-                let wood: Vec<((i32, i32, i32), BlockId)> =
-                    primitive_shared::worldgen::tree_stage_cells(stage, variant, BLOCK_LEAVES, |_, _| 0)
-                        .expect("every stage has cells")
-                        .into_iter()
-                        .filter(|(_, id)| is_branch(*id))
-                        .map(|((dx, dy, dz), id)| ((ROOT.0 + dx, GROUND + dy, ROOT.1 + dz), id))
-                        .collect();
-                let at = |x: i32, y: i32, z: i32| {
-                    if y <= GROUND {
-                        return BLOCK_DIRT;
-                    }
-                    wood.iter().rev().find(|(c, _)| *c == (x, y, z)).map_or(BLOCK_AIR, |(_, id)| *id)
-                };
-                // The dirt's own faces are all at or under its top; wood stands
-                // over it.
-                let quads: Vec<[[f32; 3]; 4]> = mesh_of(&cache_of(at))
-                    .vertices
-                    .chunks_exact(4)
-                    .map(|q| [q[0].position, q[1].position, q[2].position, q[3].position])
-                    .filter(|q| q.iter().any(|p| p[1] > GROUND as f32 + 1.0 + 1e-3))
-                    .collect();
-                let mut walked = Vec::new();
-                for &((x, y, z), id) in &wood {
-                    if !(0..16).contains(&x) || !(0..16).contains(&z) || at(x, y, z) != id {
-                        continue;
-                    }
-                    primitive_shared::geometry::for_each_block_box(id, x, y, z, |dx, dy, dz| at(x + dx, y + dy, z + dz), |min, max| {
-                        walked.push((min, max))
-                    });
-                }
-                let name = format!("stage {stage} tree {variant:#x}");
-                assert!(!walked.is_empty(), "{name} has no wood to walk into");
-                let on_a_face = |q: &[[f32; 3]; 4], (min, max): &([f32; 3], [f32; 3])| {
-                    let inside = q.iter().all(|p| (0..3).all(|a| p[a] >= min[a] - slack && p[a] <= max[a] + slack));
-                    let flat = (0..3).any(|a| {
-                        q.iter().all(|p| (p[a] - min[a]).abs() <= slack) || q.iter().all(|p| (p[a] - max[a]).abs() <= slack)
-                    });
-                    inside && flat
-                };
-                for q in &quads {
-                    assert!(walked.iter().any(|b| on_a_face(q, b)), "{name} draws wood at {q:?} where nothing is walked into");
-                }
-                for b in &walked {
-                    // A limb out of the side of a trunk as wide as its cell has
-                    // an arm of no length, which nothing can meet.
-                    if (0..3).any(|a| b.1[a] - b.0[a] < 1e-4) {
-                        continue;
-                    }
-                    assert!(quads.iter().any(|q| on_a_face(q, b)), "{name} is walked into at {b:?}, where no wood is drawn");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_palm_crown_reads_each_frond_off_the_cells_round_it() {
-        // **"листва пальмы тоже странная".** The crown was cubes of leaf. Each
-        // cell is drawn now as what it is in the star the generator grew --
-        // the heart, a bunch of coconuts, or a length of a frond running one
-        // of eight ways -- and it has only the cells round it to know that by
-        // (`CrownPart`). Every palm the generator grows, whole and with every
-        // bunch picked, each of whose crown cells has to come out as its place
-        // in the star relative to the top of the trunk says.
-        use primitive_shared::types::{block_kind, BLOCK_PALM_COCONUTS, BLOCK_PALM_FRONDS, BLOCK_PALM_FRONDS_PICKED, BLOCK_PALM_TRUNK};
-        for variant in 0u32..64 {
-            for lean in [(1, 0), (0, 1), (-1, 0), (0, -1)] {
-                for picked in [false, true] {
-                    let cells: Vec<((i32, i32, i32), BlockId)> = primitive_shared::worldgen::palm_cells(variant, lean)
-                        .into_iter()
-                        .map(|(c, id)| (c, if picked && id == BLOCK_PALM_COCONUTS { BLOCK_PALM_FRONDS_PICKED } else { id }))
-                        .collect();
-                    let top = cells
-                        .iter()
-                        .filter(|(_, id)| block_kind(*id) == BLOCK_PALM_TRUNK)
-                        .max_by_key(|((_, y, _), _)| *y)
-                        .map(|(c, _)| *c)
-                        .expect("a palm has a trunk");
-                    let at = |x: i32, y: i32, z: i32| cells.iter().find(|(c, _)| *c == (x, y, z)).map_or(BLOCK_AIR, |(_, id)| *id);
-                    for &((x, y, z), id) in &cells {
-                        if !matches!(block_kind(id), BLOCK_PALM_FRONDS | BLOCK_PALM_COCONUTS) {
-                            continue;
-                        }
-                        let (dx, dy, dz) = (x - top.0, y - top.1, z - top.2);
-                        let expected = if (dx, dy, dz) == (0, 1, 0) {
-                            CrownPart::Heart
-                        } else if dy == 0 && dx.abs() + dz.abs() == 1 {
-                            CrownPart::Bunch { away: (dx, dz) }
-                        } else {
-                            let length = match (dy, dx.abs().max(dz.abs())) {
-                                (1, 1) => FrondLength::Root,
-                                (1, _) => FrondLength::Middle,
-                                _ => FrondLength::Tip,
-                            };
-                            CrownPart::Frond { heading: (dx.signum(), dz.signum()), length }
-                        };
-                        assert_eq!(
-                            crown_part(|ox, oy, oz| at(x + ox, y + oy, z + oz)),
-                            expected,
-                            "palm {variant:#x} leaning {lean:?}{}: the crown cell {:?} from the top of its trunk",
-                            if picked { ", picked" } else { "" },
-                            (dx, dy, dz)
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn every_coconut_hangs_against_the_bark_of_the_top_of_its_trunk() {
-        // **"кокосы часто даже не касаются ствола".** Every palm the generator
-        // grows -- each height, both bends, every count and first side of
-        // bunches, leaning each way -- and every nut each bunch can hang: from
-        // what the bunch sees (one column round itself, as at a chunk's edge),
-        // the nut has to come within a sixteenth of the bark of the top piece
-        // as that piece draws it, and not have its middle inside the bark.
-        use primitive_shared::palm::{slices_beside, trunk_slices, TrunkSlice};
-        use primitive_shared::types::{block_kind, BLOCK_PALM_COCONUTS, BLOCK_PALM_TRUNK, BLOCK_SAND};
-        let (mut nuts, mut worst) = (0usize, 0.0f32);
-        for height in 0u32..4 {
-            for bend in 0u32..2 {
-                for bunches in 0u32..16 {
-                    let variant = height | bend << 4 | bunches << 10;
-                    for lean in [(1, 0), (0, 1), (-1, 0), (0, -1)] {
-                        let cells = primitive_shared::worldgen::palm_cells(variant, lean);
-                        let at = |x: i32, y: i32, z: i32| {
-                            if y <= 0 {
-                                return BLOCK_SAND;
-                            }
-                            cells.iter().find(|(c, _)| *c == (x, y, z)).map_or(BLOCK_AIR, |(_, id)| *id)
-                        };
-                        for &((x, y, z), id) in &cells {
-                            if block_kind(id) != BLOCK_PALM_COCONUTS {
-                                continue;
-                            }
-                            let CrownPart::Bunch { away } = crown_part(|dx, dy, dz| at(x + dx, y + dy, z + dz)) else {
-                                panic!("palm {variant:#x} leaning {lean:?}: the bunch at {:?} is not drawn as one", (x, y, z));
-                            };
-                            let seen: Vec<TrunkSlice> = slices_beside(away, |dx, dy, dz| {
-                                if dx.abs() > 1 || dz.abs() > 1 { BLOCK_AIR } else { at(x + dx, y + dy, z + dz) }
-                            })
-                            .collect();
-                            let (tx, tz) = (x - away.0, z - away.1);
-                            assert_eq!(block_kind(at(tx, y, tz)), BLOCK_PALM_TRUNK);
-                            // The trunk's bark in the bunch's cell, in sixteenths.
-                            let bark: Vec<([f32; 3], [f32; 3])> = trunk_slices(at(tx, y, tz), |dx, dy, dz| at(tx + dx, y + dy, tz + dz))
-                                .map(|slice| {
-                                    let (lo, hi) = slice.bounds();
-                                    let shift = [-away.0 as f32, 0.0, -away.1 as f32];
-                                    (std::array::from_fn(|a| (lo[a] + shift[a]) * 16.0), std::array::from_fn(|a| (hi[a] + shift[a]) * 16.0))
-                                })
-                                .collect();
-                            for (centre, radius) in bunch_nuts(away, &seen) {
-                                let gap = bark
-                                    .iter()
-                                    .map(|(lo, hi)| {
-                                        (0..3)
-                                            .map(|a| (lo[a] - (centre[a] + radius)).max(centre[a] - radius - hi[a]).max(0.0).powi(2))
-                                            .sum::<f32>()
-                                            .sqrt()
-                                    })
-                                    .fold(f32::MAX, f32::min);
-                                let swallowed = bark.iter().any(|(lo, hi)| (0..3).all(|a| lo[a] < centre[a] && centre[a] < hi[a]));
-                                assert!(
-                                    gap <= 1.0 && !swallowed,
-                                    "palm {variant:#x} leaning {lean:?}: a nut of the bunch at {:?} hanging {away:?} is {gap} sixteenths \
-                                     from its bark{}",
-                                    (x, y, z),
-                                    if swallowed { ", with its middle inside it" } else { "" }
-                                );
-                                worst = worst.max(gap);
-                                nuts += 1;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        assert!(nuts > 1000, "only {nuts} nuts were asked about");
-        println!("{nuts} nuts, the furthest {worst} sixteenths from its bark");
-    }
-
-    #[test]
-    fn palm_fronds_rise_out_of_the_heart_and_droop_to_their_tips_instead_of_standing_as_cubes() {
-        // What the crown looks like, on what is emitted: no face of a cube of
-        // leaf anywhere in the cutout pass, fronds that reach past three cells
-        // from the trunk, and leaf that is on average more than half a cell
-        // lower out at the tips than at the heart.
-        use primitive_shared::types::{block_kind, BLOCK_PALM_TRUNK};
-        const ROOT: (i32, i32) = (7, 7);
-        const GROUND: i32 = 20;
-        let cells: Vec<((i32, i32, i32), BlockId)> = primitive_shared::worldgen::palm_cells(0x0802, (0, 1))
-            .into_iter()
-            .map(|((dx, dy, dz), id)| ((ROOT.0 + dx, GROUND + dy, ROOT.1 + dz), id))
-            .collect();
-        let top = cells
-            .iter()
-            .filter(|(_, id)| block_kind(*id) == BLOCK_PALM_TRUNK)
-            .max_by_key(|((_, y, _), _)| *y)
-            .map(|(c, _)| *c)
-            .unwrap();
-        let out = mesh_of(&cache_of(|x, y, z| cells.iter().find(|(c, _)| *c == (x, y, z)).map_or(BLOCK_AIR, |(_, id)| *id)));
-        let cutout = &out.indices[out.solid_index_count as usize..out.sprite_end as usize];
-        assert!(!cutout.is_empty(), "the crown drew no leaf");
-        let (mut near, mut far, mut reach) = (Vec::new(), Vec::new(), 0.0f32);
-        for quad in cutout.chunks(6) {
-            let corners: Vec<[f32; 3]> = [quad[0], quad[1], quad[2], quad[5]].iter().map(|&i| out.vertices[i as usize].position).collect();
-            for axis in 0..3 {
-                let flat = corners.iter().all(|c| (c[axis] - corners[0][axis]).abs() < 1e-4);
-                let span = |a: usize| corners.iter().map(|c| c[a]).fold(f32::MIN, f32::max) - corners.iter().map(|c| c[a]).fold(f32::MAX, f32::min);
-                let others: Vec<f32> = (0..3).filter(|&a| a != axis).map(span).collect();
-                assert!(
-                    !(flat && others.iter().all(|s| (s - 1.0).abs() < 1e-3)),
-                    "a face of a cube of leaf is still in the crown: {corners:?}"
-                );
-            }
-            for c in corners {
-                let out_from_trunk = ((c[0] - top.0 as f32 - 0.5).powi(2) + (c[2] - top.2 as f32 - 0.5).powi(2)).sqrt();
-                reach = reach.max(out_from_trunk);
-                let height = c[1] - top.1 as f32;
-                if out_from_trunk < 0.6 {
-                    near.push(height);
-                } else if out_from_trunk > 3.0 {
-                    far.push(height);
-                }
-            }
-        }
-        let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len().max(1) as f32;
-        assert!(reach > 3.2, "the fronds reach only {reach} cells from the trunk");
-        assert!(!near.is_empty() && !far.is_empty(), "no leaf at the heart or none at the tips");
-        assert!(
-            mean(&far) + 0.5 < mean(&near),
-            "the fronds do not droop: leaf stands {} over the top piece at the heart and {} at the tips",
-            mean(&near),
-            mean(&far)
-        );
-    }
-
-    /// How much of the sky over its own trunk a palm's crown hides, seen from
-    /// straight under it: the share of a disc round the top of the trunk that
-    /// the crown's leaf covers, on a grid of tenths, over every height, lean
-    /// and bare corner the generator grows -- and how many leaf quads it took.
-    fn crown_cover(radius: f32) -> (f32, usize) {
-        use primitive_shared::types::{block_kind, BLOCK_PALM_TRUNK};
-        const ROOT: (i32, i32) = (7, 7);
-        const GROUND: i32 = 20;
-        let (mut covered, mut asked, mut quads) = (0usize, 0usize, 0usize);
-        let mut palms = 0usize;
-        for variant in (0u32..64).step_by(5) {
-            for lean in [(1, 0), (0, 1), (-1, 0), (0, -1)] {
-                let cells: Vec<((i32, i32, i32), BlockId)> = primitive_shared::worldgen::palm_cells(variant, lean)
-                    .into_iter()
-                    .map(|((dx, dy, dz), id)| ((ROOT.0 + dx, GROUND + dy, ROOT.1 + dz), id))
-                    .collect();
-                let top = cells
-                    .iter()
-                    .filter(|(_, id)| block_kind(*id) == BLOCK_PALM_TRUNK)
-                    .max_by_key(|((_, y, _), _)| *y)
-                    .map(|(c, _)| *c)
-                    .expect("a palm has a trunk");
-                let out = mesh_of(&cache_of(|x, y, z| cells.iter().find(|(c, _)| *c == (x, y, z)).map_or(BLOCK_AIR, |(_, id)| *id)));
-                let cutout = &out.indices[out.solid_index_count as usize..out.sprite_end as usize];
-                quads += cutout.len() / 6;
-                let triangles: Vec<[[f32; 2]; 3]> = cutout
-                    .chunks(3)
-                    .map(|t| t.iter().map(|&i| [out.vertices[i as usize].position[0], out.vertices[i as usize].position[2]]))
-                    .map(|mut corners| [corners.next().unwrap(), corners.next().unwrap(), corners.next().unwrap()])
-                    .collect();
-                let (cx, cz) = (top.0 as f32 + 0.5, top.2 as f32 + 0.5);
-                let steps = (radius * 10.0) as i32;
-                for iz in -steps..=steps {
-                    for ix in -steps..=steps {
-                        let (px, pz) = (cx + ix as f32 * 0.1, cz + iz as f32 * 0.1);
-                        if (px - cx).powi(2) + (pz - cz).powi(2) > radius * radius {
-                            continue;
-                        }
-                        asked += 1;
-                        let inside = |[a, b, c]: &[[f32; 2]; 3]| {
-                            let side = |p: [f32; 2], q: [f32; 2]| (q[0] - p[0]) * (pz - p[1]) - (q[1] - p[1]) * (px - p[0]);
-                            let (s0, s1, s2) = (side(*a, *b), side(*b, *c), side(*c, *a));
-                            (s0 >= 0.0 && s1 >= 0.0 && s2 >= 0.0) || (s0 <= 0.0 && s1 <= 0.0 && s2 <= 0.0)
-                        };
-                        covered += usize::from(triangles.iter().any(inside));
-                    }
-                }
-                palms += 1;
-            }
-        }
-        (covered as f32 / asked.max(1) as f32, quads / palms.max(1))
-    }
-
-    #[test]
-    fn a_palm_crown_hides_most_of_the_sky_over_its_trunk() {
-        // **"почему то у них мало листвы".** Seen from the sand under it, a
-        // crown was seven fronds a cell wide with the sky between them: 71 per
-        // cent of the disc two cells round the trunk covered and 52 of the
-        // disc three round, in 108 leaf quads. Eight fronds (`palm_cells`),
-        // seven tenths of a cell to a side (`frond_half_width`) and two ranks
-        // of leaflets (`frond_block`) made it 96 and 76, in 242.
-        let (near, quads) = crown_cover(2.0);
-        let (whole, _) = crown_cover(3.0);
-        println!("a palm crown covers {:.0}% of the disc two cells round its trunk and {:.0}% of three, in {quads} leaf quads", near * 100.0, whole * 100.0);
-        assert!(near >= 0.9, "a palm crown covers only {:.0}% of the sky two cells round its trunk", near * 100.0);
-        assert!(whole >= 0.7, "a palm crown covers only {:.0}% of the sky three cells round its trunk", whole * 100.0);
-    }
-
-    #[test]
-    fn coconuts_hang_as_round_nuts_against_the_trunk_and_a_dropped_one_is_the_same_nut() {
-        // **"кокосы надо добавлять как модели".** A bunch was a cube of frond
-        // with brown blots in it. It is two or three nuts now, each three
-        // boxes crossed through one middle, hanging in the upper half of the
-        // cell pressed against the bark and not sunk in it; and a coconut in
-        // the hand or on the ground is one of those nuts.
-        //
-        // **The piece stands on stone.** A lone piece over air with no step
-        // beside it is what a bunch takes for the foot of a run whose step is
-        // out of its sight (`palm::slices_beside`), and leans its nuts to
-        // match; no palm in a world hangs one there -- felling brings it down.
-        use primitive_shared::types::{BLOCK_COCONUT, BLOCK_PALM_COCONUTS, BLOCK_PALM_TRUNK, BLOCK_STONE};
-        let slack = BITE * T + 1e-4;
-        let out = mesh_of(&cache_of(|x, y, z| match (x, y, z) {
-            (7, 20, 7) => BLOCK_PALM_TRUNK,
-            (8, 20, 7) => BLOCK_PALM_COCONUTS,
-            (7, 19, 7) => BLOCK_STONE,
-            _ => BLOCK_AIR,
-        }));
-        // The trunk's slices stand over the middle of their cell; the nuts
-        // are the boxes over the face the two cells share and past it.
-        let nuts: Vec<([f32; 3], [f32; 3])> = boxes_of(&out.vertices).into_iter().filter(|(lo, hi)| lo[0] + hi[0] > 2.0 * 7.8).collect();
-        assert!(nuts.len() >= 6 && nuts.len().is_multiple_of(3), "a bunch is {} boxes, not two or three nuts of three", nuts.len());
-        // The trunk's top piece is eight sixteenths wide: its bark is at 7.75,
-        // and a nut is pressed into it by at most half a sixteenth.
-        for (lo, hi) in &nuts {
-            assert!(lo[1] >= 20.4 && hi[1] <= 21.0 + slack, "a nut hangs outside the upper half of its cell: {lo:?}..{hi:?}");
-            assert!(lo[0] >= 7.75 - 0.5 * T - slack, "a nut is sunk into the bark of the trunk: {lo:?}");
-            assert!(lo[0] <= 8.0, "a nut hangs away from the trunk: {lo:?}");
-        }
-        for nut in nuts.chunks(3) {
-            let longest = |(lo, hi): &([f32; 3], [f32; 3])| (0..3).max_by(|&a, &b| (hi[a] - lo[a]).total_cmp(&(hi[b] - lo[b]))).unwrap();
-            let mut axes: Vec<usize> = nut.iter().map(longest).collect();
-            axes.sort_unstable();
-            assert_eq!(axes, [0, 1, 2], "a nut's three boxes are not crossed on three axes, so it is a crate: {nut:?}");
-        }
-        // ...and the one in the hand.
-        assert!(has_carried_model(BLOCK_COCONUT), "a coconut is carried as its icon");
-        let (mut model, mut model_indices) = (Vec::new(), Vec::new());
-        assert!(carried_model(BLOCK_COCONUT, &FaceLayers::empty_for_test(), &mut model, &mut model_indices));
-        assert_eq!(model.len(), 3 * 24, "a carried coconut is not one nut");
-        let (low, high) = extent(&model);
-        assert!(low.min_element() >= -slack && high.max_element() <= 1.0 + slack, "a carried coconut leaves its cell: {low}..{high}");
-    }
-
-    #[test]
-    fn a_stem_of_kelp_is_one_ribbon_from_the_floor_to_its_top() {
-        // **"ламинарии не связаны текстурой по вертикали".** Each cell of a
-        // stem took its wander and its height from the cell, like a tuft:
-        // the lengths stood aside from each other and stopped short of each
-        // other. Every length of one stem is now the same two planes, each
-        // starting at the height the one under it stops.
-        use primitive_shared::types::{BLOCK_KELP, BLOCK_KELP_TOP, BLOCK_TALL_GRASS};
-        for (x, z) in [(5, 5), (-3, 12), (100, -40), (7, 0)] {
-            let lengths: Vec<[[[f32; 3]; 4]; 2]> = (31..=36)
-                .map(|y| cross_planes([x, y, z], [x as f32, y as f32, z as f32], if y == 36 { BLOCK_KELP_TOP } else { BLOCK_KELP }))
-                .collect();
-            for pair in lengths.windows(2) {
-                let (below, above) = (pair[0], pair[1]);
-                for plane in 0..2 {
-                    for corner in 0..4 {
-                        assert_eq!(
-                            (below[plane][corner][0], below[plane][corner][2]),
-                            (above[plane][corner][0], above[plane][corner][2]),
-                            "the stem at {x},{z} steps aside between two lengths"
-                        );
-                    }
-                    assert!(
-                        (below[plane][2][1] - above[plane][0][1]).abs() < 1e-5,
-                        "the stem at {x},{z} stops at {} and goes on at {}",
-                        below[plane][2][1],
-                        above[plane][0][1]
-                    );
-                }
-            }
-        }
-        // ...and a tuft of grass still wanders, which is what a meadow is.
-        let (low, high) = (cross_planes([5, 31, 5], [5.0, 31.0, 5.0], BLOCK_TALL_GRASS), cross_planes([5, 32, 5], [5.0, 32.0, 5.0], BLOCK_TALL_GRASS));
-        assert_ne!((low[0][0][0], low[0][0][2]), (high[0][0][0], high[0][0][2]), "two tufts stand in the same place");
-    }
-
-    #[test]
-    fn the_kelp_picture_runs_on_from_the_top_of_one_length_to_the_bottom_of_the_next() {
-        // The planes meeting is half of a stem that reads as one; the other
-        // half is the picture. A length's top row sits under the next
-        // length's bottom row -- kelp's under kelp's, and kelp's under the
-        // top's -- and every ribbon in one has to go on within a texel in
-        // the other, or the seam is drawn into the texture.
-        let opaque_row = |name: &str, row: u32| -> Vec<bool> {
-            let path = format!("{}/../assets/textures/plants/{name}.png", env!("CARGO_MANIFEST_DIR"));
-            let picture = image::open(&path).unwrap_or_else(|e| panic!("{path}: {e}")).to_rgba8();
-            (0..picture.width()).map(|x| picture.get_pixel(x, row)[3] > 0).collect()
-        };
-        let runs_on = |top: &[bool], bottom: &[bool]| {
-            let near = |row: &[bool], x: usize| (x.saturating_sub(1)..=(x + 1).min(row.len() - 1)).any(|i| row[i]);
-            (0..top.len()).all(|x| (!top[x] || near(bottom, x)) && (!bottom[x] || near(top, x)))
-        };
-        let kelp_top_row = opaque_row("kelp", 0);
-        assert!(kelp_top_row.iter().any(|&o| o), "the top row of kelp is empty");
-        assert!(runs_on(&kelp_top_row, &opaque_row("kelp", 15)), "kelp does not run on into the kelp over it");
-        assert!(runs_on(&kelp_top_row, &opaque_row("kelp_top", 15)), "kelp does not run on into the top of its stem");
-    }
-
-    #[test]
-    fn a_fish_trap_in_a_pool_holds_its_water_and_the_water_round_it_draws_no_wall() {
-        // **"у ловушки для рыб проблемы с рендером под водой".** The trap is
-        // solid to the rules (`types::BLOCK_FISH_TRAP`), so the water round it
-        // drew a wall of surface on every face of it -- in the plane of the
-        // wicker, blended over it -- and its own cell drew no water: from
-        // under the river a basket of blue glass with air in it, and from
-        // above a dry hole in the surface. See `trap_in_water`.
-        use primitive_shared::types::BLOCK_FISH_TRAP;
-        let pool = |x: i32, z: i32| (3..=7).contains(&x) && (3..=7).contains(&z);
-        let out = mesh_of(&cache_of(|x, y, z| match y {
-            _ if y < 10 => BLOCK_STONE,
-            // One in the pool, and one dry on the ground beside it.
-            10 if (x, z) == (5, 5) || (x, z) == (12, 12) => BLOCK_FISH_TRAP,
-            10 if pool(x, z) => BLOCK_WATER,
-            10 if x >= 10 => BLOCK_AIR,
-            10 => BLOCK_STONE,
-            _ => BLOCK_AIR,
-        }));
-        let quads_of = |range: &[u32]| -> Vec<Vec<[f32; 3]>> {
-            range.chunks(6).map(|q| [q[0], q[1], q[2], q[5]].iter().map(|&i| out.vertices[i as usize].position).collect()).collect()
-        };
-        let span = |q: &Vec<[f32; 3]>, a: usize| {
-            (q.iter().map(|c| c[a]).fold(f32::MAX, f32::min), q.iter().map(|c| c[a]).fold(f32::MIN, f32::max))
-        };
-        let within = |q: &Vec<[f32; 3]>, cx: f32, cz: f32| {
-            let ((x0, x1), (z0, z1)) = (span(q, 0), span(q, 2));
-            x0 > cx - 0.01 && x1 < cx + 1.01 && z0 > cz - 0.01 && z1 < cz + 1.01
-        };
-        let cutout = quads_of(&out.indices[out.solid_index_count as usize..out.sprite_end as usize]);
-        for (cx, cz) in [(5.0, 5.0), (12.0, 12.0)] {
-            assert!(
-                cutout.iter().any(|q| within(q, cx, cz) && span(q, 1).0 > 10.99),
-                "the wicker of the trap at {cx},{cz} is not drawn in the cutout pass"
-            );
-        }
-        let blended = quads_of(&out.indices[out.sprite_end as usize..]);
-        assert!(
-            blended.iter().any(|q| {
-                let (y0, y1) = span(q, 1);
-                (y1 - y0).abs() < 1e-3 && y0 > 10.5 && y0 < 10.95 && within(q, 5.0, 5.0)
-            }),
-            "the trap in the pool holds no water: no surface over its cell"
-        );
-        assert!(!blended.iter().any(|q| within(q, 12.0, 12.0)), "the dry trap on the ground was filled with water");
-        for q in &blended {
-            let ((x0, x1), (y0, y1), (z0, z1)) = (span(q, 0), span(q, 1), span(q, 2));
-            let wall_across_x = (x1 - x0).abs() < 1e-3 && (x0 - 5.0).abs().min((x0 - 6.0).abs()) < 1e-3 && z0 < 5.9 && z1 > 5.1;
-            let wall_across_z = (z1 - z0).abs() < 1e-3 && (z0 - 5.0).abs().min((z0 - 6.0).abs()) < 1e-3 && x0 < 5.9 && x1 > 5.1;
-            assert!(
-                !((wall_across_x || wall_across_z) && y0 < 10.9 && y1 > 10.1),
-                "a wall of water is drawn in the plane of the trap's wicker: {q:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_drowned_snag_is_a_post_standing_in_its_pool_and_not_a_hole_in_it() {
-        // **"болотные ветки не заполнены водой и вытесняют ее".** A snag's
-        // foot is drowned wood (`types::BLOCK_DROWNED_BOUGH`): the post of
-        // bark is drawn, the cell's own water is drawn round it with its
-        // surface over it, and the water beside it draws no wall against it.
-        use primitive_shared::types::{branch, drowned};
-        let pool = |x: i32, z: i32| (3..=7).contains(&x) && (3..=7).contains(&z);
-        let out = mesh_of(&cache_of(|x, y, z| match y {
-            _ if y < 10 => BLOCK_STONE,
-            10 if (x, z) == (5, 5) => drowned(branch(12)),
-            10 if pool(x, z) => BLOCK_WATER,
-            10 => BLOCK_STONE,
-            11 if (x, z) == (5, 5) => branch(8),
-            _ => BLOCK_AIR,
-        }));
-        // The post runs from its foot on the stone to the dry piece over it,
-        // so its corners are at the floor of the water cell, inside the snag's
-        // column and off the cell's edges -- which nothing else there has.
-        let solid = &out.indices[..out.solid_index_count as usize];
-        assert!(
-            solid.iter().any(|&i| {
-                let p = out.vertices[i as usize].position;
-                p[0] > 5.05 && p[0] < 5.95 && p[2] > 5.05 && p[2] < 5.95 && (p[1] - 10.0).abs() < 0.01
-            }),
-            "no bark is drawn in the water"
-        );
-        let blended = &out.indices[out.sprite_end as usize..];
-        let quads: Vec<Vec<[f32; 3]>> = blended
-            .chunks(6)
-            .map(|q| [q[0], q[1], q[2], q[5]].iter().map(|&i| out.vertices[i as usize].position).collect())
-            .collect();
-        let span = |q: &Vec<[f32; 3]>, a: usize| {
-            (q.iter().map(|c| c[a]).fold(f32::MAX, f32::min), q.iter().map(|c| c[a]).fold(f32::MIN, f32::max))
-        };
-        assert!(
-            quads.iter().any(|q| {
-                let ((x0, x1), (y0, y1), (z0, z1)) = (span(q, 0), span(q, 1), span(q, 2));
-                (y1 - y0).abs() < 1e-3 && y0 > 10.5 && x0 <= 5.5 && x1 >= 5.5 && z0 <= 5.5 && z1 >= 5.5
-            }),
-            "the pool has no surface over the snag"
-        );
-        for q in &quads {
-            let ((x0, x1), (y0, y1), (z0, z1)) = (span(q, 0), span(q, 1), span(q, 2));
-            let wall_across_x = (x1 - x0).abs() < 1e-3 && (x0 - 5.0).abs().min((x0 - 6.0).abs()) < 1e-3 && z0 < 5.9 && z1 > 5.1;
-            let wall_across_z = (z1 - z0).abs() < 1e-3 && (z0 - 5.0).abs().min((z0 - 6.0).abs()) < 1e-3 && x0 < 5.9 && x1 > 5.1;
-            assert!(
-                !((wall_across_x || wall_across_z) && y0 < 10.9 && y1 > 10.1),
-                "the water beside the snag draws a wall against it: {q:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn water_faces_go_to_the_transparent_half_and_stone_to_the_opaque_one() {
-        // A stone floor with a layer of water on it. The water's top
-        // face must not be drawn in the opaque pass -- that is exactly
-        // what made lakes look like solid slabs.
-        let out = mesh_of(&cache_of(|_, y, _| match y {
-            0..=3 => BLOCK_STONE,
-            4 => BLOCK_WATER,
-            _ => BLOCK_AIR,
-        }));
-
-        assert!(out.solid_index_count > 0, "the stone should be solid");
-        assert!(
-            (out.indices.len() as u32) > out.sprite_end,
-            "the water surface should have landed in the blended range"
-        );
-    }
-
-    /// **The pass split is an index range and nothing else**, so the
-    /// range has to be exact.
-    ///
-    /// `render` draws `[0..solid)` opaque, `[solid..sprite_end)` as
-    /// cutouts -- both writing depth -- and `[sprite_end..)` blended
-    /// with depth writes off and back faces kept. A water face that
-    /// landed in either of the first two would be drawn opaque *and*
-    /// would write depth, which is a lake as a slab of poured concrete
-    /// with the world under it cut away; a leaf that landed in the last
-    /// would stop writing depth and start compositing, which is a
-    /// canopy that shows the trunk through itself in whatever order the
-    /// chunks happened to be drawn.
-    ///
-    /// The test beside this one counts how many vertices carry the flag
-    /// and neither of those faults changes that count. This walks the
-    /// indices, which is the thing the draw calls actually use.
-    #[test]
-    fn every_index_in_the_blended_range_points_at_water_and_none_outside_it_does() {
-        // All four buckets at once: stone, a lid of water on it, a
-        // canopy over that and a tuft standing in the open. A scene
-        // with an empty bucket proves nothing about the boundary
-        // between it and the next.
-        let out = mesh_of(&cache_of(|x, y, z| match y {
-            0..=3 => BLOCK_STONE,
-            4 => BLOCK_WATER,
-            5 if (x + z) % 3 == 0 => BLOCK_LEAVES,
-            _ => BLOCK_AIR,
-        }));
-        assert!(out.solid_index_count > 0, "no stone in the scene");
-        assert!(out.leaf_end > out.solid_index_count, "no leaves in the scene");
-        assert!(
-            (out.indices.len() as u32) > out.sprite_end,
-            "no water in the scene"
-        );
-
-        let translucent =
-            |index: &u32| out.vertices[*index as usize].light() & TRANSLUCENT_BIT != 0;
-        assert!(
-            out.indices[..out.sprite_end as usize].iter().all(|i| !translucent(i)),
-            "a water face was drawn by a depth-writing pass"
-        );
-        assert!(
-            out.indices[out.sprite_end as usize..].iter().all(translucent),
-            "something that is not water was drawn by the blended pass"
-        );
-    }
-
-    #[test]
-    fn a_chunk_with_no_water_and_no_leaves_is_all_one_range() {
-        let out = mesh_of(&cache_of(|_, y, _| if y < 4 { BLOCK_STONE } else { BLOCK_AIR }));
-        assert!(out.solid_index_count > 0);
-        assert_eq!(
-            out.solid_index_count as usize,
-            out.indices.len(),
-            "solid terrain must not pay for the other two passes"
-        );
-        assert_eq!(out.sprite_end, out.solid_index_count);
-    }
-
-    #[test]
-    fn leaves_go_to_the_cutout_range_and_nothing_else_does() {
-        // They are a cutout, not a blend: they keep writing depth and
-        // need no sorting. But their shader discards, and a shader that
-        // can discard costs the GPU early depth rejection for every draw
-        // using it -- so they are kept out of the solid range, where the
-        // bulk of the triangles are.
-        let out = mesh_of(&cache_of(|_, y, _| match y {
-            0..=3 => BLOCK_STONE,
-            4 => BLOCK_LEAVES,
-            _ => BLOCK_AIR,
-        }));
-        assert!(out.solid_index_count > 0, "the stone should be solid");
-        assert!(
-            out.sprite_end > out.solid_index_count,
-            "the leaves should have their own range"
-        );
-        assert_eq!(
-            out.sprite_end as usize,
-            out.indices.len(),
-            "there is no water here, so nothing follows the cutout range"
-        );
-    }
-
-    #[test]
-    fn the_three_ranges_are_ordered_and_cover_every_index() {
-        // The renderer draws `0..solid`, `solid..sprite_end` and
-        // `cutout_end..len`. If those ever stopped being ordered and
-        // contiguous, triangles would be drawn twice or not at all.
-        let out = mesh_of(&cache_of(|_, y, _| match y {
-            0..=3 => BLOCK_STONE,
-            4 => BLOCK_LEAVES,
-            5 => BLOCK_WATER,
-            _ => BLOCK_AIR,
-        }));
-        assert!(out.solid_index_count <= out.sprite_end);
-        assert!(out.sprite_end as usize <= out.indices.len());
-        assert!(out.solid_index_count > 0);
-        assert!(out.sprite_end > out.solid_index_count, "leaves missing");
-        assert!(
-            (out.indices.len() as u32) > out.sprite_end,
-            "water missing"
-        );
-        // Every index is a real vertex, whichever range it is in.
-        let vertices = out.vertices.len() as u32;
-        assert!(out.indices.iter().all(|i| *i < vertices));
-    }
-
-    #[test]
-    fn only_water_vertices_carry_the_translucent_flag() {
-        let out = mesh_of(&cache_of(|_, y, _| match y {
-            0..=3 => BLOCK_STONE,
-            4 => BLOCK_WATER,
-            _ => BLOCK_AIR,
-        }));
-        let flagged = out
-            .vertices
-            .iter()
-            .filter(|v| v.light() & TRANSLUCENT_BIT != 0)
-            .count();
-        assert!(flagged > 0, "water should be flagged");
-        assert!(flagged < out.vertices.len(), "stone should not be");
-    }
-
-    /// What the depth count costs the mesher, on the worst chunk there
-    /// is for it: a full column of ocean.
-    ///
-    /// ```text
-    /// cargo test -p primitive_client --release --lib
-    ///     what_the_water_depth_scan_costs -- --ignored --nocapture
-    /// ```
-    ///
-    /// Here rather than in a comment, because the in-game counter
-    /// cannot answer it: three identical world loads reported
-    /// `mesh_time/s` of 4.5, 10.8 and 8.1 ms, which is a spread far
-    /// wider than anything this could add. A number that noisy is not a
-    /// measurement, and "it is surely cheap" is not one either.
-    #[test]
-    #[ignore]
-    fn what_the_water_depth_scan_costs() {
-        // Sixteen blocks of water over stone: every column is liquid to
-        // the top, so every surface cell pays the full walk down.
-        let cache = cache_of(|_, y, _| match y {
-            0..=3 => BLOCK_STONE,
-            4..=19 => BLOCK_WATER,
-            _ => BLOCK_AIR,
-        });
-        // The *minimum* of many runs rather than the mean. A mean on
-        // this machine wanders by a fifth of a millisecond between
-        // identical runs -- which is the whole size of what is being
-        // measured -- because the mean includes every scheduler
-        // interruption. The fastest run is the one where nothing else
-        // happened, and that is the number a change moves.
-        let rounds = 400;
-        let mut best = f64::MAX;
-        let mut vertices = 0usize;
-        for _ in 0..rounds {
-            let start = std::time::Instant::now();
-            let out = mesh_of(&cache);
-            best = best.min(start.elapsed().as_secs_f64() * 1000.0);
-            vertices = out.vertices.len();
-        }
-        println!("ocean chunk: {best:.3} ms per mesh, {vertices} vertices");
-    }
-
-    /// **A water face has to say how much water is under it**, or the
-    /// sea cannot close over its own bed.
-    ///
-    /// The bug: `WATER_ALPHA` was one constant applied to every water
-    /// fragment in the world, so ten blocks of ocean hid what lay under
-    /// them exactly as poorly as a one-block puddle. Skylight loses
-    /// three levels per block of water, so a shelving sea bed comes out
-    /// in hard brightness terraces -- and through a fixed 28% window
-    /// those terraces read, from a beach, as light dots and short
-    /// horizontal dashes strewn over dark blue water. Measured on the
-    /// headland of world `12345`: 142 levels of luminance above the
-    /// water's own median, against 14 with the bed taken away
-    /// altogether.
-    ///
-    /// This checks the number the shader needs, at its source. It is
-    /// the *depth of the column*, counted from the face's own cell
-    /// downward -- not the height of the water, not the distance to the
-    /// bed measured from the surface of the sea.
-    /// The top corners of the water surface, as `(x, z, y)` for every
-    /// vertex of a translucent +Y face.
-    fn surface_corners(out: &MeshBuffers) -> Vec<(f32, f32, f32)> {
-        out.vertices
-            .iter()
-            .filter(|v| v.light() & TRANSLUCENT_BIT != 0 && (v.light() >> 10) & 7 == 0)
-            .map(|v| (v.position[0], v.position[2], v.position[1]))
-            .collect()
-    }
-
-    /// A shallow cell beside a full one slopes between them: the corners
-    /// they share sit at the mean of the two heights, and the corners
-    /// each has to itself sit at its own.
-    ///
-    /// This is what lets every depth be drawn at its own height without
-    /// the step-with-a-wall that once forced them all to one: two cells
-    /// compute a shared corner from the same four cells, so they meet.
-    #[test]
-    fn a_shallow_cell_beside_a_full_one_slopes_between_them() {
-        use primitive_shared::fluid::{surface_height, with_depth};
-        let shallow = with_depth(2);
-        let out = mesh_of(&cache_of(move |x, y, z| match (x, y, z) {
-            (_, 0..=3, _) => BLOCK_STONE,
-            (8, 4, 8) => BLOCK_WATER,
-            (9, 4, 8) => shallow,
-            _ => BLOCK_AIR,
-        }));
-        let full = 4.0 + surface_height(BLOCK_WATER);
-        let low = 4.0 + surface_height(shallow);
-        let between = (full + low) / 2.0;
-        let corners = surface_corners(&out);
-        assert_eq!(corners.len(), 8, "two water tops, four corners each");
-        for (x, _, y) in corners {
-            let expected = if x == 8.0 {
-                full
-            } else if x == 9.0 {
-                between
-            } else {
-                low
-            };
-            assert!(
-                (y - expected).abs() < 1e-5,
-                "corner at x={x} drawn at {y}, expected {expected}"
-            );
-        }
-    }
-
-    /// A sea is nothing but full cells, and it has not moved: every
-    /// corner of its surface is exactly where it was before depths were
-    /// drawn.
-    #[test]
-    fn a_sea_of_full_cells_is_still_flat_at_the_old_height() {
-        let out = mesh_of(&cache_of(|_, y, _| match y {
-            0..=3 => BLOCK_STONE,
-            4..=6 => BLOCK_WATER,
-            _ => BLOCK_AIR,
-        }));
-        let expected = 6.0 + (1.0 - primitive_shared::fluid::SURFACE_DROP);
-        let corners = surface_corners(&out);
-        assert!(!corners.is_empty());
-        for (x, z, y) in corners {
-            assert!((y - expected).abs() < 1e-6, "sea corner at ({x}, {z}) drawn at {y}");
-        }
-    }
-
-    /// A spill an eighth deep is a film, and the cell it sits in reads
-    /// as wadeable rather than swimmable to everything that asks.
-    #[test]
-    fn the_thin_end_of_a_spill_is_drawn_thin_and_waded_not_swum() {
-        use primitive_shared::fluid::{covers, surface_height, with_depth};
-        let film = with_depth(1);
-        assert!(surface_height(film) < 0.2, "one eighth should be ankle deep");
-        assert!(covers(film, 0.05), "...but still water at the floor");
-        assert!(!covers(film, 0.5), "...and not at the knee");
-        let out = mesh_of(&cache_of(move |x, y, z| match (x, y, z) {
-            (_, 0..=3, _) => BLOCK_STONE,
-            (8, 4, 8) => film,
-            _ => BLOCK_AIR,
-        }));
-        for (_, _, y) in surface_corners(&out) {
-            assert!((y - (4.0 + surface_height(film))).abs() < 1e-6);
-        }
-    }
-
-    /// A carcass is drawn as the animal lying on its side: more than a
-    /// box, resting on the ground, no taller than the animal is wide,
-    /// and no more than a body's length from its cell.
-    #[test]
-    fn a_carcass_is_the_animal_lying_on_its_side_and_not_a_box() {
-        use primitive_shared::animals::Species;
-        use primitive_shared::types::BLOCK_CARCASS_DEER;
-        let out = mesh_of(&cache_of(|x, y, z| match (x, y, z) {
-            (_, 0..=3, _) => BLOCK_STONE,
-            (8, 4, 8) => BLOCK_CARCASS_DEER,
-            _ => BLOCK_AIR,
-        }));
-        // Everything above the stone floor is the carcass.
-        let body: Vec<[f32; 3]> =
-            out.vertices.iter().map(|v| v.position).filter(|p| p[1] > 4.0 + 1e-6).collect();
-        assert!(body.len() > 24, "a carcass of {} vertices is a box", body.len());
-        let low = body.iter().map(|p| p[1]).fold(f32::MAX, f32::min);
-        let high = body.iter().map(|p| p[1]).fold(f32::MIN, f32::max);
-        assert!(low > 4.0 && low < 4.05, "the carcass floats or sinks: lowest point {low}");
-        let half = crate::logic::animal_model::half_extents(Species::Deer);
-        let standing = 2.0 * half.y;
-        let width = 2.0 * half.x;
-        assert!(high - low < standing, "the carcass stands: {} tall", high - low);
-        assert!(
-            (high - low - width).abs() < 0.1,
-            "on its side it should be {width} tall, is {}",
-            high - low
-        );
-        for p in &body {
-            assert!(
-                (p[0] - 8.5).abs() < half.z + 0.6 && (p[2] - 8.5).abs() < half.z + 0.6,
-                "a part lies at {p:?}"
-            );
-        }
-    }
-
-    /// The ground under a carcass is still drawn: the carcass covers
-    /// nothing, so the floor's top face is emitted as if the cell were
-    /// air. A carcass that hid it left a hole with the sky in it.
-    #[test]
-    fn the_ground_under_a_carcass_is_still_drawn() {
-        use primitive_shared::types::BLOCK_CARCASS_BOAR;
-        let out = mesh_of(&cache_of(|x, y, z| match (x, y, z) {
-            (_, 0..=3, _) => BLOCK_STONE,
-            (8, 4, 8) => BLOCK_CARCASS_BOAR,
-            _ => BLOCK_AIR,
-        }));
-        // The floor is one flat sheet: if the cell under the carcass had
-        // been left out, the sheet would have a hole in it and the four
-        // corners of that hole would be vertices of the +Y faces around
-        // it. A whole floor has no vertex at any of them.
-        let hole_corners = [(8.0, 8.0), (9.0, 8.0), (8.0, 9.0), (9.0, 9.0)];
-        let floor_vertex_at = |x: f32, z: f32| {
-            out.vertices.iter().any(|v| {
-                (v.light() >> 10) & 7 == 0
-                    && (v.position[1] - 4.0).abs() < 1e-6
-                    && (v.position[0] - x).abs() < 1e-6
-                    && (v.position[2] - z).abs() < 1e-6
-            })
-        };
-        for (x, z) in hole_corners {
-            assert!(
-                !floor_vertex_at(x, z),
-                "the floor has a corner at ({x}, {z}): a hole under the carcass, with the sky in it"
-            );
-        }
-    }
-
-    /// Once the skin is off, a carcass wears flesh: the picture changes
-    /// with the stage, so a player can see how far the butchering got.
-    #[test]
-    fn a_skinned_carcass_shows_flesh_and_not_fur() {
-        use primitive_shared::animals::{carcass_at_stage, Species};
-        let whole = mesh_of(&cache_of(|x, y, z| match (x, y, z) {
-            (_, 0..=3, _) => BLOCK_STONE,
-            (8, 4, 8) => carcass_at_stage(Species::Boar, 0),
-            _ => BLOCK_AIR,
-        }));
-        let skinned = mesh_of(&cache_of(|x, y, z| match (x, y, z) {
-            (_, 0..=3, _) => BLOCK_STONE,
-            (8, 4, 8) => carcass_at_stage(Species::Boar, 1),
-            _ => BLOCK_AIR,
-        }));
-        let layers = |m: &MeshBuffers| -> std::collections::BTreeSet<u32> {
-            m.vertices.iter().filter(|v| v.position[1] > 4.0 + 1e-6).map(|v| v.tex_layer()).collect()
-        };
-        assert_eq!(whole.vertices.len(), skinned.vertices.len(), "the same animal, differently dressed");
-        assert_ne!(layers(&whole), layers(&skinned), "skinning changed nothing on screen");
-        assert_eq!(layers(&skinned).len(), 1, "flesh is one picture all over");
-    }
-
-    #[test]
-    fn a_water_face_carries_the_depth_of_its_own_column() {
-        for depth in [1usize, 2, 5, 9] {
-            let floor = 4;
-            let out = mesh_of(&cache_of(move |_, y, _| {
-                if (y as usize) < floor {
-                    BLOCK_STONE
-                } else if (y as usize) < floor + depth {
-                    BLOCK_WATER
-                } else {
-                    BLOCK_AIR
-                }
-            }));
-            // A flat sea has no sides, so every face here is a lid.
-            let depths: std::collections::BTreeSet<u32> = out
-                .vertices
-                .iter()
-                .filter(|v| v.light() & TRANSLUCENT_BIT != 0)
-                .map(|v| v.water().1)
-                .collect();
-            assert_eq!(
-                depths,
-                [depth as u32].into_iter().collect(),
-                "every water face of a {depth}-deep sea should say {depth}"
-            );
-        }
-    }
-
-    /// **The two words do not trespass on each other.**
-    ///
-    /// A face of water reads the coordinate word its own way
-    /// (`WATER_CLIMATE_SHIFT`) and leaves the tint byte alone; everything
-    /// else reads the byte and leaves the water's bits alone. Said out
-    /// loud here, because the day somebody gives glass or ice the
-    /// translucent bit is the day one of those stops being true by
-    /// accident -- and the symptom would be a pane of glass wearing a
-    /// sea's colour, or a lake wearing a leaf's.
-    #[test]
-    fn nothing_but_water_reads_the_coordinate_word_as_water() {
-        let out = mesh_of(&cache_of(|_, y, _| match y {
-            0..=3 => BLOCK_STONE,
-            4 => BLOCK_WATER,
-            5 => BLOCK_LEAVES,
-            _ => BLOCK_AIR,
-        }));
-        let mut water = 0;
-        for v in &out.vertices {
-            if v.light() & TRANSLUCENT_BIT == 0 {
-                continue;
-            }
-            water += 1;
-            let (climate, depth) = v.water();
-            assert!(depth <= MAX_WATER_DEPTH, "a water face said its depth was {depth}");
-            assert!(climate <= WATER_CLIMATE_MASK);
-            assert_eq!(v.tint(), 0, "a face of water wrote a tint byte as well");
-            assert_eq!(v.uv & FINE_UV_BIT, 0, "a face of water claimed a fine coordinate");
-        }
-        assert!(water > 0, "the fixture drew no water");
-        // ...and the opaque world still uses the byte for what it
-        // always did: a leaf is tinted, and a tint is not a climate.
-        assert!(out
-            .vertices
-            .iter()
-            .any(|v| v.light() & TRANSLUCENT_BIT == 0 && v.tint() > 0));
-    }
-
-    #[test]
-    fn the_flag_does_not_corrupt_the_light_fields_it_sits_next_to() {
-        // It shares a word with sky/block light, AO and the face index.
-        let packed = pack_light(15, 15, 3, 5) | TRANSLUCENT_BIT;
-        assert_eq!(packed & 0xF, 15);
-        assert_eq!((packed >> 4) & 0xF, 15);
-        assert_eq!((packed >> 8) & 0x3, 3);
-        assert_eq!((packed >> 10) & 0x7, 5);
-        assert_ne!(packed & TRANSLUCENT_BIT, 0);
-    }
-
-    #[test]
-    fn every_index_addresses_a_real_vertex() {
-        // The two index lists are built against one shared vertex buffer
-        // and concatenated; an off-by-one there would be a GPU crash,
-        // not a wrong pixel.
-        let out = mesh_of(&cache_of(|_, y, _| match y {
-            0..=3 => BLOCK_STONE,
-            4 => BLOCK_WATER,
-            _ => BLOCK_AIR,
-        }));
-        let count = out.vertices.len() as u32;
-        assert!(out.indices.iter().all(|&i| i < count));
-        assert_eq!(out.indices.len() % 3, 0, "triangles come in threes");
-        assert_eq!(out.solid_index_count % 3, 0, "each split must be on a triangle boundary");
-        assert_eq!(out.sprite_end % 3, 0);
-        let _ = CHUNK_VOLUME;
-    }
-
-    #[test]
-    fn a_wild_hive_is_drawn_against_the_bark_it_hangs_on() {
-        // **"Улей не прикреплён к дереву."** A hive lives in the air cell
-        // beside a trunk and is half a cell of comb inside it
-        // (`types::hive_side`), so which half decides whether it is stuck to
-        // the tree or hanging a hand's width off it. The mesher wrote the comb
-        // into the half *away* from the side the bits name: from either flank
-        // there was sky between comb and bark, and the collider
-        // (`geometry::block_box`) had it in the same wrong place.
-        //
-        // Checked on what is emitted, with the trunk in the neighbourhood, for
-        // every side a hive can grow on: the drawn comb has to reach the plane
-        // it shares with the trunk, and it has to be inside the box a climbing
-        // player is stopped by.
-        use primitive_shared::types::{hive_against, Facing, BLOCK_LOG};
-        const TRUNK: (i32, i32, i32) = (8, 6, 8);
-        let slack = BITE * T + 1e-4;
-        for (dx, dz, toward_trunk) in [
-            (1i32, 0i32, Facing::West),
-            (-1, 0, Facing::East),
-            (0, 1, Facing::North),
-            (0, -1, Facing::South),
-        ] {
-            let at = (TRUNK.0 + dx, TRUNK.1, TRUNK.2 + dz);
-            let hive = hive_against(
-                primitive_shared::bees::hive_holding(primitive_shared::bees::HIVE_FULL),
-                toward_trunk,
-            );
-            let mesh = mesh_of(&cache_of(|x, y, z| {
-                if (x, y, z) == at {
-                    hive
-                } else if (x, z) == (TRUNK.0, TRUNK.2) && (1..=8).contains(&y) {
-                    BLOCK_LOG
-                } else {
-                    BLOCK_AIR
-                }
-            }));
-            assert!(!mesh.vertices.is_empty(), "a hive on a {toward_trunk:?} trunk drew nothing");
-            // The trunk is cubes on its own cells, so everything drawn inside
-            // the hive's cell is comb.
-            let comb: Vec<_> = mesh
-                .vertices
-                .iter()
-                .filter(|v| {
-                    v.position[0] >= at.0 as f32 - slack
-                        && v.position[0] <= at.0 as f32 + 1.0 + slack
-                        && v.position[2] >= at.2 as f32 - slack
-                        && v.position[2] <= at.2 as f32 + 1.0 + slack
-                        && v.position[1] >= at.1 as f32 - slack
-                        && v.position[1] <= at.1 as f32 + 1.0 + slack
-                })
-                .collect();
-            assert!(!comb.is_empty(), "nothing was drawn in the hive's own cell");
-            let (min, max) = primitive_shared::geometry::block_box(hive, at.0, at.1, at.2)
-                .expect("a hive is collided");
-            for v in &comb {
-                for axis in 0..3 {
-                    assert!(
-                        v.position[axis] >= min[axis] - slack && v.position[axis] <= max[axis] + slack,
-                        "a hive on a {toward_trunk:?} trunk is drawn at {:?}, outside {min:?}..{max:?}",
-                        v.position
-                    );
-                }
-            }
-            // ...and it touches the bark: the wall it shares with the trunk is
-            // the wall the comb reaches. The trunk is one step back from the
-            // hive's cell, so that plane is the hive cell's near wall.
-            let (axis, step, cell) = if dx != 0 { (0, dx, at.0) } else { (2, dz, at.2) };
-            let shared = if step > 0 { cell as f32 } else { cell as f32 + 1.0 };
-            let lo = comb.iter().fold(f32::MAX, |a, v| a.min(v.position[axis]));
-            let hi = comb.iter().fold(f32::MIN, |a, v| a.max(v.position[axis]));
-            let touching = if step > 0 { lo } else { hi };
-            assert!(
-                (touching - shared).abs() <= slack,
-                "a hive on a {toward_trunk:?} trunk is drawn {lo}..{hi} and the bark is at {shared}"
-            );
-        }
-    }
-
-    #[test]
-    fn clearing_resets_the_split_too() {
-        // The buffers are pooled and reused; a stale opaque count would
-        // draw the previous chunk's water as this chunk's stone.
-        let mut out = mesh_of(&cache_of(|_, y, _| if y == 4 { BLOCK_WATER } else { BLOCK_AIR }));
-        assert!(!out.indices.is_empty());
-        out.clear();
-        assert_eq!(out.solid_index_count, 0);
-        assert_eq!(out.sprite_end, 0);
-        assert!(out.indices.is_empty() && out.vertices.is_empty());
-    }
-}
+#[path = "mesh_transparency_tests.rs"]
+mod transparency_tests;
 
 #[cfg(test)]
-mod liquid_surface_tests {
-    use super::*;
-    use primitive_shared::types::{BLOCK_STONE, BLOCK_WATER};
+#[path = "mesh_part_block_tests.rs"]
+mod part_block_tests;
 
-    /// Builds a mesh for a chunk whose column at (8, *, 8) is water up to
-    /// `water_top`, over stone.
-    fn water_column_mesh(water_top: usize) -> Vec<Vertex> {
-        use primitive_shared::types::CHUNK_VOLUME;
+#[cfg(test)]
+#[path = "mesh_felled_log_tests.rs"]
+mod felled_log_tests;
 
-        struct World(Chunk);
-        impl BlockSource for World {
-            fn block_at(&self, gx: i32, gy: i32, gz: i32) -> Option<BlockId> {
-                if gy < 0 || gy >= CHUNK_SIZE_Y as i32 {
-                    return Some(BLOCK_AIR);
-                }
-                if !(0..16).contains(&gx) || !(0..16).contains(&gz) {
-                    return None;
-                }
-                Some(self.0.get(gx as usize, gy as usize, gz as usize))
-            }
-        }
+#[cfg(test)]
+#[path = "mesh_liquid_surface_tests.rs"]
+mod liquid_surface_tests;
 
-        let mut blocks = vec![BLOCK_AIR; CHUNK_VOLUME];
-        for y in 0..10 {
-            for z in 0..16 {
-                for x in 0..16 {
-                    blocks[Chunk::index(x, y, z)] = BLOCK_STONE;
-                }
-            }
-        }
-        for y in 10..=water_top {
-            for z in 0..16 {
-                for x in 0..16 {
-                    blocks[Chunk::index(x, y, z)] = BLOCK_WATER;
-                }
-            }
-        }
-        let chunk = Chunk {
-            pos: ChunkPos::new(0, 0),
-            blocks,
-        };
-        let world = World(chunk.clone());
-        let mut light = LightMap::new();
-        light.load_chunk(&world, chunk.pos);
+#[cfg(test)]
+#[path = "mesh_furnace_tests.rs"]
+mod furnace_tests;
 
-        // A texture manager can't be built without a GPU, so exercise the
-        // geometry through `Neighbourhood` + the same helper the mesher
-        // uses, rather than the full build.
-        let mut cache = Neighbourhood::default();
-        cache.fill(chunk.pos, &world, &light);
-
-        // Reproduce the mesher's vertex placement for the water column's
-        // top face.
-        let mut out = Vec::new();
-        let face_defs = faces();
-        for (face_index, face) in face_defs.iter().enumerate() {
-            if face_index != 0 {
-                continue; // top face only
-            }
-            let id = cache.block(8, water_top as i32, 8);
-            let drop = if is_liquid(id) && !is_liquid(cache.block(8, water_top as i32 + 1, 8)) {
-                primitive_shared::fluid::SURFACE_DROP
-            } else {
-                0.0
-            };
-            for corner in face.corners.iter() {
-                out.push(Vertex::new(
-                    [
-                        8.0 + corner[0],
-                        water_top as f32 + corner[1] - drop * corner[1],
-                        8.0 + corner[2],
-                    ],
-                    face_uv(face_index, *corner),
-                    0,
-                    0,
-                ));
-            }
-        }
-        out
-    }
-
-    #[test]
-    fn the_water_surface_sits_below_a_full_block() {
-        let verts = water_column_mesh(14);
-        let top = verts
-            .iter()
-            .map(|v| v.position[1])
-            .fold(f32::MIN, f32::max);
-        assert!(
-            top < 15.0,
-            "water surface should be below the full block height, got {top}"
-        );
-        assert!(
-            top > 14.0,
-            "water surface should still be in the top block, got {top}"
-        );
-    }
-
-    /// The highest vertex the real mesher emitted, from a real build.
-    fn highest_vertex(fill: impl Fn(i32, i32, i32) -> BlockId) -> f32 {
-        let mesh = super::transparency_tests::mesh_of(&super::transparency_tests::cache_of(fill));
-        mesh.vertices
-            .iter()
-            .map(|v| v.position[1])
-            .fold(f32::MIN, f32::max)
-    }
-
-    #[test]
-    fn a_partly_filled_cell_is_drawn_at_its_own_level() {
-        // The whole point of a level: what the mesher draws is what
-        // `fluid::surface_height` says, so the collider and the fog --
-        // which read the same function -- agree with the picture.
-        use primitive_shared::types::with_layers;
-        for level in 1..8u8 {
-            let block = with_layers(BLOCK_WATER, level);
-            let top = highest_vertex(move |_, y, _| match y {
-                0..=3 => BLOCK_STONE,
-                4 => block,
-                _ => BLOCK_AIR,
-            });
-            let expected = 4.0 + primitive_shared::fluid::surface_height(block);
-            assert!(
-                (top - expected).abs() < 1e-4,
-                "level {level} drew its surface at {top}, not {expected}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_partly_filled_cell_under_a_full_one_is_drawn_full() {
-        // A half-full cell of *flowing* water under a full one is part
-        // of the volume. Drawing it at its own level would open a slot
-        // through the middle of a waterfall.
-        use primitive_shared::types::with_layers;
-        let top = highest_vertex(|_, y, _| match y {
-            0..=3 => BLOCK_STONE,
-            4 => with_layers(BLOCK_WATER, 3),
-            5 => BLOCK_WATER,
-            _ => BLOCK_AIR,
-        });
-        // The surface is the top of the *upper* cell, and the lower one
-        // fills its own cell completely -- which is only visible as the
-        // absence of a seam, so what this really checks is that the
-        // build produced the one surface and nothing above it.
-        let expected = 5.0 + primitive_shared::fluid::surface_height(BLOCK_WATER);
-        assert!(
-            (top - expected).abs() < 1e-4,
-            "the surface landed at {top}, not {expected}"
-        );
-    }
-
-    #[test]
-    fn a_waterfall_meets_the_pool_it_lands_in_with_no_hole_around_its_foot() {
-        // **"A cube of water hanging in the air."** A player broke the
-        // plug on the test world's water plot, stood in the pool it
-        // pours into, and photographed a block of water floating over a
-        // dark gap with the pool's bed visible underneath it.
-        //
-        // What made the gap: the cell the fall lands in is submerged, so
-        // it used to be drawn to the *top* of its cell -- a twelfth of a
-        // block proud of the pool around it. The faces it shared with
-        // that pool were culled, because water against water always is;
-        // its own top face was culled too, because the falling cell
-        // covered it. Nothing was drawn in the band at all, so the
-        // surface had a cell-sized hole in it and the column above
-        // started a twelfth of a block higher than the water it stood
-        // in. Now the *upper* cell hangs down to meet the lower one
-        // instead -- see `fluid::underhang`.
-        //
-        // So a column of water is drawn at exactly three heights: the
-        // bed it stands on, and one surface per cell, each a
-        // `SURFACE_DROP` below the top of its own cell. A vertex on a
-        // whole-numbered cell floor above the bed is the bug coming
-        // back.
-        let surface = 4.0 + primitive_shared::fluid::surface_height(BLOCK_WATER);
-        let levels = [4.0, surface, surface + 1.0, surface + 2.0];
-        let mut highest = f32::MIN;
-        let mut lowest_above_the_bed = f32::MAX;
-        for point in water_vertices(|x, y, z| match y {
-            0..=3 => BLOCK_STONE,
-            4 => BLOCK_WATER,
-            // The fall: two cells of it, over the middle of the pool.
-            5 | 6 if x == 8 && z == 8 => BLOCK_WATER,
-            _ => BLOCK_AIR,
-        }) {
-            assert!(
-                levels.iter().any(|level| (level - point[1]).abs() < 1e-5),
-                "a water vertex at {} is neither the bed nor one of the levels                  a column is drawn at ({levels:?})",
-                point[1]
-            );
-            highest = highest.max(point[1]);
-            if point[1] > 4.0 + 1e-5 {
-                lowest_above_the_bed = lowest_above_the_bed.min(point[1]);
-            }
-        }
-        assert!(
-            (highest - (surface + 2.0)).abs() < 1e-5,
-            "the top of the fall is at {highest}, not {}",
-            surface + 2.0
-        );
-        assert!(
-            (lowest_above_the_bed - surface).abs() < 1e-5,
-            "the fall's lowest edge is at {lowest_above_the_bed}, and the pool it lands              in has its surface at {surface}: that difference is the hole"
-        );
-    }
-
-    #[test]
-    fn only_the_top_of_water_is_faded_by_the_column_under_it() {
-        // **"A patch of somebody else's transparency, hanging in the
-        // middle of a waterfall."** A player photographed a fall three
-        // cells wide with a wedge in its upper third, hatched and a
-        // different shade, with soft edges.
-        //
-        // What it was: the depth fade (`WATER_DEPTH_FADE` in
-        // shader.wgsl) closes the water over its own bed with the
-        // number of cells standing *under* the face. That is the right
-        // measure for the top of a lake -- straight down is the way the
-        // ray goes -- and the wrong one for a wall, where what the ray
-        // crosses is how thick the water is sideways. A fall is one
-        // cell thick and stands over a pool, so its sides were handed 4
-        // and 5 and drawn at alpha 0.95 and 0.97 instead of 0.72.
-        //
-        // The wedge itself is the far wall of the column: the blended
-        // pass draws with no back-face culling and, inside one chunk,
-        // in emission order, so the far wall composites *over* the near
-        // one. At 0.72 it blends into it and reads as a sheen; at 0.97
-        // it replaces it and reads as a patch. So the number is what
-        // has to be right, and this is the property that keeps it so:
-        // the fade rides on the surface and on nothing else.
-        let cache = super::transparency_tests::cache_of(|x, y, z| match y {
-            0..=3 => BLOCK_STONE,
-            4..=6 => BLOCK_WATER,
-            // Two cells of fall, over the middle of the pool.
-            7 | 8 if x == 8 && z == 8 => BLOCK_WATER,
-            _ => BLOCK_AIR,
-        });
-        let mesh = super::transparency_tests::mesh_of(&cache);
-        let mut tops = 0;
-        let mut sides = 0;
-        for index in &mesh.indices[mesh.sprite_end as usize..] {
-            let v = &mesh.vertices[*index as usize];
-            let face = (v.light() >> 10) & 7;
-            let depth = v.water().1;
-            if face == 0 {
-                // The pool is three cells deep and the fall two more,
-                // so every surface in the fixture is 3 or 5 -- and
-                // never nought, or the fade would have nothing to do.
-                assert!(
-                    depth == 3 || depth == 5,
-                    "a water surface carries depth {depth}, not the column under it"
-                );
-                tops += 1;
-            } else {
-                assert_eq!(
-                    depth, 0,
-                    "a vertical face of water carries depth {depth} -- the fade is                      measuring the column below a wall again"
-                );
-                sides += 1;
-            }
-        }
-        assert!(tops > 0 && sides > 0, "the fixture drew {tops} tops and {sides} sides");
-    }
-
-    /// **Every water quad around a waterfall, with the depth byte each
-    /// one carries.** A diagnostic, not a test:
-    ///
-    /// ```text
-    /// cargo test -p primitive_client --lib \
-    ///     what_the_mesher_draws_around_a_waterfall -- --ignored --nocapture
-    /// ```
-    ///
-    /// The picture a player sends can say "a patch of the wrong
-    /// transparency" and cannot say which quad it is. This prints the
-    /// plane, the extent and the tint byte of every blended quad in the
-    /// fixture, which can.
-    #[test]
-    #[ignore = "a diagnostic: prints the water quads around a fall"]
-    fn what_the_mesher_draws_around_a_waterfall() {
-        let cache = super::transparency_tests::cache_of(|x, y, z| match y {
-            0..=3 => BLOCK_STONE,
-            4..=6 => BLOCK_WATER,
-            7 | 8 if x == 8 && z == 8 => BLOCK_WATER,
-            _ => BLOCK_AIR,
-        });
-        let mesh = super::transparency_tests::mesh_of(&cache);
-        let mut seen: Vec<String> = Default::default();
-        for tri in mesh.indices[mesh.sprite_end as usize..].chunks(3) {
-            let v: Vec<&Vertex> = tri.iter().map(|i| &mesh.vertices[*i as usize]).collect();
-            let axis_range = |a: usize| {
-                let lo = v.iter().map(|p| p.position[a]).fold(f32::MAX, f32::min);
-                let hi = v.iter().map(|p| p.position[a]).fold(f32::MIN, f32::max);
-                (lo, hi)
-            };
-            let (x0, x1) = axis_range(0);
-            let (y0, y1) = axis_range(1);
-            let (z0, z1) = axis_range(2);
-            // Only the column and the cells it lands in: the rest of
-            // the fixture is a flat lake and says nothing.
-            if x1 < 6.0 || x0 > 11.0 || z1 < 6.0 || z0 > 11.0 {
-                continue;
-            }
-            let face = (v[0].light() >> 10) & 7;
-            let line = format!(
-                "face {face}  x {x0:5.2}..{x1:5.2}  y {y0:5.2}..{y1:5.2}                   z {z0:5.2}..{z1:5.2}  depth {}",
-                v[0].tint()
-            );
-            if seen.last() != Some(&line) {
-                seen.push(line);
-            }
-        }
-        for line in &seen {
-            println!("{line}");
-        }
-    }
-
-    /// Every vertex the mesher put in the blended range, which for these
-    /// fixtures is exactly the water.
-    fn water_vertices(fill: impl Fn(i32, i32, i32) -> BlockId) -> Vec<[f32; 3]> {
-        let mesh = super::transparency_tests::mesh_of(&super::transparency_tests::cache_of(fill));
-        let mut seen = std::collections::BTreeSet::new();
-        for index in &mesh.indices[mesh.sprite_end as usize..] {
-            let p = mesh.vertices[*index as usize].position;
-            seen.insert((p[0].to_bits(), p[1].to_bits(), p[2].to_bits()));
-        }
-        seen.into_iter()
-            .map(|(x, y, z)| {
-                [
-                    f32::from_bits(x),
-                    f32::from_bits(y),
-                    f32::from_bits(z),
-                ]
-            })
-            .collect()
-    }
-
-    #[test]
-    fn water_draws_nothing_against_ice_so_a_frozen_bay_has_no_false_surface_under_it() {
-        // Half a pond frozen over (x < 8 at y = 5 is ice), half open. The
-        // only water that should draw anything is the open surface: no
-        // pane under the ice a twelfth short of it, and no side face at
-        // the edge of the lid lying in the plane of the ice's own face.
-        use primitive_shared::types::BLOCK_ICE;
-        let surface = 5.0 + primitive_shared::fluid::surface_height(BLOCK_WATER);
-        let points = water_vertices(|x, y, _| match y {
-            0..=3 => BLOCK_STONE,
-            4 => BLOCK_WATER,
-            5 if x < 8 => BLOCK_ICE,
-            5 => BLOCK_WATER,
-            _ => BLOCK_AIR,
-        });
-        assert!(!points.is_empty(), "the open half drew no surface at all");
-        for point in points {
-            assert!(
-                (point[1] - surface).abs() < 1e-5,
-                "a water vertex at {point:?} is not on the open surface ({surface}):                  water drew a face under or against the ice"
-            );
-        }
-    }
-
-    /// **A bush standing in a pond holds the pond, and one standing out of
-    /// it holds nothing** -- "сделай затопление листвы".
-    ///
-    /// The same cell of leaves twice, with the water at two heights round
-    /// it. Sunk, the cell owes its own share of the surface, and without it
-    /// there is a square hole in the pond with a bush in it. Dry -- the same
-    /// leaves one cell above the water -- it owes nothing, or every hedge on
-    /// a bank would be drawn wearing a pane of water.
-    ///
-    /// The crown itself is drawn either way, which is the other half of the
-    /// bargain (`crown_in_water`): the cell draws both, not one instead of
-    /// the other.
-    #[test]
-    fn a_bush_sunk_in_a_pond_draws_the_water_over_it_and_one_on_the_bank_does_not() {
-        use primitive_shared::types::BLOCK_LEAVES;
-        const AT: (i32, i32, i32) = (8, 5, 8);
-        let pond = |brim: i32| {
-            move |x: i32, y: i32, z: i32| match y {
-                _ if (x, y, z) == AT => BLOCK_LEAVES,
-                0..=3 => BLOCK_STONE,
-                _ if y <= brim => BLOCK_WATER,
-                _ => BLOCK_AIR,
-            }
-        };
-        // Over the leaf cell's own footprint, above its floor: the surface
-        // it owes, and nothing else reaches there.
-        let over_the_bush = |points: Vec<[f32; 3]>| {
-            points
-                .into_iter()
-                .filter(|p| {
-                    p[1] > AT.1 as f32 + 0.5
-                        && (p[0] - AT.0 as f32).abs() < 1.01
-                        && (p[2] - AT.2 as f32).abs() < 1.01
-                })
-                .count()
-        };
-        assert!(
-            over_the_bush(water_vertices(pond(AT.1))) > 0,
-            "a bush sunk in a pond is a dry hole in the surface"
-        );
-        assert_eq!(
-            over_the_bush(water_vertices(pond(AT.1 - 1))),
-            0,
-            "a bush standing over the water drew water in its own cell"
-        );
-        for brim in [AT.1, AT.1 - 1] {
-            let mesh = super::transparency_tests::mesh_of(&super::transparency_tests::cache_of(pond(brim)));
-            let leaves = mesh.solid_index_count as usize..mesh.leaf_end as usize;
-            assert!(!mesh.indices[leaves].is_empty(), "the bush itself went missing with the brim at {brim}");
-        }
-    }
-
-    #[test]
-    fn a_level_lake_is_one_flat_plane() {
-        // The averaging must not put a ripple into water that is level
-        // everywhere: every corner sees the same four cells, so every
-        // corner gets the same number.
-        let surface = 4.0 + primitive_shared::fluid::surface_height(BLOCK_WATER);
-        for point in water_vertices(|_, y, _| match y {
-            0..=3 => BLOCK_STONE,
-            4 => BLOCK_WATER,
-            _ => BLOCK_AIR,
-        }) {
-            assert!(
-                point[1] == 4.0 || (point[1] - surface).abs() < 1e-5,
-                "a vertex at {} is neither on the bed nor on the surface",
-                point[1]
-            );
-        }
-    }
-
-    #[test]
-    fn every_cell_of_water_is_drawn_dead_level() {
-        // **No slope, anywhere.** A cell of water is a flat lid at its
-        // own depth, and two cells that hold the same amount are at the
-        // same height whatever is around them -- including at a shore,
-        // where half the neighbours are land.
-        //
-        // The surface *was* interpolated across the corners, to turn the
-        // step between two depths into a ramp. It also tilted every cell
-        // that had a different neighbour, which is most of them at a
-        // shoreline, and a lake with a tilt in it reads as a bug however
-        // gentle the tilt is.
-        let surface = 4.0 + primitive_shared::fluid::surface_height(BLOCK_WATER);
-
-        // A pool with a ragged edge, so most cells have a land
-        // neighbour on at least one side.
-        for point in water_vertices(|x, y, z| match y {
-            0..=3 => BLOCK_STONE,
-            4 => {
-                if (x * 5 + z * 3) % 7 < 4 {
-                    BLOCK_WATER
-                } else {
-                    BLOCK_STONE
-                }
-            }
-            _ => BLOCK_AIR,
-        }) {
-            assert!(
-                point[1] == 4.0 || (point[1] - surface).abs() < 1e-5,
-                "a water vertex at {} is neither on the bed nor on the surface",
-                point[1]
-            );
-        }
-    }
-
-    #[test]
-    fn a_solid_block_is_not_lowered() {
-        // The drop must apply to liquids only -- shaving stone would put
-        // a visible step under the player's feet everywhere.
-        let mut cache = Neighbourhood::default();
-        for cell in cache.blocks.iter_mut() {
-            *cell = BLOCK_STONE;
-        }
-        let drop = if is_liquid(cache.block(0, 5, 0)) { primitive_shared::fluid::SURFACE_DROP } else { 0.0 };
-        assert_eq!(drop, 0.0);
-    }
-
-    #[test]
-    fn submerged_water_keeps_full_height() {
-        // Water with water above it must not be shortened, or a deep
-        // lake would show a seam at every layer.
-        let mut cache = Neighbourhood::default();
-        for cell in cache.blocks.iter_mut() {
-            *cell = BLOCK_WATER;
-        }
-        let id = cache.block(8, 5, 8);
-        let drop = if is_liquid(id) && !is_liquid(cache.block(8, 6, 8)) {
-            primitive_shared::fluid::SURFACE_DROP
-        } else {
-            0.0
-        };
-        assert_eq!(drop, 0.0, "only the topmost liquid layer is lowered");
-    }
-}
+#[cfg(test)]
+#[path = "mesh_stone_tests.rs"]
+mod stone_tests;
 
 /// A wall-clock measurement of the two things the client does most.
 ///
@@ -14297,380 +13445,8 @@ mod liquid_surface_tests {
 /// the ratios between the stages shift, so debug numbers say nothing
 /// about what a player experiences.
 #[cfg(test)]
-mod bench {
-    use super::*;
-    use primitive_shared::lighting::compute_isolated;
-    use primitive_shared::types::{
-        BLOCK_DIRT, BLOCK_GRASS, BLOCK_LEAVES, BLOCK_LOG, BLOCK_STONE, BLOCK_WATER, CHUNK_VOLUME,
-    };
-    use std::time::Instant;
-
-    /// A chunk that looks like somewhere you would actually stand.
-    ///
-    /// The shape is the whole point: a solid cube emits almost no faces
-    /// and a checkerboard emits the maximum, and neither number means
-    /// anything. This has a surface, a pond, caves and two trees, so it
-    /// exercises face culling, the liquid pass and cutout leaves.
-    fn terrain() -> Vec<BlockId> {
-        let mut blocks = vec![BLOCK_AIR; CHUNK_VOLUME];
-        for z in 0..CHUNK_SIZE_Z {
-            for x in 0..CHUNK_SIZE_X {
-                let h = 20 + ((x * 7 + z * 13) % 9) + ((x + z) % 3);
-                for y in 0..h {
-                    blocks[Chunk::index(x, y, z)] = BLOCK_STONE;
-                }
-                blocks[Chunk::index(x, h - 1, z)] = BLOCK_DIRT;
-                blocks[Chunk::index(x, h, z)] = BLOCK_GRASS;
-                if x < 5 && z < 5 {
-                    for y in h..=(h + 1) {
-                        blocks[Chunk::index(x, y, z)] = BLOCK_WATER;
-                    }
-                }
-                for y in 6..10 {
-                    if (x * 3 + y * 5 + z * 7) % 11 < 4 {
-                        blocks[Chunk::index(x, y, z)] = BLOCK_AIR;
-                    }
-                }
-            }
-        }
-        for (tx, tz) in [(4usize, 11usize), (11usize, 4usize)] {
-            for y in 30..35 {
-                blocks[Chunk::index(tx, y, tz)] = BLOCK_LOG;
-            }
-            for dy in 0..3 {
-                for dz in 0..3 {
-                    for dx in 0..3 {
-                        let (x, z) = (tx + dx, tz + dz);
-                        if x >= CHUNK_SIZE_X || z >= CHUNK_SIZE_Z {
-                            continue;
-                        }
-                        let y = 33 + dy;
-                        if blocks[Chunk::index(x, y, z)] == BLOCK_AIR {
-                            blocks[Chunk::index(x, y, z)] = BLOCK_LEAVES;
-                        }
-                    }
-                }
-            }
-        }
-        blocks
-    }
-
-    struct World(Vec<BlockId>);
-
-    impl BlockSource for World {
-        fn block_at(&self, gx: i32, gy: i32, gz: i32) -> Option<BlockId> {
-            if gy < 0 || gy >= CHUNK_SIZE_Y as i32 {
-                return Some(BLOCK_AIR);
-            }
-            let lx = gx.rem_euclid(CHUNK_SIZE_X as i32) as usize;
-            let lz = gz.rem_euclid(CHUNK_SIZE_Z as i32) as usize;
-            Some(self.0[Chunk::index(lx, gy as usize, lz)])
-        }
-
-        // Every chunk answers with the same terrain, so the mesher's
-        // cross-chunk sampling reads real blocks instead of the
-        // "unloaded" fallback -- which culls far more faces than a
-        // loaded world does and would flatter the numbers.
-        fn chunk_data(&self, _pos: ChunkPos) -> Option<&[BlockId]> {
-            Some(&self.0)
-        }
-    }
-
-    /// **Every id meshes the same whether the mesher asked about it or
-    /// remembered** (`plain_cube`): every kind, with each of its variant
-    /// bits and the furniture's wood bits, standing on stone with air
-    /// round it, meshed once asking every question and once from what
-    /// that taught the table -- byte for byte the same. A model added to
-    /// the list that asks the neighbours, or falls through after drawing,
-    /// would be learned as a cube by the first cell and drawn as one by the
-    /// next, and this is where it shows.
-    #[test]
-    fn every_id_meshes_the_same_whether_the_mesher_asked_or_remembered() {
-        let ids: Vec<BlockId> = (1..=primitive_shared::types::KIND_MASK)
-            .flat_map(|kind| (0u16..64).map(move |high| kind | (high << 10)))
-            // Only woods there are: the bits past the last one name
-            // nothing, and a pile of logs of no wood has no bark to draw.
-            .filter(|&id| primitive_shared::types::furniture_wood(id) < primitive_shared::wood::WOODS.len())
-            .collect();
-        // Two cells apart on every axis, so no model leans on another;
-        // eight by eight a layer, one layer every other block of height.
-        let per_chunk = 8 * 8 * ((CHUNK_SIZE_Y - 2) / 2);
-        let layers = FaceLayers::by_kind_for_test();
-        let generator = primitive_shared::worldgen::WorldGen::new(0);
-        let mut differing = Vec::new();
-        for batch in ids.chunks(per_chunk) {
-            let mut blocks = vec![BLOCK_AIR; CHUNK_VOLUME];
-            for (i, id) in batch.iter().enumerate() {
-                let (x, z, y) = ((i % 8) * 2, (i / 8 % 8) * 2, 1 + (i / 64) * 2);
-                blocks[Chunk::index(x, y - 1, z)] = BLOCK_STONE;
-                blocks[Chunk::index(x, y, z)] = *id;
-            }
-            let world = World(blocks);
-            let pos = ChunkPos::new(0, 0);
-            let mut light = LightMap::new();
-            light.load_chunk(&world, pos);
-            let mut cache = Neighbourhood::default();
-            cache.fill(pos, &world, &light);
-            let mesh = |ask: bool| {
-                plain_cube::ASK_EVERYTHING.with(|flag| flag.set(ask));
-                let mut out = MeshBuffers::default();
-                build_mesh(pos, &cache, &layers, &generator, &mut out);
-                plain_cube::ASK_EVERYTHING.with(|flag| flag.set(false));
-                (bytemuck::cast_slice::<Vertex, u8>(&out.vertices).to_vec(), out.indices)
-            };
-            let asked = mesh(true);
-            // Teach the table everything this batch can teach it...
-            let _ = mesh(false);
-            // ...and draw from it.
-            if mesh(false) != asked {
-                differing.push(batch[0]);
-            }
-        }
-        assert!(differing.is_empty(), "batches starting at these ids mesh differently from the table: {differing:?}");
-    }
-
-    /// **What every block kind costs when it is built**, one kind at a
-    /// time: sixty-four of it on a stone floor, two cells apart, and the
-    /// triangles and mesher time that are more than the bare floor's,
-    /// per placed cell.
-    ///
-    /// ```text
-    /// cargo test --release -p primitive_client --lib what_each_kind_costs_where_it_stands \
-    ///     -- --ignored --nocapture
-    /// ```
-    ///
-    /// The generated world holds none of the geometry 1.5 added -- racks,
-    /// log piles, stake bundles, hide frames, chests -- because players
-    /// build it, so the benchmark scene cannot say what it costs. This
-    /// can. The top of the table is where a base gets dear.
-    #[test]
-    #[ignore = "a measurement, not an assertion -- run it explicitly"]
-    fn what_each_kind_costs_where_it_stands() {
-        const FLOOR: usize = 10;
-        let floor = || {
-            let mut blocks = vec![BLOCK_AIR; CHUNK_VOLUME];
-            for z in 0..CHUNK_SIZE_Z {
-                for x in 0..CHUNK_SIZE_X {
-                    for y in 0..=FLOOR {
-                        blocks[Chunk::index(x, y, z)] = BLOCK_STONE;
-                    }
-                }
-            }
-            blocks
-        };
-        let layers = FaceLayers::by_kind_for_test();
-        let generator = primitive_shared::worldgen::WorldGen::new(0);
-        let mut out = MeshBuffers::default();
-        let mut mesh = |blocks: Vec<BlockId>, rounds: usize| -> (usize, f64) {
-            let world = World(blocks);
-            let pos = ChunkPos::new(0, 0);
-            let mut light = LightMap::new();
-            light.load_chunk(&world, pos);
-            let mut cache = Neighbourhood::default();
-            cache.fill(pos, &world, &light);
-            build_mesh(pos, &cache, &layers, &generator, &mut out);
-            let mut best = f64::MAX;
-            for _ in 0..rounds {
-                let started = Instant::now();
-                build_mesh(pos, &cache, &layers, &generator, &mut out);
-                best = best.min(started.elapsed().as_secs_f64());
-            }
-            (out.indices.len() / 3, best)
-        };
-        let (bare_tris, bare_time) = mesh(floor(), 5);
-        let mut rows = Vec::new();
-        for kind in 1..=primitive_shared::types::KIND_MASK {
-            let name = primitive_shared::types::block_name(kind);
-            if name == primitive_shared::types::block_name(BlockId::MAX & primitive_shared::types::KIND_MASK) || kind == BLOCK_STONE {
-                continue;
-            }
-            let mut blocks = floor();
-            for i in 0..64 {
-                let (x, z) = ((i % 8) * 2, (i / 8) * 2);
-                blocks[Chunk::index(x, FLOOR + 1, z)] = kind;
-            }
-            let (tris, time) = mesh(blocks, 3);
-            rows.push((name, tris.saturating_sub(bare_tris) as f64 / 64.0, (time - bare_time).max(0.0) * 1e6 / 64.0));
-        }
-        rows.sort_by(|a, b| b.1.total_cmp(&a.1));
-        println!("[kind] bare floor: {bare_tris} triangles, {:.3} ms", bare_time * 1e3);
-        for (name, tris, us) in rows.iter().take(45) {
-            println!("[kind] {name:28} {tris:7.1} triangles a cell  {us:6.2} us a cell");
-        }
-        rows.sort_by(|a, b| b.2.total_cmp(&a.2));
-        for (name, tris, us) in rows.iter().take(25) {
-            println!("[kind-time] {name:28} {tris:7.1} triangles a cell  {us:6.2} us a cell");
-        }
-    }
-
-    #[test]
-    #[ignore = "a measurement, not an assertion -- run it explicitly"]
-    fn what_the_mesher_spends_its_time_on() {
-        // **Where the 2.7 ms of a chunk goes**, asked because the merge
-        // ablation said the pass costs 0.99 ms of it and saves 5.7% of the
-        // vertices -- a trade worth knowing the inside of before touching.
-        // Everything not named below is the face loop, which is why the
-        // total is measured the same way and the remainder is printed as
-        // one line rather than assumed.
-        //
-        // **The clock is on for this test and this test only**, and the
-        // total below is therefore the mesher *plus* the stopwatch: two
-        // `Instant::now()` calls a cell. That is the price of a breakdown
-        // and it is paid here on purpose; the tests that report a plain
-        // ms-a-chunk figure (`how_long_meshing_takes`,
-        // `measure_real_terrain`) leave it off so that what they time is
-        // the mesher. See `phase_clock::ENABLED`.
-        phase_clock::ENABLED.with(|on| on.set(true));
-        const ROUNDS: usize = 200;
-        let blocks = terrain();
-        let world = World(blocks.clone());
-        let pos = ChunkPos::new(0, 0);
-        let mut light = LightMap::new();
-        light.load_chunk(&world, pos);
-        let mut cache = Neighbourhood::default();
-        cache.fill(pos, &world, &light);
-        let layers = FaceLayers::empty_for_test();
-        let mut out = MeshBuffers::default();
-
-        // Warm, and thrown away: the first build grows every buffer.
-        build_mesh(pos, &cache, &layers, &primitive_shared::worldgen::WorldGen::new(0), &mut out);
-        let _ = phase_clock::take();
-
-        // **The fastest batch, not the average** -- `bench_meshing` says
-        // why, and the first version of this tool ignored it and reported
-        // a 33% swing between two runs of identical code.
-        const BATCHES: usize = 7;
-        let (mut total, mut phases) = (f64::MAX, [0u64; phase_clock::NAMES.len()]);
-        for _ in 0..BATCHES {
-            let _ = phase_clock::take();
-            let started = Instant::now();
-            for _ in 0..ROUNDS {
-                build_mesh(pos, &cache, &layers, &primitive_shared::worldgen::WorldGen::new(0), &mut out);
-            }
-            let per_round = started.elapsed().as_secs_f64() * 1000.0 / ROUNDS as f64;
-            let taken = phase_clock::take();
-            if per_round < total {
-                total = per_round;
-                phases = taken;
-            }
-        }
-
-        let mut named = 0.0;
-        println!("build_mesh {total:.3} ms/chunk, {} vertices", out.vertices.len());
-        for (name, ns) in phase_clock::NAMES.iter().zip(phases) {
-            let ms = ns as f64 / 1e6 / ROUNDS as f64;
-            named += ms;
-            println!("  {name:<24} {ms:.3} ms  ({:.0}%)", ms / total * 100.0);
-        }
-        println!("  {:<24} {:.3} ms  ({:.0}%)", "the face loop, and all", total - named, (total - named) / total * 100.0);
-
-        // **The same chunk lit flat**, which is what a coarse chunk gets
-        // (`Neighbourhood::mark_coarse`). The difference is the price of
-        // smooth lighting and ambient occlusion: eighteen samples a face
-        // against one, gathered out of two arrays, on every face that is
-        // drawn. It is the one number that says whether this loop is
-        // thinking or fetching.
-        let mut flat = Neighbourhood::default();
-        flat.fill(pos, &world, &light);
-        flat.mark_coarse();
-        let mut best_flat = f64::MAX;
-        for _ in 0..BATCHES {
-            let started = Instant::now();
-            for _ in 0..ROUNDS {
-                build_mesh(pos, &flat, &layers, &primitive_shared::worldgen::WorldGen::new(0), &mut out);
-            }
-            best_flat = best_flat.min(started.elapsed().as_secs_f64() * 1000.0 / ROUNDS as f64);
-        }
-        let _ = phase_clock::take();
-        println!("  {:<24} {best_flat:.3} ms  ({} vertices)", "...the same, lit flat", out.vertices.len());
-        // Put back: the harness hands this thread the next test, and a
-        // stopwatch left running would be charged to it.
-        phase_clock::ENABLED.with(|on| on.set(false));
-    }
-
-    #[test]
-    #[ignore = "a measurement, not an assertion -- run it explicitly"]
-    fn bench_meshing() {
-        const ROUNDS: usize = 300;
-
-        let blocks = terrain();
-        let solid = blocks.iter().filter(|b| **b != BLOCK_AIR).count();
-        let world = World(blocks.clone());
-        let pos = ChunkPos::new(0, 0);
-        let mut light = LightMap::new();
-        light.load_chunk(&world, pos);
-
-        // The fastest batch, not the average of all of them.
-        //
-        // A desktop measuring itself is interrupted constantly, and
-        // interruptions only ever make a batch *slower* -- so the mean
-        // drifts with whatever else the machine is doing, and two runs
-        // of the same code differ by a fifth. The minimum is the batch
-        // that got the fewest interruptions, which is the closest thing
-        // to the cost of the code itself.
-        const BATCHES: usize = 7;
-        let time = |rounds: usize, f: &mut dyn FnMut()| {
-            let mut best = f64::MAX;
-            for _ in 0..BATCHES {
-                let started = Instant::now();
-                for _ in 0..rounds {
-                    f();
-                }
-                let per_round = started.elapsed().as_secs_f64() * 1000.0 / rounds as f64;
-                best = best.min(per_round);
-            }
-            best
-        };
-
-        let per_light = time(ROUNDS, &mut || {
-            std::hint::black_box(compute_isolated(std::hint::black_box(&blocks)));
-        });
-
-        let mut cache = Neighbourhood::default();
-        let per_fill = time(ROUNDS, &mut || {
-            cache.fill(pos, &world, &light);
-            std::hint::black_box(&cache);
-        });
-
-        let layers = FaceLayers::empty_for_test();
-        let mut out = MeshBuffers::default();
-        let per_mesh = time(ROUNDS, &mut || {
-            build_mesh(pos, &cache, &layers, &primitive_shared::worldgen::WorldGen::new(0), &mut out);
-            std::hint::black_box(&out);
-        });
-
-        let sky = World(vec![BLOCK_AIR; CHUNK_VOLUME]);
-        let mut sky_light = LightMap::new();
-        sky_light.load_chunk(&sky, pos);
-        let mut sky_cache = Neighbourhood::default();
-        sky_cache.fill(pos, &sky, &sky_light);
-        let per_sky = time(ROUNDS, &mut || {
-            build_mesh(pos, &sky_cache, &layers, &primitive_shared::worldgen::WorldGen::new(0), &mut out);
-            std::hint::black_box(&out);
-        });
-
-        build_mesh(pos, &cache, &layers, &primitive_shared::worldgen::WorldGen::new(0), &mut out);
-        let bytes: &[u8] = bytemuck::cast_slice(&out.vertices);
-        let mut checksum: u64 = 0xcbf29ce484222325;
-        for b in bytes {
-            checksum ^= *b as u64;
-            checksum = checksum.wrapping_mul(0x100000001b3);
-        }
-        println!("checksum {checksum:016x}");
-        println!();
-        println!(
-            "chunk: {solid} solid of {CHUNK_VOLUME} cells, {} vertices, {} indices",
-            out.vertices.len(),
-            out.indices.len()
-        );
-        println!("light  {per_light:7.3} ms/chunk   (worker)");
-        println!("fill   {per_fill:7.3} ms/chunk   (MAIN THREAD)");
-        println!("mesh   {per_mesh:7.3} ms/chunk   (worker)");
-        println!("sky    {per_sky:7.3} ms/chunk   (all air)");
-        println!("total  {:7.3} ms/chunk", per_light + per_fill + per_mesh);
-        println!();
-    }
-}
+#[path = "mesh_bench_tests.rs"]
+mod bench;
 
 #[cfg(test)]
 mod perf_probe {
@@ -14745,6 +13521,96 @@ mod perf_probe {
     }
 }
 
+/// Where a column's triangles sit in height, against the ground over it.
+///
+/// The instrument that decided whether this column is worth cutting into
+/// sixteen-block sections for drawing (`renderer`'s section cull): it
+/// meshes real terrain the way the game does and tallies, per sixteen-block
+/// band, how many solid triangles lie wholly below the lowest surface of
+/// the chunk and its eight neighbours -- cave walls a player standing on
+/// the ground cannot see except down a cave mouth. Run in release:
+/// `cargo test --release -p primitive_client --lib section_probe -- --ignored --nocapture`.
+#[cfg(test)]
+mod section_probe {
+    use super::*;
+    use crate::logic::chunk_manager::ChunkManager;
+    use primitive_shared::types::{ChunkPos, CHUNK_SIZE_X, CHUNK_SIZE_Z};
+    use primitive_shared::worldgen::{Preset, Scale, WorldGen, Zone};
+
+    #[test]
+    #[ignore]
+    fn how_much_of_a_column_lies_under_its_ground() {
+        let worlds = [
+            ("night", WorldGen::with_scale(4242, Preset::Normal, Zone::Temperate, Scale::Regional)),
+            ("1337", WorldGen::new(1337)),
+        ];
+        let r = 4;
+        let layers = crate::engine::texture::FaceLayers::empty_for_test();
+        let mut cache = Neighbourhood::default();
+        let mut out = MeshBuffers::default();
+        for (name, gen) in worlds {
+            let (sx, sz) = gen.spawn_column();
+            let (ox, oz) = (sx.div_euclid(16), sz.div_euclid(16));
+            let mut chunks = ChunkManager::new(8);
+            for cx in -r..=r {
+                for cz in -r..=r {
+                    chunks.insert(gen.generate_chunk(ChunkPos::new(ox + cx, oz + cz)));
+                }
+            }
+            let mut light = LightMap::new();
+            for cx in -r..=r {
+                for cz in -r..=r {
+                    light.load_chunk(&chunks, ChunkPos::new(ox + cx, oz + cz));
+                }
+            }
+            let (mut total, mut buried, mut mesh_ms, mut n) = (0usize, 0usize, 0.0f32, 0usize);
+            let mut bands = [0usize; 24];
+            for cx in -(r - 1)..=(r - 1) {
+                for cz in -(r - 1)..=(r - 1) {
+                    let pos = ChunkPos::new(ox + cx, oz + cz);
+                    // The lowest ground over this chunk and its eight
+                    // neighbours: below it, nothing is open to the sky.
+                    let mut floor = i32::MAX;
+                    for dx in -1..=1 {
+                        for dz in -1..=1 {
+                            let c = chunks.get(ChunkPos::new(pos.x + dx, pos.z + dz)).unwrap();
+                            for x in 0..CHUNK_SIZE_X {
+                                for z in 0..CHUNK_SIZE_Z {
+                                    floor = floor.min(c.height_at(x, z));
+                                }
+                            }
+                        }
+                    }
+                    let t = std::time::Instant::now();
+                    cache.fill(pos, &chunks, &light);
+                    build_mesh(pos, &cache, &layers, &gen, &mut out);
+                    mesh_ms += t.elapsed().as_secs_f32() * 1000.0;
+                    n += 1;
+                    let solid = out.solid_index_count as usize;
+                    for tri in out.indices[..solid].chunks_exact(3) {
+                        let top = tri
+                            .iter()
+                            .map(|&i| out.vertices[i as usize].position[1])
+                            .fold(f32::MIN, f32::max);
+                        total += 1;
+                        bands[((top - 0.01).max(0.0) as usize / 16).min(23)] += 1;
+                        if top < floor as f32 - 1.0 {
+                            buried += 1;
+                        }
+                    }
+                }
+            }
+            println!(
+                "{name}: {n} chunks, mesh {:.2} ms/chunk, {} solid tris/chunk, {:.1}% wholly under the lowest ground near them",
+                mesh_ms / n as f32,
+                total / n,
+                buried as f32 * 100.0 / total.max(1) as f32
+            );
+            println!("  by band (tris/chunk): {:?}", bands.map(|b| b / n));
+        }
+    }
+}
+
 /// Loose material, now that it fills its cell like everything else.
 ///
 /// What is left of the old layer suite is the half that was never about
@@ -14752,722 +13618,24 @@ mod perf_probe {
 /// and two of them side by side have to share their wall. The tests
 /// that measured surfaces at eighths of a block went with the feature.
 #[cfg(test)]
-mod loose_material_tests {
-    use super::plant_tests::{cache_of, mesh_of};
-    use super::*;
-    use primitive_shared::types::{with_layers, BLOCK_SAND, BLOCK_SNOW, BLOCK_STONE};
-
-    /// How many quads the mesh holds. Everything the cube path emits is
-    /// four vertices, so this is exact.
-    /// How many block faces a mesh covers -- **cells, not quads.**
-    ///
-    /// These tests are about which faces exist, and merging coplanar
-    /// faces means the two stopped being the same number: two snow
-    /// blocks side by side still show ten faces, but their tops are one
-    /// rectangle now. Counting quads would make every one of these tests
-    /// a statement about the merge instead of about the culling it is
-    /// checking. See `MERGE_COPLANAR_FACES`.
-    fn faces_of(mesh: &MeshBuffers) -> usize {
-        assert_eq!(mesh.vertices.len() % 4, 0, "something emitted a partial quad");
-        mesh.vertices
-            .chunks_exact(4)
-            .map(|quad| {
-                let span = |axis: usize| {
-                    let values = quad.iter().map(|v| v.position[axis]);
-                    let lo = values.clone().fold(f32::MAX, f32::min);
-                    values.fold(f32::MIN, f32::max) - lo
-                };
-                // A quad covers the cells its two in-plane extents make;
-                // the third extent is zero, and `max(1.0)` turns it into
-                // the multiplicative identity rather than a zero that
-                // would swallow the answer.
-                let cells: f32 = (0..3).map(|axis| span(axis).round().max(1.0)).product();
-                cells as usize
-            })
-            .sum()
-    }
-
-    /// A world holding nothing but the cells listed.
-    fn just(blocks: &[((i32, i32, i32), BlockId)]) -> Neighbourhood {
-        cache_of(|x, y, z| {
-            blocks
-                .iter()
-                .find(|((bx, by, bz), _)| (*bx, *by, *bz) == (x, y, z))
-                .map_or(BLOCK_AIR, |(_, id)| *id)
-        })
-    }
-
-    #[test]
-    fn asking_for_a_layer_gives_back_the_whole_block() {
-        // The removal, stated as an equation. Every caller that used to
-        // build a drift now builds a block, including the ones in old
-        // saves -- which is what makes the change need no migration.
-        for depth in 1..8u8 {
-            assert_eq!(with_layers(BLOCK_SNOW, depth), BLOCK_SNOW, "depth {depth}");
-            assert_eq!(block_height(with_layers(BLOCK_SAND, depth)), 1.0);
-        }
-    }
-
-    #[test]
-    fn a_block_of_sand_is_meshed_exactly_like_a_block_of_stone() {
-        // Loose material must cost nothing to anything that is not
-        // loose: face for face and corner for corner.
-        let sand = mesh_of(&cache_of(|_, y, _| if y == 0 { BLOCK_SAND } else { BLOCK_AIR }));
-        let stone = mesh_of(&cache_of(|_, y, _| if y == 0 { BLOCK_STONE } else { BLOCK_AIR }));
-        assert_eq!(sand.vertices.len(), stone.vertices.len());
-        assert_eq!(sand.indices.len(), stone.indices.len());
-        // ...and standing at the same height, which is what a layer
-        // used to change.
-        let top = |mesh: &MeshBuffers| {
-            mesh.vertices
-                .iter()
-                .fold(f32::MIN, |hi, v| hi.max(v.position[1]))
-        };
-        assert_eq!(top(&sand), top(&stone));
-    }
-
-    #[test]
-    fn two_blocks_of_snow_share_no_wall() {
-        // Two coplanar depth-writing quads in the same place z-fight,
-        // and a snowfield made of them flickers along every seam.
-        let apart = faces_of(&mesh_of(&just(&[
-            ((0, 1, 0), BLOCK_SNOW),
-            ((2, 1, 0), BLOCK_SNOW),
-        ])));
-        let touching = faces_of(&mesh_of(&just(&[
-            ((0, 1, 0), BLOCK_SNOW),
-            ((1, 1, 0), BLOCK_SNOW),
-        ])));
-        assert_eq!(apart, 12, "two lone blocks should be two closed boxes");
-        assert_eq!(touching, 10, "the wall between two touching blocks was drawn");
-    }
-}
+#[path = "mesh_loose_material_tests.rs"]
+mod loose_material_tests;
 
 /// The plants: how much geometry a tuft of grass costs, and what colour
 /// it comes out.
 #[cfg(test)]
-mod plant_tests {
-    use super::*;
-    use crate::engine::texture::FaceLayers;
-    use primitive_shared::types::{
-        BLOCK_DIRT, BLOCK_LEAVES, BLOCK_STONE, BLOCK_TALL_GRASS,
-    };
-    use primitive_shared::worldgen::WorldGen;
+#[path = "mesh_plant_tests.rs"]
+mod plant_tests;
 
-    pub(super) fn cache_of(fill: impl Fn(i32, i32, i32) -> BlockId) -> Neighbourhood {
-        let mut cache = Neighbourhood::default();
-        for pz in 0..PADDED_Z {
-            for px in 0..PADDED_X {
-                for y in 0..CHUNK_SIZE_Y {
-                    cache.blocks[padded_index(px, y, pz)] =
-                        fill(px as i32 - PAD, y as i32, pz as i32 - PAD);
-                    cache.light[padded_index(px, y, pz)] = 0x0F;
-                }
-            }
-        }
-        cache.recompute_ceiling();
-        cache
-    }
-
-    pub(super) fn mesh_of(cache: &Neighbourhood) -> MeshBuffers {
-        let mut out = MeshBuffers::default();
-        build_mesh(
-            ChunkPos::new(0, 0),
-            cache,
-            &FaceLayers::empty_for_test(),
-            &WorldGen::new(4321),
-            &mut out,
-        );
-        out
-    }
-
-    /// One tuft standing on dirt in the corner of an otherwise empty
-    /// chunk.
-    fn one_tuft() -> Neighbourhood {
-        cache_of(|x, y, z| match (x, y, z) {
-            (0, 0, 0) => BLOCK_DIRT,
-            (0, 1, 0) => BLOCK_TALL_GRASS,
-            _ => BLOCK_AIR,
-        })
-    }
-
-    #[test]
-    fn a_meadow_is_meshed_thicker_at_every_grass_step_and_only_on_open_turf() {
-        use crate::engine::meadow::Density;
-        // A lawn of turf, with a slab of stone over one corner of it and a
-        // bare patch of sand in another.
-        let lawn = || {
-            cache_of(|x, y, z| match (x, y, z) {
-                (_, 0, _) if x >= 12 && z >= 12 => primitive_shared::types::BLOCK_SAND,
-                (_, 0, _) => primitive_shared::types::BLOCK_GRASS,
-                (_, 1, _) if x < 4 && z < 4 => primitive_shared::types::BLOCK_STONE,
-                _ => BLOCK_AIR,
-            })
-        };
-        let sprites = |density: Density| {
-            let mut cache = lawn();
-            cache.grow_blades(density);
-            let out = mesh_of(&cache);
-            (out.sprite_end - out.leaf_end, out)
-        };
-        let counts: Vec<u32> = Density::ALL.iter().map(|&d| sprites(d).0).collect();
-        assert_eq!(counts[0], 0, "OFF laid blades");
-        assert!(counts.windows(2).all(|w| w[1] > w[0]), "a step was no thicker than the one below it: {counts:?}");
-        // Every blade is rooted on open turf: not under the stone, not on
-        // the sand, and on the turf's top.
-        let (_, out) = sprites(Density::Lush);
-        for &index in &out.indices[out.leaf_end as usize..out.sprite_end as usize] {
-            let v = out.vertices[index as usize];
-            let (x, z) = (v.position[0], v.position[2]);
-            assert!(!(x < 4.0 && z < 4.0), "a blade under the stone at {:?}", v.position);
-            assert!(!(x > 12.0 && z > 12.0), "a blade on the sand at {:?}", v.position);
-            assert!(v.position[1] >= 1.0 - 1e-4, "a blade below the turf's top at {:?}", v.position);
-        }
-        // ...and a snapshot nobody told draws none: what every other test
-        // and photograph of a mesh was taken with.
-        assert_eq!(mesh_of(&lawn()).sprite_end, mesh_of(&lawn()).leaf_end);
-    }
-
-    #[test]
-    fn a_tuft_bends_from_its_tip_and_never_from_its_root() {
-        // The mesher's half of "the wind does not move the base of a stem"
-        // (`sway::the_root_of_a_stem_never_moves_in_any_wind` is the
-        // shader's): a tuft's corners on the ground carry no reach.
-        let out = mesh_of(&one_tuft());
-        let reach = |v: &Vertex| (v.uv >> crate::engine::sway::SWAY_SHIFT) & crate::engine::sway::SWAY_STEPS;
-        let plant: Vec<&Vertex> = out.indices[out.leaf_end as usize..out.sprite_end as usize]
-            .iter()
-            .map(|&i| &out.vertices[i as usize])
-            .collect();
-        assert!(!plant.is_empty());
-        for v in plant {
-            if v.position[1] <= 1.0 + 1e-4 {
-                assert_eq!(reach(v), 0, "a tuft's root carries a reach: {:?}", v.position);
-            } else {
-                assert!(reach(v) > 0, "a tuft's tip carries none: {:?}", v.position);
-            }
-        }
-        // ...and the dirt it stands on carries none anywhere.
-        for &i in &out.indices[..out.solid_index_count as usize] {
-            assert_eq!(reach(&out.vertices[i as usize]), 0, "the ground under a tuft would sway");
-        }
-    }
-
-    #[test]
-    fn a_tuft_of_grass_is_two_quads_rather_than_four() {
-        // The bug this guards: the cutout pass runs with culling off, so
-        // emitting both windings put two coplanar depth-writing quads in
-        // the same place. They z-fought -- the shimmer on a field seen
-        // from a few blocks away -- and doubled the geometry of the
-        // densest thing in the world.
-        let out = mesh_of(&one_tuft());
-        let plant_indices = out.sprite_end - out.solid_index_count;
-        assert_eq!(
-            plant_indices, 12,
-            "a tuft should be two quads (12 indices), not {}",
-            plant_indices / 6
-        );
-        // ...and exactly the four corners of each, shared between its
-        // two triangles.
-        assert_eq!(out.vertices.len(), 8 + 5 * 4, "8 plant + 5 dirt faces");
-    }
-
-    #[test]
-    fn a_tuft_stays_inside_its_own_cell() {
-        // It is nudged off centre so a field is not a lattice. The
-        // nudge is bounded by the inset, or a shifted tuft would poke
-        // through the block beside it.
-        let out = mesh_of(&one_tuft());
-        // The plant's own vertices, found through the cutout range
-        // rather than by height: the dirt cube's top corners sit at
-        // exactly y = 1 too.
-        let plant: std::collections::BTreeSet<u32> = out.indices
-            [out.solid_index_count as usize..out.sprite_end as usize]
-            .iter()
-            .copied()
-            .collect();
-        assert_eq!(plant.len(), 8, "the tuft is two quads");
-        for vertex in plant.iter().map(|&i| &out.vertices[i as usize]) {
-            let [x, y, z] = vertex.position;
-            assert!((0.0..=1.0).contains(&x), "x = {x} left the cell");
-            assert!((0.0..=1.0).contains(&z), "z = {z} left the cell");
-            assert!((1.0..=2.1).contains(&y), "y = {y} left the cell");
-        }
-    }
-
-    #[test]
-    fn the_same_cell_is_nudged_the_same_way_every_time() {
-        // A plant that jumped whenever its chunk was remeshed -- which
-        // is every time a block near it changes -- would be worse than
-        // the grid this replaces.
-        let first = mesh_of(&one_tuft());
-        let second = mesh_of(&one_tuft());
-        let positions = |m: &MeshBuffers| {
-            m.vertices.iter().map(|v| v.position).collect::<Vec<_>>()
-        };
-        assert_eq!(positions(&first), positions(&second));
-    }
-
-    #[test]
-    fn neighbouring_tufts_do_not_all_stand_in_the_same_place() {
-        let out = mesh_of(&cache_of(|x, y, z| match y {
-            0 => BLOCK_DIRT,
-            1 if (0..4).contains(&x) && (0..4).contains(&z) => BLOCK_TALL_GRASS,
-            _ => BLOCK_AIR,
-        }));
-        // Each plant's first vertex, relative to its own cell. If the
-        // jitter were not there they would all be identical.
-        let offsets: Vec<i32> = out
-            .vertices
-            .iter()
-            .filter(|v| v.position[1] > 1.0 && v.position[1] < 2.0)
-            .map(|v| (v.position[0].fract() * 1000.0) as i32)
-            .collect();
-        let distinct: std::collections::HashSet<i32> = offsets.iter().copied().collect();
-        assert!(
-            distinct.len() > 4,
-            "sixteen tufts stand on {} distinct offsets -- the field is a lattice",
-            distinct.len()
-        );
-    }
-
-    #[test]
-    fn a_loose_stone_costs_its_relief_and_a_coating_one_quad() {
-        // This is the one piece of decoration in every biome, so its cost
-        // is multiplied by the whole world. It was one quad for as long as
-        // stones were stickers; it is the relief now ("сделай палки камни
-        // и прочее 3д моделями"), and exactly the relief -- no second copy
-        // of the flat quad under it, nothing per neighbour. The number
-        // itself is bounded where it is made (`relief::tests::
-        // what_the_things_on_the_ground_cost`). A coating is still the
-        // quad: it has no thickness to give.
-        use primitive_shared::types::{BLOCK_ASH, BLOCK_DIRT, BLOCK_PEBBLE};
-        let sprites = |block| {
-            let out = mesh_of(&cache_of(|x, y, z| match (x, y, z) {
-                (0, 0, 0) => BLOCK_DIRT,
-                (0, 1, 0) => block,
-                _ => BLOCK_AIR,
-            }));
-            (out.sprite_end - out.leaf_end) as usize
-        };
-        let layers = FaceLayers::empty_for_test();
-        let relief = layers.relief(BLOCK_PEBBLE).expect("a pebble has a thickness");
-        assert_eq!(sprites(BLOCK_PEBBLE), relief.triangles() * 3, "a stone is drawn as more than its relief");
-        assert_eq!(sprites(BLOCK_ASH), 6, "a coating should be one quad");
-    }
-
-    #[test]
-    fn a_chunk_told_its_leaves_are_solid_keeps_only_the_outside_of_its_crowns_and_says_so() {
-        // **The see-through canopy setting, at the mesher.** Past the line
-        // (`lod::leaves_see_through_at`) a crown is drawn in the opaque pass,
-        // and an opaque crown shows nothing of its inside: every face
-        // between two of its own leaf cells is a triangle nobody sees, and
-        // in a wood that is half the canopy. So the chunk is built as a
-        // shell, and the mesh carries the flag the renderer draws by -- a
-        // shell that was cut out would show sky through a hollow tree.
-        //
-        // And the other end of the setting must change nothing: a chunk
-        // told its leaves are see-through is byte for byte the chunk
-        // nobody told, which is what the game meshed before there was a
-        // setting.
-        let inside = |v: i32, lo: i32, hi: i32| (lo..hi).contains(&v);
-        let crown = |x: i32, y: i32, z: i32| {
-            if inside(x, 2, 6) && inside(y, 10, 14) && inside(z, 2, 6) {
-                BLOCK_LEAVES
-            } else {
-                BLOCK_AIR
-            }
-        };
-        let untold = mesh_of(&cache_of(crown));
-        let mut cache = cache_of(crown);
-        cache.draw_leaves_solid(false);
-        let see_through = mesh_of(&cache);
-        assert!(!see_through.leaves_solid, "a see-through canopy said it was solid");
-        assert_eq!(see_through.indices, untold.indices, "see-through everywhere changed the mesh");
-        assert_eq!(see_through.leaf_end, untold.leaf_end);
-        assert_eq!(
-            bytemuck::cast_slice::<Vertex, u8>(&see_through.vertices),
-            bytemuck::cast_slice::<Vertex, u8>(&untold.vertices),
-        );
-        cache.draw_leaves_solid(true);
-        let solid = mesh_of(&cache);
-        assert!(solid.leaves_solid, "a shell of a canopy did not say so, and would be cut out");
-
-        // A leaf quad is on the crown's outside when all four corners lie
-        // on one of its six walls.
-        let on_wall = |mesh: &MeshBuffers, quad: &[u32]| {
-            let corners: Vec<[f32; 3]> = quad.iter().map(|&i| mesh.vertices[i as usize].position).collect();
-            (0..3).any(|axis| {
-                let (lo, hi) = if axis == 1 { (10.0, 14.0) } else { (2.0, 6.0) };
-                [lo, hi].iter().any(|wall: &f32| corners.iter().all(|c| (c[axis] - wall).abs() < 0.01))
-            })
-        };
-        let leaf_quads = |mesh: &MeshBuffers| {
-            mesh.indices[mesh.solid_index_count as usize..mesh.leaf_end as usize].chunks(6).map(|q| q.to_vec()).collect::<Vec<_>>()
-        };
-        assert!(
-            leaf_quads(&see_through).iter().any(|q| !on_wall(&see_through, q)),
-            "the see-through crown has no inside to lose, so this test proves nothing"
-        );
-        let shell = leaf_quads(&solid);
-        assert!(!shell.is_empty(), "the solid crown lost its outside too");
-        for quad in &shell {
-            assert!(on_wall(&solid, quad), "a solid crown still draws a face inside itself");
-        }
-        // ...and every wall is still there, all six of them.
-        for (axis, wall) in [(0, 2.0), (0, 6.0), (1, 10.0), (1, 14.0), (2, 2.0), (2, 6.0)] {
-            assert!(
-                shell.iter().any(|q| q.iter().all(|&i| (solid.vertices[i as usize].position[axis] - wall).abs() < 0.01)),
-                "the solid crown lost its wall at {axis} = {wall}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_chunk_told_its_stones_lie_flat_draws_each_as_one_quad() {
-        // Past `lod::RELIEF_CHUNKS` the thickness is under a pixel and the
-        // memory is not: a world given it everywhere held 132 MB more. So the
-        // far chunk -- and any chunk `lod::coarsen` rewrote -- is the flat
-        // quad again, one per stone.
-        use primitive_shared::types::{BLOCK_DIRT, BLOCK_PEBBLE};
-        let mut cache = cache_of(|x, y, z| match (x, y, z) {
-            (0, 0, 0) => BLOCK_DIRT,
-            (0, 1, 0) => BLOCK_PEBBLE,
-            _ => BLOCK_AIR,
-        });
-        cache.lay_stones(crate::engine::lod::StoneDetail::Flat);
-        let out = mesh_of(&cache);
-        assert_eq!(out.sprite_end - out.leaf_end, 6, "a far stone kept its thickness");
-        cache.lay_stones(crate::engine::lod::StoneDetail::Full);
-        cache.mark_coarse();
-        let out = mesh_of(&cache);
-        assert_eq!(out.sprite_end - out.leaf_end, 6, "a coarse chunk's stone kept its thickness");
-    }
-
-    #[test]
-    fn a_stone_stands_on_the_ground_and_no_face_of_it_lies_in_the_grass() {
-        // **Standing on the ground, not in it and not over it**: its sides
-        // start at the floor of the cell, or it hovers with daylight under
-        // its edge, or sinks and loses its rim.
-        //
-        // **And nothing of it lies in the ground's own plane**, which is the
-        // flicker the flat quad was lifted a fiftieth for: two coplanar faces
-        // twenty blocks off land on one depth value and trade places as the
-        // camera moves. The lowest upward face of a stone is its rim's top,
-        // a texel up -- more than twice that fiftieth.
-        use primitive_shared::types::{BLOCK_DIRT, BLOCK_PEBBLE};
-        let out = mesh_of(&cache_of(|x, y, z| match (x, y, z) {
-            (0, 0, 0) => BLOCK_DIRT,
-            (0, 1, 0) => BLOCK_PEBBLE,
-            _ => BLOCK_AIR,
-        }));
-        let stone: Vec<&Vertex> = out.indices[out.leaf_end as usize..out.sprite_end as usize]
-            .iter()
-            .map(|&i| &out.vertices[i as usize])
-            .collect();
-        let lowest = stone.iter().map(|v| v.position[1]).fold(f32::MAX, f32::min);
-        let highest = stone.iter().map(|v| v.position[1]).fold(f32::MIN, f32::max);
-        assert_eq!(lowest, 1.0, "the stone does not stand on the ground");
-        // Two texels of a picture laid 0.74 of a block across: a lump the
-        // height of a hand, not a brick.
-        assert!(highest > 1.05 && highest < 1.1, "the stone is {} tall", highest - 1.0);
-        for vertex in &stone {
-            assert!((0.0..=1.0).contains(&vertex.position[0]));
-            assert!((0.0..=1.0).contains(&vertex.position[2]));
-        }
-        for quad in out.indices[out.leaf_end as usize..out.sprite_end as usize].chunks_exact(6) {
-            let heights = quad.iter().map(|&i| out.vertices[i as usize].position[1]);
-            let (low, high) = heights.clone().fold((f32::MAX, f32::MIN), |(l, h), y| (l.min(y), h.max(y)));
-            if low == high {
-                assert!(low >= 1.02, "a face of the stone lies in the grass, at {low}");
-            }
-        }
-    }
-
-    #[test]
-    fn stones_do_not_all_face_the_same_way() {
-        // Turned a quarter at a time by a hash of where they lie, so a
-        // scattering does not read as one stone stamped over and over.
-        use primitive_shared::types::{BLOCK_DIRT, BLOCK_PEBBLE};
-        let out = mesh_of(&cache_of(|_, y, _| match y {
-            0 => BLOCK_DIRT,
-            1 => BLOCK_PEBBLE,
-            _ => BLOCK_AIR,
-        }));
-        // The first quad of each stone is the rim's top, the whole picture:
-        // where in its cell the picture's corner went says which way round
-        // the stone was laid. The stone is turned, not its picture on it --
-        // turning only the picture would leave the sides where they were.
-        let per_stone = FaceLayers::empty_for_test().relief(BLOCK_PEBBLE).expect("a pebble has a thickness").drawn.len() * 6;
-        let corners: std::collections::HashSet<[i32; 2]> = out.indices
-            [out.leaf_end as usize..out.sprite_end as usize]
-            .chunks(per_stone)
-            .map(|stone| {
-                let p = out.vertices[stone[0] as usize].position;
-                [(p[0].rem_euclid(1.0) * 4.0) as i32, (p[2].rem_euclid(1.0) * 4.0) as i32]
-            })
-            .collect();
-        assert!(corners.len() > 1, "every stone was laid the same way round");
-    }
-
-    #[test]
-    fn only_living_things_carry_a_tint() {
-        let out = mesh_of(&cache_of(|_, y, _| match y {
-            0 => BLOCK_STONE,
-            1 => BLOCK_LEAVES,
-            _ => BLOCK_AIR,
-        }));
-        let tinted = out.vertices.iter().filter(|v| v.tint() != 0).count();
-        let plain = out.vertices.iter().filter(|v| v.tint() == 0).count();
-        assert!(tinted > 0, "the leaves were left the colour of the texture");
-        assert!(plain > 0, "the stone was tinted as if it were alive");
-        // Every tinted vertex must be one of the leaves, which start
-        // above y = 1.
-        for vertex in out.vertices.iter().filter(|v| v.tint() != 0) {
-            assert!(vertex.position[1] >= 1.0, "something below the canopy was tinted");
-        }
-    }
-
-    #[test]
-    fn every_face_of_a_grass_block_carries_the_climate() {
-        // Including the sides. They used to be left alone, because their
-        // texture is turf over dirt in one image and tinting all of it
-        // turned the exposed earth savanna-yellow -- but a top that
-        // changed colour while its own sides did not was worse. The
-        // shader tints by how green each texel is instead, so the rule
-        // here is simply "everything alive".
-        use primitive_shared::types::BLOCK_GRASS;
-        let out = mesh_of(&cache_of(|_, y, _| if y == 0 { BLOCK_GRASS } else { BLOCK_AIR }));
-        assert!(!out.vertices.is_empty());
-        for vertex in &out.vertices {
-            assert_ne!(
-                vertex.tint(),
-                0,
-                "a face of a grass block was left without a climate"
-            );
-        }
-    }
-
-    #[test]
-    fn the_tint_follows_the_climate_rather_than_being_one_colour() {
-        // Two columns far enough apart to be in different weather must
-        // not come out the same, or the whole thing is an expensive way
-        // to multiply by a constant.
-        let world = WorldGen::new(99);
-        let tint_at = |gx: i32, gz: i32| {
-            let (t, h) = world.climate_column(gx, gz);
-            pack_tint(cooled_by_altitude(t, 30), h)
-        };
-        let samples: std::collections::HashSet<u32> = (-20..20)
-            .map(|step| tint_at(step * 400, step * 260))
-            .collect();
-        assert!(
-            samples.len() > 3,
-            "forty far-apart columns produced {} distinct tints",
-            samples.len()
-        );
-    }
-
-    #[test]
-    fn a_canopy_on_a_peak_is_colder_than_the_same_canopy_at_sea_level() {
-        // The lapse rate, which is what stops a mountain wearing the
-        // colours of the plain it rises out of.
-        let world = WorldGen::new(5);
-        let (temperature, _) = world.climate_column(0, 0);
-        assert!(
-            cooled_by_altitude(temperature, 60) <= cooled_by_altitude(temperature, 20),
-            "altitude made the world warmer"
-        );
-    }
-}
+/// A hollow log wears a lying log's bark and ends, texel for texel.
+#[cfg(test)]
+#[path = "mesh_hollow_tests.rs"]
+mod hollow_tests;
 
 /// Leaves and sprites are both alpha cutouts and are still kept apart.
 #[cfg(test)]
-mod cutout_split_tests {
-    use super::*;
-    use crate::engine::texture::FaceLayers;
-    use primitive_shared::types::{BLOCK_DIRT, BLOCK_LEAVES, BLOCK_TALL_GRASS};
-    use primitive_shared::worldgen::WorldGen;
-
-    fn mesh_of(fill: impl Fn(i32, i32, i32) -> BlockId) -> MeshBuffers {
-        let mut cache = Neighbourhood::default();
-        for pz in 0..PADDED_Z {
-            for px in 0..PADDED_X {
-                for y in 0..CHUNK_SIZE_Y {
-                    cache.blocks[padded_index(px, y, pz)] =
-                        fill(px as i32 - PAD, y as i32, pz as i32 - PAD);
-                    cache.light[padded_index(px, y, pz)] = 0x0F;
-                }
-            }
-        }
-        cache.recompute_ceiling();
-        let mut out = MeshBuffers::default();
-        build_mesh(
-            ChunkPos::new(0, 0),
-            &cache,
-            &FaceLayers::empty_for_test(),
-            &WorldGen::new(1),
-            &mut out,
-        );
-        out
-    }
-
-    #[test]
-    fn a_rack_of_four_cells_is_drawn_once_and_not_as_four_racks() {
-        // The near bottom draws the whole frame; the other three cells used
-        // to draw a one-cell frame each on top of it (`RackColumns`).
-        use primitive_shared::types::{rack_cells, Facing};
-        for facing in [Facing::North, Facing::East, Facing::South, Facing::West] {
-            let cells = rack_cells((6, 1, 6), facing);
-            // In the air, with no floor: a model standing on a floor stops
-            // the floor's faces merging round it, which is geometry that is
-            // not the rack's and would muddy the count.
-            let whole = mesh_of(|x, y, z| cells.iter().find(|(at, _)| *at == (x, y, z)).map_or(BLOCK_AIR, |&(_, id)| id));
-            let (mut v, mut i) = (Vec::new(), Vec::new());
-            rack_block([0.0; 3], cells[0].1, RackColumns::Whole(0, 0), &FaceLayers::empty_for_test(), 0xFF, &mut v, &mut i);
-            assert_eq!(
-                whole.vertices.len(),
-                v.len(),
-                "{facing:?}: four cells of one rack drew more than the one frame -- the other three are drawing racks of their own"
-            );
-        }
-    }
-
-    /// The goods hung on a whole rack of this facing, alone: what
-    /// `rack_block` draws past the bare frame.
-    fn hung_goods_of(facing: primitive_shared::types::Facing, near: u8, far: u8) -> Vec<Vertex> {
-        use primitive_shared::types::rack_cells;
-        let block = rack_cells((0, 0, 0), facing)[0].1;
-        let layers = FaceLayers::empty_for_test();
-        let (mut bare, mut i) = (Vec::new(), Vec::new());
-        rack_block([0.0; 3], block, RackColumns::Whole(0, 0), &layers, 0xFF, &mut bare, &mut i);
-        let (mut v, mut i) = (Vec::new(), Vec::new());
-        rack_block([0.0; 3], block, RackColumns::Whole(near, far), &layers, 0xFF, &mut v, &mut i);
-        v.split_off(bare.len())
-    }
-
-    #[test]
-    fn every_face_of_a_hung_good_carries_the_direction_its_winding_points() {
-        // **A rack hangs a fish or a strip of meat, not a flat board.** The
-        // slab under the ridge became strips, sods, hides and fish, and a fish
-        // is its picture's silhouette stood on end, turned by whatever slant
-        // the picture was drawn at, and mirrored into a solid
-        // (`push_hung_silhouette`). A mirror turns a quad inside out: miss
-        // the reversal and the pipeline culls the half of every fish facing
-        // the player and draws the half behind it -- the rack's own
-        // inside-out bug (`every_face_of_a_model_box_is_wound_to_face_outward`)
-        // over again, one fish at a time. So: every quad's light word names
-        // the axis nearest its winding, and every face of a silhouette across
-        // the plane it hangs in points away from that plane. (A draped sheet
-        // has faces turned in toward the ridge, rightly: only the
-        // silhouettes are one solid either side of a plane.)
-        use primitive_shared::types::{self as t, rack_far_step, Facing};
-        let silhouette = |goods: u8| {
-            primitive_shared::rack::HANGING[goods as usize].is_some_and(|item| {
-                ![t::BLOCK_HIDE, t::BLOCK_LEATHER, t::BLOCK_RAW_MEAT, t::BLOCK_DRIED_MEAT, t::BLOCK_SALTED_MEAT, t::BLOCK_DRIED_SALTED_MEAT, t::BLOCK_PEAT, t::BLOCK_DRIED_PEAT, t::BLOCK_HAY]
-                    .contains(&item)
-            })
-        };
-        for facing in [Facing::North, Facing::East, Facing::South, Facing::West] {
-            let (dx, dz) = rack_far_step(facing);
-            // Across the ridge, in the world.
-            let across = glam::Vec3::new(-dz as f32, 0.0, dx as f32);
-            for goods in 1..primitive_shared::rack::HANGING.len() as u8 {
-                let v = hung_goods_of(facing, goods, goods);
-                assert!(!v.is_empty(), "{facing:?}: row {goods} hangs nothing");
-                // The plane the goods hang in: the middle of all of them
-                // across the ridge.
-                let middle = v.iter().map(|p| glam::Vec3::from_array(p.position).dot(across)).sum::<f32>() / v.len() as f32;
-                for quad in v.chunks_exact(4) {
-                    let p = |k: usize| glam::Vec3::from_array(quad[k].position);
-                    let wound = (p(1) - p(0)).cross(p(2) - p(1)).normalize();
-                    let face = ((quad[0].light() >> 10) & 7) as u8;
-                    assert_eq!(
-                        face,
-                        crate::engine::item_model::nearest_face(wound),
-                        "{facing:?} row {goods}: a face wound toward {wound:?} carries face index {face}"
-                    );
-                    let centre = (p(0) + p(1) + p(2) + p(3)) * 0.25;
-                    let side = centre.dot(across) - middle;
-                    if silhouette(goods) && wound.dot(across).abs() > 0.99 && side.abs() > 0.01 {
-                        assert!(
-                            wound.dot(across) * side > 0.0,
-                            "{facing:?} row {goods}: a face {side} off the plane the goods hang in points back into them"
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn hung_goods_stay_in_their_own_column_between_the_poles_and_off_the_ground() {
-        // Each column is hung between the poles crossing at its end (x 1.2 to
-        // 4.4 and 27.6 to 30.8 of `misc/drying_rack_2x2.bbmodel`) and the
-        // joint of the ridge at 16. The slab this replaced ran twelve
-        // sixteenths from x 2 and 18 and so stood inside both far poles; a
-        // fish long enough to reach the grass would stand in it.
-        use primitive_shared::types::Facing;
-        for goods in 1..primitive_shared::rack::HANGING.len() as u8 {
-            for (near, far, span) in [(goods, 0, 4.4..16.0), (0, goods, 16.0..27.6)] {
-                for vertex in hung_goods_of(Facing::North, near, far) {
-                    let [x, y, _] = vertex.position.map(|c| c * 16.0);
-                    assert!(span.contains(&x), "row {goods}: hung at x {x}, outside its column {span:?}");
-                    assert!((4.0..28.0).contains(&y), "row {goods}: hung at y {y}, on the ground or over the ridge");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_leaf_and_a_tuft_end_up_in_different_ranges() {
-        // The renderer treats them differently at distance -- filling a
-        // leaf's holes is invisible, filling a tuft's would put a green
-        // square in the air -- and it can only do that if the mesher
-        // has told them apart.
-        let out = mesh_of(|_, y, _| match y {
-            0 => BLOCK_DIRT,
-            1 => BLOCK_TALL_GRASS,
-            4 => BLOCK_LEAVES,
-            _ => BLOCK_AIR,
-        });
-        assert!(out.solid_index_count > 0, "no solid ground");
-        assert!(out.leaf_end > out.solid_index_count, "the leaves went missing");
-        assert!(out.sprite_end > out.leaf_end, "the grass went missing");
-    }
-
-    #[test]
-    fn the_four_ranges_stay_ordered_and_cover_every_index() {
-        // The renderer draws four slices back to back. If they ever
-        // stopped being ordered and contiguous, triangles would be drawn
-        // twice or not at all.
-        let out = mesh_of(|_, y, _| match y {
-            0 => BLOCK_DIRT,
-            1 => BLOCK_TALL_GRASS,
-            4 => BLOCK_LEAVES,
-            6 => primitive_shared::types::BLOCK_WATER,
-            _ => BLOCK_AIR,
-        });
-        assert!(out.solid_index_count <= out.leaf_end);
-        assert!(out.leaf_end <= out.sprite_end);
-        assert!(out.sprite_end as usize <= out.indices.len());
-        assert!(
-            (out.indices.len() as u32) > out.sprite_end,
-            "the water went missing"
-        );
-        let vertices = out.vertices.len() as u32;
-        assert!(out.indices.iter().all(|i| *i < vertices));
-    }
-
-    #[test]
-    fn a_chunk_of_bare_stone_pays_for_none_of_the_other_three() {
-        let out = mesh_of(|_, y, _| if y < 3 { primitive_shared::types::BLOCK_STONE } else { BLOCK_AIR });
-        assert!(out.solid_index_count > 0);
-        assert_eq!(out.solid_index_count, out.leaf_end);
-        assert_eq!(out.leaf_end, out.sprite_end);
-        assert_eq!(out.sprite_end as usize, out.indices.len());
-    }
-}
+#[path = "mesh_cutout_split_tests.rs"]
+mod cutout_split_tests;
 
 /// **How much greedy meshing would actually buy, on this mesher.**
 ///
@@ -15491,1520 +13659,25 @@ mod cutout_split_tests {
 ///     -- --ignored --nocapture greedy
 /// ```
 #[cfg(test)]
-mod greedy_potential {
-    use super::*;
-    use crate::logic::chunk_manager::ChunkManager;
-    use primitive_shared::types::ChunkPos;
-    use primitive_shared::worldgen::WorldGen;
-    use std::collections::{HashMap, HashSet};
-
-    /// Everything a merged rectangle would have to agree on: which of
-    /// the six directions, the plane it lies in, the texture layer, the
-    /// foliage tint, and the corner lighting with the translucent flag.
-    type Key = (u8, i32, u32, u32, u32);
-
-    /// What a quad turned out to be.
-    enum Shape {
-        /// A unit square on the grid, lit by one value at all four
-        /// corners: the only thing a merge can touch. Carries its key
-        /// and where in the plane it sits, in whole cells.
-        Mergeable(Key, (i32, i32)),
-        /// A unit square whose corners disagree. Ambient occlusion and
-        /// a light gradient both do this, and both happen exactly where
-        /// the geometry is densest.
-        LitPerCorner,
-        /// Not a unit square at all: a layer, a slab, a tuft of grass.
-        NotASquare,
-    }
-
-    fn classify(quad: &[Vertex]) -> Shape {
-        let mut lo = [f32::MAX; 3];
-        let mut hi = [f32::MIN; 3];
-        for vertex in quad {
-            for axis in 0..3 {
-                lo[axis] = lo[axis].min(vertex.position[axis]);
-                hi[axis] = hi[axis].max(vertex.position[axis]);
-            }
-        }
-        // Flat on exactly one axis, one cell across on the other two,
-        // and sitting on the integer grid. Anything else -- a sprite's
-        // diagonal, a slab's shortened side -- cannot become a
-        // grid-aligned rectangle however it is lit.
-        let flat: Vec<usize> = (0..3).filter(|&axis| hi[axis] - lo[axis] < 1e-4).collect();
-        let [normal] = flat[..] else {
-            return Shape::NotASquare;
-        };
-        let (u, v) = other_axes(normal);
-        let square = (hi[u] - lo[u] - 1.0).abs() < 1e-4 && (hi[v] - lo[v] - 1.0).abs() < 1e-4;
-        let on_grid = [normal, u, v]
-            .iter()
-            .all(|&axis| (lo[axis] - lo[axis].round()).abs() < 1e-4);
-        if !square || !on_grid {
-            return Shape::NotASquare;
-        }
-
-        // Sky, block and ambient occlusion live in the bottom ten bits.
-        // The face index above them is the same for all four corners of
-        // one quad by construction, so it needs no comparing.
-        let lighting = quad[0].light() & 0x3ff;
-        if quad.iter().any(|vertex| vertex.light() & 0x3ff != lighting) {
-            return Shape::LitPerCorner;
-        }
-        let face = ((quad[0].light() >> 10) & 7) as u8;
-        let translucent = quad[0].light() & TRANSLUCENT_BIT;
-        Shape::Mergeable(
-            (
-                face,
-                lo[normal].round() as i32,
-                quad[0].tex_layer(),
-                quad[0].tint(),
-                lighting | translucent,
-            ),
-            (lo[u].round() as i32, lo[v].round() as i32),
-        )
-    }
-
-    /// The standard greedy pass over one plane: take the lowest cell
-    /// left, run it as far as it goes along u, then grow that whole run
-    /// along v while every cell of the next row is there. Returns how
-    /// many rectangles it took to cover them all.
-    fn merge(cells: &HashSet<(i32, i32)>) -> usize {
-        let mut left = cells.clone();
-        let mut order: Vec<(i32, i32)> = cells.iter().copied().collect();
-        order.sort_unstable_by_key(|&(u, v)| (v, u));
-        let mut rectangles = 0;
-        for start in order {
-            if !left.contains(&start) {
-                continue;
-            }
-            let (u0, v0) = start;
-            let mut width = 1;
-            while left.contains(&(u0 + width, v0)) {
-                width += 1;
-            }
-            let mut height = 1;
-            while (0..width).all(|d| left.contains(&(u0 + d, v0 + height))) {
-                height += 1;
-            }
-            for dv in 0..height {
-                for du in 0..width {
-                    left.remove(&(u0 + du, v0 + dv));
-                }
-            }
-            rectangles += 1;
-        }
-        rectangles
-    }
-
-    #[test]
-    #[ignore = "a measurement, not an assertion -- run it explicitly"]
-    fn greedy_meshing_potential() {
-        // Real generated terrain rather than a hand-built fixture. The
-        // shape is the entire question: a fixture with a deliberately
-        // jagged surface has no runs to find and would report merging
-        // as worthless, and a flat plain would report it as halving
-        // everything. Several seeds, because a seed is a landscape.
-        for seed in [1337u32, 7, 2024] {
-            let generator = WorldGen::new(seed);
-            let mut chunks = ChunkManager::new(4);
-            let mut light = LightMap::new();
-            for cx in -1..=1 {
-                for cz in -1..=1 {
-                    chunks.insert(generator.generate_chunk(ChunkPos::new(cx, cz)));
-                }
-            }
-            for cx in -1..=1 {
-                for cz in -1..=1 {
-                    light.load_chunk(&chunks, ChunkPos::new(cx, cz));
-                }
-            }
-            let pos = ChunkPos::new(0, 0);
-            let mut cache = Neighbourhood::default();
-            cache.fill(pos, &chunks, &light);
-            let mut mesh = MeshBuffers::default();
-            build_mesh(
-                pos,
-                &cache,
-                &crate::engine::texture::FaceLayers::empty_for_test(),
-                &generator,
-                &mut mesh,
-            );
-
-            // Only the passes a merge could touch. Sprites are two
-            // crossed planes standing in a cell and merge with nothing.
-            let solid = &mesh.indices[..mesh.solid_index_count as usize];
-            let leaves = &mesh.indices[mesh.solid_index_count as usize..mesh.leaf_end as usize];
-
-            let mut planes: HashMap<Key, HashSet<(i32, i32)>> = HashMap::new();
-            let (mut total, mut per_corner, mut not_square) = (0usize, 0usize, 0usize);
-            for pass in [solid, leaves] {
-                for quad in pass.chunks_exact(6) {
-                    let base = *quad.iter().min().expect("six indices") as usize;
-                    total += 1;
-                    match classify(&mesh.vertices[base..base + 4]) {
-                        Shape::Mergeable(key, cell) => {
-                            planes.entry(key).or_default().insert(cell);
-                        }
-                        Shape::LitPerCorner => per_corner += 1,
-                        Shape::NotASquare => not_square += 1,
-                    }
-                }
-            }
-
-            let eligible: usize = planes.values().map(HashSet::len).sum();
-            let merged: usize = planes.values().map(merge).sum();
-            // What the chunk would cost afterwards: the merged
-            // rectangles plus every face the merge could not touch.
-            let after = merged + per_corner + not_square;
-            let sprites = (mesh.indices.len() - mesh.leaf_end as usize) / 6;
-            let percent = |n: usize| n as f32 / total.max(1) as f32 * 100.0;
-
-            println!("\nseed {seed}");
-            println!("  faces (solid + leaves)  {total}");
-            println!(
-                "    lit per corner        {per_corner} ({:.0}%) -- AO or a light gradient",
-                percent(per_corner)
-            );
-            println!(
-                "    not a unit square     {not_square} ({:.0}%) -- layers, slabs",
-                percent(not_square)
-            );
-            println!("    mergeable             {eligible} ({:.0}%)", percent(eligible));
-            println!("  those merge to          {merged} rectangles");
-            println!(
-                "  chunk faces after       {after} ({:+.0}% overall)",
-                (after as f32 / total.max(1) as f32 - 1.0) * 100.0
-            );
-            println!("  (plus {sprites} sprite quads, which never merge)");
-        }
-    }
-}
+#[path = "mesh_greedy_potential_tests.rs"]
+mod greedy_potential;
 
 /// What the padded neighbourhood is allowed to contain, now that filling
 /// it stops at the skyline.
 #[cfg(test)]
-mod filling_tests {
-    use super::*;
-    use crate::logic::chunk_manager::ChunkManager;
-    use primitive_shared::types::{ChunkPos, BLOCK_STONE, CHUNK_VOLUME};
-    use primitive_shared::worldgen::WorldGen;
+#[path = "mesh_filling_tests.rs"]
+mod filling_tests;
 
-    /// Nine chunks of real generated terrain, lit.
-    ///
-    /// Generated rather than hand-built because the thing under test is
-    /// what happens *above* the skyline, and a fixture with a flat roof
-    /// has one skyline rather than 256 of them.
-    fn terrain_around(pos: ChunkPos, seed: u32) -> (ChunkManager, LightMap) {
-        let generator = WorldGen::new(seed);
-        let mut chunks = ChunkManager::new(4);
-        let mut light = LightMap::new();
-        for dz in -1..=1 {
-            for dx in -1..=1 {
-                chunks.insert(generator.generate_chunk(ChunkPos::new(pos.x + dx, pos.z + dz)));
-            }
-        }
-        for dz in -1..=1 {
-            for dx in -1..=1 {
-                light.load_chunk(&chunks, ChunkPos::new(pos.x + dx, pos.z + dz));
-            }
-        }
-        (chunks, light)
-    }
-
-    /// `Neighbourhood::fill` written the plain way: every padded column,
-    /// every cell of it, addressed one at a time through `Chunk::index`.
-    ///
-    /// Slow and obviously right. The real one copies whole rows and stops
-    /// at the skyline -- two arguments about *how much has to be touched*,
-    /// and this is what makes them checkable rather than merely argued.
-    fn plainly(pos: ChunkPos, blocks: &ChunkManager, light: &LightMap) -> (Vec<BlockId>, Vec<u8>, i32) {
-        let mut out_blocks = vec![BLOCK_AIR; PADDED_X * CHUNK_SIZE_Y * PADDED_Z];
-        let mut out_light = vec![0u8; PADDED_X * CHUNK_SIZE_Y * PADDED_Z];
-        let mut ceiling = 0;
-        let origin_x = pos.x * CHUNK_SIZE_X as i32;
-        let origin_z = pos.z * CHUNK_SIZE_Z as i32;
-
-        for pz in 0..PADDED_Z {
-            for px in 0..PADDED_X {
-                let is_ours = px >= PAD as usize
-                    && pz >= PAD as usize
-                    && px < PADDED_X - PAD as usize
-                    && pz < PADDED_Z - PAD as usize;
-                let gx = origin_x + px as i32 - PAD;
-                let gz = origin_z + pz as i32 - PAD;
-                let (cpos, lx, lz) = ChunkPos::from_global(gx, gz);
-                for y in 0..CHUNK_SIZE_Y {
-                    let idx = padded_index(px, y, pz);
-                    let cell = Chunk::index(lx, y, lz);
-                    out_blocks[idx] = match blocks.chunk_data(cpos) {
-                        Some(data) => data[cell],
-                        None => blocks.block_at(gx, y as i32, gz).unwrap_or(UNKNOWN_BLOCK),
-                    };
-                    if is_ours && out_blocks[idx] != BLOCK_AIR {
-                        ceiling = ceiling.max(y as i32 + 1);
-                    }
-                    out_light[idx] = match light.chunk_light(cpos) {
-                        Some(data) => data.get(cell),
-                        None => 0x0F,
-                    };
-                }
-            }
-        }
-        (out_blocks, out_light, ceiling)
-    }
-
-    #[test]
-    fn copying_rows_fills_the_neighbourhood_the_same_as_copying_cells() {
-        for seed in [1337u32, 7, 2024] {
-            let pos = ChunkPos::new(3, -5);
-            let (chunks, light) = terrain_around(pos, seed);
-            let (want_blocks, want_light, want_ceiling) = plainly(pos, &chunks, &light);
-
-            let mut cache = Neighbourhood::default();
-            cache.fill(pos, &chunks, &light);
-            assert_eq!(cache.ceiling(), want_ceiling, "seed {seed}: skyline");
-
-            // Only up to the plane the face loop can reach. Above it the
-            // fill deliberately leaves the array alone -- which is the
-            // point of the next test.
-            let planes = (want_ceiling as usize + 1).min(CHUNK_SIZE_Y);
-            let reach = planes * PADDED_X * PADDED_Z;
-            assert_eq!(&cache.blocks[..reach], &want_blocks[..reach], "seed {seed}: blocks");
-            assert_eq!(&cache.light[..reach], &want_light[..reach], "seed {seed}: light");
-        }
-    }
-
-    #[test]
-    fn a_recycled_neighbourhood_meshes_the_same_as_a_fresh_one() {
-        // The mesher keeps a pool of these and hands the same allocation
-        // to chunk after chunk (see `mesher::Mesher::take_cache`), and
-        // the fill now stops at the skyline instead of writing the sky.
-        // So a chunk with a low skyline inherits whatever the last chunk
-        // left above it, and the whole safety of that rests on the face
-        // loop never reading up there. This is that claim, checked
-        // against the geometry rather than against the argument.
-        let pos = ChunkPos::new(3, -5);
-        let (chunks, light) = terrain_around(pos, 1337);
-
-        // Something tall enough to write every plane, so the recycled
-        // neighbourhood is as dirty as it can be.
-        let mut tall = ChunkManager::new(4);
-        let filled = ChunkPos::new(900, 900);
-        tall.insert(Chunk {
-            pos: filled,
-            blocks: vec![BLOCK_STONE; CHUNK_VOLUME],
-        });
-        let mut tall_light = LightMap::new();
-        tall_light.load_chunk(&tall, filled);
-
-        let layers = crate::engine::texture::FaceLayers::empty_for_test();
-        let generator = WorldGen::new(1337);
-
-        let mut recycled = Neighbourhood::default();
-        recycled.fill(filled, &tall, &tall_light);
-        assert_eq!(recycled.ceiling(), CHUNK_SIZE_Y as i32, "the dirtying fill must reach the roof");
-        recycled.fill(pos, &chunks, &light);
-        let mut from_recycled = MeshBuffers::default();
-        build_mesh(pos, &recycled, &layers, &generator, &mut from_recycled);
-
-        let mut fresh = Neighbourhood::default();
-        fresh.fill(pos, &chunks, &light);
-        let mut from_fresh = MeshBuffers::default();
-        build_mesh(pos, &fresh, &layers, &generator, &mut from_fresh);
-
-        assert!(!from_fresh.indices.is_empty(), "the fixture has to mesh to something");
-        assert_eq!(
-            bytemuck::cast_slice::<Vertex, u8>(&from_recycled.vertices),
-            bytemuck::cast_slice::<Vertex, u8>(&from_fresh.vertices),
-            "a chunk's vertices must not depend on what the pooled neighbourhood held before it"
-        );
-        assert_eq!(from_recycled.indices, from_fresh.indices, "...nor its indices");
-    }
-
-    #[test]
-    #[ignore = "a measurement, not an assertion -- run it explicitly"]
-    fn bench_fill() {
-        use std::time::Instant;
-        const ROUNDS: usize = 400;
-        const BATCHES: usize = 9;
-
-        let pos = ChunkPos::new(3, -5);
-        let (chunks, light) = terrain_around(pos, 1337);
-        let mut cache = Neighbourhood::default();
-
-        // The fastest batch, for the reason `bench_meshing` gives.
-        let mut best = f64::MAX;
-        for _ in 0..BATCHES {
-            let started = Instant::now();
-            for _ in 0..ROUNDS {
-                cache.fill(pos, &chunks, &light);
-                std::hint::black_box(&cache);
-            }
-            best = best.min(started.elapsed().as_secs_f64() * 1000.0 / ROUNDS as f64);
-        }
-        println!(
-            "\nNeighbourhood::fill: {best:.4} ms per chunk (MAIN THREAD), skyline {}",
-            cache.ceiling()
-        );
-    }
-}
+/// The section cull checked by line of sight over real terrain. See
+/// `engine::sections`.
+#[cfg(test)]
+#[path = "mesh_sections_tests.rs"]
+mod sections_tests;
 
 /// What merging coplanar faces is allowed to change, and what it is not.
 #[cfg(test)]
-mod merging_tests {
-    use super::*;
-    use crate::logic::chunk_manager::ChunkManager;
-    use primitive_shared::types::{ChunkPos, BLOCK_STONE, CHUNK_VOLUME};
-    use primitive_shared::worldgen::WorldGen;
-
-    /// Which world axis each half of a face's texture coordinate runs
-    /// along, read straight off `face_uv`'s six expressions by hand.
-    ///
-    /// Written out again rather than derived from `UV_SOURCE`, which is
-    /// the point: a test that asked the table what the table says would
-    /// pass however the table was wrong. Getting this mapping backwards
-    /// is the mistake a merged mesh actually makes, and what it looks
-    /// like is a texture stretched across a wall one way and squeezed
-    /// the other -- which no single-cell face can ever show, so nothing
-    /// else in the suite would catch it.
-    fn uv_axes(face: usize) -> (usize, usize) {
-        match face {
-            0 | 1 => (0, 2), // +Y, -Y: u runs along x, v along z
-            2 | 3 => (2, 1), // +X, -X: u runs along z, v along y
-            _ => (0, 1),     // +Z, -Z: u runs along x, v along y
-        }
-    }
-
-    fn normal_axis_of(face: usize) -> usize {
-        match face {
-            0 | 1 => 1,
-            2 | 3 => 0,
-            _ => 2,
-        }
-    }
-
-    #[test]
-    fn the_axis_table_agrees_with_the_face_uv_it_stands_in_for() {
-        for face in 0..6 {
-            for x in [0.0f32, 1.0] {
-                for y in [0.0f32, 1.0] {
-                    for z in [0.0f32, 1.0] {
-                        let corner = [x, y, z];
-                        assert_eq!(
-                            spanning_uv(face, corner, [1.0; 3]),
-                            face_uv(face, corner),
-                            "face {face}, corner {corner:?}"
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    /// One quad as these tests want to read it: which of the six
-    /// directions it faces, where its four corners are, and what
-    /// texture coordinate each of them asks for.
-    type Quad = (usize, [[f32; 3]; 4], [[f32; 2]; 4]);
-
-    /// The polygons in a run of indices, as `(base vertex, triangles)`.
-    ///
-    /// One quad is six indices; a rectangle with a T-junction closed on
-    /// its edge is more. Either way a polygon's vertices are one run,
-    /// its triangles are consecutive, its *first* triangle names its
-    /// lowest vertex (every emitter in `build_mesh` promises that -- see
-    /// the rotated diagonal there and `triangulate_edged_rect`), and
-    /// every later triangle of it names some index at or above that
-    /// base and at or below the highest index seen so far. A triangle
-    /// that names something below the base, or something past the top,
-    /// starts the next polygon -- whichever order the polygons' vertex
-    /// runs come in, which after filing by direction is not the order
-    /// of the indices.
-    fn polygons_in(indices: &[u32]) -> Vec<(usize, usize)> {
-        let mut out = Vec::new();
-        let mut triangles = indices.chunks_exact(3).peekable();
-        while let Some(first) = triangles.next() {
-            let base = *first.iter().min().expect("three indices") as usize;
-            let mut top = *first.iter().max().expect("three indices") as usize;
-            let mut count = 1usize;
-            while let Some(next) = triangles.peek() {
-                let low = *next.iter().min().expect("three indices") as usize;
-                if low < base || low > top {
-                    break;
-                }
-                top = top.max(*next.iter().max().expect("three indices") as usize);
-                triangles.next();
-                count += 1;
-            }
-            out.push((base, count));
-        }
-        out
-    }
-
-    /// The index groups of the two passes a merge can touch: the seven
-    /// solid groups, then the leaves.
-    fn index_groups(mesh: &MeshBuffers) -> Vec<&[u32]> {
-        let mut groups = Vec::new();
-        let mut from = 0usize;
-        for end in mesh.solid_groups {
-            groups.push(&mesh.indices[from..end as usize]);
-            from = end as usize;
-        }
-        groups.push(&mesh.indices[mesh.solid_index_count as usize..mesh.leaf_end as usize]);
-        groups
-    }
-
-    /// Every quad in the two passes a merge can touch. A polygon with
-    /// T-junction vertices on its edges is read as the rectangle its
-    /// first four vertices span: see `emit_merged`.
-    fn quads(mesh: &MeshBuffers) -> Vec<Quad> {
-        let mut out = Vec::new();
-        for group in index_groups(mesh) {
-            for (base, _) in polygons_in(group) {
-                let face = ((mesh.vertices[base].light() >> 10) & 7) as usize;
-                let mut positions = [[0.0f32; 3]; 4];
-                let mut uvs = [[0.0f32; 2]; 4];
-                for step in 0..4 {
-                    positions[step] = mesh.vertices[base + step].position;
-                    uvs[step] = mesh.vertices[base + step].uv();
-                }
-                out.push((face, positions, uvs));
-            }
-        }
-        out
-    }
-
-    /// The quads of [`quads`] with every corner on a whole block -- which is
-    /// every quad the merge can have made, a rectangle being whole cells by
-    /// construction.
-    ///
-    /// **Not every quad of a terrain chunk is a cell face any more.** The
-    /// ordinary world grows its trees out of pieces (`types::is_branch`), and
-    /// a piece is a box a few sixteenths across in the solid pass, its
-    /// picture quantised to fine texels. Asked whether bark six sixteenths
-    /// wide "covers exactly its cells", the merge tests went red on geometry
-    /// the merge never touches (0.3775 against 0.375, and two pieces of one
-    /// bough rounding to the same cell). Filtering by the grid rather than by
-    /// block keeps them blind to the next model too, without hiding a single
-    /// rectangle.
-    fn grid_quads(mesh: &MeshBuffers) -> Vec<Quad> {
-        quads(mesh)
-            .into_iter()
-            .filter(|(_, positions, _)| positions.iter().flatten().all(|c| c.fract() == 0.0))
-            .collect()
-    }
-
-    fn span(values: impl Iterator<Item = f32>) -> f32 {
-        let (mut lo, mut hi) = (f32::MAX, f32::MIN);
-        for value in values {
-            lo = lo.min(value);
-            hi = hi.max(value);
-        }
-        hi - lo
-    }
-
-    /// A merged rectangle covers exactly the cells it says it does.
-    ///
-    /// **Exactly**, and that word is load-bearing now. The mesh grew a
-    /// hair past its own edge for one revision, to plug the seam the
-    /// merge opens; that turned out to be the wrong place to do it (see
-    /// the note above `MERGE_COPLANAR_FACES`), and it has been backed
-    /// out. If this ever has to be loosened again, something has put
-    /// geometry back off the grid.
-    #[track_caller]
-    fn covers(actual: f32, cells: f32) {
-        assert_eq!(actual, cells, "a rectangle of {cells} cells spans {actual}");
-    }
-
-    /// Every face the world plainly shows is drawn exactly once.
-    ///
-    /// **The instrument that found the last fourteen specks.** With the
-    /// merge on, a horizontal sweep painted by face direction kept
-    /// showing single pixels of a *side* face inside a *top* face at the
-    /// foot of walls; with the merge off it did not. Cutting more found
-    /// nothing, drawing merged quads first found nothing, and shattering
-    /// every rectangle back to single cells -- the same geometry as no
-    /// merge at all, through the merge's own emitter -- found nothing
-    /// either: still fourteen. Identical positions, identical
-    /// attributes, identical winding, a different count. The one thing
-    /// left that could differ was the *set* of cells drawn: a face the
-    /// direct path emits and the merge path loses. A lost top face at
-    /// middle distance is a few pixels wide and one or two tall, seen
-    /// edge-on, and what shows through it is the wall behind -- which is
-    /// the speck exactly.
-    ///
-    /// So this asks the question the pictures could not: for every cell
-    /// that certainly has a face -- an opaque cube with air on that side,
-    /// inside the chunk so no neighbour is needed -- how many quads of
-    /// that direction cover it? The answer has to be one. Zero is a hole
-    /// and two is a fight, and the test names the cell either way.
-    #[test]
-    fn every_face_the_world_shows_is_drawn_exactly_once() {
-        use primitive_shared::blocks::{definition, Shape};
-        use primitive_shared::types::{is_opaque, BLOCK_AIR};
-        let face_defs = faces();
-        for seed in [1337u32, 7, 2024] {
-            // **Not always chunk zero.** The walk needs an opaque cell
-            // with air beside it, and a chunk that is all sea has none:
-            // seed 7's origin is ocean, and it only ever had faces to
-            // check because a cave carved an air pocket under the
-            // seabed. Narrowing the caves took that away and the test
-            // started reporting "the walk is broken" about a world that
-            // was fine -- a guard that measured the cave frequency
-            // without meaning to. It walks outward until it finds land.
-            let mut found = 0usize;
-            for pos in [
-                ChunkPos::new(0, 0),
-                ChunkPos::new(1, 0),
-                ChunkPos::new(0, 1),
-                ChunkPos::new(2, 2),
-                ChunkPos::new(-3, 1),
-                ChunkPos::new(5, -4),
-            ] {
-            let generator = WorldGen::new(seed);
-            let chunk = generator.generate_chunk(pos);
-            let at = |x: i32, y: i32, z: i32| -> BlockId {
-                // Below the world is stone and above it is air, exactly
-                // as `Neighbourhood::block` answers -- so no face is
-                // expected on the floor of the world.
-                if y < 0 {
-                    return primitive_shared::types::BLOCK_STONE;
-                }
-                if !(0..CHUNK_SIZE_X as i32).contains(&x)
-                    || !(0..CHUNK_SIZE_Y as i32).contains(&y)
-                    || !(0..CHUNK_SIZE_Z as i32).contains(&z)
-                {
-                    return BLOCK_AIR;
-                }
-                chunk.blocks[Chunk::index(x as usize, y as usize, z as usize)]
-            };
-            let mesh = terrain_mesh(seed, pos);
-
-            // How many quads of each direction cover each cell.
-            let mut cover = vec![0u8; 6 * CHUNK_VOLUME];
-            let cell_index = |face: usize, x: usize, y: usize, z: usize| {
-                face * CHUNK_VOLUME + Chunk::index(x, y, z)
-            };
-            for (face, positions, _) in quads(&mesh) {
-                let n = face_defs[face].normal_axis;
-                let (a, b) = other_axes(n);
-                let lo = |axis: usize| positions.iter().map(|p| p[axis]).fold(f32::MAX, f32::min);
-                let hi = |axis: usize| positions.iter().map(|p| p[axis]).fold(f32::MIN, f32::max);
-                // The cell a face belongs to sits behind it along its
-                // normal: a +face at plane p is the top of cell p-1.
-                // A face off the block grid is a partial block's -- a lip on
-                // a generated slope (`worldgen::lips`) -- and this counts the
-                // faces of whole cubes. Floored onto the grid it was counted
-                // as a face of a cell it does not belong to.
-                if lo(n).fract() != 0.0 {
-                    continue;
-                }
-                // **And a quad off the grid across its own plane is a
-                // model's box, not a cube's face.** `push_box` grows every
-                // model by `BITE` of a sixteenth past its cell, so a
-                // boulder's underside runs 10.99875 .. 12.00125 -- and
-                // truncated toward zero that starts at cell ten, which is
-                // the cell *beside* the one it belongs to. The cell it
-                // wrongly claimed then had two faces over it and this test
-                // said the mesher drew one twice. It never found it until
-                // the landforms' ground got its grain
-                // (`worldgen::landforms::GRAIN_HEIGHT`) and put a boulder
-                // beside an overhang; the mesh was right the whole time.
-                if lo(a).fract() != 0.0 || hi(a).fract() != 0.0 || lo(b).fract() != 0.0 || hi(b).fract() != 0.0 {
-                    continue;
-                }
-                let plane = lo(n) as i32 - face_defs[face].corners[0][n] as i32;
-                if !(0..CHUNK_SIZE_Y.max(CHUNK_SIZE_X) as i32).contains(&plane) {
-                    continue;
-                }
-                for ca in lo(a) as i32..hi(a) as i32 {
-                    for cb in lo(b) as i32..hi(b) as i32 {
-                        let mut c = [0i32; 3];
-                        c[n] = plane;
-                        c[a] = ca;
-                        c[b] = cb;
-                        if c[0] < 0 || c[1] < 0 || c[2] < 0
-                            || c[0] >= CHUNK_SIZE_X as i32
-                            || c[1] >= CHUNK_SIZE_Y as i32
-                            || c[2] >= CHUNK_SIZE_Z as i32
-                        {
-                            continue;
-                        }
-                        cover[cell_index(face, c[0] as usize, c[1] as usize, c[2] as usize)] += 1;
-                    }
-                }
-            }
-
-            let mut checked = 0usize;
-            for y in 0..CHUNK_SIZE_Y as i32 - 1 {
-                for z in 1..CHUNK_SIZE_Z as i32 - 1 {
-                    for x in 1..CHUNK_SIZE_X as i32 - 1 {
-                        let id = at(x, y, z);
-                        if !is_opaque(id) || definition(id).shape != Shape::Cube {
-                            continue;
-                        }
-                        for (face, def) in face_defs.iter().enumerate() {
-                            let nb = def.neighbor;
-                            if at(x + nb[0], y + nb[1], z + nb[2]) != BLOCK_AIR {
-                                continue;
-                            }
-                            checked += 1;
-                            let n = cover[cell_index(face, x as usize, y as usize, z as usize)];
-                            assert_eq!(
-                                n, 1,
-                                "seed {seed}: face {face} of {} at ({x},{y},{z}) is drawn {n} times",
-                                primitive_shared::types::block_name(id)
-                            );
-                        }
-                    }
-                }
-            }
-            found = found.max(checked);
-            if found > 50 {
-                println!(
-                    "seed {seed}: {checked} faces at chunk {},{}, each drawn exactly once",
-                    pos.x, pos.z
-                );
-                break;
-            }
-            }
-            assert!(found > 50, "seed {seed}: no chunk with land in six tries");
-        }
-    }
-
-    /// The outward table and the face table agree, face by face.
-    #[test]
-    fn the_outward_table_is_the_face_table() {
-        for (face, def) in faces().iter().enumerate() {
-            let (axis, sign) = FACE_OUTWARD[face];
-            assert_eq!(def.normal_axis, axis, "face {face}: axis");
-            assert_eq!(def.neighbor[axis], sign, "face {face}: sign");
-            assert!(def.neighbor.iter().filter(|c| **c != 0).count() == 1, "face {face}: one axis");
-        }
-    }
-
-    /// Every cube face in the solid range sits in the group of the
-    /// direction it looks, and the groups tile the range in order.
-    ///
-    /// The renderer leaves out whole groups by direction; a face filed
-    /// in the wrong group would vanish from one side of the world and
-    /// be shaded uselessly from the other. Both paths -- the merged
-    /// rectangles and the faces drawn as themselves -- have to file
-    /// correctly, so a generated chunk with both is what is checked.
-    #[test]
-    fn every_solid_face_is_filed_under_the_direction_it_looks() {
-        for seed in [1337u32, 7, 2024] {
-            // Chunk one for seed 7: its origin is open sea, which draws
-            // a handful of polygons and says nothing about filing. See
-            // `every_face_the_world_shows_is_drawn_exactly_once`, which
-            // learned the same thing when the caves were narrowed.
-            let at = if seed == 7 { ChunkPos::new(1, 0) } else { ChunkPos::new(0, 0) };
-            let mesh = terrain_mesh(seed, at);
-            let groups = mesh.solid_groups;
-            assert!(groups.windows(2).all(|w| w[0] <= w[1]), "seed {seed}: groups out of order {groups:?}");
-            assert_eq!(groups[6], mesh.solid_index_count, "seed {seed}: the last group ends the solid range");
-            let mut filed = 0usize;
-            for face in 0..6 {
-                let range = &mesh.indices[groups[face] as usize..groups[face + 1] as usize];
-                for (base, _) in polygons_in(range) {
-                    let looks = ((mesh.vertices[base].light() >> 10) & 7) as usize;
-                    assert_eq!(looks, face, "seed {seed}: a face looking {looks} filed under {face}");
-                    filed += 1;
-                }
-            }
-            // Polygons, not cells: a merged chunk is a few hundred of
-            // them, and the sparsest of the three is comfortably over
-            // this.
-            assert!(filed > 100, "seed {seed}: only {filed} faces filed -- the walk is broken");
-        }
-    }
-
-    /// The corners of a unit rectangle in (u, v), for the triangulation
-    /// tests: A, B, C, D go round counter-clockwise.
-    fn rect_uv(w: u32, h: u32, points: &EdgePoints) -> Vec<(f32, f32)> {
-        let mut uv = vec![(0.0, 0.0), (w as f32, 0.0), (w as f32, h as f32), (0.0, h as f32)];
-        uv.extend(points.bottom.iter().map(|u| (*u as f32, 0.0)));
-        uv.extend(points.top.iter().map(|u| (*u as f32, h as f32)));
-        uv.extend(points.left.iter().map(|v| (0.0, *v as f32)));
-        uv.extend(points.right.iter().map(|v| (w as f32, *v as f32)));
-        uv
-    }
-
-    fn twice_signed_area(uv: &[(f32, f32)], tri: &[u32]) -> f32 {
-        let (p, q, r) = (uv[tri[0] as usize], uv[tri[1] as usize], uv[tri[2] as usize]);
-        (q.0 - p.0) * (r.1 - p.1) - (r.0 - p.0) * (q.1 - p.1)
-    }
-
-    /// A rectangle with points on its edges is exactly `points + 2`
-    /// triangles, every one of them with area, every one wound the
-    /// same way, together covering the rectangle once, and every
-    /// point a vertex of at least one of them.
-    ///
-    /// Tried on every way of scattering points over the four edges of
-    /// small rectangles, including none on some edges and all on one,
-    /// because the construction has a special case for each of those
-    /// and the fan-from-a-corner it replaced fails precisely on the
-    /// points that share an edge with the apex.
-    #[test]
-    fn a_rectangle_with_corners_on_its_edges_is_points_plus_two_whole_triangles() {
-        let mut checked = 0usize;
-        for (w, h) in [(2u32, 1u32), (1, 2), (3, 3), (5, 2), (2, 5), (4, 4)] {
-            // Every subset of the interior lattice points of each edge.
-            let along_u: Vec<u32> = (1..w).collect();
-            let along_v: Vec<u32> = (1..h).collect();
-            let subsets = |of: &Vec<u32>| -> Vec<Vec<u32>> {
-                (0..1u32 << of.len())
-                    .map(|mask| of.iter().enumerate().filter(|(i, _)| mask >> i & 1 == 1).map(|(_, x)| *x).collect())
-                    .collect()
-            };
-            for bottom in subsets(&along_u) {
-                for top in subsets(&along_u) {
-                    for left in subsets(&along_v) {
-                        for right in subsets(&along_v) {
-                            let points = EdgePoints {
-                                bottom: bottom.clone(),
-                                top: top.clone(),
-                                left: left.clone(),
-                                right: right.clone(),
-                            };
-                            let uv = rect_uv(w, h, &points);
-                            for ccw in [true, false] {
-                                let mut out = Vec::new();
-                                triangulate_edged_rect(&points, [0, 1, 2, 3], 4, ccw, &mut out);
-                                let n = points.len();
-                                assert_eq!(out.len(), 3 * (n + 2), "{w}x{h} {points:?}: triangle count");
-                                assert!(out[..3].contains(&0), "{w}x{h} {points:?}: the first triangle names the base");
-                                let mut covered = 0.0f32;
-                                let mut used = vec![false; uv.len()];
-                                for tri in out.chunks_exact(3) {
-                                    let area = twice_signed_area(&uv, tri);
-                                    assert!(
-                                        if ccw { area > 0.0 } else { area < 0.0 },
-                                        "{w}x{h} {points:?} ccw={ccw}: triangle {tri:?} has area {area}"
-                                    );
-                                    covered += area.abs();
-                                    for i in tri {
-                                        used[*i as usize] = true;
-                                    }
-                                }
-                                assert_eq!(covered, 2.0 * (w * h) as f32, "{w}x{h} {points:?}: covers the rectangle once");
-                                assert!(used.iter().all(|u| *u), "{w}x{h} {points:?}: a point is not a vertex of anything");
-                                checked += 1;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        assert!(checked > 1000, "only {checked} cases -- the enumeration is broken");
-    }
-
-    /// Closing the T-junctions never draws a triangle without area: a
-    /// generated chunk's solid and leaf ranges hold no flat triangle.
-    ///
-    /// A flat triangle is what a fan from the wrong apex produces, and
-    /// it is invisible on screen -- the crack it was meant to close
-    /// simply stays open. So the property is checked on the real mesh,
-    /// not only on the synthetic rectangles above.
-    #[test]
-    fn closing_the_t_junctions_never_draws_a_flat_triangle() {
-        for seed in [1337u32, 7, 2024] {
-            let mesh = terrain_mesh(seed, ChunkPos::new(0, 0));
-            let indices = &mesh.indices[..mesh.leaf_end as usize];
-            let mut with_points = 0usize;
-            for tri in indices.chunks_exact(3) {
-                let p = |i: usize| glam::Vec3::from(mesh.vertices[tri[i] as usize].position);
-                let area = (p(1) - p(0)).cross(p(2) - p(0)).length();
-                assert!(area > 1e-6, "seed {seed}: flat triangle {tri:?}");
-            }
-            // ...and the polygons are there to be checked: at least
-            // one rectangle in the chunk took a point on its edge.
-            for group in index_groups(&mesh) {
-                with_points += polygons_in(group).iter().filter(|(_, count)| *count > 2).count();
-            }
-            assert!(with_points > 0, "seed {seed}: no rectangle had a corner on its edge -- the split is not running");
-        }
-    }
-
-    /// Every polygon of a mesh as `(face, plane, vertices)`, the vertices
-    /// being every distinct one its triangles name, in world space plus
-    /// `shift`.
-    fn polygon_vertices(mesh: &MeshBuffers, shift: [f32; 3]) -> Vec<(usize, f32, Vec<[f32; 3]>)> {
-        let face_defs = faces();
-        let mut out = Vec::new();
-        for group in index_groups(mesh) {
-            let mut triangles = group.chunks_exact(3).peekable();
-            while let Some(first) = triangles.next() {
-                let mut base = *first.iter().min().unwrap() as usize;
-                let mut top = *first.iter().max().unwrap() as usize;
-                let mut named: std::collections::BTreeSet<usize> =
-                    first.iter().map(|i| *i as usize).collect();
-                while let Some(next) = triangles.peek() {
-                    let low = *next.iter().min().unwrap() as usize;
-                    if low < base || low > top {
-                        break;
-                    }
-                    base = base.min(low);
-                    top = top.max(*next.iter().max().unwrap() as usize);
-                    named.extend(next.iter().map(|i| *i as usize));
-                    triangles.next();
-                }
-                let face = ((mesh.vertices[base].light() >> 10) & 7) as usize;
-                let n = face_defs[face].normal_axis;
-                let verts: Vec<[f32; 3]> = named
-                    .iter()
-                    .map(|&i| {
-                        let p = mesh.vertices[i].position;
-                        [p[0] + shift[0], p[1] + shift[1], p[2] + shift[2]]
-                    })
-                    .collect();
-                let plane = verts[0][n];
-                out.push((face, plane, verts));
-            }
-        }
-        out
-    }
-
-    /// The T-junctions between the polygons of `own` and the vertices of
-    /// `pool` (which should include `own`): a vertex of one polygon lying
-    /// strictly inside an edge of another on the same face and plane.
-    /// Each is reported as the edge and the vertex, in world space.
-    fn t_junctions(
-        own: &[(usize, f32, Vec<[f32; 3]>)],
-        pool: &[(usize, f32, Vec<[f32; 3]>)],
-    ) -> Vec<String> {
-        let face_defs = faces();
-        let mut found = Vec::new();
-        for (face, plane, verts) in own {
-            let n = face_defs[*face].normal_axis;
-            let (a, b) = other_axes(n);
-            let lo = |axis: usize| verts.iter().map(|v| v[axis]).fold(f32::MAX, f32::min);
-            let hi = |axis: usize| verts.iter().map(|v| v[axis]).fold(f32::MIN, f32::max);
-            let (a0, a1, b0, b1) = (lo(a), hi(a), lo(b), hi(b));
-            // The four sides, each as the sorted run of this polygon's
-            // vertices lying on it; consecutive pairs are the edges.
-            let mut edges: Vec<([f32; 3], [f32; 3])> = Vec::new();
-            for (fixed_axis, fixed, run_axis) in [(b, b0, a), (b, b1, a), (a, a0, b), (a, a1, b)] {
-                let mut on: Vec<[f32; 3]> =
-                    verts.iter().copied().filter(|v| (v[fixed_axis] - fixed).abs() < 1e-5).collect();
-                on.sort_by(|p, q| p[run_axis].total_cmp(&q[run_axis]));
-                for pair in on.windows(2) {
-                    edges.push((pair[0], pair[1]));
-                }
-            }
-            for (other_face, other_plane, other_verts) in pool {
-                if other_face != face || (other_plane - plane).abs() > 1e-5 {
-                    continue;
-                }
-                if std::ptr::eq(other_verts, verts) {
-                    continue;
-                }
-                for v in other_verts {
-                    // Outside this rectangle's box entirely: no edge to sit on.
-                    if v[a] < a0 - 1e-5 || v[a] > a1 + 1e-5 || v[b] < b0 - 1e-5 || v[b] > b1 + 1e-5 {
-                        continue;
-                    }
-                    for (p, q) in &edges {
-                        let run = if (p[a] - q[a]).abs() > 1e-5 { a } else { b };
-                        let fixed = if run == a { b } else { a };
-                        if (v[fixed] - p[fixed]).abs() > 1e-5 {
-                            continue;
-                        }
-                        let (s0, s1) = (p[run].min(q[run]), q[run].max(p[run]));
-                        if v[run] > s0 + 1e-5 && v[run] < s1 - 1e-5 {
-                            found.push(format!(
-                                "face {face} plane {plane}: vertex {v:?} inside edge {p:?}..{q:?}"
-                            ));
-                        }
-                    }
-                }
-            }
-        }
-        found
-    }
-
-    /// The mesh of a showcase chunk, built with its real neighbours.
-    fn showcase_mesh(cx: i32, cz: i32) -> MeshBuffers {
-        use crate::logic::chunk_manager::ChunkManager;
-        use primitive_shared::lighting::LightMap;
-        let mut chunks = ChunkManager::new(9);
-        for dx in -1..=1 {
-            for dz in -1..=1 {
-                chunks.insert(primitive_shared::showcase::generate_chunk(ChunkPos::new(cx + dx, cz + dz)));
-            }
-        }
-        let mut light = LightMap::new();
-        for dx in -1..=1 {
-            for dz in -1..=1 {
-                light.load_chunk(&chunks, ChunkPos::new(cx + dx, cz + dz));
-            }
-        }
-        let pos = ChunkPos::new(cx, cz);
-        let mut cache = Neighbourhood::default();
-        cache.fill(pos, &chunks, &light);
-        let mut out = MeshBuffers::default();
-        build_mesh(pos, &cache, &FaceLayers::empty_for_test(), &primitive_shared::worldgen::WorldGen::new(0), &mut out);
-        out
-    }
-
-    /// **No vertex of any polygon lies inside an edge of another**, on
-    /// the same face and plane -- within a chunk, and across the seam to
-    /// the chunk east and the chunk north. This is the T-junction
-    /// itself, found in the geometry rather than in a photograph: the
-    /// photograph counts the pixels a T-junction happens to leak, and
-    /// this names the edge.
-    ///
-    /// Run over the test world, whose plots are one material each and
-    /// meet on the chunk seams -- the world the player photographed
-    /// dotted lines in -- and over natural terrain.
-    ///
-    /// Only the polygons on the block lattice are looked at. A model --
-    /// a drying rack, a carcass, a tuft of grass -- is boxes at
-    /// sixteenths of a block, and its own faces meet each other in
-    /// T-junctions by construction (a post standing on a rail); they are
-    /// a few pixels wide, they never merge, and closing them is not what
-    /// the greedy merge is for. A terrain rectangle's corners, T-points
-    /// included, are whole blocks, so the sieve is exact.
-    #[test]
-    fn no_polygon_has_a_foreign_vertex_inside_its_edge() {
-        let size_x = CHUNK_SIZE_X as f32;
-        let size_z = CHUNK_SIZE_Z as f32;
-        let on_lattice = |mesh: &MeshBuffers, shift: [f32; 3]| -> Vec<(usize, f32, Vec<[f32; 3]>)> {
-            polygon_vertices(mesh, shift)
-                .into_iter()
-                .filter(|(_, _, verts)| verts.iter().all(|v| v.iter().all(|c| c.fract() == 0.0)))
-                .collect()
-        };
-        let mut report = Vec::new();
-        for (cx, cz) in [(2, 0), (2, 2), (1, 0), (0, 0), (-2, 2), (-1, 0)] {
-            let own_mesh = showcase_mesh(cx, cz);
-            let east = showcase_mesh(cx + 1, cz);
-            let north = showcase_mesh(cx, cz + 1);
-            let own = on_lattice(&own_mesh, [0.0, 0.0, 0.0]);
-            let mut pool = own.clone();
-            pool.extend(on_lattice(&east, [size_x, 0.0, 0.0]));
-            pool.extend(on_lattice(&north, [0.0, 0.0, size_z]));
-            let mut found = t_junctions(&own, &pool);
-            found.truncate(6);
-            if !found.is_empty() {
-                report.push(format!("showcase chunk ({cx}, {cz}):\n  {}", found.join("\n  ")));
-            }
-        }
-        // **Natural terrain, and against its neighbours.** This used
-        // to hand `t_junctions` one chunk and itself, which asks only
-        // half the question: `mark_corners` fills a lattice seventeen
-        // cells wide -- a chunk's own -- so a rectangle that stops at
-        // the seam cannot see the corner the neighbour puts on its
-        // edge. Chosen because a bank crossing a chunk boundary is
-        // exactly what a player standing under one is looking at, and
-        // the sky behind it is what a crack there would show.
-        for seed in [1337u32, 7] {
-            for (cx, cz) in [(0, 0), (1, 0), (0, 1), (-1, 2), (3, -2)] {
-                let own_mesh = terrain_mesh(seed, ChunkPos::new(cx, cz));
-                let east = terrain_mesh(seed, ChunkPos::new(cx + 1, cz));
-                let north = terrain_mesh(seed, ChunkPos::new(cx, cz + 1));
-                let own = on_lattice(&own_mesh, [0.0, 0.0, 0.0]);
-                let mut pool = own.clone();
-                pool.extend(on_lattice(&east, [size_x, 0.0, 0.0]));
-                pool.extend(on_lattice(&north, [0.0, 0.0, size_z]));
-                let mut found = t_junctions(&own, &pool);
-                let total = found.len();
-                found.truncate(6);
-                if !found.is_empty() {
-                    report.push(format!(
-                        "terrain seed {seed} chunk ({cx}, {cz}), {total} of them:\n  {}",
-                        found.join("\n  ")
-                    ));
-                }
-            }
-        }
-        assert!(report.is_empty(), "T-junctions left in the mesh:\n{}", report.join("\n"));
-    }
-
-    /// **A block that does not fill its cell puts no corner inside the
-    /// edge of another face** -- on any face, in any plane.
-    ///
-    /// The dots the T-junction cure closed on whole cubes came back on
-    /// blocks that are not whole. A campfire is a quarter of a block
-    /// tall, so the top corners of its sides sit at y + 0.25 on the
-    /// lattice line where it meets the wall beside it, strictly inside
-    /// that wall's vertical edge; a dead player's pack does the same at
-    /// y + 0.5. That is a T-junction exactly like the ones the merge used
-    /// to make, and two things kept the cure from seeing it: `mark_corners`
-    /// is a lattice of whole blocks, and it only ever puts vertices into
-    /// *merged* rectangles -- a single wall face beside a fire is never
-    /// touched. Behind the crack is the fire's own floor, whose top face
-    /// the fire culls, so what shows through is the sky. Before `reach`
-    /// grew the two off the lattice this room had twenty such corners.
-    ///
-    /// Counted over polygons whose corners all sit on the eighths of a
-    /// block, which is every face of the block lattice and every face a
-    /// part-height cube could put on it. A model's boxes are grown off
-    /// that grid by `BITE` and overlap what they touch rather than meet
-    /// it, which is what keeps them out of this and out of the report.
-    #[test]
-    fn a_part_height_block_puts_no_corner_inside_another_faces_edge() {
-        use primitive_shared::types::{
-            BLOCK_AIR, BLOCK_BACKPACK, BLOCK_BED, BLOCK_CAMPFIRE, BLOCK_PLANKS, BLOCK_STOOL,
-            BLOCK_STRAW_BED, BLOCK_TABLE,
-        };
-        // A stone floor, a plank wall two blocks high along z = 8, and a
-        // row against it: a hearth and a pack between plank blocks and
-        // the furniture a room has in it (models, and the neighbours a
-        // fire is really built beside), plus one table on its own.
-        let row = [
-            BLOCK_TABLE, BLOCK_PLANKS, BLOCK_BED, BLOCK_STOOL, BLOCK_STOOL, BLOCK_CAMPFIRE,
-            BLOCK_PLANKS, BLOCK_BACKPACK, BLOCK_STRAW_BED, BLOCK_TABLE,
-        ];
-        let cache = super::plant_tests::cache_of(|x, y, z| {
-            if y == 0 {
-                return BLOCK_STONE;
-            }
-            if z == 8 && (1..=2).contains(&y) && (0..16).contains(&x) {
-                return BLOCK_PLANKS;
-            }
-            if y == 1 && z == 7 && (3..3 + row.len() as i32).contains(&x) {
-                return row[(x - 3) as usize];
-            }
-            if (x, y, z) == (6, 1, 4) {
-                return BLOCK_TABLE;
-            }
-            BLOCK_AIR
-        });
-        let mesh = super::plant_tests::mesh_of(&cache);
-        // The hearth and the pack are in the mesh at all -- their tops are
-        // the one face at y 1.25 and the one at 1.5 -- or the count below
-        // would pass on a room with nothing part-height left in it.
-        let tops_at = |height: f32| {
-            polygon_vertices(&mesh, [0.0; 3])
-                .iter()
-                .filter(|(face, _, verts)| *face == 0 && verts.iter().all(|v| v[1] == height))
-                .count()
-        };
-        assert_eq!(tops_at(1.25), 1, "the fixture's campfire was not drawn");
-        assert_eq!(tops_at(1.5), 1, "the fixture's pack was not drawn");
-        let on_grid = |c: f32| (c * 8.0).fract() == 0.0;
-        let polygons: Vec<_> = polygon_vertices(&mesh, [0.0; 3])
-            .into_iter()
-            .filter(|(_, _, verts)| verts.iter().all(|v| v.iter().all(|c| on_grid(*c))))
-            .collect();
-        let face_defs = faces();
-        let mut found = Vec::new();
-        for (index, (face, _, verts)) in polygons.iter().enumerate() {
-            let (a, b) = other_axes(face_defs[*face].normal_axis);
-            let lo = |axis: usize| verts.iter().map(|v| v[axis]).fold(f32::MAX, f32::min);
-            let hi = |axis: usize| verts.iter().map(|v| v[axis]).fold(f32::MIN, f32::max);
-            let mut edges: Vec<([f32; 3], [f32; 3], usize)> = Vec::new();
-            for (fixed_axis, fixed, run_axis) in [(b, lo(b), a), (b, hi(b), a), (a, lo(a), b), (a, hi(a), b)] {
-                let mut on: Vec<[f32; 3]> =
-                    verts.iter().copied().filter(|v| (v[fixed_axis] - fixed).abs() < 1e-5).collect();
-                on.sort_by(|p, q| p[run_axis].total_cmp(&q[run_axis]));
-                for pair in on.windows(2) {
-                    edges.push((pair[0], pair[1], run_axis));
-                }
-            }
-            for (other, (other_face, _, other_verts)) in polygons.iter().enumerate() {
-                if other == index {
-                    continue;
-                }
-                for v in other_verts {
-                    for (p, q, run) in &edges {
-                        let beside = (0..3).filter(|axis| axis != run).all(|axis| (v[axis] - p[axis]).abs() < 1e-5);
-                        let (s0, s1) = (p[*run].min(q[*run]), p[*run].max(q[*run]));
-                        if beside && v[*run] > s0 + 1e-5 && v[*run] < s1 - 1e-5 {
-                            found.push(format!(
-                                "a corner of a face {other_face} polygon at {v:?} lies inside the edge {p:?}..{q:?} of a face {face} polygon"
-                            ));
-                        }
-                    }
-                }
-            }
-        }
-        let total = found.len();
-        found.sort();
-        found.dedup();
-        found.truncate(8);
-        assert!(
-            found.is_empty(),
-            "{total} corner(s) inside another face's edge, first of them:\n  {}",
-            found.join("\n  ")
-        );
-    }
-
-    /// What the direction groups are worth, and what knowing where the
-    /// faces actually are is worth on top of that.
-    ///
-    /// ```text
-    /// cargo test -p primitive_client --lib what_the_face_groups_cost -- --ignored --nocapture
-    /// ```
-    ///
-    /// `renderer::solid_ranges_facing` drops a group when the eye is on
-    /// the blind side of the slab it lives in. For x and z that slab is
-    /// the chunk's real sixteen blocks; for y it used to be the whole
-    /// sixty-four-block column of the world, so the two vertical groups
-    /// were sent from everywhere. This is the measurement that says how
-    /// much that cost -- and it is the one to re-run before touching
-    /// any of it, because the answer is a property of the terrain and
-    /// not of the code.
-    #[test]
-    #[ignore]
-    fn what_the_face_groups_cost() {
-        use primitive_shared::types::CHUNK_SIZE_Y;
-        let seed = 4242;
-        let names = ["other", "+Y", "-Y", "+X", "-X", "+Z", "-Z"];
-        let mut totals = [0u64; 7];
-        let (mut sent_column, mut sent_measured, mut all) = (0u64, 0u64, 0u64);
-        // A ring of chunks around the eye, the way a frame sees them,
-        // with the eye at head height over the middle of it.
-        let eye = [8.0f32, 46.0, 8.0];
-        for cz in -3..=3 {
-            for cx in -3..=3 {
-                let pos = ChunkPos::new(cx, cz);
-                let mesh = terrain_mesh(seed, pos);
-                let mut from = 0u32;
-                for (group, &end) in mesh.solid_groups.iter().enumerate() {
-                    totals[group] += (end - from) as u64;
-                    from = end;
-                }
-                all += mesh.solid_index_count as u64;
-                let min = [cx as f32 * 16.0, 0.0, cz as f32 * 16.0];
-                let count = |vertical: (f32, f32)| -> u64 {
-                    crate::engine::renderer::solid_ranges_facing(
-                        eye,
-                        min,
-                        &mesh.solid_groups,
-                        vertical,
-                        None,
-                    )
-                    .iter()
-                    .map(|(a, b)| (b - a) as u64)
-                    .sum()
-                };
-                sent_column += count((0.0, CHUNK_SIZE_Y as f32));
-                sent_measured += count((mesh.up_faces_from, mesh.down_faces_to));
-            }
-        }
-        println!("total solid indices {all}");
-        for (name, count) in names.iter().zip(totals) {
-            println!("  {name:5} {count:8}  {:5.1}%", count as f64 * 100.0 / all as f64);
-        }
-        println!(
-            "sent with y tested against the whole world column {sent_column} ({:.1}%)",
-            sent_column as f64 * 100.0 / all as f64
-        );
-        println!(
-            "sent with y tested against the faces themselves  {sent_measured} ({:.1}%)",
-            sent_measured as f64 * 100.0 / all as f64
-        );
-    }
-
-    fn terrain_mesh(seed: u32, pos: ChunkPos) -> MeshBuffers {
-        let generator = WorldGen::new(seed);
-        let mut chunks = ChunkManager::new(4);
-        let mut light = LightMap::new();
-        for dz in -1..=1 {
-            for dx in -1..=1 {
-                chunks.insert(generator.generate_chunk(ChunkPos::new(pos.x + dx, pos.z + dz)));
-            }
-        }
-        for dz in -1..=1 {
-            for dx in -1..=1 {
-                light.load_chunk(&chunks, ChunkPos::new(pos.x + dx, pos.z + dz));
-            }
-        }
-        let mut cache = Neighbourhood::default();
-        cache.fill(pos, &chunks, &light);
-        let mut out = MeshBuffers::default();
-        build_mesh(
-            pos,
-            &cache,
-            &crate::engine::texture::FaceLayers::empty_for_test(),
-            &generator,
-            &mut out,
-        );
-        out
-    }
-
-    #[test]
-    fn a_merged_rectangle_tiles_its_texture_one_cell_at_a_time() {
-        // The whole risk of the merge, in one assertion. A rectangle
-        // four cells wide has to ask for four repeats of its picture,
-        // along the axis it is actually four cells wide in. The sampler
-        // is already `AddressMode::Repeat`, so the tiling itself is free
-        // -- what is not free is asking for it on the right axis.
-        let mut merged_anywhere = false;
-        for seed in [1337u32, 7, 2024] {
-            let mesh = terrain_mesh(seed, ChunkPos::new(0, 0));
-            let mut widest = 1.0f32;
-            for (face, positions, uvs) in grid_quads(&mesh) {
-                let (u_axis, v_axis) = uv_axes(face);
-                let du = span(uvs.iter().map(|uv| uv[0]));
-                let dv = span(uvs.iter().map(|uv| uv[1]));
-                covers(span(positions.iter().map(|p| p[u_axis])), du);
-                covers(span(positions.iter().map(|p| p[v_axis])), dv);
-                widest = widest.max(du).max(dv);
-            }
-            // **The merge is switched off** (see `MERGE_COPLANAR_FACES`,
-            // which carries the measurement that switched it), so what this
-            // asserts is the other half of that switch: without it every
-            // face is one cell and the picture is mapped corner to corner.
-            // Kept live rather than ignored, because the merging code is
-            // still here waiting on the T-junction split and a test that
-            // stops running is a test that stops being true.
-            if MERGE_COPLANAR_FACES {
-                // **Per seed this can legitimately be one.** The cutting
-                // pass in `split_t_junctions` takes a rectangle apart
-                // wherever an unevenly lit face beside it puts a corner
-                // on its edge, and on a seed that is all crease and no
-                // plain -- 2024 is one -- that is every rectangle. The
-                // sanity check that the merge still *runs* is therefore
-                // asked across the three seeds together, not of each.
-                merged_anywhere |= widest > 1.0;
-            } else {
-                assert_eq!(
-                    widest, 1.0,
-                    "seed {seed}: a quad spans {widest} cells with the merge switched off"
-                );
-            }
-        }
-        // Whether the merge still *runs* is the flat roof's question --
-        // `a_flat_roof_of_stone_is_one_rectangle_rather_than_two_hundred_and_fifty_six`
-        // -- and not this one's: on natural terrain the cutting pass can
-        // legitimately leave nothing merged on all three seeds, and this
-        // test is about the texture on whatever did merge.
-        let _ = merged_anywhere;
-    }
-
-    /// A rectangle may never be longer than the number it has to carry.
-    ///
-    /// **The one place the mesher can outgrow its own vertex.** Terrain
-    /// generated from a seed never shows this: the ground merges along
-    /// x and z, and a chunk is only sixteen cells across either way. The
-    /// four sideways face directions grow their rectangles along *y*,
-    /// where a chunk is sixty-four, and `Vertex::uv` holds five bits.
-    /// A shaft cut through solid rock offers a sixty-cell run, and
-    /// before `MAX_RUN` existed it was emitted whole and then silently
-    /// clamped to thirty-one -- a wall wearing thirty-one tiles of
-    /// picture stretched over sixty blocks, and out of step with every
-    /// unmerged face beside it.
-    #[test]
-    fn a_shaft_through_solid_rock_is_split_where_the_vertex_runs_out_of_bits() {
-        let pos = ChunkPos::new(0, 0);
-        let mut chunks = ChunkManager::new(4);
-        for dz in -1..=1 {
-            for dx in -1..=1 {
-                let mut blocks = vec![BLOCK_STONE; CHUNK_VOLUME];
-                // Sealed top and bottom, so the shaft is dark and every
-                // cell of its wall agrees about light -- which is what
-                // lets the run get long enough to be the point.
-                if (dx, dz) == (0, 0) {
-                    for y in 1..CHUNK_SIZE_Y - 1 {
-                        blocks[Chunk::index(8, y, 8)] = BLOCK_AIR;
-                    }
-                }
-                chunks.insert(Chunk {
-                    pos: ChunkPos::new(pos.x + dx, pos.z + dz),
-                    blocks,
-                });
-            }
-        }
-        let mut light = LightMap::new();
-        for dz in -1..=1 {
-            for dx in -1..=1 {
-                light.load_chunk(&chunks, ChunkPos::new(pos.x + dx, pos.z + dz));
-            }
-        }
-        let mut cache = Neighbourhood::default();
-        cache.fill(pos, &chunks, &light);
-        let mut mesh = MeshBuffers::default();
-        build_mesh(
-            pos,
-            &cache,
-            &crate::engine::texture::FaceLayers::empty_for_test(),
-            &WorldGen::new(1),
-            &mut mesh,
-        );
-
-        let mut tallest = 0.0f32;
-        for (face, positions, uvs) in quads(&mesh) {
-            let (u_axis, v_axis) = uv_axes(face);
-            let du = span(uvs.iter().map(|uv| uv[0]));
-            let dv = span(uvs.iter().map(|uv| uv[1]));
-            assert!(
-                du <= MAX_RUN as f32 && dv <= MAX_RUN as f32,
-                "face {face} asks for {du} x {dv} cells, which does not fit in five bits"
-            );
-            // ...and the coordinate still covers exactly the blocks the
-            // quad is drawn over. A cap that shortened the picture
-            // instead of the rectangle would pass the line above.
-            covers(span(positions.iter().map(|p| p[u_axis])), du);
-            covers(span(positions.iter().map(|p| p[v_axis])), dv);
-            if face >= 2 {
-                tallest = tallest.max(span(positions.iter().map(|p| p[1])));
-            }
-        }
-        // **The merge is switched off** (see `MERGE_COPLANAR_FACES`,
-        // which carries the measurement that switched it), so what this
-        // asserts is the other half of that switch: without it every
-        // face is one cell and the picture is mapped corner to corner.
-        // Kept live rather than ignored, because the merging code is
-        // still here waiting on the T-junction split and a test that
-        // stops running is a test that stops being true.
-        if MERGE_COPLANAR_FACES {
-            covers(tallest, MAX_RUN as f32);
-            assert!(
-                tallest >= MAX_RUN as f32,
-                "the shaft wall never reached the cap, so nothing was tested"
-            );
-        } else {
-            assert_eq!(
-                tallest, 1.0,
-                "a shaft wall is {tallest} cells tall with the merge switched off"
-            );
-        }
-    }
-
-    /// The merge and the sampler live in different files and only work
-    /// together.
-    ///
-    /// A merged rectangle's coordinate runs past 1.0 and means *tile the
-    /// picture this many times*; under `ClampToEdge` the same number
-    /// means *show the last texel column for the rest of the quad*. That
-    /// is not a subtle difference -- it is the dark bands across a
-    /// meadow a player sent a photograph of.
-    #[test]
-    fn merging_faces_is_only_legible_because_the_block_sampler_repeats() {
-        assert!(
-            !MERGE_COPLANAR_FACES
-                || crate::engine::texture::BLOCK_ADDRESS_MODE == wgpu::AddressMode::Repeat,
-            "coplanar faces are merged, so the block sampler has to tile past 1.0"
-        );
-    }
-
-    #[test]
-    fn no_two_rectangles_cover_the_same_cell() {
-        // The greedy pass clears every cell of a rectangle as it emits
-        // it. If it ever stopped, the overlap would be two coplanar
-        // depth-writing quads in the same place, which is the flicker
-        // that reads as a driver fault rather than as a mesher one.
-        for seed in [1337u32, 7, 2024] {
-            let mesh = terrain_mesh(seed, ChunkPos::new(0, 0));
-            let mut seen = std::collections::HashSet::new();
-            for (face, positions, _) in grid_quads(&mesh) {
-                let normal_axis = normal_axis_of(face);
-                let (axis_a, axis_b) = other_axes(normal_axis);
-                let lowest = |axis: usize| {
-                    positions.iter().map(|p| p[axis]).fold(f32::MAX, f32::min).round() as i32
-                };
-                let plane = lowest(normal_axis);
-                let (a0, b0) = (lowest(axis_a), lowest(axis_b));
-                let width = span(positions.iter().map(|p| p[axis_a])).round().max(1.0) as i32;
-                let height = span(positions.iter().map(|p| p[axis_b])).round().max(1.0) as i32;
-                for da in 0..width {
-                    for db in 0..height {
-                        assert!(
-                            seen.insert((face, plane, a0 + da, b0 + db)),
-                            "seed {seed}: two quads cover face {face} plane {plane} cell ({}, {})",
-                            a0 + da,
-                            b0 + db
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_flat_roof_of_stone_is_one_rectangle_rather_than_two_hundred_and_fifty_six() {
-        // The best case, stated as a number. If this comes back as 256
-        // the merge has stopped running; if it comes back as sixteen the
-        // greedy pass has stopped growing rectangles along its second
-        // axis, which is the half of it that is easy to lose.
-        let pos = ChunkPos::new(0, 0);
-        let mut chunks = ChunkManager::new(4);
-        for dz in -1..=1 {
-            for dx in -1..=1 {
-                let mut blocks = vec![BLOCK_AIR; CHUNK_VOLUME];
-                for y in 0..=20 {
-                    for lz in 0..CHUNK_SIZE_Z {
-                        for lx in 0..CHUNK_SIZE_X {
-                            blocks[Chunk::index(lx, y, lz)] = BLOCK_STONE;
-                        }
-                    }
-                }
-                chunks.insert(Chunk {
-                    pos: ChunkPos::new(pos.x + dx, pos.z + dz),
-                    blocks,
-                });
-            }
-        }
-        let mut light = LightMap::new();
-        for dz in -1..=1 {
-            for dx in -1..=1 {
-                light.load_chunk(&chunks, ChunkPos::new(pos.x + dx, pos.z + dz));
-            }
-        }
-        let mut cache = Neighbourhood::default();
-        cache.fill(pos, &chunks, &light);
-        let mut mesh = MeshBuffers::default();
-        build_mesh(
-            pos,
-            &cache,
-            &crate::engine::texture::FaceLayers::empty_for_test(),
-            &WorldGen::new(1),
-            &mut mesh,
-        );
-
-        // Both halves of the switch are asserted, so that flipping it
-        // for a measurement cannot pass silently: with the merge off
-        // every face is one cell and the picture is mapped corner to
-        // corner.
-        let tops: Vec<_> = quads(&mesh).into_iter().filter(|(face, _, _)| *face == 0).collect();
-        if !MERGE_COPLANAR_FACES {
-            assert_eq!(
-                tops.len(),
-                CHUNK_SIZE_X * CHUNK_SIZE_Z,
-                "with the merge off a flat roof is one quad per cell"
-            );
-            return;
-        }
-        // One rectangle: nothing on a flat stone roof with flat stone
-        // neighbours is lit unevenly, so nothing is drawn outside the
-        // merge and there is no corner anywhere for the cutting pass to
-        // find. Sixteen coming back here means the greedy pass has
-        // stopped growing along its second axis; two hundred and
-        // fifty-six means the merge has stopped running.
-        assert_eq!(tops.len(), 1, "the roof should be one rectangle");
-        let (_, positions, uvs) = tops[0];
-        covers(span(positions.iter().map(|p| p[0])), CHUNK_SIZE_X as f32);
-        covers(span(positions.iter().map(|p| p[2])), CHUNK_SIZE_Z as f32);
-        assert_eq!(span(uvs.iter().map(|uv| uv[0])), CHUNK_SIZE_X as f32);
-        assert_eq!(span(uvs.iter().map(|uv| uv[1])), CHUNK_SIZE_Z as f32);
-    }
-
-    #[test]
-    #[ignore = "a measurement, not an assertion -- run it explicitly"]
-    fn bench_merge_reduction() {
-        for seed in [1337u32, 7, 2024] {
-            let mesh = terrain_mesh(seed, ChunkPos::new(0, 0));
-            let drawn = quads(&mesh);
-            let cells: usize = drawn
-                .iter()
-                .map(|(face, positions, _)| {
-                    let (axis_a, axis_b) = other_axes(normal_axis_of(*face));
-                    let width = span(positions.iter().map(|p| p[axis_a])).round().max(1.0);
-                    let height = span(positions.iter().map(|p| p[axis_b])).round().max(1.0);
-                    (width * height) as usize
-                })
-                .sum();
-            println!(
-                "seed {seed}: {cells} faces drawn as {} quads ({:+.0}%), {} vertices",
-                drawn.len(),
-                (drawn.len() as f32 / cells.max(1) as f32 - 1.0) * 100.0,
-                mesh.vertices.len(),
-            );
-        }
-    }
-}
+#[path = "mesh_merging_tests.rs"]
+mod merging_tests;
 
 
 /// Leaves in water, ice against everything, and a model bigger than its
@@ -17012,211 +13685,8 @@ mod merging_tests {
 /// photograph. `water_repro::what_leaves_and_ice_look_like` and
 /// `rack_repro::what_a_whole_rack_looks_like` are the pictures.
 #[cfg(test)]
-mod leaf_ice_rack_tests {
-    use super::transparency_tests::{cache_of, mesh_of};
-    use super::*;
-    use primitive_shared::types::{BLOCK_ICE, BLOCK_LEAVES, BLOCK_STONE, BLOCK_WATER};
-
-    /// The blended range as triangles of positions.
-    fn water_triangles(mesh: &MeshBuffers) -> Vec<[[f32; 3]; 3]> {
-        mesh.indices[mesh.sprite_end as usize..]
-            .chunks_exact(3)
-            .map(|t| [t[0], t[1], t[2]].map(|i| mesh.vertices[i as usize].position))
-            .collect()
-    }
-
-    /// Is the point (x, z) under one of these triangles, all of whose corners
-    /// are at `height`?
-    fn covered_at(triangles: &[[[f32; 3]; 3]], height: f32, (x, z): (f32, f32)) -> bool {
-        triangles.iter().any(|t| {
-            if t.iter().any(|p| (p[1] - height).abs() > 1e-4) {
-                return false;
-            }
-            let side = |a: [f32; 3], b: [f32; 3]| (b[0] - a[0]) * (z - a[2]) - (b[2] - a[2]) * (x - a[0]);
-            let (d0, d1, d2) = (side(t[0], t[1]), side(t[1], t[2]), side(t[2], t[0]));
-            (d0 >= 0.0 && d1 >= 0.0 && d2 >= 0.0) || (d0 <= 0.0 && d1 <= 0.0 && d2 <= 0.0)
-        })
-    }
-
-    #[test]
-    fn a_bush_sunk_to_the_brim_leaves_no_hole_in_the_surface_over_it() {
-        // **"у листвы проблемы с рендером".** A bush three by three sunk in a
-        // pond with its top at the surface. Two things opened the pond over
-        // it. The surface of a cell averages its corners with the water round
-        // them, and a flooded crown is leaves by its id, so the corner where
-        // four cells of the bush met counted nothing: 0/0, NaN, and the GPU
-        // dropped every triangle touching it. And the middle cell has leaves
-        // on four sides and air over it, so it was dry and drew no surface
-        // at all. From above: a hole in the water with the bush in it. From
-        // under the surface: the sky through the leaves.
-        let fill = |x: i32, y: i32, z: i32| match y {
-            _ if (7..=9).contains(&x) && (7..=9).contains(&z) && (4..=5).contains(&y) => BLOCK_LEAVES,
-            0..=3 => BLOCK_STONE,
-            4..=5 => BLOCK_WATER,
-            _ => BLOCK_AIR,
-        };
-        let mesh = mesh_of(&cache_of(fill));
-        let triangles = water_triangles(&mesh);
-        for t in &triangles {
-            assert!(t.iter().flatten().all(|c| c.is_finite()), "a water corner the mesher could not put a height on: {t:?}");
-        }
-        let surface = 5.0 + primitive_shared::fluid::surface_height(BLOCK_WATER);
-        for x in 6..=10 {
-            for z in 6..=10 {
-                assert!(
-                    covered_at(&triangles, surface, (x as f32 + 0.5, z as f32 + 0.5)),
-                    "the pond is open over ({x}, {z}), in or beside the bush"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn the_water_in_a_flooded_crown_walls_off_a_dry_crown_beside_it() {
-        // A bush five wide, sunk to its top layer, which stands out of the
-        // water. Its middle is two cells from the pond on every side, which
-        // is past what the mesher reads (`wet_through_the_leaves`), so it
-        // stays dry -- and the water round it has to wall it off, or it is
-        // a hole through the pond that the sky shows through
-        // (`dry_beside_a_flooded_crown`).
-        let fill = |x: i32, y: i32, z: i32| match y {
-            _ if (6..=10).contains(&x) && (6..=10).contains(&z) && (4..=6).contains(&y) => BLOCK_LEAVES,
-            0..=3 => BLOCK_STONE,
-            4..=5 => BLOCK_WATER,
-            _ => BLOCK_AIR,
-        };
-        let mesh = mesh_of(&cache_of(fill));
-        let walls = water_triangles(&mesh)
-            .into_iter()
-            .filter(|t| {
-                t.iter().all(|p| (p[0] - 8.0).abs() < 1e-4 && (8.0..=9.0).contains(&p[2]) && (4.8..=6.0).contains(&p[1]))
-            })
-            .count();
-        assert!(walls > 0, "nothing closes the dry middle of the bush off from the water beside it");
-    }
-
-    #[test]
-    fn a_crown_in_the_air_is_not_filled_on_its_neighbours_word() {
-        // The other side of `wet_through_the_leaves`: a crown walled in by
-        // crowns is only filled when one of them has water beside it. A
-        // tree's crown over dry ground has none, and must draw no water.
-        let fill = |x: i32, y: i32, z: i32| match y {
-            _ if (6..=10).contains(&x) && (6..=10).contains(&z) && (6..=8).contains(&y) => BLOCK_LEAVES,
-            0..=3 => BLOCK_STONE,
-            _ => BLOCK_AIR,
-        };
-        let mesh = mesh_of(&cache_of(fill));
-        assert!(water_triangles(&mesh).is_empty(), "a crown in the air drew water in it");
-    }
-
-    #[test]
-    fn ice_hides_its_cell_as_stone_does() {
-        // **Light passes ice; sight does not** (`hides_its_cell_from_sight`).
-        // Read as a leaf, a sheet of ice drew every face between two of its
-        // cells, and a leaf lying on it drew its underside in the plane of
-        // the ice's top -- two depth-writing quads in one place.
-        let fill = |x: i32, y: i32, z: i32| match y {
-            _ if (x, y, z) == (8, 6, 8) => BLOCK_LEAVES,
-            _ if (7..=9).contains(&x) && (7..=9).contains(&z) && y == 5 => BLOCK_ICE,
-            0..=4 => BLOCK_STONE,
-            _ => BLOCK_AIR,
-        };
-        let mesh = mesh_of(&cache_of(fill));
-        let triangles: Vec<[[f32; 3]; 3]> = mesh
-            .indices
-            .chunks_exact(3)
-            .map(|t| [t[0], t[1], t[2]].map(|i| mesh.vertices[i as usize].position))
-            .collect();
-        let inside = triangles
-            .iter()
-            .filter(|t| {
-                let c = [0, 1, 2].map(|a| t.iter().map(|p| p[a]).sum::<f32>() / 3.0);
-                (7.01..9.99).contains(&c[0]) && (7.01..9.99).contains(&c[2]) && (5.01..5.99).contains(&c[1])
-            })
-            .count();
-        assert_eq!(inside, 0, "faces drawn between two cells of ice, inside the sheet");
-        // Under the leaf, in the ice's top plane: one quad's two triangles.
-        let on_the_shared_plane = triangles.iter().filter(|t| covered_at(&[**t], 6.0, (8.5, 8.4))).count();
-        assert_eq!(on_the_shared_plane, 1, "the leaf and the ice under it both drew the plane they share");
-    }
-
-    #[test]
-    fn ice_is_lit_as_the_ground_is_and_not_as_a_canopy() {
-        // Ice is in the cutout pass because light passes it, and the cube
-        // path used to read "cutout" as "leaf": the ice was lit flat from the
-        // cell in front and two levels were taken off for a canopy it is not
-        // part of. A frozen bay was a grey sheet darker than its shore, and a
-        // torch on it lit it in squares. The top of a cell of ice has to carry
-        // exactly the light a cell of stone in its place would.
-        // Over the whole floor, not the one cell: the stone's top is merged
-        // into quads far wider than a cell, and they carry the same light
-        // word as every cell under them.
-        let top_light = |middle: BlockId, near: bool| {
-            let mesh = mesh_of(&cache_of(move |x, y, z| match y {
-                _ if (x, y, z) == (8, 4, 8) => middle,
-                0..=4 => BLOCK_STONE,
-                _ => BLOCK_AIR,
-            }));
-            let mut lights: Vec<u32> = mesh
-                .vertices
-                .iter()
-                .filter(|v| {
-                    let p = v.position;
-                    (p[1] - 5.0).abs() < 1e-4
-                        && (!near || ((8.0..=9.0).contains(&p[0]) && (8.0..=9.0).contains(&p[2])))
-                })
-                .map(|v| v.light())
-                .collect();
-            lights.sort_unstable();
-            lights.dedup();
-            lights
-        };
-        let ice = top_light(BLOCK_ICE, true);
-        assert!(!ice.is_empty(), "the ice drew no top");
-        assert_eq!(ice, top_light(BLOCK_STONE, false), "ice is lit differently from the stone it stands in for");
-    }
-
-    #[test]
-    fn a_model_bigger_than_its_cell_wears_its_picture_on_every_face() {
-        // **"текстура сушилки 2x2 -- месиво".** The whole rack is written to
-        // thirty-two sixteenths, and a side reads its picture's `v` as
-        // `1 - y`: at y 2 that is -1, which the unsigned fine coordinate took
-        // as nought. The upper cell of every pole wore one row of bark
-        // stretched the length of it. A face is cut from its picture at one
-        // texel a sixteenth, so on every face the picture has to run exactly
-        // as far as the face does, along both of its sides.
-        use primitive_shared::types::{rack_cells, Facing};
-        for facing in [Facing::North, Facing::East, Facing::South, Facing::West] {
-            let block = rack_cells((0, 0, 0), facing)[0].1;
-            let (mut vertices, mut indices) = (Vec::new(), Vec::new());
-            rack_block([0.0; 3], block, RackColumns::Whole(0, 0), &FaceLayers::empty_for_test(), 0xFF, &mut vertices, &mut indices);
-            assert!(!vertices.is_empty(), "{facing:?}: the whole rack drew nothing");
-            for quad in vertices.chunks_exact(4) {
-                let span = |values: [f32; 4]| {
-                    values.iter().cloned().fold(f32::MIN, f32::max) - values.iter().cloned().fold(f32::MAX, f32::min)
-                };
-                // The lengths of the quad's own edges, not its extent along
-                // the world's axes: a pole is a tilted box, and a face along
-                // it is longer than the height it spans.
-                let edge = |a: usize, b: usize| {
-                    let (p, q) = (quad[a].position, quad[b].position);
-                    ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt()
-                };
-                let mut sides = [edge(0, 1), edge(1, 2)];
-                sides.sort_by(|a, b| b.total_cmp(a));
-                let mut worn = [0, 1].map(|a| span([0, 1, 2, 3].map(|k| quad[k].uv()[a])));
-                worn.sort_by(|a, b| b.total_cmp(a));
-                for (side, picture) in sides.iter().zip(worn) {
-                    assert!(
-                        (side - picture).abs() < 2.0 / FINE_UNITS,
-                        "{facing:?}: a face {side} blocks long wears {picture} of its picture -- {:?}",
-                        quad.iter().map(|v| (v.position, v.uv())).collect::<Vec<_>>()
-                    );
-                }
-            }
-        }
-    }
-}
+#[path = "mesh_leaf_ice_rack_tests.rs"]
+mod leaf_ice_rack_tests;
 
 
 /// **What a face's two triangles are allowed to disagree about**, which is
@@ -17258,112 +13728,65 @@ mod leaf_ice_rack_tests {
 /// both triangles. So a *hard* line down a face's diagonal cannot come from
 /// the shading at all; it is a shadow's edge, or two surfaces meeting.
 #[cfg(test)]
-mod one_face_one_word {
-    use super::*;
-    use crate::engine::texture::FaceLayers;
-    use crate::logic::chunk_manager::ChunkManager;
-    use primitive_shared::lighting::LightMap;
-    use primitive_shared::types::{BLOCK_AIR, CHUNK_SIZE_Y};
-    use primitive_shared::worldgen::WorldGen;
+#[path = "mesh_one_face_one_word_tests.rs"]
+mod one_face_one_word;
 
-    /// Everything `shader.wgsl` reads out of `packed` with `flat` on it:
-    /// the face index, the layer's two low halves, the tint byte and the
-    /// translucent and mottled bits. See `Vertex::packed`.
-    const FLAT: u32 = 0b111 << 10 | TRANSLUCENT_BIT | MOTTLED_BIT | 1 << 15 | 0xFFFF_0000;
-
-    /// A quarry dug into the generated world: benches stepping down toward
-    /// the middle, which is the shape the report's picture has and the one
-    /// that gives a chunk faces of every size, every occlusion and every
-    /// sky level at once.
-    fn quarried_chunk() -> MeshBuffers {
-        let generator = WorldGen::new(1337);
-        let mut chunks = ChunkManager::new(64);
-        for dz in -1..=1 {
-            for dx in -1..=1 {
-                let mut chunk = generator.generate_chunk(ChunkPos::new(dx, dz));
-                for lz in 0..CHUNK_SIZE_Z {
-                    for lx in 0..CHUNK_SIZE_X {
-                        let wx = dx * CHUNK_SIZE_X as i32 + lx as i32;
-                        let wz = dz * CHUNK_SIZE_Z as i32 + lz as i32;
-                        let cut = (8 - wx.abs().max(wz.abs()) / 3).clamp(0, 8);
-                        let top = generator.height_at(wx, wz);
-                        for y in (top - cut + 1)..=(top + 4) {
-                            if y > 0 && (y as usize) < CHUNK_SIZE_Y {
-                                chunk.set(lx, y as usize, lz, BLOCK_AIR);
-                            }
-                        }
-                    }
-                }
-                chunks.insert(chunk);
-            }
+/// **A whole block as one cube, in its own cell's space** (0 to 1 across,
+/// standing on its floor at 0), with the pictures the world draws it in:
+/// each face's layer (`layer_for_face`, which knows a lying log's ends from
+/// its bark) and the quarter turn a lying block puts on its bark
+/// (`axis_uv_turn`). `tint` is the foliage or surface tint the world would
+/// give it there (`tint_in_the_world`).
+///
+/// For a felled tree's pieces as they fall (`logic::tree_fall`): the last
+/// frame of a log is this cube at its cell, and the cell the mesher draws a
+/// moment later is the same faces with the same pictures turned the same
+/// way, so the handover shows nothing -- the hash turn of a block whose faces
+/// turn (`types::texture_turns`) included, read off `cell` as the mesher
+/// reads it.
+pub(crate) fn block_cube_model(
+    block: BlockId,
+    cell: (i32, i32, i32),
+    textures: &FaceLayers,
+    tint: u32,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    let axis = primitive_shared::types::block_axis(block);
+    for (face_index, face) in faces().iter().enumerate() {
+        let layer = textures.layer_for_face(block, face_index);
+        let hashed = if primitive_shared::types::texture_turns(block, face_index) {
+            cell_hash(cell.0, cell.1, cell.2) >> (face_index as u32 * 2)
+        } else {
+            0
+        };
+        let turn = hashed + axis_uv_turn(axis, face_index);
+        let base = vertices.len() as u32;
+        for corner in face.corners.iter() {
+            vertices.push(Vertex::tinted(
+                *corner,
+                turned_uv(face_uv(face_index, *corner), turn),
+                layer,
+                pack_light(15, 0, 3, face_index as u8),
+                tint,
+            ));
         }
-        let mut light = LightMap::new();
-        for dz in -1..=1 {
-            for dx in -1..=1 {
-                light.load_chunk(&chunks, ChunkPos::new(dx, dz));
-            }
-        }
-        let mut cache = Neighbourhood::default();
-        cache.fill(ChunkPos::new(0, 0), &chunks, &light);
-        let mut out = MeshBuffers::default();
-        build_mesh(
-            ChunkPos::new(0, 0),
-            &cache,
-            &FaceLayers::empty_for_test(),
-            &generator,
-            &mut out,
-        );
-        out
-    }
-
-    #[test]
-    fn every_triangle_of_a_terrain_face_carries_one_flat_word() {
-        let mesh = quarried_chunk();
-        assert!(mesh.indices.len() > 3000, "the quarry meshed to nothing");
-        for tri in mesh.indices.chunks_exact(3) {
-            let word = |i: usize| mesh.vertices[tri[i] as usize].packed & FLAT;
-            assert!(
-                word(0) == word(1) && word(1) == word(2),
-                "a triangle's corners disagree about a flat interpolant: \
-                 {:08x} {:08x} {:08x}",
-                word(0),
-                word(1),
-                word(2)
-            );
-        }
-    }
-
-    #[test]
-    fn a_face_merged_across_cells_carries_one_light_at_every_corner() {
-        let mesh = quarried_chunk();
-        let mut merged = 0usize;
-        for tri in mesh.indices.chunks_exact(3) {
-            let at = |i: usize| mesh.vertices[tri[i] as usize].position;
-            let light = |i: usize| mesh.vertices[tri[i] as usize].packed & LIGHT_MASK;
-            // A triangle whose corners stand more than one cell apart on
-            // some axis belongs to a rectangle the merge made; a lone
-            // face's corners are a block apart at the most.
-            let span = (0..3)
-                .flat_map(|a| (0..3).map(move |b| (a, b)))
-                .map(|(a, b)| {
-                    let (p, q) = (at(a), at(b));
-                    (p[0] - q[0]).abs().max((p[1] - q[1]).abs()).max((p[2] - q[2]).abs())
-                })
-                .fold(0.0f32, f32::max);
-            if span <= 1.001 {
-                continue;
-            }
-            merged += 1;
-            assert!(
-                light(0) == light(1) && light(1) == light(2),
-                "a rectangle {span} cells across carries different light at its \
-                 corners: {:04x} {:04x} {:04x} -- the merge is smearing one \
-                 corner's shade over the whole of it",
-                light(0),
-                light(1),
-                light(2)
-            );
-        }
-        assert!(merged > 100, "the scene has no merged rectangles to check ({merged})");
+        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
 }
+
+/// The tint the mesher gives `block` at `cell`: the climate's for foliage,
+/// a surface's for soot and moss, nought for the rest. The mesher's own rule
+/// in `build_mesh`, said once more for a block drawn outside a chunk.
+pub(crate) fn tint_in_the_world(world: &primitive_shared::worldgen::WorldGen, block: BlockId, cell: (i32, i32, i32)) -> u32 {
+    if primitive_shared::types::is_foliage(block) {
+        let (temperature, humidity) = world.climate_column(cell.0, cell.2);
+        pack_tint(cooled_by_altitude(temperature, cell.1, world.lapse_stretch()), humidity)
+    } else {
+        surface_tint(block).unwrap_or(0)
+    }
+}
+
+#[cfg(test)]
+#[path = "mesh_snow_drift_tests.rs"]
+mod snow_drift_tests;

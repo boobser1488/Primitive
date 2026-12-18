@@ -1,0 +1,27 @@
+[package]
+name = "bad_engine_core"
+# The engine's own number, not the game's -- see the same line in
+# `bad_engine_platform/Cargo.toml`.
+version = "0.1.0"
+edition.workspace = true
+license = "MIT"
+description = "Bad Engine's core: block ids, chunks and their packed sections, a world closed east to west, stream framing, mod chains and the layout fingerprint -- written by AI, review before serious use"
+readme = "README.md"
+publish = false
+
+[lib]
+name = "bad_engine_core"
+path = "src/lib.rs"
+
+[dependencies]
+# A chunk is a save file and a wire message; its serde form is frozen.
+serde = { workspace = true }
+# The framing's payload (`net`).
+bincode = { workspace = true }
+# The framing reads and writes an async stream. The workspace's tokio,
+# because a second spelling of it would be a second set of features to
+# keep in step; the crate itself only reaches for `io-util`.
+tokio = { workspace = true }
+
+[build-dependencies]
+bad_engine_build = { path = "../bad_engine_build" }

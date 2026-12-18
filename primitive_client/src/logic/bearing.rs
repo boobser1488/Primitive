@@ -7,9 +7,14 @@
 //! quarter toward +z, which is south, because north is -z on the map
 //! (`map_screen::heading`) -- and down in the west at dusk. The moon rides
 //! the same circle behind it by its phase (`Sky::moon_direction`), so it
-//! is read the same way. The stars turn about the z axis (`sky.wgsl`,
-//! "stars"), so the one still point of the night sky is due north on the
-//! horizon, and a player who watches them wheel knows where it is.
+//! is read the same way. The stars turn about the celestial pole
+//! (`engine::stars::sky_frame`), which stands due north as high above the
+//! horizon as the player's latitude -- with a pole star on it and a bowl of
+//! bright stars whose far side points at it, in every world's own sky -- so
+//! the one still point of the night sky is north, and a player who watches
+//! the stars wheel knows where it is. South of the equator that pole is
+//! under the ground and the sky wheels about a point due south, which says
+//! north just as well to anybody who turns round.
 //!
 //! So a player who *looks* can orient, and the hint says what they would
 //! work out: "by the sun: north is to your left". It is there **only while

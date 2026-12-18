@@ -148,7 +148,12 @@ pub(super) fn stream(centre: ChunkPos, radius: i32) -> World {
 /// `lod_bands_repro`, which exists because a ratio taken from one world
 /// was applied to another.
 pub(super) fn stream_seeded(seed: u32, centre: ChunkPos, radius: i32) -> World {
-    let generator = WorldGen::new(seed);
+    stream_seeded_with(WorldGen::new(seed), centre, radius)
+}
+
+/// `stream_seeded`, for a generator made some other way -- a saved world's
+/// own scale and zone, which `WorldGen::new` does not know.
+pub(super) fn stream_seeded_with(generator: WorldGen, centre: ChunkPos, radius: i32) -> World {
     let probe = ChunkManager::new(radius);
     let mut positions = Vec::new();
     for dz in -radius..=radius {
@@ -544,13 +549,12 @@ fn what_the_view_distance_shows() {
     let only = std::env::var("VIEW_ONLY").ok();
     let settings = players_settings();
     println!(
-        "settings: render distance {}, fov {}, anisotropy {}, msaa {}, fog {} (begins at {} of the reach), \
+        "settings: render distance {}, fov {}, anisotropy {}, msaa {}, fog begins at {} of the reach, \
          detail from {} ({:?}), grass {:.0}%",
         settings.render_distance_chunks,
         settings.fov_degrees,
         settings.anisotropy,
         settings.msaa,
-        settings.fog_enabled,
         settings.fog_start_share,
         settings.lod_distance_chunks,
         settings.lod_quality,

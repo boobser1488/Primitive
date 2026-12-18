@@ -12,12 +12,25 @@ use crate::logic::menu_scene::Place;
 /// this value and "" is not something to show anybody.
 pub const MENU_SCENE_ANY: &str = "random";
 
+/// The name a player has before they have been asked for one.
+pub const DEFAULT_USERNAME: &str = "player";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ClientSettings {
     pub server_addr: String,
     /// Sent to the server in the handshake and shown to other players.
     pub username: String,
+    /// Whether the player has said what they are called -- on the screen
+    /// a first launch opens on (`menu::Screen::ChoosingName`).
+    ///
+    /// **A flag and not "the name is still `player`"**, because `player`
+    /// is a name somebody may pick, and asking them again every launch
+    /// for having picked it would be a screen that cannot be got past.
+    /// The name alone still answers for files written before the flag:
+    /// see [`ClientSettings::needs_a_name`].
+    #[serde(default)]
+    pub username_chosen: bool,
     pub window_width: u32,
     pub window_height: u32,
     /// Start in fullscreen, and stay there next time.
@@ -30,6 +43,107 @@ pub struct ClientSettings {
     /// everybody who asks for it.
     #[serde(default)]
     pub fullscreen: bool,
+    /// **Numbers on the body's readings, or words.** Off by default: the
+    /// health page, the HUD's health well, the pack's load line and a
+    /// recipe's odds say "hungry", "very heavy", "down to luck" rather
+    /// than "41%", "62 kg, speed 72%", "50%" (`ui::words`). A body knows
+    /// it is hungry, not by how much; the numbers are for the player who
+    /// is reading an instrument -- tuning, comparing, reporting a bug --
+    /// and this brings every one of them back. `serde(default)` so a
+    /// settings file from before it opens with words.
+    #[serde(default)]
+    pub detailed_numbers: bool,
+    /// **"Цензура наготы"**, as Rust has it: a player starts with nothing
+    /// on, and with this on (the default) every body -- the player's own and
+    /// everybody else's -- is drawn in a loincloth; off, as it is. The
+    /// client's alone: what one player chooses to be shown is nothing the
+    /// server or another player hears about (`player_model::skin_layer`).
+    /// `serde(default = ..)` so a settings file from before it opens
+    /// censored.
+    #[serde(default = "default_censor_nudity")]
+    pub censor_nudity: bool,
+    /// **A dot in the middle of the picture**, where the eye is pointing:
+    /// ТОЧКА В ЦЕНТРЕ. Off by default, everywhere.
+    ///
+    /// **It is the crosshair coming back, and only as a choice.** There was
+    /// a white cross with a dark rim there, and the owner had it taken away
+    /// («убери прицел»): what is aimed at is already drawn where it is --
+    /// the outline round the block, the crack on it -- and a mark on top
+    /// of the world said nothing the outline did not. A phone player then
+    /// asked for one, because with a thumb on the glass and nothing at the
+    /// middle, an animal or a block at the edge of reach has no outline to
+    /// find it by. So it is a dot, not the cross -- the least there can be
+    /// and still be seen -- and nobody sees it who did not turn it on.
+    /// `serde(default)` so a file from before it opens without one.
+    #[serde(default)]
+    pub centre_dot: bool,
+    /// **How much of each on-glass button is drawn**: ПРОЗРАЧНОСТЬ КНОПОК,
+    /// from a fifth to all of it (`BUTTON_OPACITY_RANGE`). One for every
+    /// control on the glass, the stick's ring with them.
+    ///
+    /// **The drawing only, never the pressing.** A faint button is pressed
+    /// exactly where a solid one is (`platform::touch::Layout::button_at`
+    /// reads nothing of this), so a player who turns them down to see the
+    /// world through them has not moved a single target. Rejected: one
+    /// opacity per button, beside the per-button size -- a second number
+    /// on every button is a second thing to set eleven times, and what a
+    /// player asks for is "the buttons are in the way of the view", which
+    /// is all of them at once. `serde(default = ..)` so a file from before
+    /// it opens with the buttons as they were, solid.
+    #[serde(default = "default_button_opacity")]
+    pub button_opacity: f32,
+    /// **The player's own body under the eye** -- the torso and the legs
+    /// another player would see, drawn for a look down (`logic::own_body`).
+    /// Older profiles have no switch: keep the visible body they opened with.
+    #[serde(default = "default_first_person_body")]
+    pub first_person_body: bool,
+    /// **The world's clock in front of every open chat line.** Off by
+    /// default: it was always on, and a column of `14:05` down the left
+    /// of every line is five characters of each row spent on a question
+    /// -- "was that before dark?" -- that is asked of a conversation now
+    /// and then, not of every sentence in it. A switch, because on a busy
+    /// server it is exactly the question. See `chat::Chat::show_stamps`.
+    #[serde(default)]
+    pub chat_timestamps: bool,
+    /// **How the planet is drawn on the landing screen** -- pixels, a smooth
+    /// globe, hexagons or an old chart (`ui::orbit::PlanetStyle`). The chart
+    /// by default: the owner chose it out of the four. `PRIMITIVE_PLANET_STYLE`
+    /// overrides it for a photograph.
+    #[serde(default)]
+    pub planet_style: crate::ui::orbit::PlanetStyle,
+    /// **Whether the player has pressed the planet's style button**, ever.
+    ///
+    /// Every settings file written before the chart became the default says
+    /// `planet_style = "pixels"` -- not because anybody chose pixels, but
+    /// because the field is written out whole and pixels was the default.
+    /// A file *without this flag* is such a file, and its `pixels` is read
+    /// as "never chose" and opened on the chart (`parse`); any other style
+    /// in it was a press of the button and is kept. Rejected: keeping
+    /// every old file's `pixels` as written, which is every player there
+    /// is still on the pixels after the owner chose the chart; and
+    /// renaming the field, which would throw away a hexagon somebody did
+    /// pick. What it costs is one player who pressed round the ring back to
+    /// pixels on purpose seeing the chart once -- one press away, and from
+    /// then on this flag holds their choice.
+    #[serde(default)]
+    pub planet_style_chosen: bool,
+    /// **The text window beside the game, on Windows.** Off by default:
+    /// the program used to be a console program, so every launch opened a
+    /// black window of log lines behind the game, which a player took for
+    /// part of it and closed -- and closing it closed the game. On, it is
+    /// opened (and closed again when switched off) by
+    /// `platform::console::show`. Output sent to a file or a pipe goes
+    /// there whatever this says, which is how a measurement reads it.
+    #[serde(default)]
+    pub console: bool,
+    /// **The developer console** (`crate::console`): the key left of 1 opens
+    /// it over the world. Off by default -- it is a tool for whoever works on
+    /// the game, and a key that opens a black panel by surprise is a bug report
+    /// from everybody else. Never on a phone, which has no row for it
+    /// (`console::available`). Not the `console` above, which is the
+    /// *system's* text window beside the game.
+    #[serde(default)]
+    pub dev_console: bool,
     pub vsync: bool,
     pub fov_degrees: f32,
     pub render_distance_chunks: i32,
@@ -60,7 +174,14 @@ pub struct ClientSettings {
     pub player_update_hz: f32,
 
     // ---- fog ----
-    pub fog_enabled: bool,
+    //
+    // **Always on, and no longer a setting.** `fog_enabled` was a switch
+    // from 1.0.0, and what it switched off was the one thing that hides
+    // where the streamed world ends: with it off the edge of the world was
+    // a wall of sky at the render distance, and the switch existed for
+    // nobody but a player who had found that out. A file that still says
+    // `fog_enabled = false` loads -- an unknown key is ignored -- and opens
+    // with the fog on.
     /// Where the fog begins, as a share of how far the world is streamed.
     /// It is complete exactly where the world ends; see `fog_range`.
     ///
@@ -255,8 +376,8 @@ pub struct ClientSettings {
     pub ui_scale: f32,
     /// How far out, in chunks, leaves are drawn see-through; past it a
     /// canopy is a solid shell drawn in the opaque pass.
-    /// `lod::LEAVES_SEE_THROUGH_EVERYWHERE` is no limit, zero is solid
-    /// everywhere. See `lod::leaves_see_through_at` for why the line is
+    /// Zero is solid everywhere and eight the most there is
+    /// (`TRANSPARENT_LEAVES_STOPS` says why). See `lod::leaves_see_through_at` for why the line is
     /// decided at the mesher.
     ///
     /// **This was a switch, and the switch's note is kept below**, because
@@ -328,24 +449,31 @@ pub struct ClientSettings {
     /// felt. Grass is not in this: a tuft was never flat.
     #[serde(default = "default_relief_chunks")]
     pub relief_chunks: i32,
-    /// How thick the turf's own blades are drawn between the tufts
-    /// (`engine::meadow`): off, sparse, thick, lush. "сделай так, чтобы
-    /// трава и растительность была густой, как в жизни".
+    /// How far from the eye the turf's own blades are drawn
+    /// (`engine::meadow::Reach`): off, near, middle, far.
     ///
-    /// **A graphics step and not a world rule**: the blades are the mesher's
-    /// and nobody else's -- they cannot be pulled up, walked into or aimed
-    /// at -- so a phone can draw bare turf and a desktop a hayfield over the
-    /// same world. What each step costs is measured beside
-    /// `meadow::Density::clumps`. Off on a phone by default, where nothing of
-    /// it has been measured yet, and thick on a desktop.
-    #[serde(default = "default_grass_density")]
-    pub grass_density: crate::engine::meadow::Density,
+    /// **Only how far, since the world says how thick** (`World::grass`,
+    /// chosen when the world is made). It was one step for both, and the
+    /// owner asked for the thickness to be the world's and the rest to stay
+    /// here. Read from `grass_density` too, the name the one step had, so a
+    /// phone that had it off keeps it off. What it costs is measured beside
+    /// `meadow::Density::clumps`, and all of it is paid inside this line.
+    /// Off on a phone by default, where nothing of it has been measured yet,
+    /// and middle on a desktop.
+    #[serde(default = "default_grass_reach", alias = "grass_density")]
+    pub grass_reach: crate::engine::meadow::Reach,
     /// How much the wind moves the grass, the plants and the leaves
     /// (`engine::sway`): off, gentle, or as the world's wind blows. Applied
     /// the frame it is changed -- it is a number the shader reads, not a
-    /// mesh. Off on a phone by default, for `grass_density`'s reason.
+    /// mesh. Off on a phone by default, for `grass_reach`'s reason.
     #[serde(default = "default_wind_sway")]
     pub wind_sway: crate::engine::sway::Sway,
+    /// How much a planet's horizon bends for the eye (`engine::curvature`):
+    /// off, as it is, or stronger for the picture. A number the vertex
+    /// shader reads, applied the frame it is changed. A file without it
+    /// draws the planet as it is.
+    #[serde(default)]
+    pub curvature: crate::engine::curvature::Curvature,
     /// Shadows cast by the sun and by fire: Off, Hard or Soft.
     ///
     /// The sun's are a depth picture of the world around the player taken
@@ -376,6 +504,18 @@ pub struct ClientSettings {
     /// at a softer edge. The steps are in `SHADOW_DISTANCES`.
     #[serde(default = "default_shadow_distance")]
     pub shadow_distance: f32,
+    /// Texels along each side of the sun's shadow picture: one of
+    /// `SHADOW_RESOLUTIONS`.
+    ///
+    /// **A setting, and it was a constant** (`shadow::RESOLUTION`):
+    /// «РАЗРЕШЕНИЕ ТЕНЕЙ». The distance row trades a crisp edge for reach;
+    /// this trades memory and the shadow pass's fill for the edge itself,
+    /// which is the other half of the same question -- 4096 at a 96-block
+    /// radius is a fortieth of a block a texel, 1024 a tenth. Absent is the
+    /// platform's old constant, so a file from before it draws the shadows
+    /// it drew.
+    #[serde(default = "default_shadow_resolution")]
+    pub shadow_resolution: u32,
     /// Which plants throw the sun's shadow: none, the trees' crowns, or the
     /// grass, flowers and crops as well ("добавь настройку теней от
     /// растений"). See `shadow::PlantShadows` for what each costs.
@@ -458,6 +598,66 @@ pub struct ClientSettings {
     /// pipelines exactly as the lighting row does.
     #[serde(default = "default_block_shade")]
     pub block_shade: bool,
+    /// Whether the open ground wears its own large-scale variation -- lush
+    /// and dry patches tens of blocks across, clover, thin turf
+    /// (`ground_variation` in shader.wgsl) -- so that a meadow seen from a
+    /// hill is not a board of one tile repeated.
+    ///
+    /// **A setting for the reason `block_shade` is one**: it is work on
+    /// every fragment of the ground, which a desktop does not notice and a
+    /// phone, whose frame is spent on exactly that, has not been asked
+    /// about. Compiled into the shader (`engine::opt::ground_variation`),
+    /// and `PRIMITIVE_OPT_GROUND=0|1` decides it on a device without a menu.
+    #[serde(default = "default_ground_variation")]
+    pub ground_variation: bool,
+    /// The air shimmering over hot ground at noon and over a fire
+    /// ("МАРЕВО", `engine::haze`).
+    ///
+    /// **On wherever a desktop preset is and off on a phone's**, the owner's
+    /// line: on a hot frame it is a second pass over the whole screen,
+    /// which a desktop card pays a fraction of a millisecond for and a
+    /// tile-based phone pays a store and a load of every tile for. On a
+    /// frame with nothing hot in view it costs nothing either way.
+    #[serde(default = "default_heat_haze")]
+    pub heat_haze: bool,
+    /// What a water surface reflects (`engine::water::Reflections`): the
+    /// row ОТРАЖЕНИЯ В ВОДЕ. The screen's reflection on a desktop and the
+    /// sky on a phone, the owner's two; a phone is never offered the two
+    /// steps that break its pass (`Reflections::offered`), and a file
+    /// carried over from a desktop is brought down to what it offers in
+    /// `clamp`.
+    #[serde(default = "default_water_reflections")]
+    pub water_reflections: crate::engine::water::Reflections,
+    /// How sharp the mirrored world is (`engine::reflection::MirrorResolution`):
+    /// the row РАЗРЕШЕНИЕ ОТРАЖЕНИЙ under ОТРАЖЕНИЯ В ВОДЕ, read only at its
+    /// top step. Half by default on every device, which is what the mirror
+    /// was before the row -- a file written before it reads as that.
+    ///
+    /// **Not one of the presets' rows** (`Graphics`): a preset says which
+    /// passes are drawn, and this sizes one picture inside a pass a phone is
+    /// never offered. Put in the table, every preset would have to choose
+    /// a number for a mirror most of them never draw, and a player who
+    /// sharpened it would find a preset change had blurred it again.
+    #[serde(default)]
+    pub mirror_resolution: crate::engine::reflection::MirrorResolution,
+    /// Whether ice and worked metal mirror the world (`engine::shine`): the
+    /// row БЛЕСК БЛОКОВ, last of LIGHT. ULTRA's alone of the presets,
+    /// and drawn only at a water step that copies the screen, which the
+    /// shine marches (`opt::block_shine_drawn`) -- so never on a phone,
+    /// which is never offered that step. Off in a file written before the
+    /// row, which is the frame that file drew.
+    #[serde(default)]
+    pub block_shine: bool,
+    /// The sun in the eye (`engine::sun_fx`): the row СОЛНЦЕ -- off, the
+    /// glare, the glare and the ghosts, or all of it with the shafts.
+    ///
+    /// **The glare on a desktop and nothing on a phone**, the owner's line:
+    /// the ghosts and the shafts are HIGH's and ULTRA's, never MEDIUM's or
+    /// LOW's, and a phone's default is LOW. A file written before the row
+    /// existed is read as the step of the preset it otherwise matches (see
+    /// `parse`), so a player on ULTRA does not wake up on СВОЙ.
+    #[serde(default = "default_sun_effects")]
+    pub sun_effects: crate::engine::sun_fx::SunEffects,
     /// How much a coarse chunk is allowed to give up.
     ///
     /// The other half of the setting above, and the one that decides
@@ -594,6 +794,107 @@ pub struct TouchLayout {
     /// One entry per `touch::Control`, in `Control::ALL` order.
     #[serde(deserialize_with = "buttons_of_any_length")]
     pub buttons: [Placement; TouchLayout::BUTTONS],
+    /// **The player's own buttons**, each pressing the key of one of the
+    /// game's bindings ([`Emits::Bound`]): "свои кнопки, эмулирующие
+    /// клавиши ПК". A slot is in use while it is `shown`; an empty one is
+    /// `Placement::default()`, which is switched off. They are slots
+    /// `BUTTONS..SLOTS` of the glass (`TouchLayout::placement`).
+    ///
+    /// **Beside `buttons`, not more of them.** The shipped list is matched
+    /// by what each button does (`laid_over_the_shipped`), so that a file
+    /// from before a button was added still finds every button's place;
+    /// the player's own laid in there would be leftovers taken for a
+    /// renamed shipped button, and a shipped button added later would be
+    /// handed the place of the first of them. Kept apart, each list means
+    /// one thing.
+    ///
+    /// **A fixed array, not a `Vec`**, because the whole arrangement is
+    /// `Copy` and is copied every frame the editor is open and into every
+    /// `touch::Layout`: a `Vec` would make each of those a clone to
+    /// remember and an allocation in the frame. Written to the file as a
+    /// list of the ones in use, and left out while there are none, so a
+    /// player who never adds a button has the file they had.
+    #[serde(serialize_with = "custom_in_use", deserialize_with = "custom_of_any_length", skip_serializing_if = "no_custom")]
+    pub custom: [Placement; TouchLayout::CUSTOM],
+    /// **Where the gauges' panel stands on a phone**, when the player has
+    /// moved it: `None` is the top-left corner it ships in
+    /// (`hud::gauge_panel`).
+    ///
+    /// **In the arrangement, not in the style sheet**, which also moves the
+    /// panel (`hud.gauges`) and which the interface editor writes: the sheet
+    /// is the game's look, one for every player of a build, and authored at
+    /// a desk; this is one player's hand, set on the glass among the thumbs
+    /// it has to stay clear of. Kept with them so RESET puts it back with
+    /// them, and so a phone turned round keeps it in its corner the way it
+    /// keeps the buttons in theirs. Left out of the file while it is where
+    /// it ships, so a player who never moves it has the file they had.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gauges: Option<PanelAt>,
+}
+
+/// Where a panel that is not a button stands on the glass: its middle, in
+/// from a corner, in fractions of the shorter side -- a `Placement` with no
+/// size, because the panel's size is the HUD's to work out (it grows with
+/// INTERFACE SIZE, and a thumb control does not).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PanelAt {
+    pub corner: Corner,
+    pub inset: (f32, f32),
+}
+
+/// Writes the player's own buttons as the list of those in use.
+fn custom_in_use<S>(custom: &[Placement; TouchLayout::CUSTOM], serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    use serde::ser::SerializeSeq;
+    let mut seq = serializer.serialize_seq(None)?;
+    for placement in custom.iter().filter(|p| p.shown) {
+        seq.serialize_element(placement)?;
+    }
+    seq.end()
+}
+
+/// Whether there is nothing of the player's own to write.
+fn no_custom(custom: &[Placement; TouchLayout::CUSTOM]) -> bool {
+    custom.iter().all(|p| !p.shown)
+}
+
+/// Reads the player's own buttons, keeping every one that can be read.
+///
+/// **One button that cannot be read costs that button, not the file.** A
+/// button names a binding by its name in the settings file (`rein`,
+/// `eat`), and a binding can be retired -- `toggle_fog` and `throw` both
+/// were. Read strictly, a file with a button for a retired binding would
+/// not parse, and a settings file that does not parse is replaced by the
+/// defaults whole: the language, the keys and the arrangement with it. So
+/// each entry is tried on its own and one that does not read is passed
+/// over. More than [`TouchLayout::CUSTOM`] in a hand-edited file keeps the
+/// first ones.
+fn custom_of_any_length<'de, D>(deserializer: D) -> Result<[Placement; TouchLayout::CUSTOM], D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Entry {
+        Read(Placement),
+        Unreadable(serde::de::IgnoredAny),
+    }
+    let listed: Vec<Entry> = Vec::deserialize(deserializer)?;
+    let mut custom = [Placement::default(); TouchLayout::CUSTOM];
+    let readable = listed.into_iter().filter_map(|entry| match entry {
+        Entry::Read(placement) => Some(placement),
+        Entry::Unreadable(_) => None,
+    });
+    for (slot, placement) in custom.iter_mut().zip(readable) {
+        // In use because it was written, and never in the wheel: the
+        // wheel's members are the shipped three, placed by the ring
+        // (`touch::arrange_the_wheel`), and a player's button dragged into
+        // it would be a button whose place nothing reads.
+        *slot = Placement { shown: true, in_wheel: false, ..placement };
+    }
+    Ok(custom)
 }
 
 /// Reads the buttons out of a file that has more or fewer of them.
@@ -606,16 +907,80 @@ pub struct TouchLayout {
 /// sensitivity down with the buttons. So the list is read as a list and
 /// laid over the arrangement that ships: what the file names keeps the
 /// player's placement, and what it does not name comes out where it ships.
+///
+/// **Matched by what a button does, and only then by where it stood.** The
+/// list used to be laid over the slots in order, which is right for as long
+/// as buttons are only ever appended -- and the bow and the careful dig were
+/// two buttons appended by two people and then folded into one
+/// ([`Emits::Act`]). A file saved with nine buttons (the dig's at the end),
+/// one saved with ten (the bow's and the shield's) and one with eleven all
+/// have to come out with the act button where the player put it and the
+/// shield where the player put *it*; by position, the ten-button file would
+/// hand the shield's place to the act button. So each shipped slot first
+/// takes the listed placement that does the same thing (the dig and the bow
+/// both read as the act button -- see the aliases on it), and whatever in
+/// the file does something no shipped slot does -- a key the player bound
+/// to a button -- takes the slots left over, in order. (A file from before
+/// a button said what it does reads every one as [`Emits::Mine`], which no
+/// shipped slot is, so it is laid in order, as it always was.)
+///
+/// **A file with both, the bow's wins**: the eleven-button arrangement had
+/// the dig's button before the bow's, and its place was the top corner
+/// under the wheel, which crowded PACK at 1280x720 and INTERFACE SIZE 2.0
+/// -- the act button lives in the bow's place, so an untouched eleven-button
+/// file must come out with it there. Hence the last act button listed, not
+/// the first.
 fn buttons_of_any_length<'de, D>(deserializer: D) -> Result<[Placement; TouchLayout::BUTTONS], D::Error>
 where
     D: serde::Deserializer<'de>,
 {
     let listed: Vec<Placement> = Vec::deserialize(deserializer)?;
+    Ok(laid_over_the_shipped(&listed))
+}
+
+/// See [`buttons_of_any_length`].
+fn laid_over_the_shipped(listed: &[Placement]) -> [Placement; TouchLayout::BUTTONS] {
     let mut buttons = TouchLayout::default().buttons;
-    for (slot, placement) in buttons.iter_mut().zip(listed) {
-        *slot = placement;
+    let mut used = vec![false; listed.len()];
+    let mut matched = [false; TouchLayout::BUTTONS];
+    for (slot, button) in buttons.iter_mut().enumerate() {
+        let same = |i: &usize| !used[*i] && listed[*i].emits == button.emits;
+        let found = if button.emits == Emits::Act {
+            (0..listed.len()).rev().find(same)
+        } else {
+            (0..listed.len()).find(same)
+        };
+        if let Some(index) = found {
+            used[index] = true;
+            matched[slot] = true;
+            *button = listed[index];
+        }
     }
-    Ok(buttons)
+    // What the player bound to something of their own, into the slots no
+    // listed placement matched, in the order both were written. A second
+    // act button (a file from the days there were two) is not one of
+    // these: the one above is the one.
+    //
+    // **Nor is MAP, which no longer ships** (the book and the map are the
+    // pack's buttons now -- see the note where it stood in
+    // `TouchLayout::default`). Every file written while it shipped names
+    // it, and as a leftover it would be laid into the first slot nothing
+    // matched: in a file from before the shield, that is SHIELD's, and the
+    // shield button would have pressed `M`. It is dropped instead, which is
+    // what a retired button is.
+    let retired = Emits::Key(crate::platform::Key::KeyM);
+    let mut leftovers =
+        (0..listed.len()).filter(|&i| !used[i] && listed[i].emits != Emits::Act && listed[i].emits != retired);
+    for (slot, button) in buttons.iter_mut().enumerate() {
+        if matched[slot] {
+            continue;
+        }
+        match leftovers.next() {
+            Some(index) => *button = listed[index],
+            None => break,
+        }
+    }
+    buttons
 }
 
 /// The corner a placement is measured from.
@@ -690,7 +1055,7 @@ impl Corner {
 /// are translated: they live in `ui::lang`, which is not somewhere a
 /// control scheme should be adding entries to on its own initiative.
 /// That is the shape the feature should come back in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
 pub enum Emits {
     /// The left mouse button, held.
     ///
@@ -712,6 +1077,84 @@ pub enum Emits {
     /// It is the price of the wheel: one `Emits` the game's own event
     /// path ignores. See `platform::touch::Touch::wheel_is_open`.
     More,
+    /// **The shield, held up for as long as the thumb is on it.** Not a key:
+    /// on a keyboard the shield is V (`keybinds::Action::Guard`), and a
+    /// button that emitted V would stop raising the shield the day the
+    /// player moved it -- which is fine for a key the player chose and wrong
+    /// for a button that exists *because* of the shield. Read by the arms as
+    /// a level (`frame::arms::Thumbs`), and **on the glass only while there
+    /// is a shield in the belt** (`touch::Touch::set_holding`).
+    Guard,
+    /// **The crouch, toggled** (`physics::Player::crouch_key`): the rein key
+    /// on foot, under a thumb. Not `Key(C)` for `Guard`'s reason -- a
+    /// button that sent C would stop crouching the day the player moved the
+    /// crouch to another key -- so it sends whatever the rein key is bound
+    /// to (`frame::events::glass_button_event`). Off the glass in the
+    /// saddle (`touch::Holding::riding`), where the act button is the rein.
+    Crouch,
+    /// **The act button: the bow, or the careful dig, by what is at hand**
+    /// (`platform::touch::ActOnGlass`).
+    ///
+    /// * **A bow in the hand: BOW.** Held draws, lifted looses, aimed where
+    ///   the camera looks, and a thumb that slides while it holds turns the
+    ///   camera -- so one finger draws, aims and shoots (`touch::aims`).
+    /// * **No bow, and the crosshair on something that can be dug up whole
+    ///   (`garden::uproots`): DIG UP.** Held, it is the mouse's left button
+    ///   with the sprint key down, as one thumb -- the plant comes up whole,
+    ///   root and clod, in three times the swing -- and it counts only while
+    ///   the plant is there (`Touch::is_uprooting`), so the held thumb does
+    ///   not go on into the turf once the plant is out.
+    /// * **In the saddle, no bow: REIN** -- the rein key under a thumb: a walk
+    ///   with the stick pushed, and off the horse with it standing. **On foot
+    ///   at a horse wearing saddlebags: BAGS**, which opens them
+    ///   (`touch::ActOnGlass::Rein`, `ActOnGlass::Bags`). Before these a
+    ///   rider on a phone could not get down at all.
+    /// * **The crosshair on a thing lying or an arrow in a tree: PICK UP**,
+    ///   the pick-up key under a thumb (`touch::ActOnGlass::PickUp`).
+    /// * **None of them: off the glass.**
+    ///
+    /// **One button and not two**, because the two could not both have a
+    /// place under the aiming thumb. They were made apart, in the same days,
+    /// and landed on the same spot beside JUMP. Moved apart, they did not
+    /// fit: on a 1280x720 screen at INTERFACE SIZE 2.0 the right-hand edge
+    /// is spoken for from top to bottom -- the dig's button a row above
+    /// SHIELD (column 1, row 2 from the bottom corner) crowded SHIELD, and in
+    /// the top corner under the wheel's `...` (column 0, row 1) it crowded
+    /// PACK, which the lift off the bar had raised to meet it. And the two never mean something at once: a careful dig
+    /// with a bow in the hand digs with nothing, and a plant in the
+    /// crosshair while drawing is a plant behind the deer. So the one place
+    /// holds whichever is at hand, and the role a thumb pressed is the role
+    /// it keeps until it lifts -- a draw that swings across a fern is still
+    /// a draw.
+    ///
+    /// **Read from files that had either**: `Draw` (the bow's own button)
+    /// and `Uproot` (the dig's) both come in as this, so an arrangement
+    /// saved with one of them keeps its place (`buttons_of_any_length`).
+    #[serde(alias = "Draw", alias = "Uproot")]
+    Act,
+    /// **The key of one of the game's bindings, whatever key that is now**
+    /// -- what the player's own buttons press ([`TouchLayout::custom`]).
+    ///
+    /// Pressed when the thumb lands and released when it lifts, sent down
+    /// the very path a keyboard's key takes (`frame::events::
+    /// glass_button_event`): a held binding (sprint, free look) is held for
+    /// as long as the thumb is, a toggled one (the crouch, the stats)
+    /// toggles, and nothing about either is written a second time here.
+    ///
+    /// **The binding, not the key it had when the button was made**, for
+    /// [`Emits::Crouch`]'s reason: the button is chosen from a list of what
+    /// the game does and is labelled with it, so a button that said EAT and
+    /// went on pressing F after eating moved to another key would be a
+    /// label that lies. A shipped `Key` button is the other honest choice
+    /// -- it says the key it presses -- and stays as it was.
+    ///
+    /// Rejected: **a button per action, each doing its action itself**
+    /// (eat the selected slot, open the map). That is a second copy of
+    /// every rule the keyboard path already carries -- when eating is
+    /// allowed, what the drop key held does, which screen a key may open
+    /// over which -- and the copy is the one nobody plays on a desktop,
+    /// so it is the one that drifts. A key down and a key up cannot drift.
+    Bound(crate::ui::keybinds::Action),
 }
 
 impl Emits {
@@ -743,6 +1186,7 @@ impl Emits {
             Emits::Key(Key::Space) => "JUMP",
             Emits::Key(Key::KeyI) => "PACK",
             Emits::Key(Key::KeyM) => "MAP",
+            Emits::Key(Key::KeyB) => "RECIPES",
             // **"SHIFT" rather than the key's own "L SHIFT".** There is
             // no left and right shift on glass -- there is one button --
             // and a name that says there are two is a name that makes a
@@ -752,11 +1196,16 @@ impl Emits {
             // a desktop player knows. See [`Emits::label`] on why a
             // picture was not an option.
             Emits::Key(Key::ShiftLeft) => "SHIFT",
+
             // Three dots, because that is what the gesture is: there
             // is more here, and it is not worth a button each. The
             // font has a full stop and no ellipsis glyph -- see
             // `texture::GLYPHS` -- so it is three of them.
             Emits::More => "...",
+            Emits::Guard => "SHIELD",
+            Emits::Crouch => "CROUCH",
+            Emits::Act => "BOW/DIG UP",
+            Emits::Bound(action) => action.short_label(crate::ui::lang::Language::English),
             Emits::Key(key) => crate::ui::keybinds::key_name(key),
         }
     }
@@ -782,9 +1231,39 @@ impl Emits {
             Emits::Key(Key::Space) => Msg::ThumbJump,
             Emits::Key(Key::KeyI) => Msg::ThumbPack,
             Emits::Key(Key::KeyM) => Msg::ThumbMap,
+            Emits::Key(Key::KeyB) => Msg::ThumbRecipes,
+
+            Emits::Guard => Msg::ThumbGuard,
+            Emits::Crouch => Msg::ThumbCrouch,
+            Emits::Act => Msg::ThumbAct,
+            // The binding's short name in the player's language: a word
+            // for what it does, because the player chose it by that word.
+            Emits::Bound(action) => return action.short_label(language),
             _ => return self.label(),
         };
         language.text(msg)
+    }
+}
+
+impl Emits {
+    /// What is printed on the button **now**: the act button by the role it
+    /// has on the glass (`platform::touch::ActOnGlass`), everything else as
+    /// [`Emits::label_in`]. The act button with no role yet -- the editor,
+    /// which shows the one button that is both -- says both.
+    pub fn label_as(self, act: crate::platform::touch::ActOnGlass, language: crate::ui::lang::Language) -> &'static str {
+        use crate::platform::touch::ActOnGlass;
+        use crate::ui::lang::Msg;
+        match (self, act) {
+            (Emits::Act, ActOnGlass::Bow) => language.text(Msg::ThumbDraw),
+            (Emits::Act, ActOnGlass::Uproot) => language.text(Msg::ThumbUproot),
+            (Emits::Act, ActOnGlass::Rein) => language.text(Msg::ThumbRein),
+            (Emits::Act, ActOnGlass::Bags) => language.text(Msg::ThumbBags),
+            (Emits::Act, ActOnGlass::Throw) => language.text(Msg::ThumbThrow),
+            (Emits::Act, ActOnGlass::PickUp) => language.text(Msg::ThumbPickUp),
+            (Emits::Act, ActOnGlass::Cleaver) => language.text(Msg::ThumbCleaver),
+            (Emits::Act, ActOnGlass::Work) => language.text(Msg::ThumbWork),
+            _ => self.label_in(language),
+        }
     }
 }
 
@@ -1012,32 +1491,18 @@ impl Default for TouchLayout {
                 in_wheel: true,
                 radius: WHEEL_BUTTON,
             },
-            // The journal -- the map and the recipe book on one button --
-            // on the top edge beside the wheel, and **not in it**.
-            //
-            // It went in the wheel first, by the rule above, and the wheel
-            // broke: a fourth member closes the angle between neighbours
-            // from forty-five degrees to thirty, the ring has to nearly
-            // double to keep them apart, and on the 2712x1220 phone it
-            // put F3 at (2210, 735) -- in the bottom-right corner, under
-            // the thumb that mines. `the_buttons_pressed_while_moving_are_the_ones_under_the_thumb`
-            // caught it.
-            //
-            // Replacing a member was the other way, and each of the three
-            // is somebody's only way to something on a phone. So the map
-            // costs one button of glass along the top edge, where the old
-            // row stood. It is the one out-of-the-world screen that earns
-            // that: the pause menu, the chat and the readout are wanted a
-            // few times an hour, and a map is looked at every few hundred
-            // steps of a walk back to a bag. An open wheel takes it off
-            // the glass while it is out -- see `yield_to_the_wheel`.
-            Spot {
-                emits: Emits::Key(Key::KeyM),
-                corner: Corner::TopRight,
-                inset: (MARGIN + BUTTON + GAP, MARGIN + BUTTON),
-                in_wheel: false,
-                radius: BUTTON,
-            },
+            // **There was a MAP here**, on the top edge beside the wheel
+            // and not in it (a fourth member breaks the wheel -- it put F3
+            // under the mining thumb on a 2712x1220 phone). It was the
+            // journal's one door on a phone, and it stood on the glass only
+            // while a map was in the pack, so a player with no map had no
+            // way to the recipe book at all. The book and the map are
+            // buttons in the pack's title band now
+            // (`inventory_screen::journal_button_rect`), with or without a
+            // map. A saved arrangement that still names MAP is read
+            // without it: see `laid_over_the_shipped`. The place it stood
+            // is RECIPES' now -- the last spot in this list, for the reason
+            // written there.
             // ## Shift, held -- "добавь эмуляцию shift путем удерживания"
             //
             // Shift is not one thing in this game. It sprints, it drops
@@ -1115,6 +1580,106 @@ impl Default for TouchLayout {
                 in_wheel: false,
                 radius: MOD_BUTTON,
             },
+            // ## The crouch -- "сделай функцию присесть на c"
+            //
+            // **Beside SHIFT, at its size, and not beside JUMP**, where it
+            // was first asked to stand. Every spot round JUMP is spoken for
+            // and written down where it is: the column beside it is the act
+            // button and the shield, the row over PACK is past the 55% a
+            // thumb swinging from the corner reaches
+            // (`the_buttons_pressed_while_moving_are_the_ones_under_the_thumb`),
+            // and the column beyond is the stick's ring on a phone held
+            // upright. Beside SHIFT it is with the other thing that changes
+            // how the body walks, under the thumb that walks: a crouch is
+            // toggled, so the left thumb leaves the stick for a tap and is
+            // back on it at once -- and the right thumb, which aims and
+            // digs, never has to come off what it is doing to stalk.
+            Spot {
+                emits: Emits::Crouch,
+                corner: Corner::BottomLeft,
+                inset: (
+                    MARGIN + MOD_BUTTON * 3.0 + crate::ui::hud::frame_overhang(MOD_BUTTON) * 2.0 + 0.03,
+                    MARGIN
+                        + RING * 2.0
+                        + crate::ui::hud::frame_overhang(RING)
+                        + crate::ui::hud::frame_overhang(MOD_BUTTON)
+                        + 0.02
+                        + MOD_BUTTON,
+                ),
+                in_wheel: false,
+                radius: MOD_BUTTON,
+            },
+            // ## The shield, and the act button: beside the thumb that fights
+            //
+            // **On the glass only while there is something to raise, to draw
+            // or to dig up** (`touch::Touch::set_holding`,
+            // `Touch::set_uproot_here`): a shield in the belt puts SHIELD up,
+            // a bow in the hand puts BOW up, a plant in the crosshair with no
+            // bow puts DIG UP in the bow's place (`Emits::Act`, which says
+            // why they are one), and without them the glass is as it was.
+            // Beside JUMP and PACK rather than on the left, because both
+            // *aim* -- a thumb on them turns the camera as it holds
+            // (`touch::aims`) -- and aiming is the right thumb's work: the
+            // left keeps the stick, so a player can back away from a wolf
+            // with the shield up, or stand and draw with the other.
+            // In the column beside JUMP's, BOW level with it and SHIELD
+            // level with PACK, at the spacing the column already keeps. Not
+            // a column further in: on a phone held upright that is the
+            // stick's ring (`no_two_controls_are_drawn_on_top_of_one_another`).
+            Spot {
+                emits: Emits::Act,
+                corner: Corner::BottomRight,
+                inset: (MARGIN + BUTTON + GAP, MARGIN + BUTTON),
+                in_wheel: false,
+                radius: BUTTON,
+            },
+            Spot {
+                emits: Emits::Guard,
+                corner: Corner::BottomRight,
+                inset: (MARGIN + BUTTON + GAP, MARGIN + BUTTON + GAP),
+                in_wheel: false,
+                radius: BUTTON,
+            },
+            // ## The recipe book, on the glass from the first minute
+            //
+            // "I found out you get the recipe book only after you get the
+            // map" -- a phone player on itch, on 1.5.1, where the one door
+            // to the journal on glass was MAP and it stood only while a map
+            // was carried. The pack's title band (RECIPES, MAP --
+            // `inventory_screen::journal_button_rect`) fixed the reaching
+            // and not the finding: a door inside another screen is a door a
+            // player has to be told about, and nothing told them. A desktop
+            // player has B from the first second; this is the phone's B.
+            //
+            // **Where MAP stood, and for MAP's argument**: the top edge
+            // beside the wheel and not in it (a fourth member breaks the
+            // wheel -- it put F3 under the mining thumb on a 2712x1220
+            // phone), out of the way of both thumbs, because opening the
+            // book takes the player out of the world anyway. An open wheel
+            // takes it off the glass while it is out (`yield_to_the_wheel`).
+            //
+            // **Always on the glass**, unlike MAP: the book is there for a
+            // player who has held nothing (it lists what a stone and a
+            // stick lead to), so there is no state in which this button
+            // answers nothing -- which was the whole complaint against a
+            // MAP without a map.
+            //
+            // **The book and not the journal's last page.** The key is B,
+            // the recipe key, so the button opens the book whatever page was
+            // read last; the map is a tab away inside it for a player who
+            // has one.
+            //
+            // **Last in this list**, because a saved arrangement from
+            // before it has nine buttons and is laid over these slots
+            // (`laid_over_the_shipped`): the slot nothing in the file
+            // matches is this one, and it comes in where it ships.
+            Spot {
+                emits: Emits::Key(Key::KeyB),
+                corner: Corner::TopRight,
+                inset: (MARGIN + BUTTON + GAP, MARGIN + BUTTON),
+                in_wheel: false,
+                radius: BUTTON,
+            },
         ];
 
         let mut buttons = [Placement::default(); Self::BUTTONS];
@@ -1146,6 +1711,10 @@ impl Default for TouchLayout {
                 in_wheel: false,
             },
             buttons,
+            // None of the player's own: what ships is what shipped.
+            custom: [Placement::default(); Self::CUSTOM],
+            // The gauges where they ship (`hud::gauge_panel`).
+            gauges: None,
         }
     }
 }
@@ -1154,7 +1723,84 @@ impl TouchLayout {
     /// One placement per `touch::Control`. Indexed against
     /// `Control::ALL`, which nothing in the type system enforces, so a
     /// test in `touch` checks the two agree.
-    pub const BUTTONS: usize = 8;
+    pub const BUTTONS: usize = 11;
+
+    /// How many buttons of their own a player may add.
+    ///
+    /// **Eight, because of the glass, not the list.** Every button is a
+    /// piece of the world the player cannot see past (the note on
+    /// `platform::touch::Slot`), and the shipped arrangement already has
+    /// eleven. Eight at their starting size (`touch::NEW_BUTTON_SIDE`) all
+    /// find room below the arrangement screen's own band on every phone
+    /// held sideways up to INTERFACE SIZE 1.5 -- a test says so
+    /// (`every_new_button_of_the_players_own_crowds_nothing_and_stays_below_the_editors_band`)
+    /// -- and every one of them is a hole in the look area, the middle of
+    /// the glass where they go. It is also enough for every binding a phone has no
+    /// other door to (eat, drop, pick up, whistle, free look, sprint, the
+    /// HUD, the give page) -- and a player who wants more than that is
+    /// building a keyboard, which a phone already has.
+    pub const CUSTOM: usize = 8;
+
+    /// Every slot on the glass: the shipped buttons, then the player's own.
+    pub const SLOTS: usize = Self::BUTTONS + Self::CUSTOM;
+
+    /// The placement in a slot, shipped or the player's own.
+    ///
+    /// **One way to look a slot up**, so a slot number from
+    /// `touch::Layout::button_at` -- which counts across both lists --
+    /// can never be read against the shipped list alone and land on the
+    /// wrong button, or off the end of it.
+    pub fn placement(&self, slot: usize) -> &Placement {
+        if slot < Self::BUTTONS {
+            &self.buttons[slot]
+        } else {
+            &self.custom[slot - Self::BUTTONS]
+        }
+    }
+
+    /// [`TouchLayout::placement`], to change.
+    pub fn placement_mut(&mut self, slot: usize) -> &mut Placement {
+        if slot < Self::BUTTONS {
+            &mut self.buttons[slot]
+        } else {
+            &mut self.custom[slot - Self::BUTTONS]
+        }
+    }
+
+    /// Whether a slot is one of the player's own buttons, in use.
+    pub fn is_custom(&self, slot: usize) -> bool {
+        (Self::BUTTONS..Self::SLOTS).contains(&slot) && self.placement(slot).shown
+    }
+
+    /// How many of the player's own buttons are in use.
+    pub fn custom_count(&self) -> usize {
+        self.custom.iter().filter(|p| p.shown).count()
+    }
+
+    /// Puts one of the player's own buttons into the first free slot,
+    /// answering which slot -- or `None` when all [`TouchLayout::CUSTOM`]
+    /// are taken. Where it stands is the caller's to choose
+    /// (`touch::room_for`): this is only the bookkeeping.
+    pub fn add_custom(&mut self, placement: Placement) -> Option<usize> {
+        let free = self.custom.iter().position(|p| !p.shown)?;
+        self.custom[free] = Placement { shown: true, in_wheel: false, ..placement };
+        Some(Self::BUTTONS + free)
+    }
+
+    /// Takes one of the player's own buttons off the glass for good.
+    ///
+    /// **Removed, not hidden** -- unlike a shipped button, whose `shown`
+    /// keeps its place for when it is switched back on. A button the
+    /// player made and then threw away has no place worth keeping, and a
+    /// hidden one would still take one of the eight slots. A shipped slot
+    /// is refused: those are switched off, never removed.
+    pub fn remove_custom(&mut self, slot: usize) -> bool {
+        if !self.is_custom(slot) {
+            return false;
+        }
+        *self.placement_mut(slot) = Placement::default();
+        true
+    }
 
     /// Whether two arrangements are the same one.
     ///
@@ -1172,6 +1818,12 @@ impl TouchLayout {
                 .iter()
                 .zip(other.buttons.iter())
                 .all(|(a, b)| a.same_as(b))
+            && self
+                .custom
+                .iter()
+                .zip(other.custom.iter())
+                .all(|(a, b)| a.same_as(b))
+            && self.gauges == other.gauges
     }
 
 }
@@ -1183,19 +1835,34 @@ fn default_transparent_leaves_chunks() -> i32 {
 }
 
 /// The stops the see-through leaves row walks, in chunks: solid
-/// everywhere, then out to sixteen, then no limit.
-pub const TRANSPARENT_LEAVES_STOPS: [i32; 9] =
-    [0, 2, 3, 4, 6, 8, 12, 16, crate::engine::lod::LEAVES_SEE_THROUGH_EVERYWHERE];
+/// everywhere, then out to eight and no further.
+///
+/// **Eight is the ceiling, and ULTRA's step too.** There were three more
+/// stops, twelve, sixteen and no limit, and ULTRA stood on the last: the
+/// owner's wood at ULTRA spent 4.8 ms of a 7.7 ms frame in the cut-out
+/// pass (`frame_bench`, GTX 1050 Ti, 1080p, MSAA 4), most of it far crowns
+/// whose holes are under a pixel past six chunks (`lod::CROWN_INSIDES_CHUNKS`
+/// has the arithmetic). Offered the trade, the owner chose it: "поставь
+/// лимит до 8 чанков". A saved file with twelve, sixteen or no limit is
+/// read as eight (`nearest_stop` in `sanitize`).
+pub const TRANSPARENT_LEAVES_STOPS: [i32; 6] = [0, 2, 3, 4, 6, 8];
 
 fn default_relief_chunks() -> i32 {
-    crate::engine::lod::RELIEF_CHUNKS
+    // A phone opens on LOW, and LOW's line is two chunks for the plants'
+    // sake (see `Preset::Low`); a fresh settings file must agree with the
+    // preset it opens on, or the row reads CUSTOM before anyone touched it.
+    if cfg!(target_os = "android") {
+        2
+    } else {
+        crate::engine::lod::RELIEF_CHUNKS
+    }
 }
 
-fn default_grass_density() -> crate::engine::meadow::Density {
+fn default_grass_reach() -> crate::engine::meadow::Reach {
     if cfg!(target_os = "android") {
-        crate::engine::meadow::Density::Off
+        crate::engine::meadow::Reach::Off
     } else {
-        crate::engine::meadow::Density::Thick
+        crate::engine::meadow::Reach::Middle
     }
 }
 
@@ -1221,6 +1888,18 @@ fn nearest_stop(stops: &[i32], value: i32) -> i32 {
         .min_by_key(|stop| (i64::from(*stop) - i64::from(value)).abs())
         .unwrap_or(0)
 }
+
+/// What the presets from MEDIUM up ask for: four samples on a desktop, two
+/// on a phone.
+///
+/// **Measured on the owner's Adreno 710** (2026-10-30, the same world and
+/// seat, 60 s a run): one sample 57 fps and a 17.6 ms frame, two samples 57
+/// and 17.7 ms, four samples 45 fps and 21.9 ms -- the solid pass alone 4.4
+/// ms dearer. A tile GPU resolves two samples in its own memory for next to
+/// nothing and pays for four, so a preset that meant "a bit nicer" was
+/// costing a phone ten frames a second. The row still goes to four for a
+/// player who asks; only what a preset picks for them moved.
+const PRESET_MSAA: u32 = if cfg!(target_os = "android") { 2 } else { 4 };
 
 /// Four on a desktop, off on a phone.
 ///
@@ -1412,6 +2091,21 @@ fn default_shadow_distance() -> f32 {
     crate::engine::shadow::RADIUS
 }
 
+fn default_shadow_resolution() -> u32 {
+    crate::engine::shadow::RESOLUTION
+}
+
+/// The steps of the shadow resolution row. Powers of two, because the
+/// picture is a square texture and the steps are what a card allocates
+/// anyway. The top was 4096 -- 64 MB of depth and the largest a phone's
+/// GLES promises to make -- and was raised to 16384 on the owner's word
+/// («повысь максимальное разрешение теней в 4 раза»): a gigabyte of depth,
+/// which a desktop card with room for it can spend on a sharper edge, and
+/// which `Renderer::set_shadow_resolution` holds to whatever the device
+/// offers, so a phone asking for it still gets its own ceiling and not a
+/// validation error.
+pub const SHADOW_RESOLUTIONS: [u32; 5] = [1024, 2048, 4096, 8192, 16384];
+
 fn default_detail_distance() -> f32 {
     0.7
 }
@@ -1423,6 +2117,23 @@ fn default_lod_distance() -> i32 {
     10
 }
 
+/// On, as in Rust: a game nobody has opened the settings of draws its
+/// naked bodies in a loincloth.
+/// The buttons as they were before they could be turned down: solid.
+fn default_button_opacity() -> f32 {
+    1.0
+}
+
+/// The least and the most of a button `button_opacity` draws. A fifth at
+/// the bottom, not nothing: a button the player cannot see is one they
+/// cannot find to press, and nothing at all is a control scheme of
+/// invisible targets.
+pub const BUTTON_OPACITY_RANGE: (f32, f32) = (0.2, 1.0);
+
+fn default_censor_nudity() -> bool {
+    true
+}
+
 /// Blocks wear their own shade everywhere but on a phone.
 ///
 /// **The one platform test in this file, and it is a measurement rather
@@ -1432,6 +2143,40 @@ fn default_lod_distance() -> i32 {
 /// the row does not exist yet.
 fn default_block_shade() -> bool {
     !cfg!(target_os = "android")
+}
+
+/// The ground varies everywhere but on a phone, **until a phone has been
+/// asked**. Measured on a desktop (see `ClientSettings::ground_variation`
+/// and `GROUND_LOOK` in shader.wgsl); the device's number is what moves this
+/// line, the way 1.87 ms moved `default_block_shade`'s. Until then a phone is
+/// on LOW, and LOW is the step that holds sixty frames there.
+fn default_ground_variation() -> bool {
+    !cfg!(target_os = "android")
+}
+
+fn default_first_person_body() -> bool {
+    true
+}
+
+/// The screen on a desktop, the sky on a phone: see
+/// `ClientSettings::water_reflections`.
+fn default_water_reflections() -> crate::engine::water::Reflections {
+    crate::engine::water::Reflections::default_on(cfg!(target_os = "android"))
+}
+
+/// On a desktop, off on a phone: see `ClientSettings::heat_haze`.
+fn default_heat_haze() -> bool {
+    !cfg!(target_os = "android")
+}
+
+/// The glare on a desktop, nothing on a phone: see
+/// `ClientSettings::sun_effects`.
+fn default_sun_effects() -> crate::engine::sun_fx::SunEffects {
+    if cfg!(target_os = "android") {
+        crate::engine::sun_fx::SunEffects::Off
+    } else {
+        crate::engine::sun_fx::SunEffects::Glare
+    }
 }
 
 /// The furthest the RENDER DISTANCE row goes, in chunks.
@@ -1453,12 +2198,23 @@ impl Default for ClientSettings {
         Self {
             touch_layout: TouchLayout::default(),
             server_addr: "127.0.0.1:7878".to_string(),
-            username: "player".to_string(),
+            username: DEFAULT_USERNAME.to_string(),
+            username_chosen: false,
             window_width: 1280,
             window_height: 720,
-            fullscreen: false,
+            fullscreen: true,
+            detailed_numbers: false,
+            censor_nudity: default_censor_nudity(),
+            centre_dot: false,
+            button_opacity: default_button_opacity(),
+            planet_style: crate::ui::orbit::PlanetStyle::Chart,
+            planet_style_chosen: false,
+            first_person_body: default_first_person_body(),
+            chat_timestamps: false,
+            console: false,
+            dev_console: false,
             vsync: true,
-            fov_degrees: 70.0,
+            fov_degrees: 110.0,
             render_distance_chunks: 6,
             mouse_sensitivity: 0.0025,
             // Modest rather than full. The bob used to be the sprint's
@@ -1478,14 +2234,13 @@ impl Default for ClientSettings {
             move_speed: crate::logic::physics::DEFAULT_MOVE_SPEED,
             player_update_hz: 20.0,
 
-            fog_enabled: true,
             // Three quarters of the way to where the world ends. See the
             // field for why the old pair had to go, and `fog_range` for
             // what the share is of.
             fog_start_share: 0.75,
             underwater_fog_distance: 18.0,
 
-            master_volume: 0.8,
+            master_volume: 0.4,
             music_volume: 0.7,
 
             ambient_light: 0.02,
@@ -1523,16 +2278,24 @@ impl Default for ClientSettings {
             transparent_leaves_chunks: default_transparent_leaves_chunks(),
             transparent_leaves: None,
             relief_chunks: default_relief_chunks(),
-            grass_density: default_grass_density(),
+            grass_reach: default_grass_reach(),
             wind_sway: default_wind_sway(),
+            curvature: crate::engine::curvature::Curvature::default(),
             shadows: crate::engine::shadow::Mode::Off,
             shadow_distance: default_shadow_distance(),
+            shadow_resolution: default_shadow_resolution(),
             plant_shadows: crate::engine::shadow::PlantShadows::Trees,
             fire_shadows: crate::engine::lamp_shadow::FireShadows::All,
             lighting: crate::engine::lighting::default_quality(),
             detail_distance: 0.7,
             lod_distance_chunks: default_lod_distance(),
             block_shade: default_block_shade(),
+            ground_variation: default_ground_variation(),
+            heat_haze: default_heat_haze(),
+            water_reflections: default_water_reflections(),
+            mirror_resolution: crate::engine::reflection::MirrorResolution::default(),
+            block_shine: false,
+            sun_effects: default_sun_effects(),
             lod_quality: crate::engine::lod::Quality::default(),
             cloudiness: 0.45,
             language: crate::ui::lang::Language::English,
@@ -1618,6 +2381,16 @@ impl ClientSettings {
         self.keybinds.sanitize();
     }
 
+    /// Whether a launch should open on the name screen.
+    ///
+    /// Not only the flag: a settings file from before the screen existed
+    /// has no flag, and a player who had typed a name into the settings
+    /// row then has said what they are called already. Only the untouched
+    /// default with no flag is somebody nobody has asked.
+    pub fn needs_a_name(&self) -> bool {
+        !self.username_chosen && self.username == DEFAULT_USERNAME
+    }
+
     /// `PRIMITIVE_RESOLUTION=<auto|60..100>`, `PRIMITIVE_VSYNC=<0|1>`
     /// and `PRIMITIVE_MSAA=<1|2|4|8>` for this run only, read through
     /// `var` so a test can hand it a map instead of the process
@@ -1672,13 +2445,16 @@ impl ClientSettings {
         // was taken by running one binary once a step, and a phone cannot be
         // made to tap a row.
         if let Some(raw) = var("PRIMITIVE_GRASS") {
-            use crate::engine::meadow::Density;
+            // How far out, now that how thick is the world's
+            // (`PRIMITIVE_MEADOW` overrides that one). The old step's names
+            // still work, for the bench scripts that were written with them.
+            use crate::engine::meadow::Reach;
             match raw.trim() {
-                "off" | "0" => self.grass_density = Density::Off,
-                "sparse" | "1" => self.grass_density = Density::Sparse,
-                "thick" | "2" => self.grass_density = Density::Thick,
-                "lush" | "3" => self.grass_density = Density::Lush,
-                other => eprintln!("PRIMITIVE_GRASS={other} is none of off, sparse, thick, lush; ignored"),
+                "off" | "0" => self.grass_reach = Reach::Off,
+                "near" | "sparse" | "1" => self.grass_reach = Reach::Near,
+                "middle" | "thick" | "2" => self.grass_reach = Reach::Middle,
+                "far" | "lush" | "3" => self.grass_reach = Reach::Far,
+                other => eprintln!("PRIMITIVE_GRASS={other} is none of off, near, middle, far; ignored"),
             }
         }
         if let Some(raw) = var("PRIMITIVE_WIND") {
@@ -1688,6 +2464,18 @@ impl ClientSettings {
                 "gentle" | "1" => self.wind_sway = Sway::Gentle,
                 "full" | "2" => self.wind_sway = Sway::Full,
                 other => eprintln!("PRIMITIVE_WIND={other} is none of off, gentle, full; ignored"),
+            }
+        }
+        // **The horizon's curve, reachable without a menu**, for the frame
+        // its arithmetic costs to be measured one run with it and one
+        // without (`engine::curvature`), on a phone as on a desktop.
+        if let Some(raw) = var("PRIMITIVE_CURVE") {
+            use crate::engine::curvature::Curvature;
+            match raw.trim() {
+                "off" | "0" => self.curvature = Curvature::Off,
+                "as_is" | "1" => self.curvature = Curvature::AsIs,
+                "strong" | "2" => self.curvature = Curvature::Strong,
+                other => eprintln!("PRIMITIVE_CURVE={other} is none of off, as_is, strong; ignored"),
             }
         }
         if let Some(raw) = var("PRIMITIVE_MSAA") {
@@ -1729,12 +2517,17 @@ pub struct Graphics {
     pub anisotropy: u16,
     pub shadows: crate::engine::shadow::Mode,
     pub shadow_distance: f32,
+    pub shadow_resolution: u32,
     pub plant_shadows: crate::engine::shadow::PlantShadows,
     pub fire_shadows: crate::engine::lamp_shadow::FireShadows,
     pub lighting: crate::engine::lighting::Quality,
     pub block_shade: bool,
+    pub ground_variation: bool,
+    pub heat_haze: bool,
+    pub water_reflections: crate::engine::water::Reflections,
+    pub block_shine: bool,
+    pub sun_effects: crate::engine::sun_fx::SunEffects,
     pub sky_scale: u32,
-    pub fog_enabled: bool,
     pub ambient_occlusion: f32,
     pub detail_distance: f32,
     pub lod_distance_chunks: i32,
@@ -1742,8 +2535,9 @@ pub struct Graphics {
     pub cloudiness: f32,
     pub transparent_leaves_chunks: i32,
     pub relief_chunks: i32,
-    pub grass_density: crate::engine::meadow::Density,
+    pub grass_reach: crate::engine::meadow::Reach,
     pub wind_sway: crate::engine::sway::Sway,
+    pub curvature: crate::engine::curvature::Curvature,
 }
 
 /// A whole graphics screen in one row: "НАБОР".
@@ -1832,7 +2626,7 @@ impl Preset {
         use crate::engine::lamp_shadow::FireShadows;
         use crate::engine::lighting::Quality as Light;
         use crate::engine::lod::Quality as Lod;
-        use crate::engine::meadow::Density;
+        use crate::engine::meadow::Reach;
         use crate::engine::shadow::{Mode, PlantShadows};
         use crate::engine::sway::Sway;
         match self {
@@ -1844,16 +2638,23 @@ impl Preset {
             Preset::Custom | Preset::Medium => Graphics {
                 render_distance_chunks: 6,
                 resolution_scale: Some(1.0),
-                msaa: 4,
+                msaa: PRESET_MSAA,
                 anisotropy: 4,
                 shadows: Mode::Off,
                 shadow_distance: 96.0,
+                shadow_resolution: crate::engine::shadow::RESOLUTION,
                 plant_shadows: PlantShadows::Trees,
                 fire_shadows: FireShadows::All,
                 lighting: Light::Simple,
                 block_shade: true,
+                ground_variation: true,
+                heat_haze: true,
+                water_reflections: crate::engine::water::Reflections::Screen.offered_or_below(cfg!(target_os = "android")),
+                block_shine: false,
+                // The glare and nothing dearer: the owner's line is that the
+                // ghosts and the shafts start at HIGH.
+                sun_effects: crate::engine::sun_fx::SunEffects::Glare,
                 sky_scale: 3,
-                fog_enabled: true,
                 ambient_occlusion: 0.45,
                 detail_distance: 0.7,
                 lod_distance_chunks: 10,
@@ -1861,8 +2662,9 @@ impl Preset {
                 cloudiness: 0.45,
                 transparent_leaves_chunks: 6,
                 relief_chunks: 4,
-                grass_density: Density::Thick,
+                grass_reach: Reach::Middle,
                 wind_sway: Sway::Full,
+                curvature: crate::engine::curvature::Curvature::AsIs,
             },
             // The phone, and the one row on the screen that is allowed to
             // ask the game to pick a resolution: `None` is `auto`, which
@@ -1877,23 +2679,38 @@ impl Preset {
                 anisotropy: 1,
                 shadows: Mode::Off,
                 shadow_distance: 64.0,
+                shadow_resolution: 1024,
                 plant_shadows: PlantShadows::Trees,
                 fire_shadows: FireShadows::All,
                 lighting: Light::Simple,
                 block_shade: false,
+                ground_variation: false,
+                heat_haze: false,
+                water_reflections: crate::engine::water::Reflections::Sky,
+                block_shine: false,
+                // The phone's: nothing over the frame it has not measured.
+                sun_effects: crate::engine::sun_fx::SunEffects::Off,
                 sky_scale: 3,
-                fog_enabled: true,
                 ambient_occlusion: 0.45,
                 detail_distance: 0.7,
                 lod_distance_chunks: 10,
                 lod_quality: Lod::Normal,
                 cloudiness: 0.45,
                 transparent_leaves_chunks: 6,
-                relief_chunks: 4,
+                // Two, not four: the plants' shapes (ferns, flower heads,
+                // clumps, the hop) are drawn inside this same line, and on
+                // the 1050 Ti they put 0.1-0.3 ms on the cut-out pass. By the
+                // Adreno's known ratio that is +1.8 ms in a meadow and up to
+                // +4 ms in a conifer wood -- a quarter of the frame LOW keeps
+                // at sixty. Halving the line takes three quarters of the
+                // shaped plants back to crosses, at the distance where a
+                // frond and a cross are the same few pixels.
+                relief_chunks: 2,
                 // The phone's: none of the meadow's cost has been measured on
                 // one, and LOW is the step that holds sixty frames there.
-                grass_density: Density::Off,
+                grass_reach: Reach::Off,
                 wind_sway: Sway::Off,
+                curvature: crate::engine::curvature::Curvature::AsIs,
             },
             // **Playable, not a joke.** The fog stays on: at four chunks the
             // world ends close enough that without it the edge is a wall,
@@ -1910,12 +2727,17 @@ impl Preset {
                 anisotropy: 1,
                 shadows: Mode::Off,
                 shadow_distance: 32.0,
+                shadow_resolution: 1024,
                 plant_shadows: PlantShadows::Off,
                 fire_shadows: FireShadows::Off,
                 lighting: Light::Simple,
                 block_shade: false,
+                ground_variation: false,
+                heat_haze: false,
+                water_reflections: crate::engine::water::Reflections::Off,
+                block_shine: false,
+                sun_effects: crate::engine::sun_fx::SunEffects::Off,
                 sky_scale: 4,
-                fog_enabled: true,
                 ambient_occlusion: 0.0,
                 detail_distance: 0.2,
                 lod_distance_chunks: 4,
@@ -1923,26 +2745,38 @@ impl Preset {
                 cloudiness: 0.0,
                 transparent_leaves_chunks: 0,
                 relief_chunks: 0,
-                grass_density: Density::Off,
+                grass_reach: Reach::Off,
                 wind_sway: Sway::Off,
+                curvature: crate::engine::curvature::Curvature::AsIs,
             },
             // Twice the world MEDIUM draws, with the hard shadows on. Hard
             // rather than Soft because it is the cheaper step and the one
             // whose edge is the edge of a block, which is the look this
-            // game's shadows were asked for.
+            // game's shadows were asked for -- and, since the owner said
+            // «режь», every shadow on it is drawn in the ground's own
+            // pixels (`texel_snapped`). The light is Vivid, the light of
+            // the hour drawn harder (`lighting::Quality::Vivid`); it was
+            // Balanced, and a file written then reads as СВОЙ until the
+            // preset row is pressed again: a file HIGH field for field but
+            // for the light cannot say whether the light was chosen.
             Preset::High => Graphics {
                 render_distance_chunks: 12,
                 resolution_scale: Some(1.0),
-                msaa: 4,
+                msaa: PRESET_MSAA,
                 anisotropy: 8,
                 shadows: Mode::Hard,
                 shadow_distance: 96.0,
+                shadow_resolution: crate::engine::shadow::RESOLUTION,
                 plant_shadows: PlantShadows::Trees,
                 fire_shadows: FireShadows::Few,
-                lighting: Light::Balanced,
+                lighting: Light::Vivid,
                 block_shade: true,
+                ground_variation: true,
+                heat_haze: true,
+                water_reflections: crate::engine::water::Reflections::Screen.offered_or_below(cfg!(target_os = "android")),
+                block_shine: false,
+                sun_effects: crate::engine::sun_fx::SunEffects::Rays,
                 sky_scale: 2,
-                fog_enabled: true,
                 ambient_occlusion: 0.45,
                 detail_distance: 0.85,
                 lod_distance_chunks: 12,
@@ -1950,35 +2784,55 @@ impl Preset {
                 cloudiness: 0.45,
                 transparent_leaves_chunks: 8,
                 relief_chunks: 6,
-                grass_density: Density::Thick,
+                grass_reach: Reach::Middle,
                 wind_sway: Sway::Full,
+                curvature: crate::engine::curvature::Curvature::AsIs,
             },
             // The whole streamed world, meshed block for block to its edge.
             // `lod_distance_chunks: 0` is the simplification off, which is
             // the one step here that costs triangles rather than pixels --
             // see `engine::lod_bands_repro` for where they are.
+            //
+            // **Not every row at its top.** Two of them cost more than the
+            // eye gets back, measured on a GTX 1050 Ti in the leaves pass
+            // (`engine::lod`, the 2026-10-03 rounds): MSAA 8 against 4 is
+            // 0.4 ms for edges a 4x resolve already smooths, and relief past
+            // four chunks is 0.8 ms for fine relief nobody makes out that far.
+            // The owner left the call to us ("сейчас есть настройки, которые
+            // не особо влияют на графику, но на ультра выкручены в максимум").
+            // Shadows stay: they are 1.6 ms and the whole of the light.
             Preset::Ultra => Graphics {
                 render_distance_chunks: MAX_RENDER_DISTANCE,
                 resolution_scale: Some(1.0),
-                msaa: 8,
+                msaa: PRESET_MSAA,
                 anisotropy: 16,
                 shadows: Mode::Soft,
                 shadow_distance: 192.0,
+                // Twice the 4096 it was: 256 MB of depth, the price of an
+                // edge a 192-block reach would otherwise blur.
+                shadow_resolution: 8192,
                 plant_shadows: PlantShadows::All,
                 fire_shadows: FireShadows::All,
                 lighting: Light::High,
                 block_shade: true,
-                sky_scale: 1,
-                fog_enabled: true,
+                ground_variation: true,
+                heat_haze: true,
+                water_reflections: crate::engine::water::Reflections::Full.offered_or_below(cfg!(target_os = "android")),
+                // The owner's line: the shine starts at ULTRA, and never on a
+                // phone, where the screen it marches is not copied.
+                block_shine: !cfg!(target_os = "android"),
+                sun_effects: crate::engine::sun_fx::SunEffects::Rays,
+                sky_scale: 0,
                 ambient_occlusion: 0.6,
                 detail_distance: 1.0,
                 lod_distance_chunks: 0,
                 lod_quality: Lod::Fine,
                 cloudiness: 0.45,
-                transparent_leaves_chunks: crate::engine::lod::LEAVES_SEE_THROUGH_EVERYWHERE,
-                relief_chunks: 8,
-                grass_density: Density::Lush,
+                transparent_leaves_chunks: 8,
+                relief_chunks: 4,
+                grass_reach: Reach::Far,
                 wind_sway: Sway::Full,
+                curvature: crate::engine::curvature::Curvature::AsIs,
             },
         }
     }
@@ -2022,6 +2876,32 @@ impl Preset {
 }
 
 impl ClientSettings {
+    /// What the СОЛНЦЕ row should read in a file written before it existed:
+    /// the step of whichever preset the rest of the file matches with it.
+    /// See `parse`.
+    ///
+    /// **A set of the player's own goes by the light row**, on a desktop:
+    /// the Balanced and High light are HIGH's and ULTRA's, and a player who
+    /// chose either by hand -- every row near the top, eight samples where
+    /// ULTRA has four -- is the player the shafts were made for, and would
+    /// otherwise be the one player who never sees them. A phone keeps its
+    /// default whatever its light says: nothing over a phone's frame that
+    /// nobody there asked for.
+    pub fn sun_effects_before_the_row(&self) -> crate::engine::sun_fx::SunEffects {
+        let mut probe = self.clone();
+        for preset in Preset::CHOOSABLE {
+            probe.sun_effects = preset.graphics().sun_effects;
+            if Preset::of(&probe) == preset {
+                return probe.sun_effects;
+            }
+        }
+        if cfg!(target_os = "android") || self.lighting == crate::engine::lighting::Quality::Simple {
+            default_sun_effects()
+        } else {
+            crate::engine::sun_fx::SunEffects::Rays
+        }
+    }
+
     /// The graphics rows as they stand. See [`Graphics`].
     pub fn graphics(&self) -> Graphics {
         Graphics {
@@ -2031,12 +2911,17 @@ impl ClientSettings {
             anisotropy: self.anisotropy,
             shadows: self.shadows,
             shadow_distance: self.shadow_distance,
+            shadow_resolution: self.shadow_resolution,
             plant_shadows: self.plant_shadows,
             fire_shadows: self.fire_shadows,
             lighting: self.lighting,
             block_shade: self.block_shade,
+            ground_variation: self.ground_variation,
+            heat_haze: self.heat_haze,
+            water_reflections: self.water_reflections,
+            block_shine: self.block_shine,
+            sun_effects: self.sun_effects,
             sky_scale: self.sky_scale,
-            fog_enabled: self.fog_enabled,
             ambient_occlusion: self.ambient_occlusion,
             detail_distance: self.detail_distance,
             lod_distance_chunks: self.lod_distance_chunks,
@@ -2044,8 +2929,9 @@ impl ClientSettings {
             cloudiness: self.cloudiness,
             transparent_leaves_chunks: self.transparent_leaves_chunks,
             relief_chunks: self.relief_chunks,
-            grass_density: self.grass_density,
+            grass_reach: self.grass_reach,
             wind_sway: self.wind_sway,
+            curvature: self.curvature,
         }
     }
 
@@ -2065,12 +2951,17 @@ impl ClientSettings {
             anisotropy,
             shadows,
             shadow_distance,
+            shadow_resolution,
             plant_shadows,
             fire_shadows,
             lighting,
             block_shade,
+            ground_variation,
+            heat_haze,
+            water_reflections,
+            block_shine,
+            sun_effects,
             sky_scale,
-            fog_enabled,
             ambient_occlusion,
             detail_distance,
             lod_distance_chunks,
@@ -2078,8 +2969,9 @@ impl ClientSettings {
             cloudiness,
             transparent_leaves_chunks,
             relief_chunks,
-            grass_density,
+            grass_reach,
             wind_sway,
+            curvature,
         } = graphics;
         self.render_distance_chunks = render_distance_chunks;
         self.resolution_scale = resolution_scale;
@@ -2087,12 +2979,17 @@ impl ClientSettings {
         self.anisotropy = anisotropy;
         self.shadows = shadows;
         self.shadow_distance = shadow_distance;
+        self.shadow_resolution = shadow_resolution;
         self.plant_shadows = plant_shadows;
         self.fire_shadows = fire_shadows;
         self.lighting = lighting;
         self.block_shade = block_shade;
+        self.ground_variation = ground_variation;
+        self.heat_haze = heat_haze;
+        self.water_reflections = water_reflections;
+        self.block_shine = block_shine;
+        self.sun_effects = sun_effects;
         self.sky_scale = sky_scale;
-        self.fog_enabled = fog_enabled;
         self.ambient_occlusion = ambient_occlusion;
         self.detail_distance = detail_distance;
         self.lod_distance_chunks = lod_distance_chunks;
@@ -2100,8 +2997,9 @@ impl ClientSettings {
         self.cloudiness = cloudiness;
         self.transparent_leaves_chunks = transparent_leaves_chunks;
         self.relief_chunks = relief_chunks;
-        self.grass_density = grass_density;
+        self.grass_reach = grass_reach;
         self.wind_sway = wind_sway;
+        self.curvature = curvature;
     }
 }
 
@@ -2169,6 +3067,16 @@ impl ClientSettings {
             // ...and at which scale: an old world keeps the one its
             // buildings stand on.
             world_scale: world.scale,
+            // ...and, on a planet, how long its lap is.
+            world_planet: world.planet,
+            // ...and, if it was landed from orbit, where.
+            world_landing: world.landing,
+            // ...and how often its ground moves, which the form asked.
+            ground_events: world.ground_events,
+            // ...and how thick its meadow grows, which the form asked too:
+            // the server sends it in `Welcome`, so a world's own player and
+            // a guest on it see the same meadow.
+            grass_density: world.grass,
             max_players: 4,
             // **Eight times what a shared server sends.**
             //
@@ -2260,6 +3168,10 @@ impl ClientSettings {
         // `engine::opt::view_distance`.
         self.render_distance_chunks = crate::engine::opt::view_distance(self.render_distance_chunks);
         self.render_distance_chunks = self.render_distance_chunks.clamp(1, MAX_RENDER_DISTANCE);
+        // A desktop's file on a phone: the screen's reflection and the
+        // mirror are never offered there (`Reflections::offered`), and a
+        // step the row cannot show is a row that cannot be stepped back.
+        self.water_reflections = self.water_reflections.offered_or_below(cfg!(target_os = "android"));
         // To the nearest stop the row can show, and NaN to the default: a
         // hand-edited radius of zero is a shadow picture of nothing, and
         // one of a thousand is a texel the size of a house.
@@ -2272,6 +3184,13 @@ impl ClientSettings {
         } else {
             default_shadow_distance()
         };
+        // To the nearest step the row shows: a hand-edited 3000 is not a
+        // size the card is asked for.
+        self.shadow_resolution = SHADOW_RESOLUTIONS
+            .iter()
+            .copied()
+            .min_by_key(|r| r.abs_diff(self.shadow_resolution))
+            .unwrap_or_else(default_shadow_resolution);
         // A hand-edited share, so NaN as well as the range: this one
         // multiplies a window size and the product configures a
         // swapchain, and a swapchain asked for NaN pixels is a
@@ -2363,19 +3282,26 @@ impl ClientSettings {
             4..=7 => 4,
             _ => 8,
         };
-        self.sky_scale = self.sky_scale.clamp(1, 4);
+        self.sky_scale = self.sky_scale.min(4);
         // Half size is the smallest anybody could still read; four
         // times is one letter filling a phone. Outside that the player
         // cannot get back to the settings screen to undo it, which is
         // the only thing a clamp on a hand-editable file has to
-        // prevent.
+        // prevent. **Not lowered for a phone**: a phone's 0.5 was inert,
+        // not too high -- every step under its default was drawn as the
+        // default -- and it means something now (`widgets::phone_share`).
         self.ui_scale = if self.ui_scale.is_finite() {
-            self.ui_scale.clamp(0.5, 4.0)
+            self.ui_scale.clamp(crate::ui::widgets::SMALLEST_SIZE, 4.0)
         } else {
             1.0
         };
-        self.mesh_budget_ms = self.mesh_budget_ms.clamp(0.5, 33.0);
-        self.chunk_budget_ms = self.chunk_budget_ms.clamp(0.5, 33.0);
+        self.button_opacity = if self.button_opacity.is_finite() {
+            self.button_opacity.clamp(BUTTON_OPACITY_RANGE.0, BUTTON_OPACITY_RANGE.1)
+        } else {
+            default_button_opacity()
+        };
+        self.mesh_budget_ms = if self.mesh_budget_ms.is_finite() { self.mesh_budget_ms.clamp(0.5, 33.0) } else { 4.0 };
+        self.chunk_budget_ms = if self.chunk_budget_ms.is_finite() { self.chunk_budget_ms.clamp(0.5, 33.0) } else { 3.0 };
         self.worker_threads = self.worker_threads.min(64);
         self.window_width = self.window_width.clamp(320, 7680);
         self.window_height = self.window_height.clamp(240, 4320);
@@ -2424,14 +3350,33 @@ impl ClientSettings {
 
     fn parse(text: &str, path: &str) -> Self {
         match toml::from_str::<Self>(text) {
-            Ok(settings) => {
+            Ok(mut settings) => {
                 println!("loaded {path}");
+                // **A file from before the СОЛНЦЕ row** is read as the step
+                // of the preset it matches, not as the machine's default:
+                // the default is MEDIUM's glare, and a file that was ULTRA
+                // field for field would come back as ULTRA with the glare
+                // only -- СВОЙ, on a screen the player never touched.
+                let has_row = toml::from_str::<toml::Table>(text).is_ok_and(|table| table.contains_key("sun_effects"));
+                if !has_row {
+                    settings.sun_effects = settings.sun_effects_before_the_row();
+                }
+                settings.settle_the_planet_style(text);
                 settings
             }
             Err(e) => {
                 eprintln!("{path} is invalid ({e}), using defaults");
                 Self::default()
             }
+        }
+    }
+
+    /// **A file from before the chart was the default** opens on the chart
+    /// unless it chose something else: see `planet_style_chosen`.
+    fn settle_the_planet_style(&mut self, text: &str) {
+        let has_flag = toml::from_str::<toml::Table>(text).is_ok_and(|table| table.contains_key("planet_style_chosen"));
+        if !has_flag && !self.planet_style_chosen && self.planet_style == crate::ui::orbit::PlanetStyle::Pixels {
+            self.planet_style = crate::ui::orbit::PlanetStyle::Chart;
         }
     }
 
@@ -2445,889 +3390,9 @@ impl ClientSettings {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The mods folder is looked for where the game is, not where the
-    /// game happens to have been started from.
-    ///
-    /// A bare `mods` is read against the working directory, and a game
-    /// launched from a shortcut, a file manager or a store client has
-    /// whatever working directory the launcher felt like -- usually not
-    /// the folder holding the executable. The symptom is the worst kind
-    /// there is: a mod installed correctly, in the right folder, that
-    /// the game never mentions and cannot be told about.
-    #[test]
-    fn the_mods_folder_is_found_beside_the_game_rather_than_beside_the_shortcut() {
-        let found = resolve_mods_dir();
-        assert!(
-            found.is_absolute() || found == std::path::Path::new("mods"),
-            "either a real location or the honest fallback, not something in between: {}",
-            found.display()
-        );
-        // Running the tests, the repository's own `mods/` is there, so
-        // this must have resolved to a real folder rather than to the
-        // fallback.
-        assert!(
-            found.is_dir(),
-            "the repository has a mods folder and this did not find it: {}",
-            found.display()
-        );
-    }
-
-    /// A moved button is still moved after the game is shut.
-    ///
-    /// **The half that was missing.** `TouchLayout` had a `Default`
-    /// written out so RESET had somewhere to go back to, and a
-    /// `same_as` so a screen could tell a changed arrangement from an
-    /// untouched one -- and nothing ever stored one. The frame loop
-    /// asked for `TouchLayout::default()` outright, so the arrangement
-    /// could not be changed, and could not have been given a screen to
-    /// change it on, because there was nowhere for the answer to live.
-    ///
-    /// Round-tripped through the file rather than compared in memory:
-    /// what broke here would break in `serde`, not in the struct.
-    #[test]
-    fn a_moved_thumb_control_survives_being_written_down() {
-        let mut settings = ClientSettings::default();
-        let shipped = settings.touch_layout;
-        settings.touch_layout.buttons[0].inset = (0.31, 0.29);
-        settings.touch_layout.buttons[0].corner = Corner::TopLeft;
-        settings.touch_layout.stick.width = 0.21;
-
-        let written = toml::to_string(&settings).expect("settings must serialise");
-        let read: ClientSettings = toml::from_str(&written).expect("and parse back");
-
-        assert!(
-            !read.touch_layout.same_as(&shipped),
-            "the arrangement came back as the one that shipped",
-        );
-        assert!(
-            read.touch_layout.same_as(&settings.touch_layout),
-            "the arrangement did not survive the file",
-        );
-    }
-
-    /// A file written before any of this opens, and opens on the
-    /// arrangement the game shipped with.
-    ///
-    /// Every player's settings file is one of these, so this is not a
-    /// corner case -- it is the first launch after the update.
-    #[test]
-    fn a_settings_file_with_no_arrangement_in_it_gets_the_one_that_shipped() {
-        let read: ClientSettings =
-            toml::from_str("username = \"кто-то\"
-").expect("an old file must still parse");
-        assert_eq!(read.username, "кто-то");
-        assert!(
-            read.touch_layout.same_as(&TouchLayout::default()),
-            "an old file came back with an arrangement nobody chose",
-        );
-    }
-
-    /// The word on the modifier is one a phone player can read.
-    ///
-    /// `key_name` calls it `L SHIFT`, which names a key that glass does
-    /// not have a second of. See [`Emits::label`].
-    #[test]
-    fn the_modifier_button_is_labelled_for_the_glass_and_not_for_a_keyboard() {
-        assert_eq!(Emits::Key(crate::platform::Key::ShiftLeft).label(), "SHIFT");
-    }
-
-    /// A phone in Russian names its places in Russian, and every word on
-    /// the glass in every language is one the font can draw. The key names
-    /// stay what the key is called. See [`Emits::label_in`].
-    #[test]
-    fn a_thumb_button_names_its_place_in_the_players_language() {
-        use crate::platform::Key;
-        use crate::ui::lang::Language;
-        assert_eq!(Emits::Key(Key::KeyM).label_in(Language::Russian), "КАРТА");
-        assert_eq!(Emits::Key(Key::KeyI).label_in(Language::English), Emits::Key(Key::KeyI).label());
-        assert_eq!(Emits::Key(Key::ShiftLeft).label_in(Language::Russian), "SHIFT");
-        for language in Language::ALL.iter().copied() {
-            for emits in [Emits::Mine, Emits::Place, Emits::More]
-                .into_iter()
-                .chain([Key::Escape, Key::Enter, Key::Space, Key::KeyI, Key::KeyM, Key::ShiftLeft].map(Emits::Key))
-            {
-                let word = emits.label_in(language);
-                assert!(!word.is_empty(), "{emits:?} says nothing in {language:?}");
-                for c in word.chars() {
-                    assert!(crate::engine::texture::GLYPHS.contains(c), "{c:?} of {word:?} is not in the font");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn the_background_scene_is_stored_by_name_and_survives_sanitising() {
-        // The value goes on the settings screen as well as into the
-        // file, so it has to be a word in both places -- an earlier
-        // version of this row held a block *id* stringified, and a
-        // fresh install showed a numeral where a word goes.
-        let fresh = ClientSettings::default();
-        assert_eq!(fresh.menu_background_scene, MENU_SCENE_ANY);
-        assert_eq!(fresh.menu_background_place(), None, "random is not a place");
-        // Sanitising leaves a good value alone rather than rewriting it.
-        let mut same = fresh.clone();
-        same.sanitize();
-        assert_eq!(same.menu_background_scene, fresh.menu_background_scene);
-        for place in Place::ALL {
-            let mut chosen = ClientSettings {
-                menu_background_scene: place.name().to_string(),
-                ..Default::default()
-            };
-            chosen.sanitize();
-            assert_eq!(chosen.menu_background_place(), Some(place));
-        }
-    }
-
-    #[test]
-    fn fog_scales_with_render_distance() {
-        let s = ClientSettings::default();
-        let (near_start, near_end) = s.fog_range(4);
-        let (far_start, far_end) = s.fog_range(12);
-        assert!(far_start > near_start && far_end > near_end);
-        assert!(near_start < near_end, "fog must start before it ends");
-    }
-
-    #[test]
-    fn a_nonsense_config_is_clamped_not_obeyed() {
-        let mut s = ClientSettings {
-            render_distance_chunks: 9999,
-            fov_degrees: 0.0,
-            fog_start_share: 5.0,
-            mesh_budget_ms: -3.0,
-            ..Default::default()
-        };
-        s.clamp();
-        assert!(s.render_distance_chunks <= 24);
-        assert!(s.fov_degrees >= 30.0);
-        assert!(s.fog_start_share < 1.0, "a fog that begins where the world ends is a wall");
-        let mut nan = ClientSettings { fog_start_share: f32::NAN, ..Default::default() };
-        nan.clamp();
-        assert!(nan.fog_start_share.is_finite());
-        assert!(s.mesh_budget_ms > 0.0);
-    }
-
-    #[test]
-    fn a_settings_file_saved_before_the_last_button_still_loads_and_gains_it() {
-        // The seventh thumb button arrived with the journal and the
-        // eighth with the modifier that stands in for shift, and this is
-        // the first launch after either: a file written with one fewer
-        // must keep what the player set and grow the new one where it
-        // ships -- the alternative is the whole file replaced by
-        // defaults, language and keys included.
-        //
-        // **Against the arrangement rather than against a named key**,
-        // which is what it used to do: the assertion said the last
-        // button is `M`, so the day an eighth was appended a test about
-        // old files went red for a reason that had nothing to do with
-        // old files.
-        let mut settings = ClientSettings {
-            username: "old hand".to_string(),
-            ..ClientSettings::default()
-        };
-        settings.touch_layout.buttons[0].inset = (0.3, 0.4);
-        let mut value = toml::Value::try_from(&settings).expect("a value");
-        value
-            .get_mut("touch_layout")
-            .and_then(|layout| layout.get_mut("buttons"))
-            .and_then(|buttons| buttons.as_array_mut())
-            .expect("the buttons are a list")
-            .pop();
-        let text = toml::to_string(&value).expect("written");
-        let read: ClientSettings = toml::from_str(&text).expect("a six-button file must still parse");
-        assert_eq!(read.username, "old hand", "the rest of the file was thrown away");
-        assert_eq!(read.touch_layout.buttons[0].inset, (0.3, 0.4), "the player's arrangement was lost");
-        let last = TouchLayout::BUTTONS - 1;
-        assert!(
-            read.touch_layout.buttons[last].same_as(&TouchLayout::default().buttons[last]),
-            "the new button did not arrive where it ships"
-        );
-    }
-
-    #[test]
-    fn partial_config_keeps_defaults() {
-        let parsed: ClientSettings = toml::from_str("username = \"shamkhan\"").unwrap();
-        assert_eq!(parsed.username, "shamkhan");
-        assert!(parsed.fog_enabled);
-    }
-
-    fn test_world() -> crate::logic::worlds::World {
-        crate::logic::worlds::World {
-            name: "Test".to_string(),
-            seed: Some(77),
-            preset: primitive_shared::worldgen::Preset::Normal,
-            zone: primitive_shared::worldgen::Zone::Temperate,
-            scale: primitive_shared::worldgen::Scale::Earth,
-            world_time: None,
-            bytes: 0,
-            directory: std::path::PathBuf::from("saves/test"),
-            last_played: 0,
-        }
-    }
-
-    #[test]
-    fn a_singleplayer_world_is_not_reachable_from_the_network() {
-        // Binding 0.0.0.0 would quietly turn "playing alone" into
-        // "hosting a public server".
-        let server = ClientSettings::default().singleplayer_server(&test_world());
-        assert!(
-            server.bind_addr.starts_with("127.0.0.1:"),
-            "bound to {}",
-            server.bind_addr
-        );
-        assert!(
-            server.bind_addr.ends_with(":0"),
-            "should let the OS pick the port so two copies can run at once"
-        );
-    }
-
-    #[test]
-    fn in_singleplayer_the_render_distance_row_is_the_distance_drawn() {
-        // **A render distance of 24 that looked like ten.** The local
-        // server had a view distance of its own -- LOCAL WORLD DISTANCE,
-        // ten by default -- and the client draws the smaller of what it
-        // asks for and what `Welcome` says is streamed. So the row read 24
-        // and ten chunks were drawn. Stated as that same `min` over every
-        // value the row can hold, so no second number can come back in
-        // under it.
-        for wanted in 1..=MAX_RENDER_DISTANCE {
-            let settings = ClientSettings {
-                render_distance_chunks: wanted,
-                ..ClientSettings::default()
-            };
-            let cap = settings.singleplayer_server(&test_world()).view_distance_chunks;
-            assert_eq!(
-                settings.render_distance_chunks.min(cap.max(1)),
-                wanted,
-                "the row says {wanted} and the local server streams {cap}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_file_with_the_old_local_world_distance_still_draws_what_its_row_says() {
-        // The player's own file: 24 in the row and a leftover local
-        // distance. It has to open, and the leftover has to mean nothing.
-        let mut parsed: ClientSettings = toml::from_str(
-            "render_distance_chunks = 24\nsingleplayer_view_distance_chunks = 10\n",
-        )
-        .expect("a file from before the row went must still parse");
-        parsed.sanitize();
-        let cap = parsed.singleplayer_server(&test_world()).view_distance_chunks;
-        assert_eq!(parsed.render_distance_chunks.min(cap), 24);
-    }
-
-    #[test]
-    fn a_singleplayer_world_runs_no_plugins_and_no_anticheat() {
-        let server = ClientSettings::default().singleplayer_server(&test_world());
-        assert!(server.plugin_dir.is_empty());
-        assert!(!server.anticheat.enabled);
-    }
-
-    #[test]
-    fn the_world_supplies_its_own_seed_and_folder() {
-        // Not the client config: two worlds must keep their own terrain.
-        let server = ClientSettings::default().singleplayer_server(&test_world());
-        assert_eq!(server.world_seed, 77);
-        assert!(server.world_dir.contains("test"));
-        assert_eq!(server.server_name, "Test");
-    }
-
-    #[test]
-    fn the_world_supplies_its_own_type_as_well_as_its_seed() {
-        // The other half of what a world is. A test world whose preset
-        // did not reach the server is a test world that generates
-        // ordinary terrain and drops the player wherever the noise puts
-        // them, with a `world.toml` that still says "test".
-        use primitive_shared::worldgen::Preset;
-        let showcase = crate::logic::worlds::World {
-            preset: Preset::Test,
-            ..test_world()
-        };
-        let server = ClientSettings::default().singleplayer_server(&showcase);
-        assert_eq!(server.world_preset, Preset::Test);
-        assert_eq!(
-            ClientSettings::default()
-                .singleplayer_server(&test_world())
-                .world_preset,
-            Preset::Normal
-        );
-    }
-
-    #[test]
-    fn a_world_with_no_recorded_seed_falls_back_to_the_configured_one() {
-        // The layout from before worlds had metadata genuinely didn't
-        // record a seed, and that default is what generated it.
-        let client = ClientSettings {
-            singleplayer_seed: 4242,
-            ..Default::default()
-        };
-        let legacy = crate::logic::worlds::World {
-            seed: None,
-            ..test_world()
-        };
-        assert_eq!(client.singleplayer_server(&legacy).world_seed, 4242);
-    }
-
-    #[test]
-    fn worlds_are_saved_somewhere_of_their_own() {
-        // The standalone server defaults to `world/` in the working
-        // directory, and the client is normally run from the same one.
-        let client = ClientSettings::default();
-        let server_default = primitive_server::settings::ServerSettings::default();
-        assert_ne!(client.singleplayer_world_dir, server_default.world_dir);
-        assert!(!client.singleplayer_world_dir.is_empty());
-    }
-
-    #[test]
-    fn an_unknown_background_scene_falls_back_instead_of_failing() {
-        // The name comes from a file a person can edit. A typo should
-        // give some place or other, not an empty screen.
-        let mut s = ClientSettings {
-            menu_background_scene: "cheese".to_string(),
-            ..Default::default()
-        };
-        assert_eq!(s.menu_background_place(), None);
-        s.sanitize();
-        assert_eq!(
-            s.menu_background_scene, MENU_SCENE_ANY,
-            "the file should be corrected"
-        );
-    }
-
-    #[test]
-    fn a_settings_file_from_before_the_menu_had_a_world_behind_it_still_opens() {
-        // **The upgrade path, and the reason this test exists.** Every
-        // installed copy of the game has `menu_background_block` in its
-        // file, and that row is gone: it chose which block to tile, and
-        // there is no tiling any more. A file naming one has to load,
-        // keep every other setting in it, and quietly land on `random`
-        // -- not fail to parse and hand the player back the defaults,
-        // which would silently reset their language and their key
-        // bindings along with it.
-        let old = r#"
-username = "somebody"
-menu_background = true
-menu_background_block = "cobblestone"
-fov_degrees = 95.0
-"#;
-        let mut parsed: ClientSettings = toml::from_str(old).expect("an old file must parse");
-        parsed.sanitize();
-        assert_eq!(parsed.username, "somebody");
-        assert_eq!(parsed.fov_degrees, 95.0);
-        assert!(parsed.menu_background);
-        assert_eq!(parsed.menu_background_scene, MENU_SCENE_ANY);
-    }
-
-    #[test]
-    fn the_menu_opens_on_a_world_unless_the_player_turns_it_off() {
-        // The switch is what a weak phone needs, and the default is
-        // what the game says about itself on the first screen. It was
-        // off while the backdrop was tiled wallpaper -- a legibility
-        // cost that bought nothing. See `logic::menu_scene`.
-        assert!(ClientSettings::default().menu_background);
-    }
-
-    #[test]
-    fn settings_edited_in_game_are_clamped_the_same_way_a_file_is() {
-        // The settings screen writes these fields directly, so nonsense
-        // typed into it has to be caught by the same limits.
-        let mut s = ClientSettings {
-            render_distance_chunks: 999,
-            fov_degrees: 5.0,
-            mouse_sensitivity: 100.0,
-            ..Default::default()
-        };
-        s.sanitize();
-        assert!(s.render_distance_chunks <= 24);
-        assert!(s.fov_degrees >= 30.0);
-        assert!(s.mouse_sensitivity <= 0.05);
-    }
-}
+#[path = "settings_tests.rs"]
+mod tests;
 
 #[cfg(test)]
-mod file_tests {
-    use super::*;
-
-    #[test]
-    fn the_client_and_server_no_longer_share_a_filename() {
-        // Regression: both binaries used "settings.toml" in the working
-        // directory, so running them from the same folder meant each
-        // overwrote the other's config with its own defaults.
-        assert_ne!(SETTINGS_PATH, "settings.toml");
-        assert_eq!(SETTINGS_PATH, "client_settings.toml");
-    }
-
-    #[test]
-    fn an_old_settings_file_still_parses() {
-        // Migration path: the legacy file is read with the same parser,
-        // so an upgrading player keeps their tweaks.
-        let legacy = "server_addr = \"10.0.0.5:7878\"\nfov_degrees = 95.0\n";
-        let parsed = ClientSettings::parse(legacy, LEGACY_SETTINGS_PATH);
-        assert_eq!(parsed.server_addr, "10.0.0.5:7878");
-        assert_eq!(parsed.fov_degrees, 95.0);
-    }
-
-    #[test]
-    fn a_broken_file_falls_back_instead_of_refusing_to_start() {
-        let parsed = ClientSettings::parse("this is not toml {{{", SETTINGS_PATH);
-        assert_eq!(parsed.server_addr, ClientSettings::default().server_addr);
-    }
-
-    #[test]
-    fn a_file_written_before_a_setting_existed_keeps_the_old_look() {
-        // Every setting added later needs a `serde` default, and the
-        // default has to be what the game did before it existed --
-        // otherwise upgrading silently changes the picture. Leaves are
-        // the case in hand: they have always been see-through.
-        let old = "server_addr = \"127.0.0.1:7878\"
-";
-        let mut parsed = ClientSettings::parse(old, SETTINGS_PATH);
-        parsed.clamp();
-        assert!(
-            parsed.transparent_leaves_chunks > 0,
-            "upgrading turned the canopy solid"
-        );
-        assert!(parsed.relief_chunks > 0, "upgrading laid every stone flat");
-    }
-
-    #[test]
-    fn a_player_who_turned_the_canopy_solid_keeps_it_solid_after_the_switch_became_a_distance() {
-        // `transparent_leaves = false` is what the old switch wrote. Read
-        // as a default it would quietly make a weak machine's canopy
-        // see-through again -- the frames it was turned off to win.
-        let mut off = ClientSettings::parse("transparent_leaves = false\n", SETTINGS_PATH);
-        off.clamp();
-        assert_eq!(off.transparent_leaves_chunks, 0);
-        let mut on = ClientSettings::parse("transparent_leaves = true\n", SETTINGS_PATH);
-        on.clamp();
-        assert_eq!(on.transparent_leaves_chunks, default_transparent_leaves_chunks());
-        // ...and it is never written back, so it is read once.
-        let text = toml::to_string_pretty(&off).expect("settings should serialise");
-        assert!(!text.contains("transparent_leaves ="), "the old switch was written back:\n{text}");
-    }
-
-    #[test]
-    fn a_hand_edited_leaf_or_stone_distance_lands_on_a_stop_the_row_can_show() {
-        let mut odd = ClientSettings::parse("transparent_leaves_chunks = 7\nrelief_chunks = -3\n", SETTINGS_PATH);
-        odd.clamp();
-        assert!(TRANSPARENT_LEAVES_STOPS.contains(&odd.transparent_leaves_chunks));
-        assert_eq!(odd.relief_chunks, 0);
-        let mut far = ClientSettings::parse("transparent_leaves_chunks = 2147483647\nrelief_chunks = 40\n", SETTINGS_PATH);
-        far.clamp();
-        assert_eq!(far.transparent_leaves_chunks, crate::engine::lod::LEAVES_SEE_THROUGH_EVERYWHERE);
-        assert_eq!(far.relief_chunks, 8);
-    }
-
-    #[test]
-    // Written field by field on purpose: the point of the test is that
-    // *each* one round-trips, and a struct literal would silently keep
-    // passing when a new field is added.
-    #[allow(clippy::field_reassign_with_default)]
-    fn every_setting_survives_being_written_and_read_back() {
-        // The screen edits these and the file stores them; a setting
-        // that does not round-trip is one that resets itself whenever
-        // the player restarts.
-        // Written field by field on purpose: the point of the test is
-        // that *each* one round-trips, and a struct literal would
-        // silently keep passing when a new field is added.
-        let mut settings = ClientSettings::default();
-        settings.transparent_leaves_chunks = 3;
-        settings.relief_chunks = 0;
-        settings.shadows = crate::engine::shadow::Mode::Hard;
-        settings.lighting = crate::engine::lighting::Quality::High;
-        settings.fog_enabled = false;
-        settings.anisotropy = 8;
-        settings.msaa = 2;
-        settings.render_distance_chunks = 12;
-        settings.sky_scale = 2;
-
-        let text = toml::to_string_pretty(&settings).expect("settings should serialise");
-        let parsed = ClientSettings::parse(&text, SETTINGS_PATH);
-        assert_eq!(parsed.transparent_leaves_chunks, 3, "the see-through leaf distance reset itself");
-        assert_eq!(parsed.relief_chunks, 0, "flat stones came back with a thickness");
-        assert_eq!(parsed.shadows, crate::engine::shadow::Mode::Hard, "hard shadows came back as something else");
-        assert_eq!(parsed.lighting, crate::engine::lighting::Quality::High, "the lighting step reset itself");
-        assert!(!parsed.fog_enabled);
-        assert_eq!(parsed.anisotropy, 8);
-        assert_eq!(parsed.msaa, 2);
-        assert_eq!(parsed.render_distance_chunks, 12);
-        assert_eq!(parsed.sky_scale, 2);
-    }
-
-    /// **A settings file for each step, so a step can be measured.**
-    ///
-    /// ```text
-    /// PRESET_FILES=C:/absolute/dir cargo test -p primitive_client --lib \
-    ///     the_preset_files_for_measuring -- --ignored --nocapture
-    /// ```
-    ///
-    /// The steps are a table in this file and the benchmark is a whole game
-    /// reading `client_settings.toml`, and the way those two meet without
-    /// anybody typing nineteen numbers five times is for the table to write
-    /// the file. Copy one over `client_settings.toml` and run
-    /// `PRIMITIVE_AUTOSTART=night PRIMITIVE_BENCH=60 PRIMITIVE_VSYNC=0`.
-    ///
-    /// A tool rather than an assertion: what it writes is checked by
-    /// `every_step_survives_being_written_down_and_read_back`, which is the
-    /// same round trip without the disk.
-    #[test]
-    #[ignore = "a tool: writes a settings file per preset to PRESET_FILES"]
-    fn the_preset_files_for_measuring() {
-        let out = std::env::var("PRESET_FILES").unwrap_or_else(|_| ".".to_string());
-        std::fs::create_dir_all(&out).expect("output directory");
-        for preset in Preset::CHOOSABLE {
-            let mut settings = ClientSettings::default();
-            settings.set_graphics(preset.graphics());
-            // The conditions the measurement is taken under, and the same
-            // for every step: the frame rate uncapped and the console line
-            // printing. See CLAUDE.md, "vsync = true caps the frame rate
-            // and hides everything".
-            settings.window_width = 1920;
-            settings.window_height = 1080;
-            settings.vsync = false;
-            settings.fullscreen = false;
-            settings.debug_overlay_on_start = true;
-            settings.sanitize();
-            assert_eq!(Preset::of(&settings), preset, "the file would not be the step it claims to be");
-            let name = format!("{out}/client_settings.{preset:?}.toml").to_lowercase();
-            std::fs::write(&name, toml::to_string_pretty(&settings).expect("serialise")).expect("write");
-            println!("{name}");
-        }
-    }
-
-    /// **The row must be invisible on the day it ships.**
-    ///
-    /// A preset that named no step for the settings a player already has
-    /// would greet every one of them with СВОЙ -- which is true, and useless,
-    /// and looks like the row is broken. So the two middle steps are the two
-    /// defaults the game ships, field for field: MEDIUM on a desktop, LOW on
-    /// a phone. Read `Preset::graphics` if this goes red; it is the table
-    /// that has drifted from `ClientSettings::default`, or the default that
-    /// has moved without the table.
-    #[test]
-    fn the_two_middle_steps_are_the_defaults_this_machine_already_had() {
-        let shipped = Preset::of(&ClientSettings::default());
-        assert_ne!(shipped, Preset::Custom, "a fresh install is on no named set at all");
-        let wanted = if cfg!(target_os = "android") { Preset::Low } else { Preset::Medium };
-        assert_eq!(shipped, wanted, "this machine's defaults are not the step they are meant to be");
-        assert_eq!(Preset::shipped(), shipped, "the row would step out of СВОЙ onto a different set from the one that shipped");
-        // ...and the *other* middle step is the other platform's, which is
-        // the half of the claim this machine cannot check by running: the
-        // five fields below are every one the two defaults differ in, so if
-        // one of them stops differing the two steps have quietly become one.
-        let (low, medium) = (Preset::Low.graphics(), Preset::Medium.graphics());
-        assert_eq!(
-            (low.resolution_scale.is_none(), low.msaa, low.anisotropy, low.block_shade),
-            (true, 1, 1, false),
-            "LOW is no longer the phone's default"
-        );
-        assert_eq!((medium.resolution_scale, medium.msaa, medium.anisotropy, medium.block_shade), (Some(1.0), 4, 4, true), "MEDIUM is no longer the desktop's default");
-    }
-
-    #[test]
-    fn every_step_is_a_different_picture_from_the_one_beside_it() {
-        // Named lists are cheap to write and easy to write twice over; two
-        // steps that differ in nothing are a menu offering the player a
-        // choice that does nothing.
-        for (at, preset) in Preset::CHOOSABLE.iter().enumerate() {
-            for other in &Preset::CHOOSABLE[at + 1..] {
-                assert_ne!(preset.graphics(), other.graphics(), "{preset:?} and {other:?} are the same set of settings");
-            }
-        }
-        // And the order is the order the row walks: pressing right never
-        // asks for less world or a coarser sky.
-        for pair in Preset::CHOOSABLE.windows(2) {
-            let (cheap, dear) = (pair[0].graphics(), pair[1].graphics());
-            assert!(cheap.render_distance_chunks <= dear.render_distance_chunks, "{:?} draws more world than {:?}", pair[0], pair[1]);
-            assert!(cheap.sky_scale >= dear.sky_scale, "{:?} draws a finer sky than {:?}", pair[0], pair[1]);
-            assert!(cheap.detail_distance <= dear.detail_distance, "{:?} draws tufts further than {:?}", pair[0], pair[1]);
-            assert!(
-                cheap.grass_density.clumps() <= dear.grass_density.clumps(),
-                "{:?} draws a thicker meadow than {:?}",
-                pair[0],
-                pair[1]
-            );
-        }
-    }
-
-    #[test]
-    #[allow(clippy::field_reassign_with_default)]
-    fn a_set_writes_every_graphics_row_and_touches_nothing_else() {
-        // A screen the player has already arranged to their taste: none of
-        // these is about how well the world is drawn, and a preset that
-        // muted the music or unlocked the frame rate would be a row nobody
-        // dares press twice. See `settings::Graphics` for the list.
-        let mut arranged = ClientSettings::default();
-        arranged.username = "ingvar".to_string();
-        arranged.language = crate::ui::lang::Language::Russian;
-        arranged.vsync = false;
-        arranged.ui_scale = 1.35;
-        arranged.fov_degrees = 95.0;
-        arranged.mouse_sensitivity = 0.004;
-        arranged.master_volume = 0.15;
-        arranged.music_volume = 0.0;
-        arranged.menu_background = false;
-        arranged.view_bob = 0.3;
-        arranged.sanitize();
-        for preset in Preset::CHOOSABLE {
-            let mut trial = arranged.clone();
-            trial.set_graphics(preset.graphics());
-            trial.sanitize();
-            assert_eq!(trial.graphics(), preset.graphics(), "{preset:?} did not survive the clamp a hand-edited file goes through");
-            assert_eq!(Preset::of(&trial), preset, "{preset:?} does not read back as itself");
-            assert_eq!(trial.username, arranged.username, "{preset:?} renamed the player");
-            assert_eq!(trial.language, arranged.language, "{preset:?} changed the language");
-            assert_eq!(trial.vsync, arranged.vsync, "{preset:?} touched vsync");
-            assert_eq!(trial.ui_scale, arranged.ui_scale, "{preset:?} resized the interface");
-            assert_eq!(trial.fov_degrees, arranged.fov_degrees, "{preset:?} moved the field of view");
-            assert_eq!(trial.mouse_sensitivity, arranged.mouse_sensitivity, "{preset:?} changed how the view turns");
-            assert_eq!((trial.master_volume, trial.music_volume), (arranged.master_volume, arranged.music_volume), "{preset:?} changed the volume");
-            assert_eq!(trial.menu_background, arranged.menu_background, "{preset:?} turned the menu backdrop about");
-            assert_eq!(trial.view_bob, arranged.view_bob, "{preset:?} changed how the view bobs");
-            // `Keybinds` has no `PartialEq` and does not need one for this:
-            // what it is written to the file as is the whole of what it is.
-            assert_eq!(
-                toml::to_string(&trial.keybinds).expect("keys serialise"),
-                toml::to_string(&arranged.keybinds).expect("keys serialise"),
-                "{preset:?} rebound a key"
-            );
-        }
-    }
-
-    #[test]
-    fn every_step_survives_being_written_down_and_read_back() {
-        // The row is derived from the fields rather than stored, so a value
-        // the file rounds or the clamp moves is a set that reads as СВОЙ the
-        // next time the game opens -- with nothing at all to say why.
-        for preset in Preset::CHOOSABLE {
-            let mut settings = ClientSettings::default();
-            settings.set_graphics(preset.graphics());
-            settings.sanitize();
-            let text = toml::to_string_pretty(&settings).expect("settings should serialise");
-            let parsed = ClientSettings::parse(&text, SETTINGS_PATH);
-            assert_eq!(Preset::of(&parsed), preset, "{preset:?} came back from the file as something else");
-        }
-    }
-
-    #[test]
-    fn the_lowest_step_is_still_a_game_a_person_can_play() {
-        // "наибольшее число кадров при играбельной картинке": the world is
-        // visible, the water is visible, the night is still night. The first
-        // two are the render distance and the fog; the third is
-        // `ambient_light`, which is not a graphics field at all and which no
-        // preset may therefore reach -- that is the property being pinned
-        // here, because "make it cheap" and "make it bright enough to see"
-        // are exactly the two things that get confused.
-        let potato = Preset::Potato.graphics();
-        assert!(potato.render_distance_chunks >= 3, "the world ends inside the player's own build");
-        assert!(potato.fog_enabled, "with no fog the end of a four-chunk world is a wall");
-        assert!(potato.resolution_scale.is_some_and(|scale| scale >= RESOLUTION_SCALES[0]), "the lowest step draws fewer pixels than the row can step back to");
-        let mut trial = ClientSettings::default();
-        let (night, boost) = (trial.ambient_light, trial.block_light_boost);
-        trial.set_graphics(potato);
-        assert_eq!((trial.ambient_light, trial.block_light_boost), (night, boost), "the lowest step turned the lights up");
-    }
-
-    #[test]
-    fn shadows_are_off_until_the_player_asks_for_them() {
-        // Both roads to a settings struct: a fresh install, and a file
-        // from before the line existed. Either one arriving with shadows
-        // on would hand every player a second terrain pass they did not
-        // choose.
-        assert!(!ClientSettings::default().shadows.is_on(), "a fresh install has shadows on");
-        let old = "server_addr = \"127.0.0.1:7878\"\nfov_degrees = 80.0\n";
-        let parsed = ClientSettings::parse(old, SETTINGS_PATH);
-        assert!(!parsed.shadows.is_on(), "a file written before the setting opened with shadows on");
-    }
-
-    #[test]
-    fn a_file_from_when_shadows_were_a_switch_opens_with_the_shadows_it_had() {
-        // `shadows = true` was the soft shadows, the only ones there were.
-        // Read as anything but a step, it would be a parse error -- and a
-        // parse error is every setting in the file back at its default.
-        use crate::engine::shadow::Mode;
-        let base = "server_addr = \"127.0.0.1:7878\"\nfov_degrees = 83.0\n";
-        for (line, mode) in [("shadows = true", Mode::Soft), ("shadows = false", Mode::Off), ("shadows = \"hard\"", Mode::Hard)] {
-            let parsed = ClientSettings::parse(&format!("{base}{line}\n"), SETTINGS_PATH);
-            assert_eq!(parsed.shadows, mode, "`{line}` opened as {:?}", parsed.shadows);
-            assert_eq!(parsed.fov_degrees, 83.0, "`{line}` threw the rest of the file away");
-        }
-    }
-
-    #[test]
-    fn the_light_stays_as_it_was_until_the_player_asks_for_more() {
-        // Both roads, as for the shadows: a fresh install and a file from
-        // before the row. The warmer steps cost measurable frame time
-        // (see `lighting::default_quality`), so neither road may arrive
-        // on one.
-        use crate::engine::lighting::Quality;
-        assert_eq!(ClientSettings::default().lighting, Quality::Simple, "a fresh install has the warm light on");
-        let parsed = ClientSettings::parse("server_addr = \"127.0.0.1:7878\"\n", SETTINGS_PATH);
-        assert_eq!(parsed.lighting, Quality::Simple, "a file written before the row opened on a dearer step");
-    }
-
-    #[test]
-    fn a_file_without_a_sample_count_gets_the_platform_default() {
-        // The line is new; every settings file in the world lacks it.
-        let parsed = ClientSettings::parse("server_addr = \"127.0.0.1:7878\"\n", SETTINGS_PATH);
-        assert_eq!(parsed.msaa, default_msaa());
-        assert_eq!(parsed.msaa, if cfg!(target_os = "android") { 1 } else { 4 });
-    }
-
-    #[test]
-    fn a_phone_with_three_million_pixels_opens_drawing_about_half_of_them() {
-        // The device this was measured against: 1220x2712, 3.3 Mpx.
-        // The whole claim of the automatic choice is that a screen
-        // nobody chose does not get to decide the frame rate.
-        let scale = auto_resolution_scale(1220 * 2712);
-        assert_eq!(scale, 0.7, "a 3.3 Mpx phone opened at {scale}");
-        let drawn = (1220.0 * scale).floor() * (2712.0 * scale).floor();
-        assert!(
-            drawn / (1220.0 * 2712.0) < 0.55,
-            "drawing {drawn} of 3.3 million is not half of them",
-        );
-    }
-
-    #[test]
-    fn a_screen_no_bigger_than_the_game_was_developed_on_is_drawn_whole() {
-        // 720p and 800p phones, and the 1280x720 this game's frame
-        // times were all measured at. Scaling one of these would be
-        // paying for a phone that does not need it in blur that
-        // everybody sees.
-        for pixels in [1280 * 720, 1280 * 800, 1600 * 900] {
-            assert_eq!(auto_resolution_scale(pixels), 1.0, "at {pixels} pixels");
-        }
-        // A 1080p screen is a fifth over the target and is nudged by
-        // about that much -- not left alone, and nowhere near the
-        // bottom of the row either.
-        assert_eq!(auto_resolution_scale(1920 * 1080), 0.9);
-    }
-
-    #[test]
-    fn the_automatic_choice_never_goes_below_the_lowest_step_the_row_can_show() {
-        // A 4K phone, a tablet, and the absurd: the row is what a
-        // player uses to undo this, and a value it cannot display is a
-        // value they cannot step away from.
-        for pixels in [3840 * 2160, 2960 * 1440, u32::MAX] {
-            let scale = auto_resolution_scale(pixels);
-            assert!(
-                RESOLUTION_SCALES.contains(&scale),
-                "{pixels} pixels chose {scale}, which is not a step on the row",
-            );
-        }
-        // And a window of nothing at all, which Android reports
-        // mid-rotation, is not a division by zero.
-        assert_eq!(auto_resolution_scale(0), 1.0);
-    }
-
-    #[test]
-    fn a_settings_file_from_before_the_resolution_row_leaves_a_desktop_at_full_size() {
-        // The row is new; every settings file in the world lacks it.
-        // On a desktop the missing line has to mean "all of them" --
-        // a player who upgrades must not find their monitor being
-        // second-guessed.
-        let parsed = ClientSettings::parse("server_addr = \"127.0.0.1:7878\"\n", SETTINGS_PATH);
-        assert_eq!(parsed.resolution_scale, default_resolution_scale());
-        #[cfg(not(target_os = "android"))]
-        assert_eq!(parsed.resolution_scale, Some(1.0));
-        #[cfg(target_os = "android")]
-        assert_eq!(parsed.resolution_scale, None, "a phone decides for itself");
-    }
-
-    #[test]
-    fn the_automatic_resolution_is_written_down_and_comes_back() {
-        // **The step below sixty per cent is a step the row can be put on**,
-        // and serde writes an absent `Option` as an absent key -- which is
-        // the same file a player who has never touched the row has, and
-        // therefore reads back as the platform's default. A desktop player
-        // who chose AUTO got 100% back on every restart.
-        let settings = ClientSettings { resolution_scale: None, ..ClientSettings::default() };
-        let text = toml::to_string_pretty(&settings).expect("settings should serialise");
-        assert!(text.contains("resolution_scale = \"auto\""), "the automatic choice was not written down: {text}");
-        assert_eq!(ClientSettings::parse(&text, SETTINGS_PATH).resolution_scale, None, "the automatic choice did not come back");
-        // ...and a number still round-trips as a number.
-        let settings = ClientSettings { resolution_scale: Some(0.75), ..ClientSettings::default() };
-        let text = toml::to_string_pretty(&settings).expect("settings should serialise");
-        assert_eq!(ClientSettings::parse(&text, SETTINGS_PATH).resolution_scale, Some(0.75));
-        // A file from before the word, and one with a whole number or a
-        // typo in it: the first two are what they say, the third is the
-        // platform's own answer rather than a parse error that would throw
-        // the whole file away.
-        assert_eq!(ClientSettings::parse("fov_degrees = 81.0\n", SETTINGS_PATH).resolution_scale, default_resolution_scale());
-        assert_eq!(ClientSettings::parse("resolution_scale = 1\n", SETTINGS_PATH).resolution_scale, Some(1.0));
-        let typo = ClientSettings::parse("resolution_scale = \"atuo\"\nfov_degrees = 81.0\n", SETTINGS_PATH);
-        assert_eq!(typo.resolution_scale, default_resolution_scale());
-        assert_eq!(typo.fov_degrees, 81.0, "a typo in one row threw the rest of the file away");
-    }
-
-    #[test]
-    fn a_hand_edited_resolution_that_is_not_a_number_does_not_reach_the_swapchain() {
-        // This one multiplies a window size and the product configures
-        // a swapchain: NaN pixels is a validation panic before the
-        // first frame, and 5000% is a phone trying to allocate a
-        // framebuffer the size of a wall.
-        for (asked, got) in [("nan", 1.0), ("0.0", 0.6), ("-3.0", 0.6), ("50.0", 1.0), ("0.8", 0.8)] {
-            let mut parsed =
-                ClientSettings::parse(&format!("resolution_scale = {asked}\n"), SETTINGS_PATH);
-            parsed.sanitize();
-            assert_eq!(parsed.resolution_scale, Some(got), "resolution_scale = {asked}");
-        }
-    }
-
-    #[test]
-    fn the_environment_can_ask_a_phone_for_full_resolution_or_auto_and_vsync_off() {
-        let env = |pairs: &'static [(&'static str, &'static str)]| {
-            move |key: &str| {
-                pairs.iter().find(|(k, _)| *k == key).map(|(_, v)| v.to_string())
-            }
-        };
-        let mut settings = ClientSettings { resolution_scale: None, vsync: true, ..Default::default() };
-        settings.apply_measurement_overrides(env(&[("PRIMITIVE_RESOLUTION", "100"), ("PRIMITIVE_VSYNC", "0")]));
-        assert_eq!(settings.resolution_scale, Some(1.0));
-        assert!(!settings.vsync);
-        settings.apply_measurement_overrides(env(&[("PRIMITIVE_RESOLUTION", "auto")]));
-        assert_eq!(settings.resolution_scale, None);
-        // Out of range is clamped like a hand-edited file; nonsense is
-        // left alone rather than read as some number.
-        settings.apply_measurement_overrides(env(&[("PRIMITIVE_RESOLUTION", "30%")]));
-        assert_eq!(settings.resolution_scale, Some(0.6));
-        settings.apply_measurement_overrides(env(&[("PRIMITIVE_RESOLUTION", "big"), ("PRIMITIVE_VSYNC", "yes")]));
-        assert_eq!(settings.resolution_scale, Some(0.6));
-        assert!(!settings.vsync);
-    }
-
-    #[test]
-    fn a_sample_count_can_be_asked_for_without_a_menu_and_is_clamped_like_the_file() {
-        // The four runs that answer "what does anti-aliasing cost here"
-        // have to differ in one number and nothing else -- not in a
-        // settings screen having been opened between them -- and on a
-        // phone the settings screen is taps nobody can send.
-        let env = |value: &'static str| {
-            move |key: &str| (key == "PRIMITIVE_MSAA").then(|| value.to_string())
-        };
-        let mut settings = ClientSettings::default();
-        for (asked, got) in [("1", 1), ("2", 2), ("4", 4), ("8", 8), ("16", 8), ("3", 2)] {
-            settings.apply_measurement_overrides(env(asked));
-            assert_eq!(settings.msaa, got, "PRIMITIVE_MSAA={asked}");
-        }
-        // Nonsense is ignored rather than read as some number, the way
-        // an unparseable resolution is.
-        settings.apply_measurement_overrides(env("lots"));
-        assert_eq!(settings.msaa, 2);
-    }
-
-    #[test]
-    fn a_sample_count_wgpu_has_no_flag_for_is_rounded_down_to_one_it_has() {
-        // Only 1, 2, 4 and 8 exist as pipeline states; anything else
-        // from a hand-edited file would be a validation panic before
-        // the first frame.
-        for (asked, got) in [(0, 1), (1, 1), (3, 2), (5, 4), (7, 4), (16, 8), (1000, 8)] {
-            let mut parsed = ClientSettings::parse(&format!("msaa = {asked}\n"), SETTINGS_PATH);
-            parsed.sanitize();
-            assert_eq!(parsed.msaa, got, "msaa = {asked}");
-        }
-    }
-}
+#[path = "settings_file_tests.rs"]
+mod file_tests;

@@ -43,7 +43,11 @@
 /// would have left a player walking most of the time. A bigger tank with
 /// more drawing on it is a budget; a small one with more drawing on it
 /// is a leash.
-pub const MAX_STAMINA: f32 = 22.0;
+///
+/// **The shared figure** (`breath::MAX_STAMINA`): the server keeps a copy of
+/// this tank for the breath a blow and a throw cost (`fight::Fighter::exert`
+/// there), and a tank of two sizes would be two tanks.
+pub const MAX_STAMINA: f32 = primitive_shared::breath::MAX_STAMINA;
 
 /// What one jump costs, in the same seconds-of-sprint units.
 ///
@@ -108,7 +112,10 @@ const CARRY_DRAIN: f32 = 0.25;
 /// the sprint nor the jump was a cost anyone had to plan around. At 1.3
 /// a full tank is the better part of twenty seconds, which is long
 /// enough to be a reason to walk.
-const RECOVERY: f32 = 1.3;
+///
+/// The shared figure (`breath::RECOVERY`), for `MAX_STAMINA`'s reason: the
+/// server's copy of the tank refills at this, and never faster.
+const RECOVERY: f32 = primitive_shared::breath::RECOVERY;
 /// How much of the recovery a full load takes away.
 ///
 /// Tuned against `CARRY_DRAIN` rather than picked: what matters is that
@@ -126,6 +133,12 @@ const RECOVERY_LOAD_PENALTY: f32 = 0.40;
 /// Fraction that has to come back before sprinting is allowed again.
 const RECOVERED_ENOUGH: f32 = 0.25;
 
+/// Fraction that has to come back before a staggering load is picked up
+/// again (`haul`). Half, not the sprinter's quarter: a quarter of a tank
+/// under a staggering load is two seconds of walking, and a pull that short
+/// against a rest three times as long read as being stuck.
+const HAUL_RESUMES: f32 = 0.5;
+
 pub struct Stamina {
     current: f32,
     /// Set when the tank empties, cleared once `RECOVERED_ENOUGH` is
@@ -133,12 +146,20 @@ pub struct Stamina {
     exhausted: bool,
     /// Seconds before the next pull up a tree may start. See `CLIMB_REST`.
     climb_rest: f32,
+    /// Set when the tank empties under a staggering load, cleared once
+    /// `HAUL_RESUMES` of it is back. While it is set the body stands
+    /// (`load::must_rest`) and the load is down: the recovery is an
+    /// unladen one. See `haul`.
+    winded: bool,
     /// What the player's hidden comfort is worth to recovery, as the server
     /// last said (`ServerMessage::Body::recovery`). Multiplies `RECOVERY`
     /// and nothing else: comfort is how fast the breath comes *back*, not
     /// what a sprint costs, so a cold camp is a slower rest rather than a
     /// shorter run.
     recovery_scale: f32,
+    /// Whether the arms were held up this frame -- a shield raised, a bow at
+    /// full draw -- which the next `update` reads and clears. See `strain`.
+    straining: bool,
 }
 
 impl Default for Stamina {
@@ -152,8 +173,10 @@ impl Stamina {
         Self {
             current: MAX_STAMINA,
             exhausted: false,
+            winded: false,
             climb_rest: 0.0,
             recovery_scale: 1.0,
+            straining: false,
         }
     }
 
@@ -195,8 +218,8 @@ impl Stamina {
     }
 
     /// Seconds of sprint left. The HUD draws `fraction`; this is the
-    /// absolute figure the tests reason about.
-    #[allow(dead_code)]
+    /// absolute figure the tests reason about, the server is told
+    /// (`ClientMessage::Breath`) and a throw is judged tired by.
     pub fn current(&self) -> f32 {
         self.current
     }
@@ -260,6 +283,82 @@ impl Stamina {
         }
     }
 
+    /// Bills `per_second` of a hold for `dt` -- a shield kept up, a bow kept
+    /// at full draw -- and stops the breath coming back while it lasts.
+    ///
+    /// **The stop is the cost, more than the bill.** A shield costs half a
+    /// second of sprint a second, which is less than a resting body gets
+    /// back; billed alone, holding one up while standing would cost
+    /// nothing at all, and "holding it up is tiring" would be a sentence
+    /// in a changelog. So a body holding something up does not recover, and
+    /// the tank runs down at the hold's own rate for as long as it is held.
+    pub fn strain(&mut self, per_second: f32, dt: f32) {
+        if !per_second.is_finite() || per_second <= 0.0 || !dt.is_finite() || dt <= 0.0 {
+            return;
+        }
+        self.straining = true;
+        self.current = (self.current - per_second * dt).max(0.0);
+        if self.current <= 0.0 {
+            self.exhausted = true;
+        }
+    }
+
+    /// Bills `dt` of walking under `kilograms`, which costs breath only
+    /// under a staggering load (`load::Burden::Staggering`) and then costs
+    /// [`HAUL_DRAIN_PER_SECOND`](primitive_shared::load::HAUL_DRAIN_PER_SECOND)
+    /// as a hold: nothing comes back while the body is walking under it.
+    ///
+    /// The other half is the frame's: out of breath under such a load the
+    /// body stands (`load::must_rest`), and standing is what lets the
+    /// breath back. Together they are the dozen paces and the rest.
+    ///
+    /// **A rest is the load set down.** Out of breath under it, the body is
+    /// `winded` until half the tank is back, and that recovery is billed as
+    /// an unladen one: nobody gets their breath back standing under ninety
+    /// kilos. Without it the laden recovery made every rest three times
+    /// the pull before it.
+    pub fn haul(&mut self, kilograms: f32, walking: bool, dt: f32) {
+        use primitive_shared::load::{burden, Burden, HAUL_DRAIN_PER_SECOND};
+        if burden(kilograms) != Burden::Staggering {
+            self.winded = false;
+            return;
+        }
+        if walking && !self.winded {
+            self.strain(HAUL_DRAIN_PER_SECOND, dt);
+            if self.current <= 0.0 {
+                self.winded = true;
+            }
+        }
+    }
+
+    /// Whether the body is standing out of breath under a staggering load.
+    pub fn is_winded(&self) -> bool {
+        self.winded
+    }
+
+    /// The breath held for a frame without anything spent: a throw wound
+    /// back (`logic::arms::Arms::throw_charge`). Nothing comes back while
+    /// it is held, as nothing does under a shield or a full draw (`strain`)
+    /// -- an arm cocked to throw is an arm held up, and a body that could
+    /// get its breath back while winding up the throw that spends it would
+    /// never throw tired.
+    pub fn hold_breath(&mut self) {
+        self.straining = true;
+    }
+
+    /// Bills a lump of effort all at once -- a blow taken on a shield, and
+    /// what the server says a blow or a throw cost
+    /// (`ServerMessage::Exerted`).
+    pub fn spend(&mut self, amount: f32) {
+        if amount.is_nan() || amount <= 0.0 {
+            return;
+        }
+        self.current = (self.current - amount).max(0.0);
+        if self.current <= 0.0 {
+            self.exhausted = true;
+        }
+    }
+
     /// How fast this player digs, as a multiplier on progress.
     pub fn dig_rate(&self) -> f32 {
         if self.exhausted {
@@ -273,6 +372,7 @@ impl Stamina {
     pub fn reset(&mut self) {
         self.current = MAX_STAMINA;
         self.exhausted = false;
+        self.winded = false;
     }
 
     /// Advances one frame.
@@ -283,11 +383,14 @@ impl Stamina {
     /// should not be billed for.
     pub fn update(&mut self, dt: f32, load: f32, sprinting: bool) {
         let dt = dt.clamp(0.0, 0.1);
-        let load = load.clamp(0.0, 1.0);
+        // Winded under a haul, the load is on the ground (`haul`).
+        let load = if self.winded { 0.0 } else { load.clamp(0.0, 1.0) };
         self.climb_rest = (self.climb_rest - dt).max(0.0);
 
         if sprinting {
             self.current -= (SPRINT_DRAIN + SPRINT_LOAD_DRAIN * load) * dt;
+        } else if std::mem::take(&mut self.straining) {
+            // Arms held up: nothing comes back this frame. See `strain`.
         } else {
             // A load costs something even at rest, but never more than
             // the recovery -- otherwise a heavily laden player can never
@@ -308,310 +411,12 @@ impl Stamina {
         } else if self.exhausted && self.fraction() >= RECOVERED_ENOUGH {
             self.exhausted = false;
         }
+        if self.winded && self.fraction() >= HAUL_RESUMES {
+            self.winded = false;
+        }
     }
 }
 
 #[cfg(test)]
-mod tests {
-    // --- climbing ---
-
-    #[test]
-    fn a_climb_is_dearer_than_a_jump_heavier_under_a_load_and_rests_between_pulls() {
-        let light = Stamina::climb_cost(0.0);
-        let laden = Stamina::climb_cost(primitive_shared::load::CARRY_CAPACITY_KG);
-        assert!(light >= JUMP_COST * 2.0, "a pull up a tree costs no more than a hop: {light}");
-        assert!(laden > light * 2.0, "a pack of stone made a climb no harder: {laden} against {light}");
-
-        let mut stamina = Stamina::new();
-        assert!(stamina.can_climb(0.0));
-        stamina.spend_climb(0.0);
-        assert!(!stamina.can_climb(0.0), "a second pull came straight after the first");
-        stamina.update(CLIMB_REST * 0.5, 0.0, false);
-        assert!(!stamina.can_climb(0.0), "the rest between pulls was cut short");
-        for _ in 0..20 {
-            stamina.update(0.1, 0.0, false);
-        }
-        assert!(stamina.can_climb(0.0), "the climber never got their breath for the next pull");
-
-        // A full tank is a few pulls, not a tree.
-        let mut stamina = Stamina::new();
-        let mut pulls = 0;
-        while stamina.current() >= Stamina::climb_cost(0.0) && pulls < 100 {
-            stamina.spend_climb(0.0);
-            pulls += 1;
-        }
-        assert!(pulls <= 5, "a full tank took {pulls} pulls up a tree");
-    }
-
-    // --- digging ---
-
-    #[test]
-    fn digging_costs_what_the_swing_took() {
-        use primitive_shared::types::{break_seconds, BLOCK_PLANKS, BLOCK_SNOW};
-        let mut stamina = Stamina::new();
-        let before = stamina.current();
-        stamina.spend_dig(break_seconds(BLOCK_PLANKS).unwrap());
-        let planks = before - stamina.current();
-        assert!(planks > 0.0, "digging was free");
-
-        // Softness, not depth. A drift used to be cheap because it was
-        // an eighth of a block; snow is a whole block now and is cheap
-        // because it is snow.
-        let mut light_work = Stamina::new();
-        light_work.spend_dig(break_seconds(BLOCK_SNOW).unwrap());
-        let snow = MAX_STAMINA - light_work.current();
-        assert!(
-            snow < planks,
-            "clearing snow ({snow}) cost as much as digging out planks ({planks})"
-        );
-    }
-
-    #[test]
-    fn a_swing_that_broke_nothing_is_not_billed() {
-        let mut stamina = Stamina::new();
-        stamina.spend_dig(0.0);
-        stamina.spend_dig(-1.0);
-        stamina.spend_dig(f32::NAN);
-        assert_eq!(stamina.current(), MAX_STAMINA);
-    }
-
-    #[test]
-    fn an_exhausted_player_digs_slower_rather_than_not_at_all() {
-        // Being unable to break the block in front of you is how a
-        // player ends up stuck in a hole with no way out but waiting.
-        let mut stamina = Stamina::new();
-        assert_eq!(stamina.dig_rate(), 1.0);
-        for _ in 0..40 {
-            stamina.spend_dig(2.0);
-        }
-        assert!(stamina.is_exhausted(), "the tank should be empty by now");
-        assert!(stamina.dig_rate() > 0.0, "digging stopped altogether");
-        assert!(stamina.dig_rate() < 1.0, "exhaustion cost nothing");
-    }
-
-    #[test]
-    fn digging_and_jumping_draw_on_the_same_tank() {
-        // One bar, and everything that is work comes out of it --
-        // otherwise the answer to an empty bar is to stop running and
-        // start digging, which is the harder work of the two.
-        let mut stamina = Stamina::new();
-        stamina.spend_dig(6.0);
-        let after_digging = stamina.current();
-        assert!(after_digging < MAX_STAMINA);
-        stamina.spend_jump();
-        assert!(stamina.current() < after_digging);
-    }
-
-    use super::*;
-
-    fn run_for(stamina: &mut Stamina, seconds: f32, load: f32, sprinting: bool) {
-        let step = 1.0 / 60.0;
-        for _ in 0..((seconds / step) as usize) {
-            stamina.update(step, load, sprinting);
-        }
-    }
-
-    #[test]
-    fn a_fresh_player_can_sprint() {
-        let stamina = Stamina::new();
-        assert!(stamina.can_sprint());
-        assert_eq!(stamina.fraction(), 1.0);
-    }
-
-    #[test]
-    fn a_comfortable_player_gets_their_breath_back_faster_than_a_miserable_one() {
-        let mut snug = Stamina::new();
-        let mut cold = Stamina::new();
-        snug.set_recovery(primitive_shared::comfort::FASTEST_RECOVERY);
-        cold.set_recovery(primitive_shared::comfort::SLOWEST_RECOVERY);
-        for stamina in [&mut snug, &mut cold] {
-            stamina.current = 0.0;
-            for _ in 0..20 {
-                stamina.update(0.05, 1.0, false);
-            }
-        }
-        assert!(cold.current() > 0.0, "a fully laden miserable player never recovered");
-        assert!(snug.current() > cold.current() * 2.0, "comfort did not speed recovery");
-        // ...and a hostile number off the socket is held to the rule's range.
-        let mut cheat = Stamina::new();
-        cheat.set_recovery(1000.0);
-        assert_eq!(cheat.recovery_scale, primitive_shared::comfort::FASTEST_RECOVERY);
-        cheat.set_recovery(f32::NAN);
-        assert_eq!(cheat.recovery_scale, 1.0);
-    }
-
-    #[test]
-    fn sprinting_drains_and_resting_recovers() {
-        let mut stamina = Stamina::new();
-        run_for(&mut stamina, 4.0, 0.0, true);
-        let spent = stamina.current();
-        assert!(spent < MAX_STAMINA, "sprinting cost nothing");
-        assert!(spent > 0.0, "four seconds should not empty the tank");
-
-        run_for(&mut stamina, 4.0, 0.0, false);
-        assert!(stamina.current() > spent, "resting did not recover");
-    }
-
-    #[test]
-    fn a_load_makes_sprinting_dearer_and_recovery_slower() {
-        let mut light = Stamina::new();
-        let mut heavy = Stamina::new();
-        run_for(&mut light, 3.0, 0.0, true);
-        run_for(&mut heavy, 3.0, 1.0, true);
-        assert!(
-            heavy.current() < light.current(),
-            "weight did not affect the sprint: {} vs {}",
-            heavy.current(),
-            light.current()
-        );
-
-        // And the same again for getting it back.
-        let mut light = Stamina::new();
-        let mut heavy = Stamina::new();
-        light.current = 1.0;
-        heavy.current = 1.0;
-        run_for(&mut light, 2.0, 0.0, false);
-        run_for(&mut heavy, 2.0, 1.0, false);
-        assert!(
-            heavy.current() < light.current(),
-            "weight did not slow recovery"
-        );
-    }
-
-    #[test]
-    fn even_a_full_load_recovers_eventually() {
-        // The deadlock this guards against: if carrying cost more than
-        // resting returned, a fully laden player could never sprint
-        // again and would have no way to find out why.
-        let mut stamina = Stamina::new();
-        stamina.current = 0.0;
-        stamina.exhausted = true;
-        // Fifteen seconds of standing still, up from ten now that
-        // recovery is deliberately slower. It is still a *bounded* wait
-        // with the worst possible pack on, which is the property that
-        // matters: longer than this and the player has no way to tell
-        // recovery from a lockout.
-        run_for(&mut stamina, 15.0, 1.0, false);
-        assert!(
-            stamina.can_sprint(),
-            "a fully laden player never got their breath back: {}",
-            stamina.current()
-        );
-    }
-
-    #[test]
-    fn resting_under_a_full_load_gains_ground_at_a_useful_rate() {
-        // The failure mode this guards against is a net recovery that is
-        // positive but tiny: technically fine, and indistinguishable
-        // from being stuck.
-        let net = RECOVERY * (1.0 - RECOVERY_LOAD_PENALTY) - CARRY_DRAIN;
-        assert!(
-            net > 0.3,
-            "a full load recovers at {net:.2} a second, which is a lockout in disguise"
-        );
-    }
-
-    #[test]
-    fn running_out_locks_the_sprint_until_a_real_recovery() {
-        // Otherwise the player pumps Shift against an empty bar and
-        // moves in stutters, which reads as broken controls.
-        let mut stamina = Stamina::new();
-        run_for(&mut stamina, 30.0, 0.0, true);
-        assert_eq!(stamina.current(), 0.0);
-        assert!(stamina.is_exhausted());
-        assert!(!stamina.can_sprint());
-
-        // A sliver back is not enough.
-        run_for(&mut stamina, 0.2, 0.0, false);
-        assert!(
-            !stamina.can_sprint(),
-            "sprinting came back at {:.0}%",
-            stamina.fraction() * 100.0
-        );
-
-        run_for(&mut stamina, 5.0, 0.0, false);
-        assert!(stamina.can_sprint(), "never recovered");
-        assert!(!stamina.is_exhausted());
-    }
-
-    #[test]
-    fn stamina_never_leaves_its_range() {
-        let mut stamina = Stamina::new();
-        run_for(&mut stamina, 60.0, 1.0, true);
-        assert!(stamina.current() >= 0.0);
-        run_for(&mut stamina, 120.0, 0.0, false);
-        assert!(stamina.current() <= MAX_STAMINA);
-        assert!(stamina.fraction() <= 1.0 && stamina.fraction() >= 0.0);
-    }
-
-    #[test]
-    fn nonsense_input_does_not_break_it() {
-        let mut stamina = Stamina::new();
-        // A long stall must not drain the whole tank in one frame.
-        stamina.update(10.0, 0.0, true);
-        assert!(stamina.current() > MAX_STAMINA * 0.9);
-        // Loads outside 0..1 are clamped rather than trusted.
-        stamina.update(1.0 / 60.0, 50.0, true);
-        stamina.update(1.0 / 60.0, -50.0, false);
-        assert!(stamina.current().is_finite());
-    }
-
-    #[test]
-    fn a_jump_costs_a_lump_of_the_tank() {
-        let mut stamina = Stamina::new();
-        assert!(stamina.can_jump());
-        stamina.spend_jump();
-        assert_eq!(stamina.current(), MAX_STAMINA - JUMP_COST);
-        // Standing still puts it back.
-        run_for(&mut stamina, 2.0, 0.0, false);
-        assert!(stamina.current() > MAX_STAMINA - JUMP_COST);
-    }
-
-    #[test]
-    fn hopping_across_the_world_runs_you_out_of_breath() {
-        // The whole reason jumps are billed: with only the sprint
-        // charged, the cheapest way to travel was to hop.
-        let mut stamina = Stamina::new();
-        let mut jumps = 0;
-        while stamina.can_jump() {
-            stamina.spend_jump();
-            jumps += 1;
-            // Hops come about twice a second, and what recovers in
-            // between is nothing like what one costs.
-            run_for(&mut stamina, 0.5, 0.0, false);
-        }
-        assert!(jumps >= 8, "only {jumps} hops before the bar gave out");
-        assert!(jumps <= 40, "{jumps} hops on one tank is not a cost at all");
-        assert!(!stamina.can_jump());
-    }
-
-    #[test]
-    fn an_empty_bar_refuses_the_jump_rather_than_going_negative() {
-        let mut stamina = Stamina::new();
-        run_for(&mut stamina, 60.0, 0.0, true);
-        assert!(stamina.is_exhausted());
-        assert!(!stamina.can_jump(), "an exhausted player jumped");
-        stamina.spend_jump();
-        assert_eq!(stamina.current(), 0.0, "the tank went past empty");
-    }
-
-    #[test]
-    fn a_jump_that_empties_the_tank_exhausts_the_player() {
-        // Or the bar would sit at zero saying the sprint is available.
-        let mut stamina = Stamina::new();
-        stamina.current = JUMP_COST;
-        stamina.spend_jump();
-        assert!(stamina.is_exhausted());
-        assert!(!stamina.can_sprint());
-    }
-
-    #[test]
-    fn respawning_gives_a_clean_slate() {
-        let mut stamina = Stamina::new();
-        run_for(&mut stamina, 30.0, 1.0, true);
-        assert!(stamina.is_exhausted());
-        stamina.reset();
-        assert!(stamina.can_sprint());
-        assert_eq!(stamina.fraction(), 1.0);
-    }
-}
+#[path = "stamina_tests.rs"]
+mod tests;

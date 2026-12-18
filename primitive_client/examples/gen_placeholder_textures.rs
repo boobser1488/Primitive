@@ -202,11 +202,6 @@ fn main() -> anyhow::Result<()> {
         written += 1;
     }
 
-    if wanted(PLAYER_SKIN) {
-        write(&dir, PLAYER_SKIN, generate_player_skin(), force)?;
-        written += 1;
-    }
-
     for stage in 0..BREAK_STAGES {
         let filename = format!("effects/break.{stage}.png");
         if !wanted(&filename) {
@@ -413,7 +408,16 @@ type Drawn = (&'static str, fn() -> RgbaImage);
 const PLANTS: &[Drawn] = &[
     ("plants/grass_mesh.png", generate_grass_mesh),
     ("plants/stick.png", generate_stick),
-    ("plants/cactus.png", generate_cactus),
+    // The prickly pear's three materials and its pad in the pack (`opuntia`).
+    ("plants/opuntia_pad.png", generate_opuntia_pad),
+    ("plants/opuntia_flower.png", generate_opuntia_flower),
+    ("plants/opuntia_fruit.png", generate_opuntia_fruit),
+    ("plants/opuntia_pad_item.png", generate_opuntia_pad_item),
+    ("food/prickly_pear.png", generate_prickly_pear),
+    ("food/roasted_pad.png", generate_roasted_pad),
+    // ...and the wood an old one's trunk and limbs are (`BLOCK_CACTUS_LOG`).
+    ("terrain/cactus_wood_side.png", generate_cactus_wood_side),
+    ("terrain/cactus_wood_top.png", generate_cactus_wood_top),
     ("plants/fiber.png", generate_fiber),
     ("terrain/pebble.png", generate_pebble),
     ("tools/flint.png", generate_flint),
@@ -1030,60 +1034,57 @@ fn generate_flint() -> RgbaImage {
     img
 }
 
-/// A cactus: a ribbed green column. Opaque, unlike the plants -- it is a
-/// block you walk into.
-///
-/// **Two ribs, at x = 3 and x = 12, with a spine on each every fifth row.**
-/// That is where the picture on disk has always had them and where
-/// `generate_cactus_top` reads them from, so the top's grooves run in from
-/// its edges exactly where the flank's end. This function used to rule a
-/// rib every fifth column instead, and nobody saw it because the file it
-/// would have written was never overwritten: the flank in the code and the
-/// flank in the game disagreed, and regenerating it would have broken the
-/// one detail the top was drawn to match.
-///
-/// **What it adds is the flesh between the ribs.** The flank was one green
-/// with noise in it -- eleven colours within eight levels of each other --
-/// and a stand of cacti read as painted posts. Each lobe is lit beside the
-/// rib on its left and shaded against the rib on its right, light from the
-/// upper left like everything else in this file, so a rib is a groove
-/// between two swellings rather than a line ruled on a board. The mean is
-/// the old flank's, so a cactus does not step lighter against its own top.
-fn generate_cactus() -> RgbaImage {
-    const FLESH: [u8; 3] = [58, 116, 60];
-    const LIT: [u8; 3] = [72, 134, 72];
-    const SHADE: [u8; 3] = [49, 101, 51];
-    const RIB: [u8; 3] = [43, 93, 47];
-    const SPINE: [u8; 3] = [210, 212, 174];
-    const RIBS: [u32; 2] = [3, 12];
+// ---- the prickly pear ----
+//
+// **Three materials and three icons, and no column any more.** The cactus
+// was a ribbed green post (`cactus.png` and its top); it is a clump of flat
+// pads now (`primitive_shared::opuntia`), drawn as boxes that each wear the
+// part of a picture under them. So the pad picture is a *material*: flesh
+// with the areoles laid out on the texel grid, which a pad of any size and
+// its two-texel edge both wear without stretching. The flower and the fruit
+// are the same idea in yellow and in red-purple. The three icons are the
+// pack's own drawings, outlined and lit from the upper left like the rest.
 
+/// The opuntia's flesh: **pale sage, almost glaucous** -- the waxy grey-green
+/// of *Opuntia ficus-indica* in sun (#8FAF7A). The first drawing was the old
+/// column's saturated green, and a stand of it read as a hedge of lettuce
+/// beside the photographs the owner sent.
+const PAD_FLESH: [u8; 3] = [143, 175, 122];
+/// An areole's tuft of glochids: a pale yellow-brown dot. Ficus-indica is
+/// nearly spineless, so the dot is all there is.
+const AREOLE: [u8; 3] = [204, 188, 128];
+/// The shade under an areole, a texel below and to the right of it: the
+/// pad's own shaded flesh (#6E8C5E).
+const AREOLE_PIT: [u8; 3] = [110, 140, 94];
+
+/// Where the areoles are: a quincunx every four texels, which is how they
+/// stand on a pad -- in offset rows, never a square grid.
+fn is_areole(x: u32, y: u32) -> bool {
+    (x % 4 == 1 && y % 4 == 1) || (x % 4 == 3 && y % 4 == 3)
+}
+
+/// A pad's flesh with its areoles. Tiles, because a pad wears the piece of it
+/// under each face (`mesh::opuntia_block`).
+fn generate_opuntia_pad() -> RgbaImage {
     let mut img = RgbaImage::new(RESOLUTION, RESOLUTION);
     for y in 0..RESOLUTION {
         for x in 0..RESOLUTION {
-            // `by` texels to the right of rib `r`, round the tile's edge:
-            // the lobe between x = 12 and x = 3 is the one that crosses it.
-            let past = |r: u32, by: u32| (r + by) % RESOLUTION == x;
-            let (colour, grained) = if RIBS.contains(&x) {
-                if y % 5 == 0 {
-                    (SPINE, false)
-                } else {
-                    (RIB, true)
-                }
-            } else if RIBS.iter().any(|&r| past(r, 1) || past(r, 2)) {
-                (LIT, true)
-            } else if RIBS.iter().any(|&r| past(r, RESOLUTION - 1)) {
-                (SHADE, true)
+            let (px, py) = ((x + RESOLUTION - 1) % RESOLUTION, (y + RESOLUTION - 1) % RESOLUTION);
+            let colour = if is_areole(x, y) {
+                AREOLE
+            } else if is_areole(px, py) {
+                AREOLE_PIT
             } else {
-                (FLESH, true)
+                PAD_FLESH
             };
-            let noise = if grained { (hash(0x5EED, x, y) % 7) as i32 - 3 } else { 0 };
+            let noise = (hash(0x0B07, x, y) % 9) as i32 - 4;
             img.put_pixel(
                 x,
                 y,
                 Rgba([
-                    clamp_u8(colour[0] as i32 + noise),
-                    clamp_u8(colour[1] as i32 + noise),
-                    clamp_u8(colour[2] as i32 + noise),
+                    clamp_u8(i32::from(colour[0]) + noise),
+                    clamp_u8(i32::from(colour[1]) + noise),
+                    clamp_u8(i32::from(colour[2]) + noise),
                     255,
                 ]),
             );
@@ -1091,6 +1092,220 @@ fn generate_cactus() -> RgbaImage {
     }
     img
 }
+
+/// A flower's petals: a clear yellow with paler and deeper texels, the
+/// centre's orange scattered through it so a cup two texels across still
+/// shows one.
+fn generate_opuntia_flower() -> RgbaImage {
+    const PETAL: [u8; 3] = [238, 198, 56];
+    const PALE: [u8; 3] = [250, 226, 104];
+    const HEART: [u8; 3] = [216, 150, 44];
+    let mut img = RgbaImage::new(RESOLUTION, RESOLUTION);
+    for y in 0..RESOLUTION {
+        for x in 0..RESOLUTION {
+            let colour = match hash(0xF10E, x, y) % 7 {
+                0 => HEART,
+                1 | 2 => PALE,
+                _ => PETAL,
+            };
+            img.put_pixel(x, y, Rgba([colour[0], colour[1], colour[2], 255]));
+        }
+    }
+    img
+}
+
+/// A ripe tuna's skin: red-purple, with a pale tuft of glochids here and
+/// there -- the reason a bare hand regrets picking one.
+fn generate_opuntia_fruit() -> RgbaImage {
+    const SKIN: [u8; 3] = [156, 38, 84];
+    const DEEP: [u8; 3] = [122, 26, 64];
+    let mut img = RgbaImage::new(RESOLUTION, RESOLUTION);
+    for y in 0..RESOLUTION {
+        for x in 0..RESOLUTION {
+            let colour = if x % 5 == 2 && y % 5 == 2 {
+                AREOLE
+            } else if hash(0x7A7A, x, y).is_multiple_of(4) {
+                DEEP
+            } else {
+                SKIN
+            };
+            let noise = (hash(0x7A7B, x, y) % 7) as i32 - 3;
+            img.put_pixel(
+                x,
+                y,
+                Rgba([
+                    clamp_u8(i32::from(colour[0]) + noise),
+                    clamp_u8(i32::from(colour[1]) + noise),
+                    clamp_u8(i32::from(colour[2]) + noise),
+                    255,
+                ]),
+            );
+        }
+    }
+    img
+}
+
+/// An icon of an oval: inside the ellipse round (`cx`, `cy`) with radii
+/// `rx`, `ry` (texel centres), a one-texel outline, and each inside texel
+/// painted by `paint(x, y, lit)` -- `lit` from 1 at the upper left to -1 at
+/// the lower right, the light every icon here is drawn in.
+fn oval_icon(cx: f32, cy: f32, rx: f32, ry: f32, outline: [u8; 3], paint: impl Fn(u32, u32, f32) -> [u8; 3]) -> RgbaImage {
+    let mut img = RgbaImage::new(RESOLUTION, RESOLUTION);
+    let inside = |x: i32, y: i32| {
+        let (dx, dy) = ((x as f32 + 0.5 - cx) / rx, (y as f32 + 0.5 - cy) / ry);
+        dx * dx + dy * dy <= 1.0
+    };
+    for y in 0..RESOLUTION as i32 {
+        for x in 0..RESOLUTION as i32 {
+            if inside(x, y) {
+                let lit = (-(x as f32 + 0.5 - cx) / rx - (y as f32 + 0.5 - cy) / ry) * 0.7;
+                let c = paint(x as u32, y as u32, lit.clamp(-1.0, 1.0));
+                img.put_pixel(x as u32, y as u32, Rgba([c[0], c[1], c[2], 255]));
+            } else if [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(dx, dy)| inside(x + dx, y + dy)) {
+                img.put_pixel(x as u32, y as u32, Rgba([outline[0], outline[1], outline[2], 255]));
+            }
+        }
+    }
+    img
+}
+
+/// `colour` lit by `lit` (see `oval_icon`), `by` levels either way.
+fn lit_by(colour: [u8; 3], lit: f32, by: f32) -> [u8; 3] {
+    colour.map(|c| clamp_u8(i32::from(c) + (lit * by) as i32))
+}
+
+/// A pad in the pack: one oval pad standing on its end, with its areoles.
+fn generate_opuntia_pad_item() -> RgbaImage {
+    oval_icon(8.0, 8.5, 5.0, 7.0, [34, 64, 36], |x, y, lit| {
+        if is_areole(x + 1, y) {
+            AREOLE
+        } else {
+            lit_by(PAD_FLESH, lit, 26.0)
+        }
+    })
+}
+
+/// A prickly pear: an egg of red-purple with a flat, dimpled top -- where the
+/// flower was -- and a few pale tufts of glochids.
+fn generate_prickly_pear() -> RgbaImage {
+    const SKIN: [u8; 3] = [168, 40, 90];
+    let mut img = oval_icon(8.0, 9.0, 4.5, 6.0, [70, 12, 36], |x, y, lit| {
+        if (x + 2 * y).is_multiple_of(5) && (x + y).is_multiple_of(2) {
+            AREOLE
+        } else {
+            lit_by(SKIN, lit, 34.0)
+        }
+    });
+    // The navel: the flower's scar, a dark dimple in the flat top.
+    for x in 7..=8 {
+        img.put_pixel(x, 3, Rgba([92, 22, 46, 255]));
+    }
+    img
+}
+
+/// A pad off the embers: the flesh gone olive and brown, the spines burnt to
+/// dark points, and the bars of the fire across it.
+fn generate_roasted_pad() -> RgbaImage {
+    const ROAST: [u8; 3] = [128, 124, 58];
+    const CHAR: [u8; 3] = [62, 48, 26];
+    oval_icon(8.0, 8.5, 5.0, 7.0, [44, 36, 18], |x, y, lit| {
+        if (x + y).is_multiple_of(5) {
+            CHAR
+        } else if is_areole(x + 1, y) {
+            [88, 70, 40]
+        } else {
+            lit_by(ROAST, lit, 22.0)
+        }
+    })
+}
+
+
+/// **Cactus wood, from the side**: the corky grey-brown bark an old
+/// opuntia's trunk wears -- irregular ridges running up it, wandering and
+/// splitting, darker furrows between, and here and there the pale scar of an
+/// areole the trunk was a pad once. The first drawing was a grid of dark
+/// slots on brown and read as a perforated log.
+fn generate_cactus_wood_side() -> RgbaImage {
+    const CORK: [u8; 3] = [132, 118, 98];
+    const RIDGE: [u8; 3] = [158, 144, 122];
+    const FURROW: [u8; 3] = [92, 80, 66];
+    const SCAR: [u8; 3] = [188, 174, 140];
+    // Where each furrow runs: a column per furrow, wandering a texel either
+    // way as it goes up, on a hash of the row so it tiles top to bottom.
+    let furrows: [u32; 4] = [1, 5, 9, 13];
+    let wander = |f: usize, y: u32| -> i32 { (hash(0x00CA_C710 + f as u32, 0, y / 3) % 3) as i32 - 1 };
+    let mut img = RgbaImage::new(RESOLUTION, RESOLUTION);
+    for y in 0..RESOLUTION {
+        for x in 0..RESOLUTION {
+            let near = furrows
+                .iter()
+                .enumerate()
+                .map(|(f, &fx)| ((x as i32 - (fx as i32 + wander(f, y))).rem_euclid(RESOLUTION as i32)).min((fx as i32 + wander(f, y) - x as i32).rem_euclid(RESOLUTION as i32)))
+                .min()
+                .unwrap_or(4);
+            let mut colour = match near {
+                0 => FURROW,
+                2 => RIDGE,
+                _ => CORK,
+            };
+            // A few old areole scars, where the bark was a pad.
+            if [(3u32, 4u32), (11, 11), (7, 14)].contains(&(x, y)) {
+                colour = SCAR;
+            }
+            let noise = (hash(0x00CA_C70D, x, y) % 9) as i32 - 4;
+            img.put_pixel(
+                x,
+                y,
+                Rgba([
+                    clamp_u8(i32::from(colour[0]) + noise),
+                    clamp_u8(i32::from(colour[1]) + noise),
+                    clamp_u8(i32::from(colour[2]) + noise),
+                    255,
+                ]),
+            );
+        }
+    }
+    img
+}
+
+/// **Cactus wood, cut across**: a ring of the old ribs round a pale pith, the
+/// hollow tube a trunk of ribs is. Read where a felled log shows its end.
+fn generate_cactus_wood_top() -> RgbaImage {
+    const WOOD: [u8; 3] = [168, 150, 118];
+    const HOLE: [u8; 3] = [118, 102, 80];
+    const PITH: [u8; 3] = [196, 178, 140];
+    const BARK: [u8; 3] = [112, 100, 82];
+    let mut img = RgbaImage::new(RESOLUTION, RESOLUTION);
+    for y in 0..RESOLUTION {
+        for x in 0..RESOLUTION {
+            let (dx, dy) = (x as f32 - 7.5, y as f32 - 7.5);
+            let r = (dx * dx + dy * dy).sqrt();
+            let angle = dy.atan2(dx);
+            let colour = if r > 7.0 {
+                BARK
+            } else if r < 2.0 {
+                PITH
+            } else if (4.0..6.0).contains(&r) && ((angle * 8.0 / std::f32::consts::PI).rem_euclid(2.0) < 1.0) {
+                HOLE
+            } else {
+                WOOD
+            };
+            let noise = (hash(0x00CA_C70E, x, y) % 7) as i32 - 3;
+            img.put_pixel(
+                x,
+                y,
+                Rgba([
+                    clamp_u8(i32::from(colour[0]) + noise),
+                    clamp_u8(i32::from(colour[1]) + noise),
+                    clamp_u8(i32::from(colour[2]) + noise),
+                    255,
+                ]),
+            );
+        }
+    }
+    img
+}
+
 
 // ---- ore, metal and tools ----
 //
@@ -1185,6 +1400,12 @@ const KNAPPED: &[Drawn] = &[
     ("tools/torch.png", generate_torch_ready),
     ("tools/torch_lit.png", generate_torch_lit),
     ("tools/torch_spent.png", generate_torch_spent),
+    // ...and the stuff of its head, as a material for the model
+    // (`mesh::torch_head`): fibre, resin, embers and char.
+    ("tools/torch_wad.png", generate_torch_wad_ready),
+    ("tools/torch_wad_resin.png", generate_torch_wad_resin),
+    ("tools/torch_wad_lit.png", generate_torch_wad_lit),
+    ("tools/torch_wad_spent.png", generate_torch_wad_spent),
     ("tools/flint_flake.png", generate_flake),
     ("tools/worked_stick.png", generate_worked_stick),
     ("tools/flint_knife_head.png", generate_knife_head),
@@ -1610,6 +1831,84 @@ enum Torch {
     Spent,
 }
 
+/// **The head of a torch as a material**, for the boxes `mesh::torch_head`
+/// builds rather than for a picture of the whole thing.
+///
+/// A box wears the piece of its picture that lies under it (`mesh::push_box`,
+/// one texel to a sixteenth), and the head is built standing on the bottom
+/// of its cell, so **the rows of this picture are the heights of the head**:
+/// row 15 is the cord the head is lashed on with, rows 11 to 14 the wad with
+/// a second turn of cord at row 13, and everything above is the wad's top
+/// and its crown. Drawn that way the cord lands on the binding and the band
+/// on the wad in the hand, on a pole and on the ground alike, because the
+/// head is the same boxes in all three.
+///
+/// The palettes are `generate_torch`'s, so the model and the icon in the
+/// pack are plainly one torch: straw fibre, the dark twisted cord, embers
+/// glowing through, char that is not quite black.
+fn generate_torch_wad(state: Option<Torch>) -> RgbaImage {
+    // `None` is the standing torch's resin: a lump of it gone amber and dark
+    // where it has run, bound on with the same cord.
+    let (body, lit, dark): ([u8; 3], [u8; 3], [u8; 3]) = match state {
+        Some(Torch::Ready) => ([198, 176, 108], [224, 206, 148], [152, 132, 74]),
+        None => ([150, 92, 38], [196, 132, 56], [104, 60, 24]),
+        Some(Torch::Lit) => ([200, 104, 34], [252, 206, 96], [120, 52, 22]),
+        Some(Torch::Spent) => ([92, 78, 66], [118, 102, 88], [66, 56, 48]),
+    };
+    let (cord, cord_dark): ([u8; 3], [u8; 3]) = match state {
+        // Scorched, not burnt away: the cord is under the fibre, and a torch
+        // whose binding had gone would have dropped its head.
+        Some(Torch::Lit) | Some(Torch::Spent) => ([84, 60, 38], [56, 40, 26]),
+        _ => ([140, 106, 62], [104, 76, 44]),
+    };
+    let mut img = RgbaImage::new(RESOLUTION, RESOLUTION);
+    for y in 0..RESOLUTION {
+        for x in 0..RESOLUTION {
+            let roll = hash(0x7AD0 + state.map_or(9, |s| s as u32), x, y);
+            let colour = if y == 15 || y == 13 {
+                // A twist every other texel, so the cord reads as cord and
+                // not as a painted stripe.
+                if (x + y / 2) % 2 == 0 { cord } else { cord_dark }
+            } else if state == Some(Torch::Lit) && roll.is_multiple_of(7) {
+                // An ember glowing through the fibre.
+                lit
+            } else {
+                // Strands along the stick: a column lit or shaded as a
+                // whole, broken by noise so it is fibre and not stripes.
+                match (hash(0x5EED, x, 0) % 4 + roll % 3) % 4 {
+                    0 => lit,
+                    1 => dark,
+                    _ => body,
+                }
+            };
+            let noise = (roll % 13) as i32 - 6;
+            put_opaque(
+                &mut img,
+                x as i32,
+                y as i32,
+                [clamp_u8(colour[0] as i32 + noise), clamp_u8(colour[1] as i32 + noise), clamp_u8(colour[2] as i32 + noise)],
+            );
+        }
+    }
+    img
+}
+
+fn generate_torch_wad_ready() -> RgbaImage {
+    generate_torch_wad(Some(Torch::Ready))
+}
+
+fn generate_torch_wad_resin() -> RgbaImage {
+    generate_torch_wad(None)
+}
+
+fn generate_torch_wad_lit() -> RgbaImage {
+    generate_torch_wad(Some(Torch::Lit))
+}
+
+fn generate_torch_wad_spent() -> RgbaImage {
+    generate_torch_wad(Some(Torch::Spent))
+}
+
 fn generate_torch_ready() -> RgbaImage {
     generate_torch(Torch::Ready)
 }
@@ -1835,6 +2134,8 @@ const FIRE_RECOLOURS: &[(&str, &str, FireLook)] = &[
     ("fire/charred_planks.png", "terrain/planks.png", FireLook::Charred),
     ("fire/burning_log_side.png", "terrain/log_side.png", FireLook::Burning),
     ("fire/burning_planks.png", "terrain/planks.png", FireLook::Burning),
+    ("fire/burning_leaves.png", "plants/leaves.png", FireLook::Burning),
+    ("fire/burning_grass.png", "plants/dry_grass.png", FireLook::Burning),
     ("plants/resin.png", "metal/coal.png", FireLook::Amber),
     ("tools/standing_torch.png", "tools/torch.png", FireLook::AmberWad),
 ];
@@ -3821,7 +4122,10 @@ fn generate_toadstool() -> RgbaImage {
     const STALK_DARK: [u8; 3] = [192, 184, 166];
 
     let mut img = RgbaImage::new(RESOLUTION, RESOLUTION);
-    for y in 9..15i32 {
+    // **Down to the bottom row** ("гриб левитирует"): the stalk ended a
+    // texel short of it, and a cross is drawn from the floor of its cell, so
+    // every toadstool stood a sixteenth over the ground it grew from.
+    for y in 9..16i32 {
         put_opaque(&mut img, 7, y, STALK);
         put_opaque(&mut img, 8, y, STALK_DARK);
     }
@@ -5888,7 +6192,8 @@ fn generate_boots() -> RgbaImage {
 // ============================================================
 //
 // **These were on disk and in nobody's table.** Cobblestone, coal, the
-// top of a cactus and the three birch faces were written by a version of
+// top of a cactus (gone with the column: see the prickly pear) and the
+// three birch faces were written by a version of
 // this program that no longer exists, and the birch's leaves by nobody
 // anybody can name: the files stayed, the code that made them went, and
 // so there was no place to fix them. That is the
@@ -5908,7 +6213,6 @@ fn generate_boots() -> RgbaImage {
 const REDRAWN: &[Drawn] = &[
     ("terrain/cobblestone.png", generate_cobblestone),
     ("metal/coal.png", generate_coal),
-    ("plants/cactus_top.png", generate_cactus_top),
     ("terrain/birch_log_side.png", generate_birch_log_side),
     ("terrain/birch_log_top.png", generate_birch_log_top),
     ("terrain/birch_planks.png", generate_birch_planks),
@@ -6081,85 +6385,6 @@ fn generate_coal() -> RgbaImage {
     // one is a silhouette.
     for &(x, y) in &[(4, 5), (5, 5), (6, 6), (5, 6)] {
         put_opaque(&mut img, x, y, GLINT);
-    }
-    img
-}
-
-/// The top of a cactus.
-///
-/// It was a rectangle of one green -- the single flattest texel in the
-/// game, and the one the player is looking straight down at while they
-/// stand next to the plant.
-///
-/// **Its ribs line up with the sides.** `cactus.png` carries its two
-/// dark ribs at x = 3 and x = 12 with a pale spine every fifth row, so
-/// the top carries the same two ribs running in from all four edges and
-/// the same spines where they reach the rim. That is the detail that
-/// makes a cactus one object instead of five squares agreeing about a
-/// colour: walk round it and the groove you were following does not
-/// jump.
-fn generate_cactus_top() -> RgbaImage {
-    const FLESH: [u8; 3] = [66, 126, 68];
-    const CROWN: [u8; 3] = [78, 140, 78];
-    const RIB: [u8; 3] = [43, 93, 47];
-    const RIM: [u8; 3] = [50, 104, 52];
-    const SPINE: [u8; 3] = [210, 212, 174];
-    /// Where the ribs are, read off `cactus.png` rather than chosen.
-    const RIBS: [i32; 2] = [3, 12];
-
-    let mut img = RgbaImage::new(RESOLUTION, RESOLUTION);
-    for y in 0..RESOLUTION as i32 {
-        for x in 0..RESOLUTION as i32 {
-            // How far in from the nearest edge. The top of a cactus is
-            // domed, so the middle is the part turned to the sky and it
-            // is the lighter one.
-            let depth = x.min(y).min(15 - x).min(15 - y);
-            let grain = (hash(0xCAC7, x as u32, y as u32) % 7) as i32 - 3;
-            let base = if depth == 0 {
-                RIM
-            } else if depth >= 5 {
-                CROWN
-            } else {
-                FLESH
-            };
-            put_opaque(
-                &mut img,
-                x,
-                y,
-                [
-                    clamp_u8(base[0] as i32 + grain),
-                    clamp_u8(base[1] as i32 + grain * 2),
-                    clamp_u8(base[2] as i32 + grain),
-                ],
-            );
-        }
-    }
-    // The ribs, running in from each edge and stopping short of the
-    // middle: a rib is a groove down the flank, and the flanks are what
-    // the edges of this face are.
-    //
-    // Three texels deep, not five. Five met in the middle and turned the
-    // face into a window frame -- eight lines crossing a green square,
-    // which is a *grid*, and a grid is the one thing a plant must not
-    // look like. The groove has to say where it comes from and then stop.
-    for rib in RIBS {
-        for depth in 0..3i32 {
-            for &(x, y) in &[
-                (rib, depth),
-                (rib, 15 - depth),
-                (depth, rib),
-                (15 - depth, rib),
-            ] {
-                put_opaque(&mut img, x, y, RIB);
-            }
-        }
-    }
-    // The spines, where the ribs meet the rim -- the same pale as the
-    // ones on the flank, in the places the flank's rows would put them.
-    for rib in RIBS {
-        for &(x, y) in &[(rib, 0), (rib, 15), (0, rib), (15, rib)] {
-            put_opaque(&mut img, x, y, SPINE);
-        }
     }
     img
 }
@@ -6460,307 +6685,25 @@ fn generate_birch_leaves() -> RgbaImage {
 
 // ---- the player ----
 //
-// One 64x32 sheet, cut into the six faces of six boxes. Everything
-// about where a rectangle sits is `skin_net` below, which is a copy of
-// `logic::player_model::net` -- an example can only see the crate's
-// public surface, so the arithmetic exists twice and is pinned together
-// by `every_face_of_the_model_lands_on_a_painted_part_of_the_skin`.
+// The skins are not here any more: eight people are drawn by
+// `tools/textures/skins.py` into the layout `player_model::PARTS` cuts, one texel to
+// a sixteenth, and `every_face_of_the_model_lands_on_a_painted_part_of_its_picture`
+// holds the two together.
 //
-// **Why draw a person at all, when every animal here is a speckle.** An
-// animal is a shape you recognise from its outline: a boar is a boar
-// before you can see its eye. A person is not. Two arms, two legs and a
-// head is also a scarecrow, a statue and every other humanoid, and what
-// separates one from another at ten metres is entirely the surface --
-// a face where a face should be, sleeves that end at the forearm, boots
-// that are darker than the legs above them. That is why this one
-// picture is drawn pixel by pixel instead of being a tinted field of
-// noise like the hides.
-
-const PLAYER_SKIN: &str = "players/player.png";
-
-/// The sheet, in texels. Must match `player_model::SHEET_WIDTH/HEIGHT`.
-const SKIN_W: u32 = 64;
-const SKIN_H: u32 = 32;
-
-/// Where one face of one box sits on the sheet: `[x, y, w, h]`.
-///
-/// The classic unfolded box -- four sides in a strip, the top and the
-/// bottom above them offset by the depth. The twin of
-/// `player_model::net`; see the note at the top of this section.
-fn skin_net(sheet: [u32; 2], size: [u32; 3], face: usize) -> [u32; 4] {
-    let [x, y] = sheet;
-    let [w, h, d] = size;
-    match face {
-        0 => [x + d, y, w, d],             // +Y  crown
-        1 => [x + d + w, y, w, d],         // -Y  underside
-        2 => [x, y + d, d, h],             // +X  their right
-        3 => [x + d + w, y + d, d, h],     // -X  their left
-        4 => [x + d + w + d, y + d, w, h], // +Z  back
-        _ => [x + d, y + d, w, h],         // -Z  front
-    }
-}
-
-// A stone-age wardrobe, and every colour in it is doing a job at ten
-// metres. Skin against hide against dark boots is three values far
-// enough apart to survive being four pixels tall, which is what the
-// figure comes to across a clearing.
+// What is left here is the palette the body's own icon is painted in
+// (`corpse_colour`): the first skin's colours, so the thing in the pack is
+// still the figure that fell.
 const P_SKIN: [u8; 3] = [214, 166, 128];
 const P_SKIN_DARK: [u8; 3] = [178, 130, 96];
 const P_HAIR: [u8; 3] = [74, 50, 36];
-const P_HAIR_LIT: [u8; 3] = [98, 68, 48];
-const P_EYE_WHITE: [u8; 3] = [236, 234, 228];
-const P_EYE: [u8; 3] = [58, 74, 96];
-const P_MOUTH: [u8; 3] = [142, 88, 76];
-/// Tanned hide: what everything on this player is made of, because it
-/// is what the first hour of the game gives you.
 const P_TUNIC: [u8; 3] = [150, 112, 72];
 const P_TUNIC_DARK: [u8; 3] = [110, 80, 50];
 const P_LACE: [u8; 3] = [206, 186, 146];
 const P_BELT: [u8; 3] = [90, 64, 40];
-// Lighter than the boots by a clear step. They were four values apart
-// and the whole leg read as one dark mass with a lace on it: at ten
-// metres a difference has to be a *step*, not a shade.
 const P_TROUSER: [u8; 3] = [118, 100, 76];
 const P_TROUSER_DARK: [u8; 3] = [88, 72, 54];
 const P_BOOT: [u8; 3] = [62, 48, 38];
 const P_SOLE: [u8; 3] = [44, 34, 28];
-
-/// Fills a rectangle of the sheet from a function of its own corner.
-///
-/// Every face is written this way -- `(u, v) -> colour`, with `u` and
-/// `v` counted from the rectangle's top left -- so a face's drawing
-/// reads as a description of that face and never has to know where on
-/// the sheet it landed.
-fn paint(img: &mut RgbaImage, rect: [u32; 4], mut f: impl FnMut(u32, u32) -> [u8; 3]) {
-    let [x, y, w, h] = rect;
-    for v in 0..h {
-        for u in 0..w {
-            let c = f(u, v);
-            img.put_pixel(x + u, y + v, Rgba([c[0], c[1], c[2], 255]));
-        }
-    }
-}
-
-/// Copies a rectangle of the sheet onto another, flipped left to right.
-///
-/// The two sides of a box are mirror images of each other -- `face_uv`
-/// maps `u = 1 - z` on the +X face and `u = z` on -X -- so the head's
-/// left side is literally the right side backwards. Drawing it that way
-/// rather than by hand is what stops the ear from being in front of the
-/// eye on one side of the head, which is the fault
-/// `animal_model::Skin::HeadMirror` exists for.
-fn mirror_rect(img: &mut RgbaImage, from: [u32; 4], to: [u32; 4]) {
-    for v in 0..from[3] {
-        for u in 0..from[2] {
-            let px = *img.get_pixel(from[0] + u, from[1] + v);
-            img.put_pixel(to[0] + from[2] - 1 - u, to[1] + v, px);
-        }
-    }
-}
-
-/// A speckle of grain, for the parts made of hide.
-///
-/// Two shades either way, keyed to the position, which is the same
-/// trick `generate` plays on a block: without it a tunic is a flat
-/// rectangle of brown and reads as plastic beside terrain that has
-/// grain in every texel.
-fn grain(colour: [u8; 3], seed: u32, u: u32, v: u32) -> [u8; 3] {
-    let n = (hash(seed, u, v) % 5) as i32 - 2;
-    [
-        clamp_u8(colour[0] as i32 + n * 4),
-        clamp_u8(colour[1] as i32 + n * 4),
-        clamp_u8(colour[2] as i32 + n * 3),
-    ]
-}
-
-/// The whole player, drawn face by face.
-fn generate_player_skin() -> RgbaImage {
-    let mut img = RgbaImage::new(SKIN_W, SKIN_H);
-
-    const HEAD: ([u32; 2], [u32; 3]) = ([0, 0], [8, 8, 8]);
-    const TORSO: ([u32; 2], [u32; 3]) = ([0, 16], [7, 12, 4]);
-    const ARM: ([u32; 2], [u32; 3]) = ([22, 16], [3, 12, 3]);
-    const LEG: ([u32; 2], [u32; 3]) = ([34, 16], [3, 12, 3]);
-    let net = |part: ([u32; 2], [u32; 3]), face: usize| skin_net(part.0, part.1, face);
-
-    // ---- the head ----
-    //
-    // The face is the whole reason this sheet exists, and it is eight
-    // pixels across. Everything on it is therefore either two pixels or
-    // one: eyes with a white and an iris each, a brow above them, a
-    // shadow for the nose and a mouth. Any more detail at this size is
-    // mud.
-    paint(&mut img, net(HEAD, 5), |u, v| match (u, v) {
-        // The fringe, ragged at the ends rather than ruled straight
-        // across -- a level hairline reads as a helmet.
-        (_, 0) | (_, 1) => P_HAIR,
-        // Three locks hanging a texel lower than the rest, because a
-        // hairline ruled straight across is a cap -- which is exactly
-        // what the first draft of this looked like.
-        (0, 2) | (3, 2) | (7, 2) => P_HAIR,
-        (1, 3) | (2, 3) | (5, 3) | (6, 3) => P_HAIR,
-        (1, 4) | (6, 4) => P_EYE_WHITE,
-        (2, 4) | (5, 4) => P_EYE,
-        (3, 5) | (4, 5) => P_SKIN_DARK,
-        (3, 6) | (4, 6) => P_MOUTH,
-        (0, v) | (7, v) if v >= 3 => P_SKIN_DARK,
-        (_, 7) => P_SKIN_DARK,
-        _ => P_SKIN,
-    });
-    // The right side. `u` runs from the back of the skull to the face,
-    // because `face_uv` maps the +X face as `u = 1 - z` and the model
-    // looks along -Z.
-    paint(&mut img, net(HEAD, 2), |u, v| match (u, v) {
-        (_, 0) | (_, 1) => P_HAIR,
-        (5, 2) => P_HAIR,
-        // The ear: two texels of shadowed skin against the hair, which
-        // is the whole of what makes a head read as a head from the
-        // side.
-        (5, 3) | (5, 4) => P_SKIN_DARK,
-        (6, 3) => P_SKIN,
-        (u, _) if u <= 4 => P_HAIR,
-        (_, 7) => P_SKIN_DARK,
-        _ => P_SKIN,
-    });
-    let (right, left) = (net(HEAD, 2), net(HEAD, 3));
-    mirror_rect(&mut img, right, left);
-    // The back of the head and the crown: hair, with the light on top.
-    paint(&mut img, net(HEAD, 4), |u, v| {
-        if v >= 6 && (2..=5).contains(&u) {
-            P_SKIN_DARK // the nape, under the hair
-        } else if v <= 1 {
-            P_HAIR_LIT
-        } else {
-            grain(P_HAIR, 0x9101, u, v)
-        }
-    });
-    paint(&mut img, net(HEAD, 0), |u, v| {
-        // A crown: lighter in the middle, where the light falls.
-        if (2..=5).contains(&u) && (2..=5).contains(&v) {
-            P_HAIR_LIT
-        } else {
-            grain(P_HAIR, 0x9102, u, v)
-        }
-    });
-    // Under the jaw: shadow, with the neck in the middle of it.
-    paint(&mut img, net(HEAD, 1), |u, v| {
-        if (2..=5).contains(&u) && (2..=5).contains(&v) {
-            P_HAIR
-        } else {
-            P_SKIN_DARK
-        }
-    });
-
-    // ---- the torso ----
-    //
-    // A hide tunic laced up the front, belted at the waist, with a
-    // ragged hem. The belt is the one horizontal line on the figure and
-    // it is what makes the body read as having a waist rather than
-    // being a plank.
-    let tunic = |u: u32, v: u32| grain(P_TUNIC, 0x9201, u, v);
-    paint(&mut img, net(TORSO, 5), |u, v| match (u, v) {
-        // The neckline: bare chest under the collar.
-        (2..=4, 0) => P_SKIN,
-        (3, 1) => P_SKIN_DARK,
-        (_, 8) => {
-            if u == 3 {
-                P_LACE // the buckle
-            } else {
-                P_BELT
-            }
-        }
-        (3, 2..=7) => P_TUNIC_DARK, // the lacing seam
-        (2, 3) | (4, 3) | (2, 6) | (4, 6) => P_LACE, // ...and its cross-stitches
-        (_, 11) => P_TUNIC_DARK,    // the hem
-        _ => tunic(u, v),
-    });
-    paint(&mut img, net(TORSO, 4), |u, v| match (u, v) {
-        (_, 0) => P_TUNIC_DARK, // the collar, seen from behind
-        (_, 8) => P_BELT,
-        (_, 11) => P_TUNIC_DARK,
-        _ => tunic(u, v),
-    });
-    let torso_side = |u: u32, v: u32| match (u, v) {
-        (_, 8) => P_BELT,
-        (_, 11) => P_TUNIC_DARK,
-        // The side seam, which is what stops the flanks from being a
-        // flat field of brown.
-        (0, _) => P_TUNIC_DARK,
-        _ => tunic(u, v),
-    };
-    paint(&mut img, net(TORSO, 2), torso_side);
-    paint(&mut img, net(TORSO, 3), torso_side);
-    // The shoulders, with the neck hole in them.
-    paint(&mut img, net(TORSO, 0), |u, v| {
-        if (2..=4).contains(&u) && (1..=2).contains(&v) {
-            P_SKIN_DARK
-        } else {
-            tunic(u, v)
-        }
-    });
-    paint(&mut img, net(TORSO, 1), |u, v| grain(P_TUNIC_DARK, 0x9202, u, v));
-
-    // ---- the arms ----
-    //
-    // A sleeve to the elbow, bare forearm, and a hand. **The sleeve is
-    // the point**: an arm in one colour from shoulder to fingertip is a
-    // stick, and the change of value a third of the way down is what
-    // makes it read as a limb with a joint in it.
-    let arm_side = |u: u32, v: u32| match v {
-        0..=4 => grain(P_TUNIC, 0x9301, u, v),
-        5 => P_TUNIC_DARK, // the cuff
-        9 => P_SKIN_DARK,  // the knuckles
-        11 => {
-            // The fingers, hinted at by alternating the shadow: at three
-            // pixels across that is as much of a hand as there is room
-            // for.
-            if u == 1 {
-                P_SKIN_DARK
-            } else {
-                P_SKIN
-            }
-        }
-        _ => P_SKIN,
-    };
-    for face in [2, 3, 4, 5] {
-        paint(&mut img, net(ARM, face), arm_side);
-    }
-    paint(&mut img, net(ARM, 0), |u, v| grain(P_TUNIC, 0x9302, u, v));
-    paint(&mut img, net(ARM, 1), |u, v| {
-        if u == 1 && v == 1 {
-            P_SKIN_DARK // the palm
-        } else {
-            P_SKIN
-        }
-    });
-
-    // ---- the legs ----
-    //
-    // Hide trousers into boots, and the boot is two thirds of what makes
-    // a leg read as a leg: it is the darkest thing on the figure and it
-    // is where the eye expects the ground.
-    let leg_side = |u: u32, v: u32| match v {
-        0..=5 => grain(P_TROUSER, 0x9401, u, v),
-        6 => P_TROUSER_DARK, // the trouser hem, over the boot
-        7 => P_BOOT,
-        8 => {
-            if u == 1 {
-                P_LACE // one thong across the boot
-            } else {
-                P_BOOT
-            }
-        }
-        11 => P_SOLE,
-        _ => grain(P_BOOT, 0x9402, u, v),
-    };
-    for face in [2, 3, 4, 5] {
-        paint(&mut img, net(LEG, face), leg_side);
-    }
-    paint(&mut img, net(LEG, 0), |u, v| grain(P_TROUSER, 0x9403, u, v));
-    paint(&mut img, net(LEG, 1), |_, _| P_SOLE);
-
-    img
-}
 
 /// Sinew: a twisted cord, pale and dry, lying corner to corner the way
 /// the stick does -- it is the other half of a hafted tool and the two

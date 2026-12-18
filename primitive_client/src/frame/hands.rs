@@ -49,6 +49,12 @@ pub struct Worked {
     pub struck: bool,
     /// What the blow is struck *with*: its rhythm and half its noise.
     pub held: Option<BlockId>,
+    /// Why the block under the crosshair will not come apart with that, to
+    /// be said this frame (`mining::why_it_will_not_break`, held to one
+    /// saying a while by `Mining::refuse`).
+    pub refused: Option<crate::ui::lang::Msg>,
+    /// Whether the arm's blow came down this frame: the knock.
+    pub landed: bool,
 }
 
 /// One frame of the hands.
@@ -61,8 +67,18 @@ pub fn step(
     trimming: Option<primitive_shared::protocol::EntityId>,
     death: &death::DeathScreen,
     body: &crate::ui::hud::BodyGauges,
+    arms: &logic::arms::Arms,
     input: &input::InputState,
+    // Whether the sprint key is held: at a plant, a careful dig (`garden`).
+    // Handed in rather than read off `input`, which does not know the
+    // bindings.
+    careful_key: bool,
+    // Whether the pick-up key went down this frame (`Action::PickUp`), for
+    // `careful_key`'s reason.
+    pick_up_pressed: bool,
     inventory: &Inventory,
+    // Whether mittens are on: work a fifth slower (`equipment::MITTEN_WORK`).
+    mittens: bool,
     player: &Player,
     remote_players: &mut RemotePlayers,
     chunks: &ChunkManager,
@@ -119,8 +135,22 @@ pub fn step(
     // (`hand::impact_seconds`), which can be after the
     // button was let go, so the button is not the only
     // reason to cast the ray any more.
+    // **The pick-up key**: a hand down for the thing in the crosshair
+    // (`interact::pick_up_aimed`), wherever the hands could swing: not dead,
+    // not paused, not on the ground, the cursor in the world.
+    if pick_up_pressed && can_mine {
+        crate::frame::interact::pick_up_aimed(net, camera, chunks, entities, debug_stats);
+    }
     let held_now = inventory.block_in(input.hotbar_slot);
-    let under_crosshair = if can_mine && (input.breaking || strikes.due(now)) {
+    // **A raised shield, a drawn bow or a ringing head strikes nobody.** The
+    // server refuses all three (`fight::Fighter::lands`); asked here first,
+    // so no blow starts on screen that the server would not take -- and the
+    // swing at a block behind somebody is not let through either, because
+    // the shield arm is the arm the block would have been dug with.
+    let can_strike = can_mine && !arms.is_guarding() && arms.draw_power().is_none() && !arms.is_dazed(now);
+    // ...and a hurt arm swings slower, at the rate the server holds it to.
+    strikes.set_arm(body.injuries.arm_hurt());
+    let under_crosshair = if can_strike && (input.breaking || strikes.due(now)) {
         player_under_crosshair(remote_players, chunks, camera, held_now)
             .map(Aimed::Player)
             .or_else(|| {
@@ -140,9 +170,15 @@ pub fn step(
     // off the line while the spear was drawn is a miss,
     // and a miss sends nothing.
     let beat = strikes.frame(now, struck, held_now);
+    // A slow blow's wind-up is told as it starts, so the server can time an
+    // interruption against it. See `ClientMessage::WindUp`.
+    if strikes.winding(beat, held_now) {
+        net.send(ClientMessage::WindUp);
+        debug_stats.network_messages_out_this_second += 1;
+    }
     if beat.lands {
         if let Some(target) = under_crosshair {
-            send_blow(target, net, debug_stats);
+            send_blow(target, camera.forward(), net, debug_stats);
             soundscape.on_strike(audio, true);
         }
     }
@@ -179,12 +215,23 @@ pub fn step(
     // the right click's is not: see `aimed_block_to_mine` for
     // the player report that was, and for why one ray cannot
     // answer both gestures.
-    let aim = if can_mine && !struck {
-        aimed_block_to_mine(chunks, camera).filter(|(_, block)| {
-            primitive_shared::types::is_breakable_with(*block, held_tool)
-        })
+    let aimed = if can_mine && !struck { aimed_block_to_mine(chunks, camera) } else { None };
+    let aim = aimed.filter(|(_, block)| primitive_shared::types::is_breakable_with(*block, held_tool));
+    // What a blow struck now will meet, for the arm that swings it: a
+    // trunk is chopped, a rock face picked, a creature hit, the air carried
+    // through (`Hand::aim`, `own_body::stroke_at`).
+    hand.aim(if struck {
+        Some(primitive_shared::blocks::Work::Any)
     } else {
-        None
+        aimed.map(|(_, block)| primitive_shared::blocks::definition(primitive_shared::types::block_kind(block)).work)
+    });
+    // ...and **said why**, when it is the tool's fault and the button is down:
+    // a swing that never lands, with nothing said, reads as the game not
+    // working (`mining::why_it_will_not_break`).
+    let refused = match aimed {
+        Some((_, block)) if aim.is_none() && input.breaking => mining_mod::why_it_will_not_break(block, held_tool)
+            .and_then(|why| mining.refuse(why, now)),
+        _ => None,
     };
     // Digging is work, and it comes out of the same tank
     // running and jumping do. An exhausted player digs
@@ -195,13 +242,54 @@ pub fn step(
     // ...and a broken arm digs at half, on the same terms:
     // the swing is slower, the block is not softer. See
     // `injury::BROKEN_ARM_STRENGTH`.
-    let dug = mining.update(
-        aim,
-        can_mine && input.breaking,
-        dt * stamina.dig_rate() * body.injuries.strength_factor(),
-        held_tool,
-        tool_quality,
+    // **The sprint key held at a plant digs it up whole** (`garden`): three
+    // times the swing, and the plant comes up with its root instead of its
+    // harvest -- or a pot comes up with the plant in it. Asked here, where
+    // the cell over the target can be seen: a pot is lifted whole only with
+    // something growing in it, and an empty one is broken as it always was.
+    let careful = careful_key
+        && aim.is_some_and(|((x, y, z), block)| {
+            primitive_shared::garden::uproots(
+                block,
+                chunks.block_at(x, y + 1, z).unwrap_or(primitive_shared::types::BLOCK_AIR),
+            )
+        });
+    mining.set_careful(careful);
+    // **A block gives when the blow lands, as a creature is struck when it
+    // does** (`Mining::set_blow`): the arm's blows are fitted to how long a
+    // bite of it takes at this pace (`Hand::set_dig_pace`), and a bite whose
+    // time is up waits for the head to come down -- the one this hand's
+    // last frame brought down.
+    // ...and in mittens, slower again: a fist round a haft and no more
+    // (`equipment::MITTEN_WORK`). The server holds the same pace
+    // (`swing_in_hand`), so a client that left this out would only be
+    // refused its blocks.
+    let pace = stamina.dig_rate() * body.injuries.strength_factor() * if mittens { primitive_shared::equipment::MITTEN_WORK } else { 1.0 };
+    hand.set_dig_pace(
+        aim.and_then(|(_, block)| mining.bite_seconds(block, held_tool, tool_quality)).map(|seconds| seconds / pace.max(1e-3)),
     );
+    mining.set_blow(Some(hand.struck_now()));
+    // ...and whether this swing is a mow, which only the face struck and
+    // what stands on the turf can say (`dig::mows`): the outline, the cracks
+    // and the hold go on the grass only when it is the grass that comes off.
+    // The face is a second ray, cast only while the button is down at a
+    // ground that carries blades.
+    let side_of = |face: (i8, i8, i8)| {
+        primitive_shared::dig::Side::from_normal((i32::from(face.0), i32::from(face.1), i32::from(face.2)))
+    };
+    let over = |(x, y, z): (i32, i32, i32)| chunks.block_at(x, y + 1, z).unwrap_or(primitive_shared::types::BLOCK_AIR);
+    let swinging = can_mine && input.breaking;
+    mining.set_mowing(aim.filter(|&(_, block)| swinging && primitive_shared::garden::mown(block).is_some()).and_then(|(cell, block)| {
+        let side = aimed_face_to_mine(chunks, camera).and_then(side_of)?;
+        primitive_shared::dig::mows(block, side, over(cell)).then_some(cell)
+    }));
+    let dug = mining.update(aim, can_mine && input.breaking, dt * pace, held_tool, tool_quality);
+    // ...and the server is told the moment a careful dig starts, because the
+    // server is what holds its finish to the time (`ClientMessage::Uproot`).
+    if let Some(cell) = mining.take_uproot_begun() {
+        net.send(ClientMessage::Uproot { global_x: cell.0, global_y: cell.1, global_z: cell.2, finish: false });
+        debug_stats.network_messages_out_this_second += 1;
+    }
     // The outline and the cracks go where the target is in
     // the world -- a leaning palm where it leans. See
     // `Mining::fit_outline`.
@@ -212,6 +300,9 @@ pub fn step(
                 .unwrap_or(primitive_shared::types::BLOCK_AIR)
         })
     });
+    // ...and a cell of a big rack is outlined as the whole rack
+    // (`Mining::fit_rack`).
+    mining.fit_rack(|cell| chunks.block_at(cell.0, cell.1, cell.2));
     if let Some(cell) = dug {
         // Billed for the work the swing actually was: a
         // pick makes a block cheaper in seconds, and the
@@ -221,10 +312,16 @@ pub fn step(
         // comes away in quarters is four swings of a
         // quarter of the bill, which adds up to the bill it
         // always was. See `dig::swing_seconds`.
+        // ...and a careful dig is billed for every second of it.
+        let careful_done = mining.finished_carefully();
         if let Some(seconds) = aim.and_then(|(_, block)| {
             primitive_shared::dig::swing_seconds_made(block, held_tool, tool_quality)
         }) {
-            stamina.spend_dig(seconds);
+            stamina.spend_dig(if careful_done { seconds * primitive_shared::garden::UPROOT_FACTOR } else { seconds });
+        }
+        if careful_done {
+            net.send(ClientMessage::Uproot { global_x: cell.0, global_y: cell.1, global_z: cell.2, finish: true });
+            debug_stats.network_messages_out_this_second += 1;
         }
         // **A slice or a break, and the block decides
         // which.** Everything that happens when a block
@@ -233,19 +330,17 @@ pub fn step(
         // is the break message it always was and only the
         // ones before it are `Dig`. See `dig::next_bite`.
         let face = aimed_face_to_mine(chunks, camera);
+        // ...asked with what stands on it, as the server asks
+        // (`dig::next_bite_under`).
         let sliced = match (aim, face) {
-            (Some((_, block)), Some(face)) => {
-                primitive_shared::dig::Side::from_normal((
-                    i32::from(face.0),
-                    i32::from(face.1),
-                    i32::from(face.2),
-                ))
-                .and_then(|side| primitive_shared::dig::next_bite(block, side))
-                .is_some()
-            }
+            (Some((at, block)), Some(face)) => side_of(face)
+                .and_then(|side| primitive_shared::dig::next_bite_under(block, side, over(at)))
+                .is_some(),
             _ => false,
         };
-        if sliced {
+        if careful_done {
+            // Sent above: the plant comes up whole, and nothing is broken.
+        } else if sliced {
             request_dig(chunks, cell, face.unwrap_or((0, 1, 0)), net, debug_stats);
         } else {
             request_break(chunks, cell, net, debug_stats);
@@ -254,11 +349,10 @@ pub fn step(
     // The arm follows from all of that rather than
     // deciding any of it: a blow lands on a player, or a
     // block is coming apart, and the hand is what that
-    // looks like. Advanced every frame even though the
-    // geometry is only rebuilt at `DYNAMIC_REBUILD_HZ` --
-    // the state is a few floats, and letting it skip
-    // frames would make the swing's length depend on the
-    // frame rate.
+    // looks like. Advanced every frame, and drawn on every
+    // frame too now (`frame::scene`): it was drawn on the
+    // `DYNAMIC_REBUILD_HZ` clock, which at 144 frames a
+    // second was every other one.
     //
     // **One blow on screen per blow struck.** The arm used
     // to be started on every frame someone was under the
@@ -289,13 +383,16 @@ pub fn step(
         }
     }
     // ...and the cut under way, sent when the knife is through.
+    hand.cut_phase = None;
     if let Some(cutting) = *cut {
-        let aimed_now = aimed_block(chunks, camera);
-        match cutting.due(aimed_now, input.hotbar_slot, Instant::now()) {
+        // Opening the pack, going down or pausing must also release the
+        // knife: a stationary crosshair alone would finish the cut behind a menu.
+        let aimed_now = can_mine.then(|| aimed_block(chunks, camera)).flatten();
+        match cutting.due(aimed_now, input.hotbar_slot, held_now, Instant::now()) {
             CutStep::Cutting => {
-                // The knife keeps working: a stroke whenever
-                // the last one has finished.
-                hand.strike(inventory.block_in(input.hotbar_slot));
+                // Use the interaction's clock, not a repeating combat swing:
+                // looking away must stop the knife on the same frame.
+                hand.cut_phase = Some((cutting.started.elapsed().as_secs_f32() / super::gestures::CUT_SECONDS).min(1.0));
             }
             CutStep::Abandoned => *cut = None,
             CutStep::Through => {
@@ -307,6 +404,25 @@ pub fn step(
                 });
                 debug_stats.network_messages_out_this_second += 1;
             }
+        }
+    }
+    // ...and the pestle, worked for as long as the use button is held at a
+    // bowl of raw handfuls with an empty hand (`logic::mortar`): a stroke now
+    // and one every `mortar::STROKE_SECONDS` after, each a `UseBlock` the
+    // server counts or refuses. Crouched, the same click takes the handfuls
+    // back out (`mortar::gesture`), which is the click's and not this. The
+    // churn's dasher the same (`logic::mortar::worked_by_holding` says
+    // which), and on glass the act button held as WORK is the button held
+    // (`InputState::working`).
+    let bowl = (can_mine && (input.using || input.working))
+        .then(|| aimed_block(chunks, camera))
+        .flatten()
+        .filter(|&(_, block)| crate::logic::mortar::worked_by_holding(block, held_now, player.crouched))
+        .map(|(cell, _)| cell);
+    if hand.pound(bowl, dt) {
+        if let Some(cell) = bowl {
+            net.send(ClientMessage::UseBlock { global_x: cell.0, global_y: cell.1, global_z: cell.2 });
+            debug_stats.network_messages_out_this_second += 1;
         }
     }
     // ...and the mouthful under way, sent when it is chewed.
@@ -349,7 +465,16 @@ pub fn step(
     // flag would be a byte a player a tick and a message of
     // its own for a thing that is never true at the same
     // time as the first.
-    let working = digging_now || rod_hold.charge().is_some();
+    //
+    // **And so is a spear wound back for a throw** (`Action::Throw` is the
+    // release): with a spear in it, "working what is in the hand" is
+    // drawing it back over the shoulder (`player_pose::Arm::Poise`). The
+    // price is the rod's: a block hit with a spear in the fist -- which opens
+    // nothing (no tier, `blocks`) and is only a fist's work -- is drawn to a
+    // watcher as a throw wound up. Rejected, a flag of its own on the wire:
+    // the rod's reason above.
+    let spear_wound = arms.is_charging() && held_now.is_some_and(primitive_shared::types::is_weapon);
+    let working = digging_now || rod_hold.charge().is_some() || spear_wound;
     if let Some(digging) = dig_signal.frame(Instant::now(), working) {
         net.send(ClientMessage::Digging { digging });
         debug_stats.network_messages_out_this_second += 1;
@@ -363,5 +488,5 @@ pub fn step(
         hand.freeze(phase);
     }
 
-    Worked { can_mine, aim, struck, held: held_now }
+    Worked { can_mine, aim, struck, held: held_now, refused, landed: hand.struck_now() }
 }

@@ -149,6 +149,34 @@ const MAX_STRIDE: f32 = 3.0;
 /// gull's `DIVE_SPEED`) with room over it. See `Entity::rising`.
 const MAX_RISE: f32 = 16.0;
 
+/// How fast an animal goes into its own pose and out of it, in poses a
+/// second: a quarter of a second in, the same out.
+///
+/// **Quick, because each of these is a reflex**: a turtle's head goes in as
+/// the hand comes down, a cobra is up before the second step. The parts that
+/// change (`animal_model::Gait::Posed`) swap at the half, so a pose snapped
+/// in one frame would be a model that blinked into another; eased, the shell
+/// is seen settling and the sand is seen closing over the viper.
+const POSE_RATE: f32 = 4.0;
+
+/// Is this animal in its own pose: hiding, warning or holding on? See
+/// `animal_model::Motion::pose`.
+fn posing(kind: &EntityKind) -> bool {
+    use primitive_shared::protocol::Attitude;
+    matches!(kind, EntityKind::Animal { attitude: Attitude::Hiding | Attitude::Warning | Attitude::Gripping, .. })
+}
+
+/// How long a bird takes to open its wings, and to fold them, in seconds.
+///
+/// **Opening is quicker than the server's wind-up** (`WINGS_OPEN_SECONDS`,
+/// a third of a second) by more than a tick, so the wings are out before the
+/// snapshot that lifts the feet is drawn -- the client hears of the wind-up a
+/// tick late, because it draws a tick behind. Folding starts at the touch
+/// (`Entity::flying_now`) and takes a little longer: the wings go up and come
+/// in, as a bird's do when it lands.
+const WINGS_OPEN: f32 = 0.18;
+const WINGS_FOLD: f32 = 0.25;
+
 /// How fast the legs change gait, in gaits a second: a walk to a gallop in
 /// a little over a second, which is how long an animal takes to get into
 /// its stride. See `Entity::gait`.
@@ -176,6 +204,50 @@ const SETTLE_RATE: f32 = 1.2;
 /// second: a full stride to a stand in a third of a second. See
 /// `Entity::reach`.
 const REACH_RATE: f32 = 3.0;
+
+/// How long a body takes to come over into a lean and back out of it, in
+/// seconds: the time constant `Entity::leaning` follows `ground_lean` with.
+///
+/// **The lean is eased as an angle, not only as a turn rate.** `BANK_RATE`
+/// eases the turn, but the lean is full at about a tenth of a radian a second
+/// of turn for anything cantering (`animal_model::LEAN_MOST`), so every small
+/// correction of a heading -- one snapshot of a tenth of a radian -- tipped a
+/// running deer all the way over and back inside two frames. A quarter of a
+/// second is how long a running animal takes to get its weight across, and
+/// what a correction that short leaves of a lean is a hair.
+const LEAN_EASE: f32 = 0.25;
+
+/// How fast a blow's stagger comes on, and how fast it goes, in seconds of
+/// easing: see `Entity::struck`.
+///
+/// **A struck animal twitched.** The stagger is drawn from the snapshot's
+/// `hurt` (`animal_model::STAGGER_ROLL`), and that number arrives twenty
+/// times a second: the body was thrown a quarter of a radian in the one frame
+/// the blow's snapshot landed, and came back in eight stairs a twentieth of a
+/// second apart -- a jerk, a shudder, and not a body rocked by a blow. Eased,
+/// the throw takes a few frames and the return is one movement. Quick in,
+/// because a blow is sudden, and slower out, because what follows it is a
+/// body finding its feet.
+const HURT_RISE: f32 = 0.06;
+const HURT_FALL: f32 = 0.1;
+/// ...and the second easing over the first. **Twice, because once still
+/// jerked**: an eased value starts at its fastest, so the frame of the blow
+/// was still a throw out of a standing start; a value that follows an eased
+/// one starts from rest and gathers.
+const HURT_FOLLOW: f32 = 0.04;
+
+/// The fastest an animal is drawn turning, in radians a second: half a turn
+/// in a quarter of a second.
+///
+/// **A struck animal is turned on the server in a tick** -- prey snapped to
+/// face away from the blow, a boar to face it, by design: a flinch is not a
+/// considered turn. Interpolated over one snapshot that was half a turn in a
+/// twentieth of a second, which on screen is not a flinch but a body that
+/// blinks round. Twelve is above anything an animal turns at on its own
+/// (`TURN_RATE` with the hare's agility and a fright's urgency is under nine)
+/// so a walk, a run and a swerve are drawn exactly as before; only the snap is
+/// spread, into a whirl a player can see happen.
+const WHIRL: f32 = 12.0;
 
 /// The stride clock wraps after this many blocks of stride: a whole number
 /// of leg cycles (`animal_model::STRIDE` is two radians a block, so pi
@@ -246,6 +318,15 @@ struct Entity {
     span: Duration,
     /// Whether the server has it lying still, how far over it was drawn
     /// when that last changed, and when. See `tipped_over`.
+    ///
+    /// **Two snapshots in the same place, and no third opinion.** The server
+    /// already decides when a drop has landed (`items::step`, which parks
+    /// the velocity and sets `resting`), and it is not on the wire -- so
+    /// this reads the consequence instead of the flag: an item in the same
+    /// place, to a millimetre (`STILL_ENOUGH`), in the last two snapshots is
+    /// one that stopped. Reading it rather than adding a protocol field is
+    /// the cheap half of the trade; the expensive half would be a version
+    /// bump for a fact both sides can already see.
     lying: bool,
     tip_from: f32,
     tip_since: Instant,
@@ -272,6 +353,9 @@ struct Entity {
     /// Only animals have one; everything else is a cube or a sprite with
     /// no opinion about which way it is round.
     previous_yaw: f32,
+    /// Which way it is drawn facing: `drawn_yaw`, followed no faster than
+    /// `WHIRL`. See there.
+    facing: f32,
     /// How far this animal's head is carried off level right now, in radians:
     /// negative is down. See `animal_model::head_carried`.
     ///
@@ -294,6 +378,10 @@ struct Entity {
     /// stopped. A body has mass; it takes a moment to come over and a moment
     /// to come back, and `BANK_RATE` is that moment.
     banked: f32,
+    /// How far the body leans into its turn right now, in radians: the angle
+    /// `Motion::lean` is handed, following `animal_model::ground_lean` with a
+    /// lag of `LEAN_EASE`.
+    leaning: f32,
     /// Which way the last blow threw it: `+1` to its right, `-1` to its
     /// left. See `animal_model::STAGGER_ROLL`.
     ///
@@ -306,6 +394,12 @@ struct Entity {
     flinch_side: f32,
     /// How many blows this client has seen land, for `flinch_side`.
     blows: u32,
+    /// How hard the last blow still shows, 0..1: the snapshot's `hurt`,
+    /// eased twice (`HURT_RISE`, `HURT_FALL`, then `HURT_FOLLOW`). What the
+    /// stagger and the red are drawn from.
+    struck: f32,
+    /// ...and the first of the two easings, which `struck` follows.
+    struck_lead: f32,
     /// Seconds this entity has been on screen: the clock the idle motions
     /// run on. See `animal_model::Motion::age`.
     age: f32,
@@ -365,6 +459,16 @@ struct Entity {
     /// tick for a second of animation would be twenty snapshots saying what
     /// one does.
     dying: f32,
+    /// Whether the snapshot before the last said its wings were out
+    /// (`Attitude::Flying`): what is true of the body while it is still being
+    /// drawn gliding toward the last one. See `flying_now`.
+    flying_before: bool,
+    /// **How far its wings are open**, 0..1, eased: see
+    /// `animal_model::Motion::wings`, and `WINGS_OPEN` for how fast.
+    spread: f32,
+    /// **How far into its own pose it is**, 0..1, eased: see
+    /// `animal_model::Motion::pose`, and `POSE_RATE` for how fast.
+    pose: f32,
 }
 
 impl Entity {
@@ -464,6 +568,22 @@ impl Entity {
         delta / self.interval.as_secs_f32().max(1e-4)
     }
 
+    /// Whether its wings are out at the moment being drawn.
+    ///
+    /// **Not the last snapshot's word, the word of the one being drawn**: a
+    /// body is drawn gliding from where it was to where the last snapshot put
+    /// it, and the last snapshot's "the feet are down" is true of the end of
+    /// that glide, not of its start. Folded on arrival, a landing bird shut its
+    /// wings a tick above the ground; folded when the glide ends, it shuts
+    /// them as it touches -- "ровно при касании".
+    fn flying_now(&self, now: Instant) -> bool {
+        if self.progress(now) < 1.0 {
+            self.flying_before
+        } else {
+            matches!(self.kind, EntityKind::Animal { attitude: primitive_shared::protocol::Attitude::Flying, .. })
+        }
+    }
+
     /// Where its head wants to be, from what the last snapshot said it was
     /// doing. See `head`.
     fn head_wanted(&self) -> f32 {
@@ -481,7 +601,7 @@ impl Entity {
         // covered; the speed is still the ground's.
         let (_, speed) = self.gait(now);
         let (hurt, growth, tack) = match self.kind {
-            EntityKind::Animal { hurt, growth, tack, .. } => ((hurt > 0.0).then_some(hurt), growth, tack),
+            EntityKind::Animal { growth, tack, .. } => ((self.struck > 1e-3).then_some(self.struck), growth, tack),
             _ => (None, u8::MAX, 0),
         };
         crate::logic::animal_model::Motion {
@@ -508,13 +628,41 @@ impl Entity {
             settled: self.settled,
             hip: self.hip,
             reach: Some(self.reach),
+            wings: Some(self.spread),
+            pose: self.pose,
+            lean: Some(self.leaning),
+            steady: false,
         }
     }
+}
+
+/// A horse with somebody on it, as it is drawn this frame
+/// (`Entities::ridden_horses`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Saddled {
+    pub feet: DVec3,
+    pub yaw: f32,
+    /// How far its back is lifted by its stride, in blocks.
+    pub heave: f32,
+    /// Where its legs are in their stride, in whole strides: nothing for
+    /// the horse this client rides, drawn steady.
+    pub stride: Option<f32>,
 }
 
 #[derive(Default)]
 pub struct Entities {
     entities: HashMap<EntityId, Entity>,
+    /// **The shapes dropped things are drawn as**, the texture manager's own
+    /// table shared (`TextureManager::item_models_shared`): what the reaching
+    /// hand aims at (`aimed_pickup`). Empty where nothing has drawn a picture
+    /// -- a scenario without a GPU -- and there a drop is reached by the box
+    /// it was reached by before it had a shape.
+    item_shapes: std::sync::Arc<HashMap<BlockId, crate::engine::item_model::ItemModel>>,
+    /// **The prints in the ground** the server has sent (`logic::tracks`):
+    /// here because this is where everything the server says about the
+    /// world that is not a block lives, and the frame already hands this to
+    /// everything that draws.
+    pub tracks: crate::logic::tracks::Prints,
     /// The world's clock as the sky last told it, in days: where a newly
     /// seen animal's own clock starts (`Entity::age`). See `set_world_clock`.
     world_clock: f32,
@@ -632,6 +780,30 @@ pub struct Entities {
     /// drawn a round trip behind it would be a horse sliding out from under
     /// the camera at every gallop.
     ridden: Option<(EntityId, DVec3, f32)>,
+    /// The ridden horse's feet when the gait was last counted, and how fast
+    /// they were going then, blocks a second.
+    ///
+    /// **The legs of the horse under the eye run on the prediction too**,
+    /// not on its snapshots. A gait off snapshots runs its clock through
+    /// each interval and waits at the end of it for the next one, so a
+    /// snapshot that came late -- a busy server, a frame that drained two
+    /// at once -- held the stride and then let it go: the neck and head in
+    /// front of the eye stopped and lurched by up to twenty pixels a frame
+    /// on a loaded machine, a shake no smoothing of the body could reach.
+    /// The prediction moves every frame by what the frame was.
+    ridden_gait: Option<(EntityId, DVec3, f32)>,
+    /// Animals just struck, for their flinch: where, and when. See `flinch`.
+    flinches: HashMap<EntityId, (primitive_shared::injury::Part, Instant)>,
+    /// This player's own arrows, flown here ahead of the server
+    /// (`logic::arms`), as they are drawn this frame: which shot, where,
+    /// which way, what, and whether it has come down. See `set_own_arrows`.
+    own_arrows: Vec<(u32, DVec3, Vec3, BlockId, bool)>,
+    /// **Which of the server's arrows is which of this player's shots**:
+    /// shot (`arms::Predicted::shot`) to the entity that is its copy. The
+    /// copy is not drawn while its shot is. See `set_own_arrows`.
+    copies: HashMap<u32, EntityId>,
+    /// Arrows already heard going past, so each whistles once.
+    whistled: std::collections::HashSet<EntityId>,
     /// The horse this client rides, ahead of the server (`horseback`).
     ///
     /// **Here for the rower's reason** (`steering` above): the handler that
@@ -639,10 +811,444 @@ pub struct Entities {
     /// this table and nothing else of the frame's. Public, because the frame
     /// is what steps it with the keys.
     pub horseback: Option<crate::logic::horseback::Horseback>,
+    /// Felled trees in the air (`tree_fall`): drawn with the rest of what
+    /// moves, and kept here because the frame that steps the entities is the
+    /// frame that has the messages, the chunks and the mesher's word.
+    pub falls: crate::logic::tree_fall::TreeFalls,
+}
+
+/// An arrow as this client draws it (`Entities::arrows_seen`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SeenArrow {
+    pub at: DVec3,
+    pub velocity: Vec3,
+    pub block: BlockId,
+    /// Come down: in something, by the server's word, or this player's own
+    /// landed where this side's world stopped it.
+    pub stuck: bool,
+    /// This player's own, flown here ahead of the server.
+    pub own: bool,
+    /// **How far a thrown thing has turned over**, in radians, about the
+    /// level line across its flight: a stone or a stick spins end over end,
+    /// by how far along its way it is (`turned_over`). Nought on an arrow,
+    /// which flies point first and is drawn along its velocity.
+    pub turned: f32,
+}
+
+impl SeenArrow {
+    /// Whether this is a thrown thing rather than an arrow: drawn turning
+    /// over, not laid along its flight.
+    pub fn is_thrown(&self) -> bool {
+        !primitive_shared::arms::is_arrow(self.block)
+    }
 }
 
 impl Entities {
+    /// An animal was struck (`ServerMessage::Flinch`): it jerks from where.
+    pub fn flinch(&mut self, id: EntityId, part: primitive_shared::injury::Part) {
+        self.flinches.insert(id, (part, self.now.unwrap_or_else(Instant::now)));
+    }
+
+    /// This player's own arrows, flown ahead of the server, for this frame's
+    /// drawing -- each paired with the server's copy of it, so that one shot
+    /// is one arrow on the screen from the string to the ground.
+    ///
+    /// **Paired shot by shot, not hidden by who shot them.** The server's
+    /// copies of this player's arrows were hidden while any arrow of ours
+    /// was still *flying*. Ours comes down first -- it left a round trip
+    /// earlier, and the server's is drawn a snapshot behind on top of that
+    /// -- so for the last few tenths of a second of every shot the copy
+    /// came into view still in the air, flew in behind the one already in
+    /// the ground and stuck beside it: "из лука летит 2 стрелы". Hiding
+    /// every arrow of ours while one of ours was anywhere would have hidden
+    /// the arrows from the last shot still standing in a tree.
+    ///
+    /// So each new flying arrow of ours the server sends is taken, oldest
+    /// first, as the copy of the oldest shot that has none; the copy is not
+    /// drawn while its shot is; and the moment the server says the copy is
+    /// *in something*, the shot gives way to it -- the server's is where
+    /// the arrow really is, in the deer the shot flew through or the wall
+    /// it reached a frame sooner. Exactly one of the two is drawn at every
+    /// frame. A copy whose shot is gone (landed and shown its second) is
+    /// drawn as any arrow is.
+    pub fn set_own_arrows(&mut self, arms: &crate::logic::arms::Arms, me: primitive_shared::protocol::PlayerId) {
+        self.copies.retain(|shot, _| arms.flights.iter().any(|p| p.shot == *shot));
+        let mut free: Vec<EntityId> = self
+            .entities
+            .iter()
+            .filter(|(id, e)| {
+                matches!(e.kind, EntityKind::Arrow { stuck: false, shooter, .. } if shooter == me)
+                    && !self.copies.values().any(|claimed| claimed == *id)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        free.sort_unstable();
+        let mut free = free.into_iter();
+        for predicted in &arms.flights {
+            if let std::collections::hash_map::Entry::Vacant(slot) = self.copies.entry(predicted.shot) {
+                match free.next() {
+                    Some(id) => {
+                        slot.insert(id);
+                    }
+                    None => break,
+                }
+            }
+        }
+        self.own_arrows.clear();
+        for predicted in &arms.flights {
+            let v = predicted.flight.velocity;
+            self.own_arrows.push((
+                predicted.shot,
+                predicted.drawn_at(),
+                Vec3::new(v.0, v.1, v.2),
+                predicted.block,
+                predicted.landed.is_some(),
+            ));
+        }
+    }
+
+    /// Whether the server's copy of `shot` was paired and is gone: a thrown
+    /// thing's copy is not stuck anywhere when it lands -- it leaves the air
+    /// and the stack it became is on the ground in the same snapshot -- so
+    /// the shot that has come down gives way to *that*, and the one thrown
+    /// stone is never two on the grass.
+    fn copy_gone(&self, shot: u32) -> bool {
+        self.copies.get(&shot).is_some_and(|id| !self.entities.contains_key(id))
+    }
+
+    /// Whether the server's copy of `shot` is in something: the shot gives
+    /// way to it (`set_own_arrows`). Asked when drawing, not when pairing, so
+    /// a snapshot that lands between the two cannot show both for a frame.
+    fn copy_landed(&self, shot: u32) -> bool {
+        self.copies
+            .get(&shot)
+            .and_then(|id| self.entities.get(id))
+            .is_some_and(|copy| matches!(copy.kind, EntityKind::Arrow { stuck: true, .. }))
+    }
+
+    /// **Every arrow this client draws**, its own and the server's: where,
+    /// which way it points, and what it is. An arrow is drawn pointing the
+    /// way it flies -- or flew, stuck in something -- the picture given
+    /// thickness, laid along its velocity with the point at its position.
+    ///
+    /// One list, read by `build_meshes_as` and by the scenarios that count
+    /// what a player sees: a count taken anywhere else is a count of an
+    /// arrow nobody draws.
+    ///
+    /// **A thrown thing is in this list too** (`SeenArrow::is_thrown`): it
+    /// flies the arrow's flight and is paired with its copy the same way, and
+    /// it is drawn turning over rather than point first.
+    pub fn arrows_seen(&self) -> Vec<SeenArrow> {
+        let now = self.now.unwrap_or_else(Instant::now);
+        let mut seen: Vec<SeenArrow> = self
+            .own_arrows
+            .iter()
+            .filter(|own| !self.copy_landed(own.0))
+            .filter(|own| primitive_shared::arms::is_arrow(own.3) || !(own.4 && self.copy_gone(own.0)))
+            .map(|&(_, at, velocity, block, stuck)| SeenArrow {
+                at,
+                velocity,
+                block,
+                stuck,
+                own: true,
+                turned: turned_over(block, at, velocity),
+            })
+            .collect();
+        for (id, entity) in &self.entities {
+            if let EntityKind::Arrow { block, velocity, stuck, lodged, .. } = entity.kind {
+                // A copy of a shot still drawn from its own flight.
+                if !stuck && self.copies.values().any(|copy| copy == id) {
+                    continue;
+                }
+                // **In an animal: on the part it is in, as it is drawn**
+                // (`animal_model::arrow_in_drawn`) -- through its walk, its
+                // grazing, its turn and its death fall -- and where the
+                // snapshot says only while this client has no animal to put
+                // it on.
+                let (at, velocity) = match lodged.and_then(|l| self.in_animal_drawn(l, now)) {
+                    Some(drawn) => drawn,
+                    None => (entity.drawn(now), Vec3::from_array(velocity)),
+                };
+                seen.push(SeenArrow { at, velocity, block, stuck, own: false, turned: turned_over(block, at, velocity) });
+            }
+        }
+        seen
+    }
+
+    /// The arrows in the air near `ear` that have not whistled yet: one sound
+    /// each, the first time one is seen within a few blocks of the listener.
+    pub fn arrows_passing(&mut self, ear: DVec3) -> Vec<DVec3> {
+        let mut passing = Vec::new();
+        for (id, entity) in &self.entities {
+            // A thrown stone does not hiss past like a shaft with feathers
+            // on it; the arm's rush was its sound.
+            if let EntityKind::Arrow { stuck: false, block, .. } = entity.kind {
+                if !primitive_shared::arms::is_arrow(block) {
+                    continue;
+                }
+                let at = entity.current;
+                if at.distance_squared(ear) < 8.0 * 8.0 && self.whistled.insert(*id) {
+                    passing.push(at);
+                }
+            }
+        }
+        let live: std::collections::HashSet<EntityId> = self.entities.keys().copied().collect();
+        self.whistled.retain(|id| live.contains(id));
+        passing
+    }
+
+    /// Where the arrow `lodged` in an animal is drawn this frame, point and
+    /// shaft: see `animal_model::arrow_in_drawn`. `None` if this client does
+    /// not have the animal.
+    fn in_animal_drawn(&self, lodged: primitive_shared::protocol::Lodged, now: Instant) -> Option<(DVec3, Vec3)> {
+        let entity = self.entities.get(&lodged.animal)?;
+        let EntityKind::Animal { species, .. } = entity.kind else { return None };
+        let (centre, yaw, motion) = self.animal_placed(lodged.animal, entity, now)?;
+        let (tip, shaft) = crate::logic::animal_model::arrow_in_drawn(
+            crate::logic::animal_model::parts(species),
+            species,
+            yaw,
+            motion,
+            lodged.offset,
+            lodged.heading,
+        )?;
+        Some((centre + tip.as_dvec3(), shaft))
+    }
+
+    /// The stuck arrows the snapshots sent, drawn where the snapshot puts
+    /// them -- the server's rigid place in the animal -- as every arrow in an
+    /// animal was drawn before `in_animal_drawn`: what a scenario measures
+    /// the old drawing by, beside the new, on the same frames.
+    #[cfg(test)]
+    pub(crate) fn arrows_as_sent(&self) -> Vec<SeenArrow> {
+        let now = self.now.unwrap_or_else(Instant::now);
+        self.entities
+            .values()
+            .filter_map(|entity| match entity.kind {
+                EntityKind::Arrow { block, velocity, stuck: true, .. } => {
+                    let (at, velocity) = (entity.drawn(now), Vec3::from_array(velocity));
+                    Some(SeenArrow { at, velocity, block, stuck: true, own: false, turned: 0.0 })
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Every box of the animal `id` as this client draws it this frame, in
+    /// the world (`animal_model::drawn_boxes`): what a scenario holds an
+    /// arrow in it against.
+    #[cfg(test)]
+    pub(crate) fn animal_boxes(&self, id: EntityId) -> Option<Vec<[DVec3; 8]>> {
+        let entity = self.entities.get(&id)?;
+        let EntityKind::Animal { species, .. } = entity.kind else { return None };
+        let now = self.now.unwrap_or_else(Instant::now);
+        let (centre, yaw, motion) = self.animal_placed(id, entity, now)?;
+        let boxes = crate::logic::animal_model::drawn_boxes(crate::logic::animal_model::parts(species), species, yaw, motion);
+        Some(boxes.into_iter().map(|b| b.map(|v| centre + v.as_dvec3())).collect())
+    }
+
+    /// **Where an animal is drawn this frame, which way it faces and how it
+    /// moves**: what `build_meshes_as` hands the model, and what an arrow in
+    /// the animal is put on (`arrows_seen`) -- one answer for both, so the
+    /// arrow is on the body that is drawn and not on a second guess at it.
+    fn animal_placed(&self, id: EntityId, entity: &Entity, now: Instant) -> Option<(DVec3, f32, crate::logic::animal_model::Motion)> {
+        let EntityKind::Animal { species, growth, .. } = entity.kind else { return None };
+        let predicted = self.ridden.filter(|(ridden, _, _)| *ridden == id);
+        let centre = match predicted {
+            Some((_, feet, _)) => {
+                let size = primitive_shared::youth::size(primitive_shared::youth::from_wire(growth));
+                feet + DVec3::Y * f64::from(species.height() * size * 0.5)
+            }
+            None => entity.drawn(now),
+        };
+        // ...and its back held still under the eye that rides
+        // it (`animal_model::Motion::steady`).
+        let motion = match (predicted, self.ridden_gait) {
+            (Some(_), Some((_, _, speed))) => {
+                crate::logic::animal_model::Motion { steady: true, speed, ..entity.motion(now) }
+            }
+            (Some(_), None) => crate::logic::animal_model::Motion { steady: true, ..entity.motion(now) },
+            _ => entity.motion(now),
+        };
+        // **A body going down turns toward the carcass it is about
+        // to be.** The carcass is drawn in the middle of its cell,
+        // along the quarter its block lies on (`carcass`), and the
+        // body lies wherever and however it fell -- so
+        // without this the last frame of the fall and the first of
+        // the carcass were two animals, a hand's breadth and a
+        // quarter turn apart. Eased in with the roll, so it is part
+        // of going down rather than a jump at the end of it.
+        let (centre, yaw) = if motion.fallen > 0.0 {
+            let size = primitive_shared::youth::size(primitive_shared::youth::from_wire(growth));
+            let feet = centre.y - f64::from(species.height() * size * 0.5);
+            let cell = (centre.x.floor(), (feet + 0.01).floor(), centre.z.floor());
+            // ...along the quarter nearest the way it faced, which
+            // is where the server lays it unless a wall is in the
+            // way (`carcass::choose`): at most an eighth of a turn.
+            let yaw = entity.facing;
+            let lie = primitive_shared::carcass::lie_yaw(primitive_shared::carcass::nearest_quarter(yaw));
+            let turn = (lie - yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+            let f = f64::from(motion.fallen);
+            (
+                DVec3::new(
+                    centre.x + (cell.0 + 0.5 - centre.x) * f,
+                    centre.y,
+                    centre.z + (cell.2 + 0.5 - centre.z) * f,
+                ),
+                yaw + turn * motion.fallen,
+            )
+        } else {
+            (centre, predicted.map_or(entity.facing, |(_, _, yaw)| yaw))
+        };
+        // **The flinch, where it was struck**: a head blow jerks
+        // the head side of the body round, a leg blow buckles it
+        // down, a blow on the body knocks it sideways. Moved
+        // here, as a whole, rather than in the model's joints:
+        // the models are being rebuilt voxel by voxel, and a
+        // jolt of the whole body reads at thirty blocks where a
+        // twitch of a leg would not.
+        let (centre, yaw) = match self.flinch_of(id, now) {
+            Some((part, t)) => {
+                use primitive_shared::injury::Part;
+                let k = (std::f32::consts::PI * t).sin();
+                let (sin, cos) = yaw.sin_cos();
+                let side = DVec3::new(f64::from(-sin), 0.0, f64::from(cos));
+                match part {
+                    Part::Head => (centre, yaw + 0.25 * k),
+                    Part::LeftLeg | Part::RightLeg | Part::LeftArm | Part::RightArm => {
+                        (centre - DVec3::Y * f64::from(0.08 * k), yaw)
+                    }
+                    Part::Torso => (centre + side * f64::from(0.07 * k), yaw),
+                }
+            }
+            None => (centre, yaw),
+        };
+        Some((centre, yaw, motion))
+    }
+
+    /// How far into its flinch an animal is, 0..1, and where it was struck.
+    fn flinch_of(&self, id: EntityId, now: Instant) -> Option<(primitive_shared::injury::Part, f32)> {
+        let (part, at) = *self.flinches.get(&id)?;
+        let t = now.saturating_duration_since(at).as_secs_f32() / crate::logic::arms::FLINCH_SECONDS;
+        (t < 1.0).then_some((part, t))
+    }
+
     /// Seconds since the first frame of this session.
+    /// Which way a dropped thing is turned, in radians: spinning while it
+    /// moves, and **stopped where the spin had got to when it stopped**
+    /// (`Entity::tip_since`), so two loaves dropped together still lie two
+    /// ways, each as it came down.
+    ///
+    /// It used to lie at an angle hashed from its id (`settled_yaw`), which
+    /// is fixed and has nothing to do with where the spin was: a thing that
+    /// came to rest snapped round in one frame to some other heading -- part
+    /// of a landing the owner called "странная и не реалистичная".
+    fn item_yaw(&self, id: u64, entity: &Entity, now: Instant) -> f32 {
+        let at = if entity.lying { entity.tip_since } else { now };
+        (id as f32 * 0.7 + self.age(at)) * ITEM_SPIN
+    }
+
+    /// Where and how a dropped thing with a model of its own is drawn: the
+    /// one answer the picture (`build_meshes_as`) and the hand reaching for
+    /// it (`aimed_pickup`) both read, so what is clicked is what is seen.
+    fn item_pose(&self, id: u64, entity: &Entity, block: BlockId, model: &crate::engine::item_model::ItemModel, now: Instant) -> ItemPose {
+        let phase = id as f32 * 0.7 + self.age(now);
+        // **It lies as soon as it is down, and it falls lying.** A plate
+        // used to be drawn upright while it moved and to tip over a quarter
+        // second after the server parked it (`tipped_over`) -- so every
+        // knife thrown down stood up on its point first and then fell flat,
+        // and every drop that came into view did the same, because a drop
+        // first heard of has not been seen to stop yet. «Предметы сначала
+        // встают, а потом ложатся.» A thing let go of does not stand up on
+        // the way down. Rejected: **easing the stand-up away only for drops
+        // first heard of** -- a dropped knife still stood on landing. A pot
+        // still stands on its foot (`ItemModel::stands`).
+        let tip = if model.stands { 0.0 } else { 1.0 };
+        // The hover goes as it comes to rest: a thing on its side resting a
+        // finger's width above the ground is the fault `item_bob` was
+        // written to prevent, wearing a different hat.
+        let bob = item_bob(phase) * (1.0 - tipped_over(entity, now));
+        let scale = if primitive_shared::types::is_weapon(block) {
+            // Two metres of it on the grass, as in the hand.
+            crate::engine::item_model::spear_scale(model)
+        } else {
+            dropped_scale(model) * dropped_boost(block)
+        };
+        // **Standing on the box, not centred in it.** The server's position
+        // is the middle of the collision cube, and its bottom face is the
+        // surface the item came to rest on; where the drawing sits inside
+        // its own frame is a margin the artist chose. Putting the frame's
+        // middle at the box's middle therefore let the margin decide how the
+        // thing met the ground: ash, drawn to the bottom edge of its tile,
+        // stood five centimetres inside the floor, and a flint pick head,
+        // drawn in the middle of its tile, hovered two thirds of its own
+        // height above it. Both were photographed. Lifting by the model's
+        // own foot puts the lowest drawn texel on the resting surface for
+        // every picture, whatever its margins.
+        //
+        // **The lift is the pose's.** `dropped_lift` raises the drawing until
+        // its lowest *upright* texel sits on the box's floor; tipped flat,
+        // that height is gone and the lift with it, or the thing hovers --
+        // which is what a player reported. Lying, the plate sits on the floor
+        // of the box by its back (`lying_lift`).
+        let lift = dropped_lift(model, scale) * (1.0 - tip) + lying_lift(model, scale) * tip;
+        ItemPose {
+            centre: entity.drawn(now) + DVec3::new(0.0, f64::from(lift + bob), 0.0),
+            scale,
+            yaw: self.item_yaw(id, entity, now),
+            tip,
+        }
+    }
+
+    /// A dropped block with a model of its own, built into `mesh` as it is
+    /// drawn, and the transform that stands it on the ground, measured from
+    /// `from`: the picture's (`build_meshes_as`) and the reaching hand's
+    /// (`aimed_pickup`), for the reason `item_pose` gives.
+    #[allow(clippy::too_many_arguments)]
+    fn carried_placed(
+        &self,
+        id: u64,
+        entity: &Entity,
+        block: BlockId,
+        now: Instant,
+        layers: &FaceLayers,
+        mesh: &mut (Vec<Vertex>, Vec<u32>),
+        from: DVec3,
+    ) -> glam::Mat4 {
+        mesh.0.clear();
+        mesh.1.clear();
+        // A lump of rubble lies as the shape its own id picks
+        // (`mesh::dropped_lump_shape`), not the one a hand holds its rock
+        // in: a dig's four lumps are four stones.
+        if primitive_shared::types::block_kind(block) == primitive_shared::types::BLOCK_STONE_CHIPS {
+            let shape = crate::engine::mesh::dropped_lump_shape(id);
+            crate::engine::mesh::lump_block([0.0; 3], block, shape, layers, 0x0F, &mut mesh.0, &mut mesh.1);
+        } else {
+            crate::engine::mesh::carried_model(block, layers, &mut mesh.0, &mut mesh.1);
+        }
+        // A torch lies on its side (`mesh::lies_down_when_dropped`).
+        let laid = if crate::engine::mesh::lies_down_when_dropped(block) {
+            glam::Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2)
+        } else {
+            glam::Mat4::IDENTITY
+        };
+        let (low, high) = crate::engine::mesh::extent_through(&mesh.0, laid);
+        let phase = id as f32 * 0.7 + self.age(now);
+        // It stands and does not tip over: a barrel has a floor to stand on,
+        // which a plate does not. The hover goes as it comes to rest, over
+        // the quarter second a cube takes.
+        let bob = item_bob(phase) * (1.0 - tipped_over(entity, now));
+        let scale = MODEL_DRAWN / (high - low).max_element().max(1.0 / 16.0);
+        // **On its foot, on the floor of the box the server moves** -- the
+        // rule `dropped_lift` keeps for a sprite, for the reason given there.
+        let floor = (entity.drawn(now) - from).as_vec3() + Vec3::new(0.0, -ITEM_SCALE * 0.5 + bob, 0.0);
+        glam::Mat4::from_translation(floor)
+            * glam::Mat4::from_rotation_y(-self.item_yaw(id, entity, now))
+            * glam::Mat4::from_scale(Vec3::splat(scale))
+            * glam::Mat4::from_translation(-Vec3::new((low.x + high.x) * 0.5, low.y, (low.z + high.z) * 0.5))
+            * laid
+    }
+
     fn age(&self, now: Instant) -> f32 {
         match self.started {
             Some(started) => now.duration_since(started).as_secs_f32(),
@@ -787,6 +1393,15 @@ impl Entities {
         self.ridden = ridden;
     }
 
+    /// Where an entity is drawn at the last frame's moment: the position
+    /// between its last two snapshots the mesh is built at. What a scenario
+    /// reads to say how a body moves *on the screen*, frame by frame, rather
+    /// than how the server stepped it.
+    #[cfg(test)]
+    pub fn drawn_at(&self, id: EntityId) -> Option<DVec3> {
+        Some(self.entities.get(&id)?.drawn(self.now?))
+    }
+
     /// What kind of animal an entity is, if it is one this table has seen.
     /// What a right click asks before it is a leg up or a feed.
     pub fn species_of(&self, id: EntityId) -> Option<primitive_shared::animals::Species> {
@@ -796,14 +1411,24 @@ impl Entities {
         }
     }
 
-    /// Every horse with somebody on it, as it is drawn this frame: its feet
-    /// and its yaw. What `RemotePlayers::mount` sits the riders on.
+    /// An animal's tack byte (`horse::TACK_*`), if it is one this table has
+    /// seen: what the glass asks to know whether a horse wears bags.
+    pub fn tack_of(&self, id: EntityId) -> Option<u8> {
+        match self.entities.get(&id)?.kind {
+            EntityKind::Animal { tack, .. } => Some(tack),
+            _ => None,
+        }
+    }
+
+    /// Every horse with somebody on it, as it is drawn this frame: its feet,
+    /// its yaw, and its back's heave and stride (`animal_model::saddle_heave`).
+    /// What `RemotePlayers::mount` sits the riders on.
     ///
     /// **Drawn, not latest**, for the raft's reason (`rafts`): a rider put on
     /// the horse's newest snapshot sits a tick ahead of the horse under them,
     /// and at a gallop a tick is half a block of saddle. The one this client
     /// rides is where its prediction is, as the horse itself is drawn.
-    pub fn ridden_horses(&self, now: Instant) -> Vec<(DVec3, f32)> {
+    pub fn ridden_horses(&self, now: Instant) -> Vec<Saddled> {
         self.entities
             .iter()
             .filter_map(|(id, entity)| {
@@ -814,11 +1439,13 @@ impl Entities {
                     return None;
                 }
                 if let Some((_, feet, yaw)) = self.ridden.filter(|(ridden, _, _)| ridden == id) {
-                    return Some((feet, yaw));
+                    // Held steady under this client's own eye: no heave.
+                    return Some(Saddled { feet, yaw, heave: 0.0, stride: None });
                 }
                 let size = primitive_shared::youth::size(primitive_shared::youth::from_wire(growth));
                 let feet = entity.drawn(now) - DVec3::Y * f64::from(species.height() * size * 0.5);
-                Some((feet, entity.drawn_yaw(now)))
+                let (heave, stride) = crate::logic::animal_model::saddle_heave(&entity.motion(now));
+                Some(Saddled { feet, yaw: entity.facing, heave, stride })
             })
             .collect()
     }
@@ -874,9 +1501,102 @@ impl Entities {
                 EntityKind::Item { block, count } if wanted(block) => Some((entity.current, count)),
                 _ => None,
             })
-            .filter(|(at, _)| (at.x.floor() as i32, at.y.floor() as i32, at.z.floor() as i32) == cell)
+            // The server's own test, spill over the edge and all
+            // (`pit::lies_in`): asked differently here, a stick that slid a
+            // hand's width off the heap into the next cell was a strike the
+            // client never sent.
+            .filter(|(at, _)| primitive_shared::pit::lies_in((at.x, at.y, at.z), cell))
             .map(|(_, count)| count)
             .sum()
+    }
+
+    /// **The thing a hand would reach for**: the drop on the ground, or the
+    /// arrow stuck in a block, that a look ray meets first, and how far
+    /// along it -- what the pick-up key and the use button aimed at the
+    /// ground take (`frame::interact::pick_up_aimed`).
+    ///
+    /// A drop is aimed at by the box its picture is drawn in -- a block's
+    /// cube, and the half again wider a sprite is drawn (`ITEM_DRAWN`) --
+    /// because a player aims at what they see, and a knife lying flat is
+    /// wider than the box it is moved in. An arrow by a box round the
+    /// middle of its shaft, the part of it outside what it hit: its point
+    /// is inside the trunk (`ARROW_LENGTH`'s note on the light says why).
+    pub fn aimed_pickup(&self, eye: DVec3, dir: Vec3, range: f32) -> Option<(EntityId, f32)> {
+        let now = self.now.unwrap_or_else(Instant::now);
+        self.entities
+            .iter()
+            .filter_map(|(&id, entity)| {
+                let (middle, half) = match entity.kind {
+                    // A tumbleweed by the ball it is drawn as.
+                    EntityKind::Item { block, .. } if primitive_shared::types::block_kind(block) == primitive_shared::types::BLOCK_TUMBLEWEED => {
+                        (entity.drawn(now), Vec3::splat(crate::logic::tumbleweed_model::RADIUS))
+                    }
+                    // **A drop by the shape it is drawn as**, wherever it has
+                    // one (`drawn_item_hit`): «при попытке поднять предмет
+                    // нужно навестись на центр, а не на модель». The box that
+                    // was here was the middle of the collision cube, a
+                    // forearm wide and a hand high, the same for everything:
+                    // a spear two metres long on the grass took a click only
+                    // at its middle, a barrel only at its foot, and a plate
+                    // drawn off the middle of its own tile not where it lay.
+                    EntityKind::Item { block, .. } => {
+                        if let Some(hit) = self.drawn_item_hit(id, entity, block, now, eye, dir, range) {
+                            return hit.map(|distance| (id, distance));
+                        }
+                        (entity.drawn(now), Vec3::new(ITEM_DRAWN * 0.5, ITEM_SCALE * 0.5, ITEM_DRAWN * 0.5))
+                    }
+                    EntityKind::Arrow { stuck: true, velocity, block, .. } if primitive_shared::arms::is_arrow(block) => {
+                        let heading = Vec3::from_array(velocity).normalize_or_zero();
+                        (entity.drawn(now) - (heading * ARROW_LENGTH * 0.5).as_dvec3(), Vec3::splat(ARROW_LENGTH * 0.25))
+                    }
+                    // A spear standing in a trunk or the turf, by a box round
+                    // the middle of the haft that stands out of it: two
+                    // blocks of it (`throwing::SPEAR_LENGTH`), where a knife
+                    // is a drop's length.
+                    EntityKind::Arrow { stuck: true, velocity, block, .. } if primitive_shared::types::is_weapon(block) => {
+                        let heading = Vec3::from_array(velocity).normalize_or_zero();
+                        let length = primitive_shared::throwing::SPEAR_LENGTH;
+                        (entity.drawn(now) - (heading * length * 0.5).as_dvec3(), Vec3::splat(length * 0.3))
+                    }
+                    // A knife or an axe in a trunk, by a box round the part
+                    // of it that stands out: its drawn length is a drop's
+                    // (`STUCK_BLADE_LENGTH`), and the point is inside.
+                    EntityKind::Arrow { stuck: true, velocity, block, .. } if primitive_shared::throwing::is_stuck_blade(block) => {
+                        let heading = Vec3::from_array(velocity).normalize_or_zero();
+                        (entity.drawn(now) - (heading * STUCK_BLADE_LENGTH * 0.5).as_dvec3(), Vec3::splat(STUCK_BLADE_LENGTH * 0.35))
+                    }
+                    _ => return None,
+                };
+                let centre = (middle - eye).as_vec3();
+                ray_hits_box(Vec3::ZERO, dir, centre, half, range).map(|distance| (id, distance))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    /// Where a look ray meets a drop drawn as a model, as it is drawn
+    /// (`build_meshes_as`): `None` for one drawn as a cube, or as a picture
+    /// whose shape this side has not been given (`know_item_shapes`) -- the
+    /// caller's box is the answer there.
+    #[allow(clippy::too_many_arguments)]
+    fn drawn_item_hit(&self, id: u64, entity: &Entity, block: BlockId, now: Instant, eye: DVec3, dir: Vec3, range: f32) -> Option<Option<f32>> {
+        if crate::engine::mesh::has_carried_model(block) {
+            // A barrel or a bed: its own mesh, stood where it is drawn, by
+            // the box round what it is drawn with -- it is a block's shape,
+            // which fills its box.
+            let mut mesh = (Vec::new(), Vec::new());
+            let placed = self.carried_placed(id, entity, block, now, carried_shape_layers(), &mut mesh, eye);
+            let (low, high) = crate::engine::mesh::extent_through(&mesh.0, placed);
+            let slack = Vec3::splat(PICK_SLACK * MODEL_DRAWN);
+            return Some(ray_hits_box(Vec3::ZERO, dir, (low + high) * 0.5, (high - low) * 0.5 + slack, range));
+        }
+        let model = self.item_shapes.get(&primitive_shared::types::block_kind(block))?;
+        Some(ray_hits_model(model, &self.item_pose(id, entity, block, model, now), eye, dir, range))
+    }
+
+    /// Hands this side the shapes dropped things are drawn as, for the hand
+    /// that reaches for them: see `Entities::item_shapes`.
+    pub fn know_item_shapes(&mut self, shapes: std::sync::Arc<HashMap<BlockId, crate::engine::item_model::ItemModel>>) {
+        self.item_shapes = shapes;
     }
 
     /// The raft a look ray meets first, and how far off it is: what a right
@@ -961,7 +1681,10 @@ impl Entities {
                 continue;
             };
             let age = now.saturating_duration_since(entity.updated_at).as_secs_f32() + tick;
-            self.glides.entry(id).or_insert_with(|| Glide::new(server)).advance(server, age, dt);
+            self.glides
+                .entry(id)
+                .or_insert_with(|| Glide::new(server))
+                .advance(server, age, dt, &|x, y, z| chunks.block_at(x, y, z));
         }
         let Some(id) = rowed else {
             return;
@@ -1030,7 +1753,9 @@ impl Entities {
         }
     }
 
-    fn tick_duration(&self) -> Duration {
+    /// How long one server tick is: what the rider's prediction measures
+    /// the server's pace in (`Horseback::server_saw`).
+    pub(crate) fn tick_duration(&self) -> Duration {
         self.tick_duration.unwrap_or(NOMINAL_INTERVAL)
     }
 
@@ -1149,6 +1874,20 @@ impl Entities {
                     // have finished -- see `plays_from` -- and restarting
                     // from either end of it would be a jump.
                     e.previous = e.drawn(now);
+                    // **An arrow out of a dying animal and into its carcass
+                    // starts there**, not on a glide from where the server
+                    // last had it: the server holds an arrow still while
+                    // the body it is in falls (`arrows::Where::InAnimal`),
+                    // and it was drawn on the falling body, not there -- a
+                    // glide from the server's place was the arrow flying
+                    // back to where the animal had stood and down into the
+                    // carcass, in the tenth of a second the body is
+                    // replaced by the block.
+                    if matches!(e.kind, EntityKind::Arrow { lodged: Some(_), .. })
+                        && matches!(state.kind, EntityKind::Arrow { lodged: None, .. })
+                    {
+                        e.previous = current;
+                    }
                     // One interval of walking is finished, and the next
                     // one is however far this snapshot moves it.
                     // Horizontal only: falling is not walking, and a
@@ -1179,6 +1918,7 @@ impl Entities {
                     // Continue from the facing being *drawn*, for the
                     // reason the position does.
                     e.previous_yaw = e.drawn_yaw(now);
+                    e.flying_before = e.flying_now(now);
                     e.kind = state.kind;
                     // **When it stopped, not whether it is stopped.**
                     // `updated_at` is refreshed by every snapshot,
@@ -1220,6 +1960,10 @@ impl Entities {
                     // A newly seen animal faces where it faces rather
                     // than turning into position from north.
                     previous_yaw: match state.kind {
+                        EntityKind::Animal { yaw, .. } | EntityKind::Raft { yaw, .. } => yaw,
+                        _ => 0.0,
+                    },
+                    facing: match state.kind {
                         EntityKind::Animal { yaw, .. } | EntityKind::Raft { yaw, .. } => yaw,
                         _ => 0.0,
                     },
@@ -1277,9 +2021,20 @@ impl Entities {
                     // Upright and untouched: an animal that comes into view
                     // is not mid-turn and has not been hit here.
                     banked: 0.0,
+                    leaning: 0.0,
                     flinch_side: 1.0,
                     blows: 0,
+                    struck: 0.0,
+                    struck_lead: 0.0,
                     dying: 0.0,
+                    // A bird that comes into view flying is flying.
+                    flying_before: matches!(state.kind, EntityKind::Animal { attitude: primitive_shared::protocol::Attitude::Flying, .. }),
+                    // A turtle that comes into view in its shell is in it.
+                    pose: if posing(&state.kind) { 1.0 } else { 0.0 },
+                    spread: match state.kind {
+                        EntityKind::Animal { attitude: primitive_shared::protocol::Attitude::Flying, .. } => 1.0,
+                        _ => 0.0,
+                    },
 });
         }
 
@@ -1399,12 +2154,34 @@ impl Entities {
         // lean taken straight off it snapped on and off in single frames.
         // See `Entity::banked` and `BANK_RATE`.
         let over = BANK_RATE * dt;
-        for entity in self.entities.values_mut() {
+        // How far the ridden horse went this frame, by its prediction.
+        let ridden_step = match (self.ridden, self.ridden_gait) {
+            (Some((id, feet, _)), Some((was_id, was, _))) if id == was_id && dt > 0.0 => {
+                let moved = (feet.x - was.x).hypot(feet.z - was.z) as f32;
+                // A snap onto the server's horse is not a stride.
+                let moved = if moved > crate::logic::horseback::SNAP_BEYOND { 0.0 } else { moved };
+                Some((id, moved, moved / dt))
+            }
+            _ => None,
+        };
+        self.ridden_gait = self.ridden.map(|(id, feet, _)| (id, feet, ridden_step.map_or(0.0, |(_, _, speed)| speed)));
+        for (id, entity) in self.entities.iter_mut() {
             let wanted = entity.head_wanted();
             entity.head += (wanted - entity.head).clamp(-step, step);
             let turning = entity.turning();
             entity.banked += (turning - entity.banked).clamp(-over, over);
             entity.age += dt;
+            if let EntityKind::Animal { hurt, .. } = entity.kind {
+                let target = entity.drawn_yaw(now);
+                let turn = (target - entity.facing + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+                entity.facing = (entity.facing + turn.clamp(-WHIRL * dt, WHIRL * dt)).rem_euclid(std::f32::consts::TAU);
+                let ease = if hurt > entity.struck_lead { HURT_RISE } else { HURT_FALL };
+                entity.struck_lead += (hurt - entity.struck_lead) * (1.0 - (-dt / ease).exp());
+                entity.struck += (entity.struck_lead - entity.struck) * (1.0 - (-dt / HURT_FOLLOW).exp());
+                if hurt <= 0.0 && entity.struck_lead < 1e-3 && entity.struck < 1e-3 {
+                    (entity.struck_lead, entity.struck) = (0.0, 0.0);
+                }
+            }
             // **The wingbeat, turned by the flight rather than by the
             // ground covered.** See `Entity::beat`: the rate answers to how
             // hard the bird is climbing, which is a rate that changes, and
@@ -1412,8 +2189,13 @@ impl Entities {
             // Wrapped into whole beats so it stays a small number for the
             // life of the entity -- the same precision argument the
             // server's `turn_towards` makes about an accumulated yaw.
-            if matches!(entity.kind, EntityKind::Animal { species, .. } if species.flies()) {
+            let flier = match &entity.kind {
+                EntityKind::Animal { species, .. } if species.flies() => Some(*species),
+                _ => None,
+            };
+            if let Some(species) = flier {
                 let rate = crate::logic::animal_model::beat_rate(
+                    species,
                     entity.gait(now).1,
                     entity.rising(),
                 );
@@ -1423,6 +2205,15 @@ impl Entities {
             if matches!(entity.kind, EntityKind::Animal { attitude: primitive_shared::protocol::Attitude::Dying, .. }) {
                 entity.dying += dt;
             }
+            // **The wings, out and in at the body's own pace**: see
+            // `flying_now` for when, and `WINGS_OPEN` for how fast.
+            let (target, rate) = if entity.flying_now(now) { (1.0, dt / WINGS_OPEN) } else { (0.0, dt / WINGS_FOLD) };
+            entity.spread += (target - entity.spread).clamp(-rate, rate);
+            // ...and the species' own pose, at its own pace: a turtle going
+            // into its shell, a cobra rearing. See `POSE_RATE`.
+            let target = if posing(&entity.kind) { 1.0 } else { 0.0 };
+            let rate = dt * POSE_RATE;
+            entity.pose += (target - entity.pose).clamp(-rate, rate);
             // **The gait, the lying, the glance and the water, eased** --
             // every one of them arrives on a snapshot as a step, and a body
             // does not change gait, lie down or turn its head in a frame.
@@ -1431,7 +2222,12 @@ impl Entities {
                 let (walked, speed) = entity.gait(now);
                 let moved = (walked - entity.walked_before).max(0.0);
                 entity.walked_before = walked;
-                entity.strode = (entity.strode + moved * crate::logic::animal_model::stride_factor(entity.gait))
+                // The horse under the eye by its prediction (`ridden_gait`).
+                let (moved, speed) = match ridden_step {
+                    Some((ridden, moved, speed)) if ridden == *id => (moved, speed),
+                    _ => (moved, speed),
+                };
+                entity.strode = (entity.strode + moved * crate::logic::animal_model::stride_advance(species, entity.gait))
                     .rem_euclid(STRIDE_WRAP);
                 let gait = crate::logic::animal_model::gait_of(species, speed);
                 entity.gait += (gait - entity.gait).clamp(-GAIT_RATE * dt, GAIT_RATE * dt);
@@ -1445,6 +2241,10 @@ impl Entities {
                 entity.swim += (wet - entity.swim).clamp(-SWIM_RATE * dt, SWIM_RATE * dt);
                 let reach = crate::logic::animal_model::reach_of(speed);
                 entity.reach += (reach - entity.reach).clamp(-REACH_RATE * dt, REACH_RATE * dt);
+                // The lean follows the eased turn with a lag of its own: see
+                // `LEAN_EASE` for why easing the turn alone was not enough.
+                let lean = crate::logic::animal_model::ground_lean(species, speed, entity.banked);
+                entity.leaning += (lean - entity.leaning) * (1.0 - (-dt / LEAN_EASE).exp());
                 // Settled: standing, at its ease -- not grazing, not alert.
                 let still = speed < crate::logic::animal_model::STANDING && attitude == Attitude::Easy;
                 let still = if still { 1.0 } else { 0.0 };
@@ -1540,9 +2340,63 @@ impl Entities {
         item_indices: &mut Vec<u32>,
     ) {
         let now = self.now.unwrap_or_else(Instant::now);
+        // The trees in the air, first: they are the frame's to draw until the
+        // mesh has their logs (`tree_fall`).
+        self.falls.build_into(now, origin, layers, light, vertices, indices);
         // One model's worth of scratch for the whole list, so a floor of
         // dropped barrels does not allocate per barrel per frame.
         let mut model: (Vec<Vertex>, Vec<u32>) = (Vec::new(), Vec::new());
+
+        // Every arrow, from the one list a test can count (`arrows_seen`) --
+        // and every thrown thing, turning over as it goes.
+        for seen in self.arrows_seen() {
+            // **A spear is laid along its way, point first**, in the air and
+            // standing where it went in alike (`append_spear`).
+            if primitive_shared::types::is_weapon(seen.block) {
+                if let Some(spear) = models.and_then(|m| m.item_model(seen.block)) {
+                    append_spear(spear, &seen, origin, layers, light, item_vertices, item_indices);
+                    continue;
+                }
+            }
+            // **A blade that has stuck is in the wood point first**, not
+            // turning over on the grass: laid along its flight like an
+            // arrow, by its own drawn corner.
+            if seen.stuck && primitive_shared::throwing::is_stuck_blade(seen.block) {
+                if let Some(blade) = models.and_then(|m| m.item_model(seen.block)) {
+                    append_stuck_blade(blade, &seen, origin, layers, light, item_vertices, item_indices);
+                    continue;
+                }
+            }
+            // **A tumbleweed flies as the ball it rolls as**, turning over
+            // along its way: «если кинуть с замахом перекати-поле, оно станет
+            // 2D-текстурой на время полёта» -- it took the arm below, which
+            // cuts a flat picture from its icon for a thrown stone or stick.
+            if seen.is_thrown() && primitive_shared::types::block_kind(seen.block) == primitive_shared::types::BLOCK_TUMBLEWEED {
+                let along = Vec3::new(seen.velocity.x, 0.0, seen.velocity.z).try_normalize().unwrap_or(Vec3::X);
+                let across = Vec3::Y.cross(along);
+                crate::logic::tumbleweed_model::append(
+                    (seen.at - origin.as_dvec3()).as_vec3(),
+                    glam::Quat::from_axis_angle(across, -seen.turned),
+                    layers.layer_for_face(seen.block, 0),
+                    sampled_light(seen.at, light),
+                    vertices,
+                    indices,
+                );
+                continue;
+            }
+            if seen.is_thrown() {
+                match models.and_then(|m| m.item_model(seen.block)) {
+                    Some(model) => append_thrown(model, &seen, origin, layers, light, item_vertices, item_indices),
+                    // A thing with no picture of its own to cut a silhouette
+                    // from is drawn as the small cube a drop of it is.
+                    None => append_cube(vertices, indices, seen.at, origin, seen.block, ITEM_SCALE, layers, light),
+                }
+                continue;
+            }
+            if let Some(arrow) = models.and_then(|m| m.item_model(seen.block)) {
+                append_arrow(arrow, seen.at, seen.velocity, origin, layers, light, seen.block, item_vertices, item_indices);
+            }
+        }
 
         for (id, entity) in self.entities.iter() {
             match entity.kind {
@@ -1582,31 +2436,12 @@ impl Entities {
                 // the animals do: the ground's light at every step, the
                 // shadows when they are on, and a shadow of its own.
                 EntityKind::Item { block, .. } if carried_models && crate::engine::mesh::has_carried_model(block) => {
-                    model.0.clear();
-                    model.1.clear();
-                    crate::engine::mesh::carried_model(block, layers, &mut model.0, &mut model.1);
-                    let (low, high) = crate::engine::mesh::extent(&model.0);
-                    let phase = *id as f32 * 0.7 + self.age(now);
-                    // It stands and does not tip over: a barrel has a floor to
-                    // stand on, which a plate does not. The hover goes as it
-                    // comes to rest, over the quarter second a cube takes.
-                    let bob = item_bob(phase) * (1.0 - tipped_over(entity, now));
-                    let yaw = if has_settled(entity) { settled_yaw(*id) } else { phase * ITEM_SPIN };
-                    let scale = MODEL_DRAWN / (high - low).max_element().max(1.0 / 16.0);
-                    let resting = entity.drawn(now);
-                    // **On its foot, on the floor of the box the server
-                    // moves** -- the rule `dropped_lift` keeps for a sprite,
-                    // for the reason given there.
-                    let floor = (resting - origin.as_dvec3()).as_vec3() + Vec3::new(0.0, -ITEM_SCALE * 0.5 + bob, 0.0);
-                    let transform = glam::Mat4::from_translation(floor)
-                        * glam::Mat4::from_rotation_y(-yaw)
-                        * glam::Mat4::from_scale(Vec3::splat(scale))
-                        * glam::Mat4::from_translation(-Vec3::new((low.x + high.x) * 0.5, low.y, (low.z + high.z) * 0.5));
+                    let transform = self.carried_placed(*id, entity, block, now, layers, &mut model, origin.as_dvec3());
                     crate::engine::mesh::place_carried(
                         &model.0,
                         &model.1,
                         transform,
-                        sampled_light(resting, light),
+                        sampled_light(entity.drawn(now), light),
                         vertices,
                         indices,
                     );
@@ -1619,58 +2454,16 @@ impl Entities {
                     // comes out of the texture.
                     let textures = models.expect("guarded by the match");
                     let model = textures.item_model(block).expect("guarded by the match");
-                    let phase = *id as f32 * 0.7 + self.age(now);
-                    // **A thing that has landed lies still.** The hover
-                    // and the turn are what a falling item does; once
-                    // the server has parked it, it is an object on the
-                    // ground and it behaves like one -- see
-                    // `has_settled`.
-                    let tip = tipped_over(entity, now);
-                    let settled = has_settled(entity);
-                    // The hover goes as it tips: an item on its side
-                    // resting a finger's width above the ground is the
-                    // fault `item_bob` was written to prevent, wearing a
-                    // different hat.
-                    let bob = item_bob(phase) * (1.0 - tip);
-                    let scale = dropped_scale(model);
-                    // **Standing on the box, not centred in it.** The
-                    // server's position is the middle of the collision
-                    // cube, and its bottom face is the surface the item
-                    // came to rest on; where the drawing sits inside its
-                    // own frame is a margin the artist chose. Putting
-                    // the frame's middle at the box's middle therefore
-                    // let the margin decide how the thing met the
-                    // ground: ash, drawn to the bottom edge of its tile,
-                    // stood five centimetres inside the floor, and a
-                    // flint pick head, drawn in the middle of its tile,
-                    // hovered two thirds of its own height above it.
-                    // Both were photographed. Lifting by the model's own
-                    // foot puts the lowest drawn texel on the resting
-                    // surface for every picture, whatever its margins --
-                    // which is the invariant `item_bob` was written to
-                    // protect and could not protect on its own.
-                    // **The lift is the pose's, and this is what put
-                    // every settled item in the air.** `dropped_lift`
-                    // raises the drawing until its lowest *upright*
-                    // texel sits on the box's floor -- a pick head drawn
-                    // in the middle of its tile is lifted most of its
-                    // own height. Tipped flat, that height is gone and
-                    // the lift is not: the thing hovers, which is
-                    // exactly what a player reported. Lying, the plate
-                    // has no height to speak of, so it sits on the floor
-                    // of the box and nothing else.
-                    let lift = dropped_lift(model, scale) * (1.0 - tip)
-                        + (-ITEM_SCALE * 0.5) * tip;
-                    let centre = entity.drawn(now) + DVec3::new(0.0, f64::from(lift + bob), 0.0);
-                    let (sky, block_light) = sampled_light(centre, light);
-                    let at = (centre - origin.as_dvec3()).as_vec3();
+                    let pose = self.item_pose(*id, entity, block, model, now);
+                    let (sky, block_light) = sampled_light(pose.centre, light);
+                    let at = (pose.centre - origin.as_dvec3()).as_vec3();
                     model.append_tipped(
                         item_vertices,
                         item_indices,
                         [at.x, at.y, at.z],
-                        scale,
-                        if settled { settled_yaw(*id) } else { phase * ITEM_SPIN },
-                        tip,
+                        pose.scale,
+                        pose.yaw,
+                        pose.tip,
                         // The *carried* picture where a block has one,
                         // and the face only as a fallback -- because
                         // that is the picture the silhouette was cut
@@ -1685,7 +2478,7 @@ impl Entities {
                         block_light,
                     );
                 }
-                EntityKind::Animal { species, growth, .. } => {
+                EntityKind::Animal { species, .. } => {
                     // Everything about the shape lives in a table -- see
                     // `logic::animal_model`, which is the one file to
                     // edit to change what an animal looks like. This arm
@@ -1697,43 +2490,8 @@ impl Entities {
                     // way the server places an animal by its middle. Its legs
                     // and head still run on the snapshots: they are how it
                     // moves, not where it is.
-                    let predicted = self.ridden.filter(|(ridden, _, _)| ridden == id);
-                    let centre = match predicted {
-                        Some((_, feet, _)) => {
-                            let size = primitive_shared::youth::size(primitive_shared::youth::from_wire(growth));
-                            feet + DVec3::Y * f64::from(species.height() * size * 0.5)
-                        }
-                        None => entity.drawn(now),
-                    };
+                    let Some((centre, yaw, motion)) = self.animal_placed(*id, entity, now) else { continue };
                     let (sky, block_light) = sampled_light(centre, light);
-                    let motion = entity.motion(now);
-                    // **A body going down turns toward the carcass it is about
-                    // to be.** The carcass is drawn in the middle of its cell at
-                    // a yaw hashed from the cell (`animal_model::carcass_yaw`),
-                    // and the body lies wherever and however it fell -- so
-                    // without this the last frame of the fall and the first of
-                    // the carcass were two animals, a hand's breadth and a
-                    // quarter turn apart. Eased in with the roll, so it is part
-                    // of going down rather than a jump at the end of it.
-                    let (centre, yaw) = if motion.fallen > 0.0 {
-                        let size = primitive_shared::youth::size(primitive_shared::youth::from_wire(growth));
-                        let feet = centre.y - f64::from(species.height() * size * 0.5);
-                        let cell = (centre.x.floor(), (feet + 0.01).floor(), centre.z.floor());
-                        let lie = crate::logic::animal_model::carcass_yaw(cell.0 as i32, cell.1 as i32, cell.2 as i32);
-                        let yaw = entity.drawn_yaw(now);
-                        let turn = (lie - yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
-                        let f = f64::from(motion.fallen);
-                        (
-                            DVec3::new(
-                                centre.x + (cell.0 + 0.5 - centre.x) * f,
-                                centre.y,
-                                centre.z + (cell.2 + 0.5 - centre.z) * f,
-                            ),
-                            yaw + turn * motion.fallen,
-                        )
-                    } else {
-                        (centre, predicted.map_or_else(|| entity.drawn_yaw(now), |(_, _, yaw)| yaw))
-                    };
                     crate::logic::animal_model::build(
                         species,
                         (centre - origin.as_dvec3()).as_vec3(),
@@ -1781,6 +2539,8 @@ impl Entities {
                         indices,
                     );
                 }
+                // An arrow: drawn above, from `arrows_seen`.
+                EntityKind::Arrow { .. } => {}
                 EntityKind::Item { block, .. } => {
                     // The server's position is the item's *centre*, so
                     // the cube is built back from it. Plus a slow bob
@@ -1790,7 +2550,6 @@ impl Entities {
                     // Offset per entity, so a pile does not bob and
                     // turn as one object.
                     let phase = *id as f32 * 0.7 + self.age(now);
-                    let settled = has_settled(entity);
                     // A cube has no pose to tip into -- it is the same
                     // shape whichever way up it is -- so it only stops
                     // turning and stops hovering, and it does both over
@@ -1804,7 +2563,7 @@ impl Entities {
                         origin,
                         block,
                         ITEM_SCALE,
-                        if settled { settled_yaw(*id) } else { phase * ITEM_SPIN },
+                        self.item_yaw(*id, entity, now),
                         layers,
                         light,
                     );
@@ -1812,6 +2571,63 @@ impl Entities {
             }
         }
     }
+}
+
+/// How a dropped thing with a model is drawn: see `Entities::item_pose`.
+#[derive(Debug, Clone, Copy)]
+struct ItemPose {
+    /// The middle of the model's frame, in the world.
+    centre: DVec3,
+    scale: f32,
+    yaw: f32,
+    /// 0 upright, 1 on its back (`ItemModel::append_tipped`).
+    tip: f32,
+}
+
+impl ItemPose {
+    /// What `ItemModel::append_tipped` does to a point of the model's own
+    /// frame, measured from `from` rather than from the render origin.
+    fn transform(&self, from: DVec3) -> glam::Mat4 {
+        glam::Mat4::from_translation((self.centre - from).as_vec3())
+            * glam::Mat4::from_rotation_y(-self.yaw)
+            * glam::Mat4::from_rotation_x(-std::f32::consts::FRAC_PI_2 * self.tip.clamp(0.0, 1.0))
+            * glam::Mat4::from_scale(Vec3::splat(self.scale))
+    }
+}
+
+/// How far past its drawn edge a dropped picture still takes a click, in
+/// the units of its own frame: a texel of a sixteen-texel picture. A spear's
+/// haft is one texel across, and a ray that has to land inside a line that
+/// thin is a haft nobody picks up.
+const PICK_SLACK: f32 = 1.0 / 16.0;
+
+/// Where a look ray meets the drawn model of a drop, if it does: the ray
+/// taken into the model's own frame and asked of every face it is drawn
+/// with, each grown by `PICK_SLACK`. The parameter along the ray is the
+/// same in both frames, since the map between them is linear, so the
+/// distance comes back in blocks.
+fn ray_hits_model(model: &crate::engine::item_model::ItemModel, pose: &ItemPose, eye: DVec3, dir: Vec3, range: f32) -> Option<f32> {
+    let into = pose.transform(eye).inverse();
+    let (from, along) = (into.transform_point3(Vec3::ZERO), into.transform_vector3(dir));
+    model
+        .quads
+        .iter()
+        .filter_map(|quad| {
+            let (low, high) = quad.corners.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(low, high), corner| {
+                let corner = Vec3::from_array(*corner);
+                (low.min(corner), high.max(corner))
+            });
+            ray_hits_box(from, along, (low + high) * 0.5, (high - low) * 0.5 + Vec3::splat(PICK_SLACK), range)
+        })
+        .min_by(|a, b| a.total_cmp(b))
+}
+
+/// The picture table a carried model is asked for its shape with when only
+/// the shape is wanted: the empty one, whose layers no vertex position reads
+/// (`mining::model_layers` does the same for the outline).
+fn carried_shape_layers() -> &'static FaceLayers {
+    static LAYERS: std::sync::OnceLock<FaceLayers> = std::sync::OnceLock::new();
+    LAYERS.get_or_init(FaceLayers::empty_for_test)
 }
 
 /// Side of a dropped item, as a fraction of a block. Must match
@@ -1856,28 +2672,14 @@ const ITEM_SPIN: f32 = 1.1;
 /// position that was copied rather than computed.
 const STILL_ENOUGH: f32 = 1e-6;
 
-/// Whether the server has stopped moving this thing.
-///
-/// **Two snapshots in the same place, and no third opinion.** The server
-/// already decides when a drop has landed (`items::step`, which parks
-/// the velocity and sets `resting`), and it is not on the wire -- so
-/// this reads the consequence instead of the flag: an item that is in
-/// the same place in the last two snapshots it sent is one that stopped.
-/// The epsilon is a millimetre, well under the smallest step a falling
-/// item takes in a tick and well over float noise in a position that was
-/// copied rather than computed.
-///
-/// Reading it rather than adding a protocol field is the cheap half of
-/// the trade; the expensive half would be a version bump on every server
-/// and client for a fact both of them can already see.
-fn has_settled(entity: &Entity) -> bool {
-    (entity.current - entity.previous).length_squared() < f64::from(STILL_ENOUGH)
-}
 
-/// How far over a settled item has tipped, 0 (upright) to 1 (flat).
+/// How far a drop has come to rest, 0 (moving) to 1 (still): what stills
+/// its hover. It also tipped a plate over once, upright to flat; a plate
+/// lies flat from the start now (`Entities::item_pose`), and what is said
+/// below is about the hover, which still goes this way.
 ///
 /// **A quarter of a second of falling over, not a switch.** The first
-/// version chose the pose from `has_settled` alone, and the pose changed
+/// version chose the pose from the stop alone, and the pose changed
 /// between one frame and the next: a spinning plate became a plate lying
 /// flat with nothing in between, which reads as a glitch rather than as
 /// an object coming to rest. It is the same complaint as a bob that
@@ -1898,16 +2700,6 @@ fn tipped_over(entity: &Entity, now: Instant) -> f32 {
     entity.tip_from + (to - entity.tip_from) * t
 }
 
-/// Which way a settled item lies, in radians.
-///
-/// Hashed from the entity id so that two loaves dropped in the same
-/// place do not lie in exactly the same direction, and so that the angle
-/// does not change between frames -- an item that picked a new angle
-/// each frame would spin, which is the thing this replaced.
-fn settled_yaw(id: u64) -> f32 {
-    let mixed = id.wrapping_mul(2_654_435_761);
-    (mixed % 3600) as f32 / 3600.0 * std::f32::consts::TAU
-}
 
 /// The turn a thing set down lies at, from the facing its cell was written
 /// with (`types::BLOCK_SET_DOWN`), in `ItemModel::append_tipped`'s yaw.
@@ -1974,14 +2766,19 @@ pub fn build_set_down_into(
                 // and six tenths of the level was a pot in a cave.
                 let off = ((1.0 - primitive_shared::clay::shade(item)[0]) * 5.0).round() as u8;
                 let (sky, block_light) = (sky.saturating_sub(off), block_light.saturating_sub(off));
-                let at = (floor - origin.as_dvec3()).as_vec3();
+                // On the floor by its back, not by its plane: see
+                // `lying_lift`.
+                // A pot stands on its foot instead (`ItemModel::stands`).
+                let scale = dropped_scale(model) * dropped_boost(item);
+                let (lift, tip) = if model.stands { (-model.foot() * scale, 0.0) } else { (model.back() * scale, 1.0) };
+                let at = (floor - origin.as_dvec3()).as_vec3() + Vec3::Y * lift;
                 model.append_tipped(
                     item_vertices,
                     item_indices,
                     [at.x, at.y, at.z],
-                    dropped_scale(model),
+                    scale,
                     yaw,
-                    1.0,
+                    tip,
                     layers.layer_for_item(item).unwrap_or_else(|| layers.layer_for_face(item, 0)),
                     sky,
                     block_light,
@@ -2028,6 +2825,21 @@ fn dropped_scale(model: &crate::engine::item_model::ItemModel) -> f32 {
     ITEM_DRAWN / width.max(height).max(1.0 / 16.0)
 }
 
+/// How much bigger than the common size a few things are drawn on the
+/// ground. Every silhouette is fitted to `ITEM_DRAWN`, which is right for a
+/// knife and a loaf and made a bow -- a thing as long as an arm -- the size
+/// of a knife at the player's feet («размер лука увеличь немного в виде
+/// предмета»). The box the server moves is unchanged; this is the picture.
+fn dropped_boost(item: primitive_shared::types::BlockId) -> f32 {
+    match item {
+        primitive_shared::arms::BLOCK_BOW | primitive_shared::arms::BLOCK_COMPOSITE_BOW => 1.35,
+        // Long and thin like the bow: a twig on the ground otherwise
+        // reads as a chip of flint until the player picks it up.
+        primitive_shared::types::BLOCK_STICK => 1.5,
+        _ => 1.0,
+    }
+}
+
 /// How far the middle of a dropped sprite's *frame* sits above the
 /// middle of the box the server moves.
 ///
@@ -2038,6 +2850,18 @@ fn dropped_scale(model: &crate::engine::item_model::ItemModel) -> f32 {
 /// bottom face of the collision box, for every picture.
 fn dropped_lift(model: &crate::engine::item_model::ItemModel, scale: f32) -> f32 {
     -ITEM_SCALE * 0.5 - model.foot() * scale
+}
+
+/// ...and lying flat: the box's floor plus what the thing has behind its
+/// picture's plane.
+///
+/// **By its back, because a model is centred on its picture's plane**
+/// (`item_parts`). Laid on its back the plane is level, and a plate a
+/// thirty-second of a frame either side of it was "on the floor" at the
+/// plane to within a hair -- which is what this used to say. A loaf of boxes
+/// five texels deep laid at its plane is half a loaf under the grass.
+fn lying_lift(model: &crate::engine::item_model::ItemModel, scale: f32) -> f32 {
+    -ITEM_SCALE * 0.5 + model.back() * scale
 }
 
 /// Where a ray enters an axis-aligned box, if it does at all.
@@ -2259,1535 +3083,218 @@ fn append_cube(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    /// **The twitch, stated as a property.** The glide used to start when a
-    /// packet was read and end one server tick later, so a packet five
-    /// milliseconds late left the animal standing on its target for a frame
-    /// and then covering the next tick's ground in what was left of it --
-    /// measured at one stalled frame in eight, on every animal at once.
-    /// Snapshots are *made* on a rhythm and *arrive* with the jitter of a
-    /// sleeping server thread and a socket read once a frame, so the
-    /// schedule has to keep the rhythm and not the arrivals.
-    #[test]
-    fn a_snapshot_that_arrives_early_or_late_still_leaves_the_body_somewhere_to_go() {
-        let interval = Duration::from_millis(50);
-        let start = Instant::now();
-        // Arrivals wobbling by a third of a tick either way, the way they do
-        // between a server on a fifteen-millisecond timer and a client that
-        // reads its socket once a frame.
-        let wobble = [0i64, 12, -9, 15, -14, 7, -3, 11, -12, 4];
-        let mut due = None;
-        let mut spans = Vec::new();
-        let mut ends = Vec::new();
-        for (i, off) in wobble.iter().enumerate() {
-            let arrival = start + interval * (i as u32 + 1);
-            let arrival = if *off >= 0 {
-                arrival + Duration::from_millis(*off as u64)
-            } else {
-                arrival - Duration::from_millis(off.unsigned_abs())
-            };
-            let span = playout_span(due, arrival, interval);
-            assert!(
-                span >= Duration::from_millis(25),
-                "snapshot {i} was given {span:?} to cross a whole tick of ground, which is a lurch"
-            );
-            due = Some(arrival + span);
-            spans.push(span);
-            ends.push(arrival + span);
-        }
-        // The schedule tracks the server rather than the arrivals: over ten
-        // snapshots the ends stay within a slack of the rhythm they were
-        // made on, however the packets were bunched.
-        for (i, end) in ends.iter().enumerate() {
-            let rhythm = ends[0] + interval * i as u32;
-            let off = if *end > rhythm { *end - rhythm } else { rhythm - *end };
-            assert!(
-                off <= PLAYOUT_SLACK,
-                "snapshot {i} was drawn {off:?} off the server's rhythm"
-            );
-        }
-        assert!(
-            spans.iter().any(|s| *s != interval),
-            "nothing about this test's jitter reached the glide at all"
-        );
-    }
-
-    /// ...and the same thing end to end: with the snapshots arriving raggedly
-    /// the drawn position keeps moving every frame, rather than freezing on
-    /// one and jumping on the next.
-    #[test]
-    fn a_walking_animal_is_drawn_moving_on_every_frame_however_the_packets_land() {
-        use primitive_shared::animals::Species;
-        use primitive_shared::protocol::Attitude;
-        let mut entities = Entities::default();
-        entities.set_tick_rate(20.0);
-        let interval = Duration::from_millis(50);
-        let start = Instant::now();
-        let at = |tick: u64| {
-            vec![EntityState {
-                id: 1,
-                kind: EntityKind::Animal {
-                    species: Species::Deer,
-                    yaw: 0.0,
-                    hurt: 0.0,
-                    attitude: Attitude::Easy,
-                    growth: u8::MAX,
-                    tack: 0,
-                    glance: 0,
-                },
-                // Four blocks a second, along +X.
-                x: tick as f64 * 0.2,
-                y: 20.0,
-                z: 0.0,
-            }]
-        };
-        // A ragged network against a steady sixty frames a second: the
-        // packets land where they land and the frames are drawn on their own
-        // clock, which is the arrangement the game is in.
-        let wobble = [0u64, 13, 4, 16, 2, 9, 15, 1, 11, 6];
-        let arrivals: Vec<Instant> = wobble
-            .iter()
-            .enumerate()
-            .map(|(i, off)| start + interval * (i as u32 + 1) + Duration::from_millis(*off))
-            .collect();
-        let mut next = 0;
-        let mut drawn: Vec<(Instant, f64)> = Vec::new();
-        let mut frame = start;
-        while frame < *arrivals.last().expect("arrivals") {
-            while next < arrivals.len() && arrivals[next] <= frame {
-                entities.apply_snapshot_at(next as u64 + 1, &at(next as u64 + 1), arrivals[next]);
-                next += 1;
-            }
-            if let Some(entity) = entities.entities.get(&1) {
-                drawn.push((frame, entity.drawn(frame).x));
-            }
-            frame += Duration::from_millis(16);
-        }
-        // Past the first two snapshots -- an entity seen for the first time
-        // is placed, not eased -- every frame moves it on.
-        let moving = &drawn[drawn.len() / 2..];
-        for pair in moving.windows(2) {
-            let step = pair[1].1 - pair[0].1;
-            assert!(
-                step > 0.01,
-                "the deer was drawn at {:.3} and then at {:.3}: a frame it stood still on",
-                pair[0].1,
-                pair[1].1
-            );
-        }
-    }
-
-    /// **The walk phase does not jump when a packet lands.** The legs are
-    /// swung from distance covered, and the distance is billed a glide at a
-    /// time; billing a whole glide for one that was only part drawn skips
-    /// whatever was left of it, and a leg that skips once a packet is the
-    /// strobe the whole distance-driven gait exists to avoid.
-    #[test]
-    fn the_walk_phase_is_continuous_across_a_server_update() {
-        use primitive_shared::animals::Species;
-        use primitive_shared::protocol::Attitude;
-        let mut entities = Entities::default();
-        entities.set_tick_rate(20.0);
-        let interval = Duration::from_millis(50);
-        let start = Instant::now();
-        let at = |tick: u64| {
-            vec![EntityState {
-                id: 1,
-                kind: EntityKind::Animal {
-                    species: Species::Deer,
-                    yaw: 0.0,
-                    hurt: 0.0,
-                    attitude: Attitude::Easy,
-                    growth: u8::MAX,
-                    tack: 0,
-                    glance: 0,
-                },
-                x: tick as f64 * 0.2,
-                y: 20.0,
-                z: 0.0,
-            }]
-        };
-        let mut worst: f32 = 0.0;
-        let mut before = 0.0f32;
-        for tick in 1..=8u64 {
-            let arrival = start + interval * tick as u32;
-            // What the last frame before the packet was read drew, and
-            // what the first frame after it draws: the same instant, either
-            // side of the update.
-            if tick > 2 {
-                let entity = entities.entities.get(&1).expect("the deer");
-                before = entity.gait(arrival).0;
-            }
-            entities.apply_snapshot_at(tick, &at(tick), arrival);
-            if tick > 2 {
-                let entity = entities.entities.get(&1).expect("the deer");
-                let after = entity.gait(arrival).0;
-                worst = worst.max((after - before).abs());
-            }
-        }
-        // A millimetre of walking: a twentieth of what one frame of a walk
-        // covers, and nothing an eye can find.
-        assert!(
-            worst < 0.001,
-            "the walk phase jumped {worst:.4} blocks when a snapshot landed"
-        );
-    }
-
-    /// **A turn to the right leans right, and a turn to the left leans
-    /// left**, measured on the drawn geometry and not on the number that
-    /// makes it -- because the number is what was wrong. `Entity::turning`
-    /// is positive when the yaw grows, which is a turn to the animal's
-    /// right; the pose's roll takes the top of the model to its left. The
-    /// two were multiplied together, so every animal in the world banked
-    /// *out* of every corner: "наклоняются в одну сторону", whichever way
-    /// they went.
-    #[test]
-    fn a_turn_to_the_right_leans_the_body_right_and_a_turn_to_the_left_leans_it_left() {
-        use primitive_shared::animals::Species;
-        use primitive_shared::protocol::Attitude;
-        // The top of the drawn body, across the animal: at a yaw of nought
-        // it faces +X and its right hand is +Z (`Camera::right_horizontal`),
-        // so a bank to its right takes the top of it toward +Z.
-        let tops_at = |turn: f32| {
-            let mut entities = Entities::default();
-            entities.set_tick_rate(20.0);
-            let at = |yaw: f32, x: f64| {
-                vec![EntityState {
-                    id: 1,
-                    kind: EntityKind::Animal {
-                        species: Species::Deer,
-                        yaw,
-                        hurt: 0.0,
-                        attitude: Attitude::Easy,
-                        growth: u8::MAX,
-                        tack: 0,
-                        glance: 0,
-                    },
-                    x,
-                    y: 20.0,
-                    z: 0.0,
-                }]
-            };
-            // Running, and turning `turn` radians in one server tick.
-            entities.apply_snapshot(1, &at(0.0, 0.0));
-            entities.apply_snapshot(2, &at(turn, 0.3));
-            // A whole second of easing, so the bank has fully come over.
-            entities.tick(1.0);
-            let (mut vertices, mut indices) = (Vec::new(), Vec::new());
-            entities.build_meshes_into(
-                Vec3::ZERO,
-                &FaceLayers::empty_for_test(),
-                &LightMap::new(),
-                None,
-                &mut vertices,
-                &mut indices,
-                &mut Vec::new(),
-                &mut Vec::new(),
-            );
-            assert!(!vertices.is_empty(), "no deer was drawn");
-            // The mean z of everything drawn above the animal's middle.
-            let high: Vec<&Vertex> = vertices.iter().filter(|v| v.position[1] > 20.0).collect();
-            let sum: f32 = high.iter().map(|v| v.position[2]).sum();
-            sum / high.len() as f32
-        };
-        let straight = tops_at(0.0);
-        let right = tops_at(0.3);
-        let left = tops_at(-0.3);
-        assert!(
-            right > straight + 0.01,
-            "turning right, the top of the deer sat at {right:.3} against {straight:.3} running straight: it leant the wrong way"
-        );
-        assert!(
-            left < straight - 0.01,
-            "turning left, the top of the deer sat at {left:.3} against {straight:.3} running straight: it leant the wrong way"
-        );
-    }
-
-    /// **A blow does not always tip an animal the same way.** The side a hit
-    /// came from is not on the wire, so the flinch used to roll every animal
-    /// the same way every time -- a herd being driven all leaning together.
-    /// The side is drawn per blow on the client that sees it.
-    #[test]
-    fn a_second_blow_does_not_always_throw_an_animal_the_same_way() {
-        use primitive_shared::animals::Species;
-        use primitive_shared::protocol::Attitude;
-        let mut entities = Entities::default();
-        entities.set_tick_rate(20.0);
-        let mut sides = Vec::new();
-        let mut tick = 0u64;
-        // Twelve animals, each hit once: what a player driving a herd sees.
-        for id in 1..=12u64 {
-            let at = |hurt: f32| {
-                vec![EntityState {
-                    id,
-                    kind: EntityKind::Animal {
-                        species: Species::Deer,
-                        yaw: 0.0,
-                        hurt,
-                        attitude: Attitude::Easy,
-                        growth: u8::MAX,
-                        tack: 0,
-                        glance: 0,
-                    },
-                    x: 0.0,
-                    y: 20.0,
-                    z: 0.0,
-                }]
-            };
-            tick += 1;
-            entities.apply_snapshot(tick, &at(0.0));
-            tick += 1;
-            entities.apply_snapshot(tick, &at(1.0));
-            sides.push(entities.entities.get(&id).expect("the deer").flinch_side);
-        }
-        assert!(
-            sides.contains(&1.0) && sides.contains(&-1.0),
-            "a dozen animals were all thrown the same way: {sides:?}"
-        );
-    }
-
-    /// **A diagnostic, not a guard**: plays a scripted animal through the
-    /// client's own interpolation on a real clock, with the snapshots
-    /// arriving as they do in the game (a frame's worth of jitter on the way
-    /// in), and prints, per frame, what the model would be handed.
-    ///
-    /// ```text
-    /// cargo test -p primitive_client --lib what_an_animal_is_handed_frame_by_frame -- --ignored --nocapture
-    /// ```
-    #[test]
-    #[ignore = "a diagnostic: sleeps through three seconds of frames and prints a table"]
-    fn what_an_animal_is_handed_frame_by_frame() {
-        use primitive_shared::animals::Species;
-        use primitive_shared::protocol::Attitude;
-        let mut entities = Entities::default();
-        entities.set_tick_rate(20.0);
-        let (mut x, mut z, mut yaw) = (0.0f64, 0.0f64, 0.0f32);
-        let mut tick = 0u64;
-        let dt = 0.05f32;
-        let mut jitter = 7u64;
-        let start = Instant::now();
-        let mut next_packet = start;
-        let mut last_frame = start;
-        let mut last_draw = (0.0f64, 0.0f64);
-        println!("    t  frame   moved   speed  turning     lean    swing    yaw");
-        loop {
-            let now = Instant::now();
-            let t = now.duration_since(start).as_secs_f32();
-            if t > 3.0 {
-                break;
-            }
-            if now >= next_packet {
-                let speed = if t < 2.4 { 4.0 } else { 0.0 };
-                let turn = if (0.6..1.0).contains(&t) {
-                    3.5
-                } else if (1.6..2.0).contains(&t) {
-                    -3.5
-                } else {
-                    0.0
-                };
-                yaw = (yaw + turn * dt).rem_euclid(std::f32::consts::TAU);
-                x += f64::from(yaw.cos() * speed * dt);
-                z += f64::from(yaw.sin() * speed * dt);
-                tick += 1;
-                entities.apply_snapshot(
-                    tick,
-                    &[EntityState {
-                        id: 1,
-                        kind: EntityKind::Animal {
-                            species: Species::Deer,
-                            yaw,
-                            hurt: 0.0,
-                            attitude: Attitude::Easy,
-                            growth: u8::MAX,
-                            tack: 0,
-                            glance: 0,
-                        },
-                        x,
-                        y: 20.0,
-                        z,
-                    }],
-                );
-                jitter = jitter.wrapping_mul(6364136223846793005).wrapping_add(1);
-                let wobble = (jitter >> 33) % 17;
-                next_packet = now + Duration::from_millis(42 + wobble);
-            }
-            let frame_dt = now.duration_since(last_frame).as_secs_f32();
-            last_frame = now;
-            entities.tick(frame_dt);
-            let entity = entities.entities.get(&1).expect("the deer");
-            let at = entity.drawn(now);
-            let motion = entity.motion(now);
-            let moved = ((at.x - last_draw.0).powi(2) + (at.z - last_draw.1).powi(2)).sqrt();
-            last_draw = (at.x, at.z);
-            let pace = if motion.speed < 0.6 { 0.0 } else { (motion.speed / 4.0).clamp(0.35, 1.0) };
-            let lean = (motion.turning * 0.16 * pace).clamp(-0.2, 0.2);
-            let swing = (motion.walked * 2.0).sin() * 0.7 * pace;
-            println!(
-                "{t:5.2} {frame_dt:6.4} {moved:7.4} {:7.3} {:8.3} {lean:8.3} {swing:8.3} {:6.2}",
-                motion.speed,
-                motion.turning,
-                entity.drawn_yaw(now),
-            );
-            std::thread::sleep(Duration::from_millis(16));
-        }
-    }
-
-
-    #[test]
-    fn a_knife_set_down_points_the_way_its_player_was_looking() {
-        // The facing the server writes is the one a block put down by that
-        // look gets (`Facing::toward_viewer`); lying flat, the corner-to-
-        // corner line a tool is drawn along -- the picture's up and right
-        // together -- has to run along the look, point away.
-        use primitive_shared::types::{faced, Facing, BLOCK_SET_DOWN};
-        for quarter in 0..4 {
-            let look = quarter as f32 * std::f32::consts::FRAC_PI_2;
-            let yaw = set_down_yaw(faced(BLOCK_SET_DOWN, Facing::toward_viewer(look)));
-            // `append_tipped`: lying, the picture's up is (sin, -cos) on
-            // (x, z) and its right is (cos, sin).
-            let (sin, cos) = yaw.sin_cos();
-            let along = Vec3::new(sin + cos, 0.0, sin - cos).normalize();
-            let wanted = Vec3::new(look.cos(), 0.0, look.sin());
-            assert!(
-                along.dot(wanted) > 0.999,
-                "looking along {wanted:?} laid the knife along {along:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_thing_set_down_is_drawn_where_it_lies_and_nothing_is_drawn_for_an_empty_hand() {
-        use primitive_shared::types::{faced, Facing, BLOCK_BREAD, BLOCK_SET_DOWN};
-        let layers = FaceLayers::empty_for_test();
-        let light = LightMap::new();
-        let (mut v, mut i, mut iv, mut ii) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        let lying = faced(BLOCK_SET_DOWN, Facing::South);
-        build_set_down_into(
-            [((4, 20, -3), lying, BLOCK_BREAD, [0.0; 3])].into_iter(),
-            Vec3::ZERO,
-            &layers,
-            &light,
-            None,
-            &mut v,
-            &mut i,
-            &mut iv,
-            &mut ii,
-        );
-        assert!(!v.is_empty(), "a loaf set down was not drawn");
-        for vertex in &v {
-            let [x, y, z] = vertex.position;
-            assert!(
-                (4.0..=5.0).contains(&x) && (20.0..=20.5).contains(&y) && (-3.0..=-2.0).contains(&z),
-                "a loaf set down in (4, 20, -3) is drawn at {:?}",
-                vertex.position
-            );
-        }
-    }
-
-    /// Two snapshots of one animal, `interval` apart, with the facing
-    /// changing between them.
-    fn turning(from: f32, to: f32) -> (Entities, Instant) {
-        use primitive_shared::animals::Species;
-        let mut entities = Entities::default();
-        let at = |yaw: f32| {
-            vec![EntityState {
-                id: 1,
-                kind: EntityKind::Animal { species: Species::Deer, yaw, hurt: 0.0, attitude: primitive_shared::protocol::Attitude::Easy, growth: u8::MAX, tack: 0, glance: 0 },
-                x: 0.0,
-                y: 20.0,
-                z: 0.0,
-            }]
-        };
-        entities.apply_snapshot(1, &at(from));
-        entities.apply_snapshot(2, &at(to));
-        // Pin the interval so the eased facing can be read at known
-        // points along it, the way the movement tests pin theirs.
-        let now = Instant::now();
-        let entity = entities.entities.get_mut(&1).expect("the deer");
-        entity.interval = Duration::from_millis(200);
-        // The glide, not the arrival: `plays_from` and `span` are what the
-        // drawing runs on now (see `Entity::plays_from`).
-        entity.span = Duration::from_millis(200);
-        entity.plays_from = now;
-        (entities, now)
-    }
-
-    /// One snapshot of one deer, at a given hurt level.
-    fn deer_hurt(hurt: f32) -> Vec<EntityState> {
-        use primitive_shared::animals::Species;
-        vec![EntityState {
-            id: 1,
-            kind: EntityKind::Animal { species: Species::Deer, yaw: 0.0, hurt, attitude: primitive_shared::protocol::Attitude::Easy, growth: u8::MAX, tack: 0, glance: 0 },
-            x: 4.0,
-            y: 31.0,
-            z: -2.0,
-        }]
-    }
-
-    /// **A dropped thing lies on the floor, not a hand above it.**
-    ///
-    /// The lift that makes a drawing *stand* on the ground is the height
-    /// of its own picture -- a pick head drawn in the middle of its tile
-    /// is raised most of its own height so its lowest texel touches. Tip
-    /// that same drawing flat and the height is gone while the lift is
-    /// not, and the item hovers: a player reported it as "things fly in
-    /// the air instead of falling", which is exactly what it looks like.
-    ///
-    /// So the lift belongs to the *pose* and eases with it. This checks
-    /// the two ends and the middle, because a fault here is a smooth
-    /// wrong number rather than a crash.
-    #[test]
-    fn a_settled_item_sits_on_the_ground_rather_than_hovering_over_it() {
-        // A drawing with a margin under it, which is the case the
-        // lift exists for: a pick head floating in the middle of its
-        // own tile rather than drawn to the bottom edge of it.
-        use crate::engine::item_model::{ItemModel, Quad};
-        let model = ItemModel {
-            quads: vec![Quad {
-                corners: [
-                    [-0.2, -0.1, 0.0],
-                    [0.2, -0.1, 0.0],
-                    [0.2, 0.3, 0.0],
-                    [-0.2, 0.3, 0.0],
-                ],
-                uv: [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
-            }],
-        };
-        let scale = dropped_scale(&model);
-        let upright = dropped_lift(&model, scale);
-        let lying = -ITEM_SCALE * 0.5;
-        // Upright, the drawing is held up by its own margin...
-        assert!(
-            upright > lying,
-            "an upright drawing should be lifted above the box floor"
-        );
-        // ...and flat it is not, or it floats.
-        for (tip, want) in [(0.0, upright), (1.0, lying)] {
-            let eased = upright * (1.0 - tip) + lying * tip;
-            assert!(
-                (eased - want).abs() < 1e-6,
-                "at tip {tip} the lift is {eased}, not {want}"
-            );
-        }
-        let middle = upright * 0.5 + lying * 0.5;
-        assert!(
-            middle < upright && middle > lying,
-            "half tipped should be half lifted"
-        );
-    }
-
-    #[test]
-    fn an_animal_bleeds_once_per_blow_and_not_once_per_snapshot() {
-        // **The flash is a level that decays, so it arrives above zero
-        // in several snapshots running.** Blood drawn whenever it is
-        // non-zero is a fountain for as long as the flash lasts; the
-        // rising edge is the one snapshot that is news, and this is
-        // what says so.
-        let mut entities = Entities::default();
-        entities.apply_snapshot(1, &deer_hurt(0.0));
-        assert!(entities.take_blows().is_empty(), "an unhurt deer bled");
-
-        entities.apply_snapshot(2, &deer_hurt(1.0));
-        let blows = entities.take_blows();
-        assert_eq!(blows.len(), 1, "the blow was missed or counted twice");
-        // At the animal's own centre, which is the point the server
-        // sends and the point the model is built about.
-        assert_eq!(blows[0], Vec3::new(4.0, 31.0, -2.0));
-
-        // The flash fading is not a second blow...
-        entities.apply_snapshot(3, &deer_hurt(0.6));
-        entities.apply_snapshot(4, &deer_hurt(0.2));
-        assert!(entities.take_blows().is_empty(), "the fading flash bled");
-
-        // ...and being hit again while still flashing is.
-        entities.apply_snapshot(5, &deer_hurt(1.0));
-        assert_eq!(entities.take_blows().len(), 1, "a second blow was swallowed");
-    }
-
-    #[test]
-    fn an_animal_that_walks_into_view_already_hurt_does_not_bleed() {
-        // There is no earlier snapshot to have risen from, and the
-        // alternative -- treating the first sight of a hurt animal as a
-        // blow -- means every wounded deer that comes over a ridge
-        // sprays blood at the horizon.
-        let mut entities = Entities::default();
-        entities.apply_snapshot(1, &deer_hurt(1.0));
-        assert!(entities.take_blows().is_empty());
-    }
-
-    #[test]
-    fn an_animal_turns_between_snapshots_rather_than_at_them() {
-        // The server sends a facing five times a second and turns an
-        // animal at about two hundred degrees a second, so a fleeing
-        // deer swings forty degrees between two of them. Drawn as it
-        // arrives, that is one jump per snapshot -- a body sliding
-        // smoothly while the direction it faces ratchets, which reads as
-        // the animal skidding.
-        let (entities, start) = turning(0.0, 1.0);
-        let entity = entities.entities.get(&1).expect("the deer");
-        let quarter = entity.drawn_yaw(start + Duration::from_millis(50));
-        let half = entity.drawn_yaw(start + Duration::from_millis(100));
-        assert!(
-            (0.05..half).contains(&quarter),
-            "it snapped instead of turning: {quarter} then {half}"
-        );
-        assert!(
-            (entity.drawn_yaw(start + Duration::from_millis(200)) - 1.0).abs() < 1e-3,
-            "it never arrived"
-        );
-    }
-
-    #[test]
-    fn a_dropped_item_never_sinks_into_the_ground_it_rests_on() {
-        // The server rests an item exactly on the surface that stopped
-        // it -- centre half a side up, bottom face touching. So the bob
-        // has to be a *hover*: any downward part of it puts the block
-        // inside the floor, which on a dark or matching surface is a
-        // block the player cannot see.
-        let mut lowest = f32::MAX;
-        let mut highest = f32::MIN;
-        for n in 0..400 {
-            let bob = item_bob(n as f32 * 0.031);
-            lowest = lowest.min(bob);
-            highest = highest.max(bob);
-        }
-        assert!(lowest >= 0.0, "an item was drawn {lowest} below its rest");
-        assert!(
-            highest > ITEM_BOB * 0.9,
-            "the bob barely moves: {highest} of {ITEM_BOB}"
-        );
-    }
-
-    /// A sprite model with a chosen margin: `rows` of a 16-tall tile,
-    /// solid where the character is a hash.
-    fn sprite(rows: &[&str]) -> crate::engine::item_model::ItemModel {
-        let width = rows[0].len();
-        let mut solid = Vec::with_capacity(width * rows.len());
-        for row in rows {
-            solid.extend(row.chars().map(|c| c == '#'));
-        }
-        crate::engine::item_model::ItemModel::from_mask(&solid, width, rows.len())
-    }
-
-    #[test]
-    fn a_dropped_sprite_stands_on_the_ground_whatever_margin_its_picture_has() {
-        // **The bug this is here for**, and it is the bob's own
-        // invariant one layer up. `item_bob` guarantees an item is never
-        // drawn below where it rests; that guarantee was being made
-        // about the *frame* of the picture, and what a player sees is
-        // the drawing inside it. Ash reaches the bottom edge of its
-        // tile and stood five centimetres inside the floor; a flint
-        // pick head is drawn in the middle of its tile and hovered two
-        // thirds of its own height clear of it.
-        //
-        // What has to hold, for any picture: the lowest drawn texel
-        // lands exactly on the bottom face of the collision box -- which
-        // is the surface the server rested the item on.
-        for rows in [
-            // Drawn to the bottom edge, drawn in the middle, drawn in
-            // the top half, and a single texel in a corner.
-            &["........", "........", "..####..", "..####..", "..####..", "..####..", "..####..", "..####.."][..],
-            &["........", "..####..", "..####..", "..####..", "..####..", "........", "........", "........"][..],
-            &["..####..", "..####..", "........", "........", "........", "........", "........", "........"][..],
-            &["........", "........", "........", "........", "........", "........", "........", "......#."][..],
-        ] {
-            let model = sprite(rows);
-            let scale = dropped_scale(&model);
-            let bottom = dropped_lift(&model, scale) + model.foot() * scale;
-            assert!(
-                (bottom + ITEM_SCALE * 0.5).abs() < 1e-6,
-                "the lowest texel sits {bottom} from the entity's middle,                  and the box's floor is at {}",
-                -ITEM_SCALE * 0.5
-            );
-        }
-    }
-
-    #[test]
-    fn two_dropped_sprites_are_the_same_size_however_much_of_their_tiles_they_fill() {
-        // The other half of "the frame is not the object": one scale for
-        // every model hands the artist's margins the job of deciding how
-        // big a thing is. A handful of fibre fills its tile and came out
-        // three times the size of a flint pick head, which is drawn
-        // eight texels by five -- a difference nobody chose and nobody
-        // could explain.
-        let wide = sprite(&["########", "########", "########", "########",
-                            "########", "########", "########", "########"]);
-        let small = sprite(&["........", "........", "...##...", "...##...",
-                             "........", "........", "........", "........"]);
-        let size = |model: &crate::engine::item_model::ItemModel| {
-            let [w, h] = model.silhouette();
-            w.max(h) * dropped_scale(model)
-        };
-        assert!((size(&wide) - size(&small)).abs() < 1e-6,
-                "{} against {}", size(&wide), size(&small));
-        // ...and neither of them is drawn bigger than the biggest was
-        // before: this evens the row up, it does not grow it.
-        assert!((size(&wide) - ITEM_DRAWN).abs() < 1e-6);
-    }
-
-    #[test]
-    fn an_empty_snapshot_clears_everything_at_once() {
-        // How removal works now: the server sends the complete nearby
-        // set, *including* an empty one the moment the last thing
-        // leaves. The old contract made removal a matter of falling
-        // silent, and silence is exactly what a full outgoing queue
-        // produces -- so a dropped block blinked out and back while
-        // chunks were streaming.
-        let mut entities = Entities::default();
-        entities.set_tick_rate(20.0);
-        let dropped = EntityState {
-            id: 3,
-            x: 0.0,
-            y: 20.0,
-            z: 0.0,
-            kind: EntityKind::Item {
-                block: primitive_shared::types::BLOCK_DIRT,
-                count: 1,
-            },
-        };
-        entities.apply_snapshot(1, &[dropped]);
-        assert_eq!(entities.len(), 1);
-        entities.apply_snapshot(2, &[]);
-        assert!(entities.is_empty(), "an empty snapshot left something behind");
-    }
-
-    #[test]
-    fn a_gap_in_the_snapshots_does_not_blink_a_dropped_block_out() {
-        // Three dropped messages in a row -- what a shared outgoing
-        // queue does while terrain is streaming -- must not remove
-        // anything. That is what the old 150 ms timeout got wrong.
-        let mut entities = Entities::default();
-        entities.set_tick_rate(20.0);
-        entities.apply_snapshot(
-            1,
-            &[EntityState {
-                id: 3,
-                x: 0.0,
-                y: 20.0,
-                z: 0.0,
-                kind: EntityKind::Item {
-                    block: primitive_shared::types::BLOCK_DIRT,
-                    count: 1,
-                },
-            }],
-        );
-        // A tick and a half of silence: well past three ticks and well
-        // inside the backstop.
-        assert!(
-            STALE_AFTER > Duration::from_millis(600),
-            "the backstop is short enough for a queue hiccup to clear an entity"
-        );
-        assert_eq!(entities.len(), 1);
-    }
-
-    #[test]
-    fn a_head_goes_down_to_the_grass_over_time_rather_than_between_two_frames() {
-        // **The attitude changes in one step and a head cannot.** The server
-        // decides once a second and the snapshot lands five times a second,
-        // so a model that drew `Attitude::Feeding` the moment it arrived put
-        // the deer's nose from level to the ground inside twenty
-        // milliseconds -- which reads as the model breaking, not as an animal
-        // eating. See `Entity::head` and `animal_model::HEAD_RATE`.
-        use primitive_shared::protocol::Attitude;
-        let deer = |attitude: Attitude| EntityState {
-            id: 1,
-            x: 0.0,
-            y: 20.0,
-            z: 0.0,
-            kind: EntityKind::Animal {
-                species: primitive_shared::animals::Species::Deer,
-                yaw: 0.0,
-                hurt: 0.0,
-                attitude,
-                growth: u8::MAX,
-                tack: 0,
-                glance: 0,
-            },
-        };
-        let mut entities = Entities::default();
-        entities.set_tick_rate(20.0);
-        entities.apply_snapshot(1, &[deer(Attitude::Easy)]);
-        entities.tick(0.05);
-        let level = entities.entities[&1].head;
-        assert_eq!(level, 0.0, "a deer with nothing to say about it was drawn with its head somewhere");
-
-        entities.apply_snapshot(2, &[deer(Attitude::Feeding)]);
-        entities.tick(0.05);
-        let part_way = entities.entities[&1].head;
-        let grass = crate::logic::animal_model::head_carried(Attitude::Feeding);
-        assert!(
-            grass < part_way && part_way < 0.0,
-            "one frame of a feeding deer put its head at {part_way:.2} of {grass:.2}"
-        );
-        // ...and it gets there. Half a second is comfortably more than
-        // `HEAD_RATE` needs and comfortably less than a thought.
-        for _ in 0..10 {
-            entities.tick(0.05);
-        }
-        assert!(
-            (entities.entities[&1].head - grass).abs() < 1e-3,
-            "half a second on, the head was still at {:.2}",
-            entities.entities[&1].head
-        );
-        // **A deer that comes into view feeding is feeding.** Easing from
-        // level would be a fresh entity standing up straight and then
-        // lowering its head, every time one crossed the interest radius.
-        let mut fresh = Entities::default();
-        fresh.set_tick_rate(20.0);
-        fresh.apply_snapshot(1, &[deer(Attitude::Feeding)]);
-        assert_eq!(fresh.entities[&1].head, grass);
-    }
-
-    #[test]
-    fn a_burst_of_queued_snapshots_does_not_make_an_animal_bolt() {
-        // **The bug that made animals whirl on the spot.** The client
-        // drains its whole message queue in one frame, so two snapshots
-        // sent a tick apart and delivered together used to be measured
-        // as arriving microseconds apart -- and the interval is what the
-        // gait divides by. The legs ran at ten times the animal's pace
-        // and the eased facing landed instantly, so every snapshot
-        // started a fresh turn.
-        //
-        // Applying them back to back is exactly that burst. What the
-        // ticks say is a twentieth of a second apart, and that is what
-        // the gait has to believe.
-        let mut entities = Entities::default();
-        entities.set_tick_rate(20.0);
-        let walked = |x: f32| EntityState {
-            id: 1,
-            x: f64::from(x),
-            y: 20.0,
-            z: 0.0,
-            kind: EntityKind::Animal {
-                species: primitive_shared::animals::Species::Deer,
-                yaw: 0.0,
-                hurt: 0.0,
-                attitude: primitive_shared::protocol::Attitude::Easy,
-                growth: u8::MAX,
-                tack: 0,
-                glance: 0,
-            },
-        };
-        entities.apply_snapshot(100, &[walked(0.0)]);
-        entities.apply_snapshot(101, &[walked(0.1)]);
-        let entity = entities.entities.get(&1).expect("the deer went missing");
-        let (_, speed) = entity.gait(Instant::now());
-        // A tenth of a block in a twentieth of a second is two blocks a
-        // second, which is a deer walking. Anything past a sprint means
-        // the interval collapsed.
-        assert!(
-            speed < 6.0,
-            "a queued snapshot burst read as {speed} blocks a second"
-        );
-    }
-
-    /// A collapse is heard once, when it starts, and a block already in
-    /// the air is not heard again every snapshot it is drawn in.
-    #[test]
-    fn a_block_that_lets_go_is_reported_once_and_a_block_still_falling_is_not() {
-        let mut entities = Entities::default();
-        entities.set_tick_rate(20.0);
-        let sand = |id: EntityId, y: f64| EntityState {
-            id,
-            x: 4.0,
-            y,
-            z: -2.0,
-            kind: EntityKind::FallingBlock { block: BLOCK_SAND },
-        };
-        entities.apply_snapshot(1, &[sand(1, 30.0)]);
-        let gave = entities.take_gave_way();
-        assert_eq!(gave.len(), 1, "the moment it let go was missed or counted twice");
-        assert_eq!(gave[0].1, BLOCK_SAND);
-        assert_eq!(gave[0].0.y, 30.0, "the sound is at the cell that let go");
-
-        // The same block, one cell lower: it is falling, not letting go.
-        entities.apply_snapshot(2, &[sand(1, 29.0)]);
-        assert!(entities.take_gave_way().is_empty(), "a block already in the air let go again");
-
-        // ...and a second column beside it is its own collapse.
-        entities.apply_snapshot(3, &[sand(1, 28.0), sand(2, 30.0)]);
-        assert_eq!(entities.take_gave_way().len(), 1, "a second column was swallowed");
-
-        // A dropped item is not a collapse, however new it is.
-        entities.apply_snapshot(4, &[EntityState {
-            id: 9,
-            x: 0.0,
-            y: 30.0,
-            z: 0.0,
-            kind: EntityKind::Item { block: BLOCK_SAND, count: 1 },
-        }]);
-        assert!(entities.take_gave_way().is_empty(), "a dropped stack rumbled");
-    }
-
-    #[test]
-    fn a_snapshot_that_overtook_its_predecessor_is_dropped() {
-        // Applying an older tick would restart the interpolation from a
-        // position the animal has already left, which reads as a stutter
-        // backwards -- and, because the tick delta would be negative,
-        // there is no sensible interval to give it either.
-        let mut entities = Entities::default();
-        entities.set_tick_rate(20.0);
-        let at = |x: f32| EntityState {
-            id: 1,
-            x: f64::from(x),
-            y: 20.0,
-            z: 0.0,
-            kind: EntityKind::Item {
-                block: primitive_shared::types::BLOCK_DIRT,
-                count: 1,
-            },
-        };
-        entities.apply_snapshot(200, &[at(5.0)]);
-        entities.apply_snapshot(199, &[at(0.0)]);
-        let where_it_is = |e: &Entities| e.entities.get(&1).expect("gone").current.x;
-        assert_eq!(where_it_is(&entities), 5.0, "a stale snapshot was applied");
-        // ...and a repeat of the same tick is not two intervals either.
-        entities.apply_snapshot(200, &[at(9.0)]);
-        assert_eq!(where_it_is(&entities), 5.0);
-    }
-
-    #[test]
-    fn a_teleport_is_not_a_stride() {
-        // An entity that left the interest radius and came back, or one
-        // whose id was reused, moves further in one snapshot than
-        // anything alive can run. Billing that to the gait spins the
-        // legs for a second afterwards.
-        let mut entities = Entities::default();
-        entities.set_tick_rate(20.0);
-        let at = |x: f32| EntityState {
-            id: 7,
-            x: f64::from(x),
-            y: 20.0,
-            z: 0.0,
-            kind: EntityKind::Animal {
-                species: primitive_shared::animals::Species::Hare,
-                yaw: 0.0,
-                hurt: 0.0,
-                attitude: primitive_shared::protocol::Attitude::Easy,
-                growth: u8::MAX,
-                tack: 0,
-                glance: 0,
-            },
-        };
-        entities.apply_snapshot(10, &[at(0.0)]);
-        entities.apply_snapshot(11, &[at(400.0)]);
-        let entity = entities.entities.get(&7).expect("gone");
-        let (_, speed) = entity.gait(Instant::now());
-        assert_eq!(speed, 0.0, "a teleport was billed to the legs");
-        // The position still eases to the right place -- a smooth slide
-        // beats a snap either way.
-        assert_eq!(entity.current.x, 400.0);
-    }
-
-    #[test]
-    fn a_turn_past_due_east_takes_the_short_way() {
-        // **The failure this is guaranteed to hit.** An animal going
-        // from 350 degrees to 10 has turned twenty; interpolating the
-        // numbers directly spins it the other three hundred and forty,
-        // and every animal in the world crosses that line.
-        use std::f32::consts::TAU;
-        let (entities, start) = turning(TAU - 0.15, 0.15);
-        let entity = entities.entities.get(&1).expect("the deer");
-        let midway = entity.drawn_yaw(start + Duration::from_millis(100));
-        // Halfway round the short way is the wrap itself: either just
-        // under a full turn or just over zero.
-        assert!(
-            !(0.02..=TAU - 0.02).contains(&midway),
-            "it span the long way round: {midway}"
-        );
-    }
-
-    use super::*;
-    // Only the tests name a species now: the drawing code takes whatever
-    // the snapshot carried and hands it straight to the model table.
-    use primitive_shared::animals::Species;
-    use primitive_shared::types::BLOCK_SAND;
-
-
-    fn state(id: EntityId, y: f32) -> EntityState {
-        EntityState {
-            id,
-            kind: EntityKind::FallingBlock { block: BLOCK_SAND },
-            x: 1.0,
-            y: f64::from(y),
-            z: 2.0,
-        }
-    }
-
-    /// Lowest vertex of the drawn geometry -- the entity's own y, since
-    /// the cube is built upward from its origin.
-    fn drawn_y(entities: &Entities) -> f32 {
-        let (vertices, _) = entities.build_mesh(&FaceLayers::empty_for_test(), &LightMap::new());
-        vertices
-            .iter()
-            .map(|v| v.position[1])
-            .fold(f32::MAX, f32::min)
-    }
-
-    #[test]
-    fn a_new_entity_appears_where_it_is() {
-        // Not eased in from somewhere else -- a block that starts
-        // falling must not appear to fly in from the origin.
-        let mut entities = Entities::default();
-        entities.apply_snapshot(3, &[state(1, 40.0)]);
-        assert_eq!(drawn_y(&entities), 40.0);
-    }
-
-    /// **What a far-off animal or falling block looks like is what it
-    /// looks like at home.** The glide between two snapshots was an `f32` in
-    /// the world, so a deer a million blocks out was drawn stepping across a
-    /// grid of sixteenths between snapshots -- and ten million out, a whole
-    /// block at a time. Now the glide is `f64` and the mesh is measured from
-    /// the frame's origin before anything is narrowed: the same bodies, the
-    /// same moment of the glide, the same origin a few blocks off, have to
-    /// come out as the same vertices to a tenth of a millimetre.
-    #[test]
-    fn a_body_far_from_zero_is_drawn_exactly_as_it_is_at_home() {
-        let draw = |base: DVec3| {
-            let mut entities = Entities::default();
-            let at = |x: f64| {
-                vec![
-                    EntityState { id: 1, kind: EntityKind::Animal { species: primitive_shared::animals::Species::Deer, yaw: 0.4, hurt: 0.0, attitude: primitive_shared::protocol::Attitude::Easy, growth: u8::MAX, tack: 0, glance: 0 }, x: base.x + x, y: base.y + 21.0, z: base.z + 3.3 },
-                    EntityState { id: 2, kind: EntityKind::FallingBlock { block: BLOCK_SAND }, x: base.x + 5.0, y: base.y + 25.0 - x, z: base.z + 1.0 },
-                ]
-            };
-            entities.apply_snapshot(1, &at(2.31));
-            entities.apply_snapshot(2, &at(2.38));
-            for entity in entities.entities.values_mut() {
-                entity.interval = Duration::from_secs(1000);
-                entity.span = Duration::from_secs(1000);
-                entity.plays_from = Instant::now() - Duration::from_secs(370);
-            }
-            entities.tick(1.0 / 60.0);
-            let origin = (base + DVec3::new(3.0, 20.0, 2.0)).as_vec3();
-            let (mut vertices, mut indices) = (Vec::new(), Vec::new());
-            entities.build_meshes_into(origin, &FaceLayers::empty_for_test(), &LightMap::new(), None, &mut vertices, &mut indices, &mut Vec::new(), &mut Vec::new());
-            // In an order of their own: the bodies are kept in a hash map,
-            // whose order is not a property of anything drawn.
-            let mut drawn = vertices.iter().map(|v| Vec3::from(v.position)).collect::<Vec<_>>();
-            drawn.sort_by(|a, b| a.to_array().partial_cmp(&b.to_array()).expect("a number"));
-            drawn
-        };
-        let home = draw(DVec3::ZERO);
-        assert!(!home.is_empty(), "nothing was drawn at home");
-        for base in [DVec3::new(1_000_000.0, 0.0, -1_000_000.0), DVec3::new(-10_000_000.0, 0.0, 10_000_000.0)] {
-            let far = draw(base);
-            assert_eq!(far.len(), home.len(), "a different number of vertices at {base}");
-            for (i, (a, b)) in home.iter().zip(&far).enumerate() {
-                // A tenth of a millimetre: the two runs read the wall clock a
-                // few microseconds apart, and the glide is a function of it.
-                assert!((*a - *b).abs().max_element() < 1e-4, "vertex {i} at {base}: {a} at home and {b} out there");
-            }
-        }
-    }
-
-    #[test]
-    fn movement_is_interpolated_between_snapshots() {
-        let mut entities = Entities::default();
-        entities.apply_snapshot(4, &[state(1, 40.0)]);
-        entities.apply_snapshot(5, &[state(1, 30.0)]);
-
-        // Halfway through the interval between the two snapshots.
-        let entity = entities.entities.get_mut(&1).expect("entity");
-        entity.interval = Duration::from_millis(100);
-        entity.span = Duration::from_millis(100);
-        entity.plays_from = Instant::now() - Duration::from_millis(50);
-        entities.tick(1.0 / 60.0);
-
-        let y = drawn_y(&entities);
-        assert!(y < 40.0 && y > 30.0, "expected an eased position, got {y}");
-    }
-
-    #[test]
-    fn interpolation_reaches_the_target_rather_than_trailing_behind_it() {
-        // Regression. The drawn position used to chase the latest
-        // snapshot exponentially, which settles at a constant lag
-        // proportional to speed: sand at terminal velocity was drawn a
-        // whole block above where the server said it was, the whole way
-        // down, and jumped that block when it landed.
-        let mut entities = Entities::default();
-        entities.apply_snapshot(6, &[state(1, 40.0)]);
-        entities.apply_snapshot(7, &[state(1, 39.1)]);
-
-        // One full interval later, it must be exactly at the sample --
-        // not merely approaching it.
-        let entity = entities.entities.get_mut(&1).expect("entity");
-        entity.interval = Duration::from_millis(50);
-        entity.span = Duration::from_millis(50);
-        entity.plays_from = Instant::now() - Duration::from_millis(50);
-        entities.tick(1.0 / 60.0);
-
-        assert!(
-            (drawn_y(&entities) - 39.1).abs() < 1e-3,
-            "still lagging at {}",
-            drawn_y(&entities)
-        );
-    }
-
-    fn raft_state(id: EntityId, x: f32, vx: f32) -> EntityState {
-        EntityState {
-            id,
-            kind: EntityKind::Raft { yaw: 0.0, vx, vz: 0.0, spin: 0.0, sail: true, sail_angle: 0.0, stroke: 0.0, hurt: 0.0 },
-            x: f64::from(x),
-            y: 19.88,
-            z: 10.0,
-        }
-    }
-
-    #[test]
-    fn taking_and_leaving_the_oars_of_a_raft_under_way_leaves_it_where_it_is_drawn() {
-        let id = primitive_shared::protocol::entity_id(primitive_shared::protocol::EntitySource::Raft, 1);
-        let chunks = crate::logic::chunk_manager::ChunkManager::new(4);
-        let mut entities = Entities::default();
-        entities.set_tick_rate(20.0);
-        entities.apply_snapshot(1, &[raft_state(id, 10.0, 2.0)]);
-        entities.apply_snapshot(2, &[raft_state(id, 10.1, 2.0)]);
-        for _ in 0..10 {
-            entities.tick(1.0 / 144.0);
-            entities.predict(Oars::REST, Wind::CALM, 0.0, &chunks, 1.0 / 144.0);
-        }
-        let drawn = |entities: &Entities| entities.rafts()[0].now;
-        let before = drawn(&entities);
-        assert!((before.x - 10.1).abs() > 1e-3, "the raft is drawn at its snapshot, which would prove nothing");
-        entities.steer(Some(id));
-        assert_eq!(drawn(&entities), before, "taking the oars moved the raft");
-        entities.steer(None);
-        assert_eq!(drawn(&entities), before, "letting go of the oars moved the raft");
-    }
-
-    #[test]
-    fn a_click_at_the_sail_from_the_oars_uses_the_raft_and_a_swing_along_it_does_not_strike_it() {
-        use primitive_shared::raft::{Body, FREEBOARD, SEAT};
-        let id = primitive_shared::protocol::entity_id(primitive_shared::protocol::EntitySource::Raft, 1);
-        let body = Body::at_rest(10.0, 19.88, 10.0, 0.0);
-        let mut entities = Entities::default();
-        entities.apply_snapshot(1, &[raft_state(id, body.x as f32, 0.0)]);
-        entities.tick(0.0);
-        // Sat at the stern, eyes a metre over the planks, looking at the sail.
-        let eye = glam::DVec3::from(body.world_of(SEAT)).as_vec3() + Vec3::Y;
-        let (centre, _) = crate::logic::raft_model::rig_box();
-        let sail = glam::DVec3::from(body.world_of([centre.x, centre.y - FREEBOARD, centre.z])).as_vec3();
-        let dir = (sail - eye).normalize();
-        assert!(entities.aimed_raft(eye.as_dvec3(), dir, 4.5).is_some(), "a click at the sail met nothing");
-        assert!(entities.aimed_at(eye.as_dvec3(), dir, 4.5).is_none(), "a swing at the sail struck the raft");
-        // Stood under the yard, a click at the far shore is not a click on the raft.
-        assert!(entities.aimed_raft(sail.as_dvec3(), Vec3::X, 4.5).is_none(), "standing in the rigging, every click used the raft");
-    }
-
-    #[test]
-    fn a_landing_block_update_removes_the_entity_at_once() {
-        // This is what stops a landed block being drawn hovering over
-        // the real block it just became.
-        let mut entities = Entities::default();
-        entities.apply_snapshot(8, &[state(1, 1.4)]);
-        assert_eq!(entities.len(), 1);
-
-        // The server places sand in the cell the entity is in.
-        entities.on_block_placed(1, 1, 2, BLOCK_SAND);
-        assert!(entities.is_empty(), "the landed entity is still drawn");
-    }
-
-    #[test]
-    fn a_block_going_down_beside_an_animal_does_not_delete_the_animal() {
-        // Landing removes a falling block because the block *became*
-        // the cell. Nothing else did, and nothing else may be removed
-        // for standing near one: a deer in the cell a player is
-        // building in, or a dropped stack a falling block comes to rest
-        // beside, used to blink out until the next snapshot.
-        let mut entities = Entities::default();
-        let deer = EntityState {
-            id: 2,
-            kind: EntityKind::Animal {
-                species: Species::Deer,
-                yaw: 0.0,
-                hurt: 0.0,
-                attitude: primitive_shared::protocol::Attitude::Easy,
-                growth: u8::MAX,
-                tack: 0,
-                glance: 0,
-            },
-            x: 1.0,
-            y: 1.4,
-            z: 2.0,
-        };
-        let stack = EntityState {
-            id: 3,
-            kind: EntityKind::Item {
-                block: BLOCK_SAND,
-                count: 1,
-            },
-            x: 1.0,
-            y: 1.4,
-            z: 2.0,
-        };
-        entities.apply_snapshot(8, &[state(1, 1.4), deer, stack]);
-        assert_eq!(entities.len(), 3);
-
-        entities.on_block_placed(1, 1, 2, BLOCK_SAND);
-        assert_eq!(
-            entities.len(),
-            2,
-            "the landing took the animal or the stack with it"
-        );
-    }
-
-    #[test]
-    fn a_block_update_somewhere_else_leaves_the_entity_alone() {
-        let mut entities = Entities::default();
-        entities.apply_snapshot(9, &[state(1, 20.0)]);
-        entities.on_block_placed(1, 5, 2, BLOCK_SAND); // far below
-        entities.on_block_placed(9, 20, 9, BLOCK_SAND); // another column
-        entities.on_block_placed(1, 20, 2, BLOCK_AIR); // a break, not a landing
-        assert_eq!(entities.len(), 1);
-    }
-
-    #[test]
-    fn an_entity_missing_from_a_snapshot_disappears_immediately() {
-        // Each snapshot is the complete nearby set, so absence is
-        // information -- waiting out a timeout would leave a ghost.
-        let mut entities = Entities::default();
-        entities.apply_snapshot(10, &[state(1, 40.0), state(2, 30.0)]);
-        assert_eq!(entities.len(), 2);
-        entities.apply_snapshot(11, &[state(2, 29.0)]);
-        assert_eq!(entities.len(), 1, "entity 1 should be gone");
-    }
-
-    #[test]
-    fn silence_eventually_clears_the_last_entity() {
-        // The server sends nothing at all once no entity is near, so
-        // this timeout is the only thing that clears the final one.
-        let mut entities = Entities::default();
-        entities.apply_snapshot(12, &[state(1, 40.0)]);
-        entities.last_snapshot = Some(Instant::now() - Duration::from_secs(5));
-        entities.tick(0.016);
-        assert!(entities.is_empty(), "stale entity was not dropped");
-    }
-
-    #[test]
-    fn a_falling_block_is_a_closed_cube() {
-        let mut entities = Entities::default();
-        entities.apply_snapshot(13, &[state(1, 10.0), state(2, 20.0)]);
-        let (vertices, indices) =
-            entities.build_mesh(&FaceLayers::empty_for_test(), &LightMap::new());
-        assert_eq!(vertices.len(), 2 * 24, "6 faces x 4 corners per entity");
-        assert_eq!(indices.len(), 2 * 36);
-    }
-
-    /// **Nothing about an animal jumps between two frames, whatever it is
-    /// doing** -- walking, breaking into a gallop, pulling up, turning its
-    /// head to a sound, lying down and getting up again. Every one of those
-    /// arrives on a snapshot as a step; what is drawn has to be a movement.
-    ///
-    /// Measured on the drawn vertices with the body's own travel taken off,
-    /// at sixty frames a second against snapshots landing at twenty, as the
-    /// **second difference** of every point: how much its movement this frame
-    /// differs from its movement last frame. A galloping foot legitimately
-    /// travels a tenth of a block a frame, so the distance moved says nothing
-    /// about a jerk; a smooth swing changes its movement by a hundredth or two
-    /// a frame, and a snap -- a leg thrown to a new place, a head turned in one
-    /// frame -- changes it by the whole of the snap.
-    #[test]
-    fn nothing_about_an_animal_jumps_between_two_frames_whatever_it_is_doing() {
-        use primitive_shared::animals::Species;
-        use primitive_shared::protocol::Attitude;
-        let mut entities = Entities::default();
-        entities.set_tick_rate(20.0);
-        let start = Instant::now();
-        let tick = Duration::from_millis(50);
-        // Where the deer is, how it holds itself and where it looks, a tick
-        // at a time: a walk, a run up to a gallop, a stop, a look round, a
-        // lie down, a start and up again.
-        let mut x = 0.0f64;
-        let mut script = Vec::new();
-        for n in 0..140u32 {
-            let t = n as f32 * 0.05;
-            let speed = match t {
-                t if t < 1.0 => 2.0,
-                t if t < 2.5 => 2.0 + (t - 1.0) / 1.5 * 5.2,
-                t if t < 3.5 => (7.2 - (t - 2.5) * 7.2).max(0.0),
-                _ => 0.0,
-            };
-            x += f64::from(speed) * 0.05;
-            let attitude = match t {
-                t if (4.0..5.5).contains(&t) => Attitude::Resting,
-                t if (5.5..6.0).contains(&t) => Attitude::Startled,
-                _ => Attitude::Easy,
-            };
-            let glance = if (3.6..4.6).contains(&t) { 100 } else { 0 };
-            script.push(EntityState {
-                id: 7,
-                kind: EntityKind::Animal { species: Species::Deer, yaw: 0.0, hurt: 0.0, attitude, growth: u8::MAX, tack: 0, glance },
-                x,
-                y: 20.0,
-                z: 0.0,
-            });
-        }
-        let layers = FaceLayers::empty_for_test();
-        let light = LightMap::new();
-        let mut before: Option<Vec<Vec3>> = None;
-        let mut before_that: Option<Vec<Vec3>> = None;
-        let (mut worst, mut worst_at) = (0.0f32, 0.0f32);
-        let mut frame = start;
-        let mut next = 0usize;
-        let mut last_frame = start;
-        while next < script.len() {
-            while next < script.len() && start + tick * (next as u32 + 1) <= frame {
-                entities.apply_snapshot_at(next as u64 + 1, &script[next..next + 1], start + tick * (next as u32 + 1));
-                next += 1;
-            }
-            entities.tick_at(frame, (frame - last_frame).as_secs_f32());
-            last_frame = frame;
-            if let Some(entity) = entities.entities.get(&7) {
-                let centre = entity.drawn(frame).as_vec3();
-                let (vertices, _) = entities.build_mesh(&layers, &light);
-                let here: Vec<Vec3> = vertices.iter().map(|v| Vec3::from_array(v.position) - centre).collect();
-                if let (Some(previous), Some(earlier)) = (&before, &before_that) {
-                    if previous.len() == here.len() && earlier.len() == here.len() && next > 2 {
-                        for ((a, b), c) in earlier.iter().zip(previous).zip(&here) {
-                            let jerk = (*c - *b - (*b - *a)).length();
-                            if jerk > worst {
-                                worst = jerk;
-                                worst_at = (frame - start).as_secs_f32();
-                            }
-                        }
-                    }
-                }
-                before_that = before.take();
-                before = Some(here);
-            }
-            frame += Duration::from_micros(16_667);
-        }
-        assert!(
-            worst < 0.05,
-            "a point of the deer changed its movement by {worst:.3} blocks between two frames at {worst_at:.2} s"
-        );
-    }
-
-    /// **A herd that sets off together is not in step.** Two deer seen for
-    /// the first time in the same snapshot, walking side by side at the same
-    /// pace: their legs are at different places in the stride, because each
-    /// starts its stride clock from its own id (`Entity::strode`), and their
-    /// idle clocks are apart too (`Entity::age`).
-    #[test]
-    fn two_deer_that_come_into_view_together_do_not_walk_in_step() {
-        let mut entities = Entities::default();
-        entities.apply_snapshot(1, &[animal(1, primitive_shared::animals::Species::Deer, 0.0), animal(2, primitive_shared::animals::Species::Deer, 3.0)]);
-        let (a, b) = (entities.entities.get(&1).expect("deer"), entities.entities.get(&2).expect("deer"));
-        let cycle = std::f32::consts::TAU / 2.0;
-        let apart = (a.strode - b.strode).rem_euclid(cycle);
-        assert!(apart > 0.1 && apart < cycle - 0.1, "two deer set off {apart:.2} blocks of stride apart: in step");
-        assert!((a.age - b.age).abs() > 0.5, "two deer share an idle clock");
-    }
-
-    fn animal(id: EntityId, species: primitive_shared::animals::Species, x: f32) -> EntityState {
-        EntityState {
-            id,
-            kind: EntityKind::Animal {
-                species,
-                yaw: 0.0,
-                hurt: 0.0,
-                attitude: primitive_shared::protocol::Attitude::Easy,
-                growth: u8::MAX,
-                tack: 0,
-                glance: 0,
-            },
-            x: f64::from(x),
-            y: 20.0,
-            z: 0.0,
-        }
-    }
-
-    #[test]
-    fn an_animal_is_the_model_the_table_describes() {
-        let mut entities = Entities::default();
-        entities.apply_snapshot(14, &[animal(1, Species::Deer, 0.0)]);
-        let (vertices, indices) =
-            entities.build_mesh(&FaceLayers::empty_for_test(), &LightMap::new());
-        // One box per part, six faces each, four corners a face -- see
-        // `logic::animal_model`, which is where the parts are listed.
-        let parts = crate::logic::animal_model::parts(Species::Deer).len();
-        assert_eq!(vertices.len(), parts * 6 * 4);
-        assert_eq!(indices.len(), parts * 6 * 6);
-    }
-
-    #[test]
-    fn a_bigger_animal_is_drawn_bigger() {
-                let extent = |species| {
-            let mut entities = Entities::default();
-            entities.apply_snapshot(15, &[animal(1, species, 0.0)]);
-            let (vertices, _) =
-                entities.build_mesh(&FaceLayers::empty_for_test(), &LightMap::new());
-            let top = vertices.iter().map(|v| v.position[1]).fold(f32::MIN, f32::max);
-            let bottom = vertices.iter().map(|v| v.position[1]).fold(f32::MAX, f32::min);
-            top - bottom
-        };
-        assert!(
-            extent(Species::Deer) > extent(Species::Hare),
-            "a deer is no taller than a hare"
-        );
-    }
-
-    #[test]
-    fn a_swing_finds_the_animal_it_is_pointed_at_and_no_other() {
-                let mut entities = Entities::default();
-        entities.apply_snapshot(16, &[
-            animal(1, Species::Deer, 4.0),
-            animal(2, Species::Boar, 9.0),
-        ]);
-        entities.tick(0.016);
-
-        // Down the +X axis from the origin at the animals' height: the
-        // near one takes it.
-        let eye = Vec3::new(0.0, 20.0, 0.0);
-        let along_x = Vec3::new(1.0, 0.0, 0.0);
-        assert_eq!(entities.aimed_at(eye.as_dvec3(), along_x, 12.0).map(|(id, _)| id), Some(1));
-        // Out of range is a miss rather than the far one.
-        assert!(entities.aimed_at(eye.as_dvec3(), along_x, 2.0).is_none());
-        // ...and so is looking the other way.
-        assert!(entities.aimed_at(eye.as_dvec3(), -along_x, 12.0).is_none());
-    }
-
-    #[test]
-    fn a_dropped_block_is_not_something_you_can_swing_at() {
-        // Only animals. A ray that stopped at a dropped stack would mean
-        // hitting your own mining output instead of the wall behind it.
-        let mut entities = Entities::default();
-        entities.apply_snapshot(17, &[EntityState {
-            id: 1,
-            kind: EntityKind::Item {
-                block: BLOCK_SAND,
-                count: 4,
-            },
-            x: 3.0,
-            y: 20.0,
-            z: 0.0,
-        }]);
-        entities.tick(0.016);
-        assert!(entities
-            .aimed_at((Vec3::new(0.0, 20.0, 0.0)).as_dvec3(), Vec3::new(1.0, 0.0, 0.0), 12.0)
-            .is_none());
-    }
-
-    #[test]
-    fn no_entities_means_no_geometry() {
-        let entities = Entities::default();
-        let (vertices, indices) =
-            entities.build_mesh(&FaceLayers::empty_for_test(), &LightMap::new());
-        assert!(vertices.is_empty() && indices.is_empty());
-    }
-
-    /// **A dropped barrel is a barrel standing on the ground.** It was the
-    /// sprite cut from the barrel's icon, lying flat -- "у предметов нету 3д
-    /// модели только блок или текстура". Dropped, it is every quad of the
-    /// model the world stands it as, its lowest point on the floor of the box
-    /// the server moves (never under it, and above it only by the hover), and
-    /// as long along its longest side as a dropped sprite is.
-    #[test]
-    fn a_dropped_block_with_a_model_of_its_own_stands_on_its_floor_as_that_model() {
-        use primitive_shared::types::BLOCK_BARREL;
-        let item = || EntityState {
-            id: 9,
-            kind: EntityKind::Item { block: BLOCK_BARREL, count: 1 },
-            x: 3.5,
-            y: 20.15,
-            z: 0.5,
-        };
-        let mut entities = Entities::default();
-        entities.apply_snapshot(1, &[item()]);
-        entities.apply_snapshot(2, &[item()]);
-        let (vertices, indices) = entities.build_mesh(&FaceLayers::empty_for_test(), &LightMap::new());
-        let (mut model, mut model_indices) = (Vec::new(), Vec::new());
-        crate::engine::mesh::carried_model(BLOCK_BARREL, &FaceLayers::empty_for_test(), &mut model, &mut model_indices);
-        assert_eq!(vertices.len(), model.len(), "a dropped barrel is not drawn as its model");
-        assert_eq!(indices.len(), model_indices.len());
-        let floor = 20.15 - ITEM_SCALE * 0.5;
-        let (low, high) = crate::engine::mesh::extent(&vertices);
-        assert!(
-            low.y >= floor - 1e-3 && low.y <= floor + ITEM_BOB + 1e-3,
-            "the barrel's foot is at {}, the floor it rests on at {floor}",
-            low.y
-        );
-        // **The height, not the box round it.** A settled barrel lies at the
-        // yaw its id hashes to, and the axis-aligned box of a turned model is
-        // wider than the model: the first draft of this line measured that box
-        // and read the barrel's diagonal, 0.58, as its size. A barrel's longest
-        // side is its height, and a turn about the vertical does not change it.
-        assert!(
-            ((high.y - low.y) - MODEL_DRAWN).abs() < 1e-3,
-            "a dropped barrel is {} tall where its longest side should be {MODEL_DRAWN}",
-            high.y - low.y
-        );
-    }
-
-    /// What a field as full as the server lets it get costs the frame, on the
-    /// CPU.
-    ///
-    /// ```text
-    /// cargo test -p primitive_client --release --lib what_a_full_field_costs_a_frame -- --ignored --nocapture
-    /// ```
-    ///
-    /// Two lines, because the frame pays this table twice over: the geometry
-    /// (`build_meshes_into`, at `DYNAMIC_REBUILD_HZ`), and `heard`, which the
-    /// frame loop asks at every frame rate, for the soundscape. (It asked
-    /// twice until the frogs were the server's: once more for the dangers a
-    /// client-side frog hushed at, `engine::critters`.) No `tick`: it would forget the whole field if
-    /// a slow round outlasted `STALE_AFTER`, and every entity reads the same
-    /// `Instant::now` without it.
-    #[test]
-    #[ignore = "a measurement, not an assertion"]
-    fn what_a_full_field_costs_a_frame() {
-        use primitive_shared::animals::{Species, MAX_ANIMALS};
-        let at = |shift: f32| -> Vec<EntityState> {
-            (0..MAX_ANIMALS)
-                .map(|i| {
-                    let species = Species::ALL[i % Species::ALL.len()];
-                    EntityState {
-                        id: i as u64 + 1,
-                        kind: EntityKind::Animal { species, yaw: i as f32 * 0.4, hurt: 0.0, attitude: primitive_shared::protocol::Attitude::Easy, growth: u8::MAX, tack: 0, glance: 0 },
-                        x: f64::from((i % 10) as f32 * 3.0 + shift),
-                        y: f64::from(20.0 + species.height() * 0.5),
-                        z: f64::from((i / 10) as f32 * 3.0),
-                    }
-                })
-                .collect()
-        };
-        let mut entities = Entities::default();
-        entities.set_tick_rate(20.0);
-        entities.apply_snapshot(1, &at(0.0));
-        entities.apply_snapshot(2, &at(0.2));
-        let layers = FaceLayers::empty_for_test();
-        let light = LightMap::new();
-        let (mut v, mut i, mut iv, mut ii) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        const FRAMES: usize = 400;
-        let (mut build, mut heard) = (Vec::new(), Vec::new());
-        for _ in 0..9 {
-            let started = Instant::now();
-            for _ in 0..FRAMES {
-                v.clear();
-                i.clear();
-                iv.clear();
-                ii.clear();
-                entities.build_meshes_into(Vec3::ZERO, &layers, &light, None, &mut v, &mut i, &mut iv, &mut ii);
-            }
-            build.push(started.elapsed().as_secs_f64() * 1e6 / FRAMES as f64);
-            let started = Instant::now();
-            for _ in 0..FRAMES {
-                std::hint::black_box(entities.heard());
-            }
-            heard.push(started.elapsed().as_secs_f64() * 1e6 / FRAMES as f64);
-        }
-        let median = |times: &mut Vec<f64>| {
-            times.sort_by(f64::total_cmp);
-            times[times.len() / 2]
-        };
-        println!(
-            "[entities] {} animals: build {:.1} us a rebuild ({} vertices, {} indices) | heard {:.2} us a call",
-            entities.len(),
-            median(&mut build),
-            v.len(),
-            i.len(),
-            median(&mut heard)
-        );
-    }
+/// How long an arrow is drawn, point to fletching, in blocks.
+pub(crate) const ARROW_LENGTH: f32 = 0.85;
+
+/// Where an arrow pointing along `forward` with its point at `at` takes its
+/// light: the middle of its shaft, not its point.
+///
+/// **The point of a stuck arrow is inside what it hit.** The server lodges
+/// it `archery::BITES_IN` into the cell along its flight, and the light was
+/// read there -- in a wall or a trunk a cell whose sky and block light are
+/// both nought, and the cell above it (`sampled_light` takes the brighter of
+/// the two) as often as not the same wall. So an arrow in the side of
+/// anything was lit like the inside of a stone: black by a fire, black in a
+/// tree's shade, black at noon, and the report was "стрелы в любой тени
+/// чернеют очень сильно". An arrow in the ground escaped only because the
+/// cell above the turf is air. The middle of the shaft is what a player
+/// sees of it and is in the cell the arrow flew in through: half its length
+/// back is far more than the bite, so it is out of the block whatever the
+/// angle it struck at.
+pub(crate) fn arrow_light_point(at: DVec3, forward: Vec3) -> DVec3 {
+    at - (forward * (ARROW_LENGTH * 0.5)).as_dvec3()
 }
+
+/// An arrow's picture laid along `velocity` with its point at `at`.
+///
+/// The picture is drawn on the diagonal, fletching bottom left and point top
+/// right, like every haft in the pack: a quarter-turn's half about the
+/// picture's own normal lays it along +x, and a frame whose x is the flight
+/// carries it there. The plate is stood on edge (its face to the side), so an
+/// arrow seen from behind the archer is a line and one seen from the side is
+/// the whole shaft -- which is what an arrow is.
+#[allow(clippy::too_many_arguments)]
+fn append_arrow(
+    model: &crate::engine::item_model::ItemModel,
+    at: DVec3,
+    velocity: Vec3,
+    origin: Vec3,
+    layers: &FaceLayers,
+    light: &primitive_shared::lighting::LightMap,
+    block: BlockId,
+    item_vertices: &mut Vec<ItemVertex>,
+    item_indices: &mut Vec<u32>,
+) {
+    let forward = velocity.try_normalize().unwrap_or(Vec3::X);
+    let side = forward.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::Z);
+    let up = side.cross(forward);
+    let frame = glam::Mat4::from_cols(forward.extend(0.0), up.extend(0.0), side.extend(0.0), glam::Vec4::W);
+    // The picture's diagonal is about 1.3 of its side; the point sits a
+    // texel in from the top-right corner.
+    let tip = 0.44 * std::f32::consts::SQRT_2;
+    let scale = ARROW_LENGTH / (2.0 * tip);
+    let (sky, block_light) = sampled_light(arrow_light_point(at, forward), light);
+    let transform = glam::Mat4::from_translation((at - origin.as_dvec3()).as_vec3())
+        * frame
+        * glam::Mat4::from_scale(Vec3::splat(scale))
+        * glam::Mat4::from_translation(Vec3::new(-tip, 0.0, 0.0))
+        * glam::Mat4::from_rotation_z(-std::f32::consts::FRAC_PI_4);
+    let layer = layers.layer_for_item(block).unwrap_or_else(|| layers.layer_for_face(block, 0));
+    model.append_transformed(item_vertices, item_indices, transform, layer, sky, block_light);
+}
+
+/// How far a thrown `block` at `at`, going `velocity`, has turned over, in
+/// radians: **by how far along its way it is**, at
+/// `throwing::TURNS_PER_BLOCK`, the way a tumbleweed is turned by how far it
+/// has rolled (`tumbleweed_model::turned`). Nought for an arrow.
+///
+/// **Read off the place, not off a clock**, so every client turns the same
+/// stone the same way at the same spot -- the thrower's own shot and the
+/// server's copy of it agree where the one gives way to the other -- and a
+/// picture built from one snapshot (`scenario::shots`) turns it as the game
+/// does. Measured across the ground along the way it is going: a thing
+/// dropping straight down does not turn, and nothing thrown does that.
+fn turned_over(block: BlockId, at: DVec3, velocity: Vec3) -> f32 {
+    if primitive_shared::arms::is_arrow(block) || primitive_shared::throwing::throwable(block).is_none() {
+        return 0.0;
+    }
+    let flat = glam::DVec2::new(f64::from(velocity.x), f64::from(velocity.z));
+    let Some(heading) = flat.try_normalize() else { return 0.0 };
+    // In `f64` and folded into one turn before it is narrowed: a stone a
+    // million blocks out is a million radians along, and `f32` has no
+    // fraction of a turn left at that size.
+    let along = at.x * heading.x + at.z * heading.y;
+    (along * f64::from(primitive_shared::throwing::TURNS_PER_BLOCK)).rem_euclid(std::f64::consts::TAU) as f32
+}
+
+/// How long a stuck knife or axe is drawn, point to the end of its haft: the
+/// longest side of a drop, along the diagonal it is drawn on.
+const STUCK_BLADE_LENGTH: f32 = ITEM_DRAWN * std::f32::consts::SQRT_2;
+
+/// A knife or an axe stuck in a block: its picture laid along the way it
+/// flew with its **drawn corner, the top right, at the point where it went
+/// in**.
+///
+/// The arrow's pose (`append_arrow`) with the arrow's two constants taken
+/// from the picture instead: every haft in the pack is drawn on the diagonal,
+/// head top right, so the same quarter-turn's half lays it along the flight --
+/// but a knife's blade does not reach the corner by a texel and an axe's head
+/// by three, and a constant for the arrow would stand one of them off the
+/// wood or sink it. `ItemModel::drawn_box` has the corner. Rejected: *the
+/// thrown thing's own pose* (`append_thrown`), which turns it end over end;
+/// a knife tumbling in a tree trunk is the one thing a stuck knife is not.
+fn append_stuck_blade(
+    model: &crate::engine::item_model::ItemModel,
+    seen: &SeenArrow,
+    origin: Vec3,
+    layers: &FaceLayers,
+    light: &primitive_shared::lighting::LightMap,
+    item_vertices: &mut Vec<ItemVertex>,
+    item_indices: &mut Vec<u32>,
+) {
+    let forward = seen.velocity.try_normalize().unwrap_or(Vec3::X);
+    let side = forward.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::Z);
+    let up = side.cross(forward);
+    let frame = glam::Mat4::from_cols(forward.extend(0.0), up.extend(0.0), side.extend(0.0), glam::Vec4::W);
+    let (_, corner) = model.drawn_box();
+    // Along the diagonal, the picture's corner is this far from its middle.
+    let tip = (corner[0] + corner[1]) * std::f32::consts::FRAC_1_SQRT_2;
+    let scale = dropped_scale(model) * dropped_boost(seen.block);
+    // Lit where the haft stands out of the wood, not where the point is in it
+    // (`arrow_light_point`'s reason, at a blade's length).
+    let (sky, block_light) = sampled_light(seen.at - (forward * (STUCK_BLADE_LENGTH * 0.5)).as_dvec3(), light);
+    let transform = glam::Mat4::from_translation((seen.at - origin.as_dvec3()).as_vec3())
+        * frame
+        * glam::Mat4::from_scale(Vec3::splat(scale))
+        * glam::Mat4::from_translation(Vec3::new(-tip, 0.0, 0.0))
+        * glam::Mat4::from_rotation_z(-std::f32::consts::FRAC_PI_4);
+    let layer = layers.layer_for_item(seen.block).unwrap_or_else(|| layers.layer_for_face(seen.block, 0));
+    model.append_transformed(item_vertices, item_indices, transform, layer, sky, block_light);
+}
+
+/// **A spear in the air or standing where it went in**: its model at its
+/// whole length (`item_model::spear_scale`), laid along `seen.velocity` with
+/// its point at `seen.at` -- the flight's point (`archery::Flight::at`), and
+/// for a stuck one the point in the wood -- and the haft trailing back the way
+/// it came.
+///
+/// **A spear does not turn over**: it is thrown along itself and flies point
+/// first, the way an arrow does, and the drawn axis *is* the velocity
+/// (`a_flying_spear_is_drawn_along_its_flight`). It was drawn as any thrown
+/// thing (`append_thrown`), tumbling end over end at the size of a knife on
+/// the ground -- and stuck, as a thing lying where it came back off the wood.
+///
+/// Rejected, **the stuck blade's pose** (`append_stuck_blade`): it puts the
+/// picture's *box* corner at the point, which for a knife is where the blade
+/// is, and for a spear whose head is narrower than the box is a texel and a
+/// half of air in front of the point -- a spear standing off the trunk. The
+/// spear is measured along its own line instead (`ItemModel::diagonal_tip`).
+fn append_spear(
+    model: &crate::engine::item_model::ItemModel,
+    seen: &SeenArrow,
+    origin: Vec3,
+    layers: &FaceLayers,
+    light: &primitive_shared::lighting::LightMap,
+    item_vertices: &mut Vec<ItemVertex>,
+    item_indices: &mut Vec<u32>,
+) {
+    let transform = spear_transform(model, seen.at - origin.as_dvec3(), seen.velocity);
+    let forward = seen.velocity.try_normalize().unwrap_or(Vec3::X);
+    // Lit at the middle of the haft, which is what is seen: the point is in
+    // the wood (`arrow_light_point`'s reason).
+    let middle = seen.at - (forward * (primitive_shared::throwing::SPEAR_LENGTH * 0.5)).as_dvec3();
+    let (sky, block_light) = sampled_light(middle, light);
+    let layer = layers.layer_for_item(seen.block).unwrap_or_else(|| layers.layer_for_face(seen.block, 0));
+    model.append_transformed(item_vertices, item_indices, transform, layer, sky, block_light);
+}
+
+/// The transform of `append_spear`: the model's frame to the world less the
+/// origin, its point at `tip` and its butt back along `velocity`. Its own
+/// function so a test can ask where the drawing's two ends went.
+fn spear_transform(model: &crate::engine::item_model::ItemModel, tip: DVec3, velocity: Vec3) -> glam::Mat4 {
+    let forward = velocity.try_normalize().unwrap_or(Vec3::X);
+    let side = forward.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::Z);
+    let up = side.cross(forward);
+    let frame = glam::Mat4::from_cols(forward.extend(0.0), up.extend(0.0), side.extend(0.0), glam::Vec4::W);
+    glam::Mat4::from_translation(tip.as_vec3())
+        * frame
+        * glam::Mat4::from_scale(Vec3::splat(crate::engine::item_model::spear_scale(model)))
+        * glam::Mat4::from_translation(Vec3::new(-model.diagonal_tip(), 0.0, 0.0))
+        * glam::Mat4::from_rotation_z(-std::f32::consts::FRAC_PI_4)
+}
+
+/// A thrown thing in the air, or at rest where it came down: its picture at
+/// the size a drop of it is drawn (`dropped_scale`), standing across its
+/// flight and **turned over about the level line across it** by `turned` --
+/// end over end, the way a stick thrown overarm goes.
+///
+/// Rejected: **the drop's own spin about the vertical** (`ITEM_SPIN`). A
+/// thing turning like a coin on a table while it flies looks hung on a
+/// string; one going end over end looks thrown.
+fn append_thrown(
+    model: &crate::engine::item_model::ItemModel,
+    seen: &SeenArrow,
+    origin: Vec3,
+    layers: &FaceLayers,
+    light: &primitive_shared::lighting::LightMap,
+    item_vertices: &mut Vec<ItemVertex>,
+    item_indices: &mut Vec<u32>,
+) {
+    let flat = Vec3::new(seen.velocity.x, 0.0, seen.velocity.z);
+    let forward = flat.try_normalize().unwrap_or(Vec3::X);
+    // The picture's plane is upright along the flight, so it is seen side
+    // on by the thrower behind it as well as by anyone beside it.
+    let yaw = forward.z.atan2(forward.x);
+    let scale = dropped_scale(model) * dropped_boost(seen.block);
+    let (sky, block_light) = sampled_light(seen.at, light);
+    let transform = glam::Mat4::from_translation((seen.at - origin.as_dvec3()).as_vec3())
+        * glam::Mat4::from_rotation_y(-yaw)
+        * glam::Mat4::from_rotation_z(-seen.turned)
+        * glam::Mat4::from_scale(Vec3::splat(scale));
+    let layer = layers.layer_for_item(seen.block).unwrap_or_else(|| layers.layer_for_face(seen.block, 0));
+    model.append_transformed(item_vertices, item_indices, transform, layer, sky, block_light);
+}
+
+#[cfg(test)]
+#[path = "entities_tests.rs"]
+mod tests;

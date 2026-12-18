@@ -1,0 +1,30 @@
+[package]
+name = "bad_engine_voxel"
+# The engine's own number, not the game's -- see the same line in
+# `bad_engine_platform/Cargo.toml`.
+version = "0.1.0"
+edition.workspace = true
+license = "MIT"
+description = "Bad Engine's voxel arithmetic: flood-fill sky and block light kept in world space and updated incrementally, read through a block table the game fills -- written by AI, review before serious use"
+readme = "README.md"
+publish = false
+
+[lib]
+name = "bad_engine_voxel"
+path = "src/lib.rs"
+
+[dependencies]
+# The chunk, its packed sections and the block table the light reads.
+bad_engine_core = { path = "../bad_engine_core" }
+
+[features]
+# **What a game's own tests need of the light**, and nothing a player runs:
+# `lighting::plainly`, the slow and obviously right flood the fast one is
+# held to. A game's test binary cannot see this crate's `cfg(test)`, and
+# the terrain worth holding it to is the game's -- so a game names this
+# feature in its `[dev-dependencies]` (the arrangement `bad_engine_render`
+# has for its test device).
+test-support = []
+
+[build-dependencies]
+bad_engine_build = { path = "../bad_engine_build" }
